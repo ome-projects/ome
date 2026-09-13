@@ -67,6 +67,15 @@ func (v *InferenceServiceValidator) ValidateUpdate(ctx context.Context, oldObj, 
 		validatorLogger.Error(err, "Unable to convert object to InferenceService")
 		return nil, err
 	}
+	oldIsvc, err := convertToInferenceService(oldObj)
+	if err != nil {
+		return nil, err
+	}
+	// Finalizer removal is an UPDATE. Once deletion has started, spec
+	// validation must not prevent the controller from completing teardown.
+	if !oldIsvc.DeletionTimestamp.IsZero() {
+		return nil, nil
+	}
 	validatorLogger.Info("validate update", "name", isvc.Name)
 	return v.validateInferenceService(ctx, isvc)
 }
