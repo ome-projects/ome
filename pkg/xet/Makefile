@@ -2,6 +2,10 @@
 
 RUST_TARGET ?=
 GO_LDFLAGS = -ldflags="-extldflags '-L./'"
+TARGET_OS = $(if $(RUST_TARGET),$(if $(findstring apple-darwin,$(RUST_TARGET)),Darwin,Linux),$(shell uname -s))
+ifeq ($(TARGET_OS),Darwin)
+CARGO_BUILD_ENV = CARGO_PROFILE_RELEASE_LTO=false RUSTFLAGS="$(RUSTFLAGS) -C embed-bitcode=no"
+endif
 
 # Default target
 all: build
@@ -9,7 +13,7 @@ all: build
 # Build the Rust library and Go bindings
 build:
 	@echo "Building Rust library..."
-	cargo build --release $(if $(RUST_TARGET),--target $(RUST_TARGET))
+	$(CARGO_BUILD_ENV) cargo build --release $(if $(RUST_TARGET),--target $(RUST_TARGET))
 	@echo "Copying static library..."
 	@if [ -z "$(RUST_TARGET)" ]; then \
 		cp target/release/libxet.a . 2>/dev/null || cp target/release/libxet.dylib . 2>/dev/null || true; \
