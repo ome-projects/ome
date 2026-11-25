@@ -130,7 +130,7 @@ func (p *ModelConfigParser) ParseModelConfigFromFiles(ctx context.Context, files
 		parameterCountOverride = &parameterCount
 	}
 
-	metadata := p.extractModelMetadataFromHFWithParameterCount(hfModel, parameterCountOverride)
+	metadata := p.extractModelMetadata(hfModel, hfQuantConfig, parameterCountOverride)
 	applyQuantizationFromConfig(&metadata, hfQuantConfig, p.logger)
 	p.updateParsedModelMetadata(baseModel, clusterBaseModel, metadata)
 	return &metadata, nil
@@ -195,7 +195,7 @@ func (p *ModelConfigParser) parseModelConfigDir(modelDir string, parameterCountO
 		}
 	}
 
-	metadata := p.extractModelMetadataFromHFWithParameterCount(hfModel, parameterCountOverride)
+	metadata := p.extractModelMetadata(hfModel, hfQuantConfig, parameterCountOverride)
 	applyQuantizationFromConfig(&metadata, hfQuantConfig, p.logger)
 	p.updateParsedModelMetadata(baseModel, clusterBaseModel, metadata)
 	return &metadata, nil
@@ -519,14 +519,20 @@ func (p *ModelConfigParser) extractModelMetadataFromHF(hfModel modelconfig.Huggi
 }
 
 func (p *ModelConfigParser) extractModelMetadataFromHFWithParameterCount(hfModel modelconfig.HuggingFaceModel, parameterCountOverride *int64) ModelMetadata {
+	return p.extractModelMetadata(hfModel, hfModel.GetHFQuantConfig(), parameterCountOverride)
+}
+
+func (p *ModelConfigParser) extractModelMetadata(hfModel modelconfig.HuggingFaceModel, quantConfig *modelconfig.HFQuantConfig, parameterCountOverride *int64) ModelMetadata {
 	var diffusionModel *modelconfig.DiffusionPipelineSpec
 	if dm, ok := hfModel.(modelconfig.HuggingFaceDiffusionModel); ok {
 		diffusionModel = dm.GetDiffusionModel()
 	}
 
-	parameterCount := hfModel.GetParameterCount()
+	var parameterCount int64
 	if parameterCountOverride != nil {
 		parameterCount = *parameterCountOverride
+	} else {
+		parameterCount = hfModel.GetParameterCount()
 	}
 
 	metadata := ModelMetadata{
@@ -547,10 +553,7 @@ func (p *ModelConfigParser) extractModelMetadataFromHFWithParameterCount(hfModel
 	// config that drove the safetensors parameter counting — otherwise
 	// you can get NVFP4 count + FP8 spec on a model that ships both.
 
-	modelSizeBytes := hfModel.GetModelSizeBytes()
-	if parameterCountOverride != nil {
-		modelSizeBytes = modelconfig.EstimateModelSizeBytes(parameterCount, hfModel.GetTorchDtype())
-	}
+	modelSizeBytes := modelconfig.EstimateModelSizeBytesWithQuantConfig(parameterCount, hfModel.GetTorchDtype(), quantConfig)
 
 	configJSON, err := marshalModelConfiguration(hfModel, parameterCount, modelSizeBytes)
 	if err != nil {
