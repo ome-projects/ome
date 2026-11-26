@@ -95,6 +95,8 @@ type ModelEntry struct {
 	// Initial downloads retain their destination before a Ready reference exists.
 	HfArtifactPendingDownload     *HfArtifactPendingDownload     `json:"hfArtifactPendingDownload,omitempty"`
 	DirectArtifactPendingDeletion *DirectArtifactPendingDeletion `json:"directArtifactPendingDeletion,omitempty"`
+	// Identifies an unfinished Direct OCI restore that began without local files.
+	DirectArtifactRestore string `json:"directArtifactRestore,omitempty"`
 	// Pins artifact ownership and residency reports to this Model CR instance.
 	ModelUID              types.UID `json:"modelUID,omitempty"`
 	ArtifactRehydrationID string    `json:"artifactRehydrationID,omitempty"`
