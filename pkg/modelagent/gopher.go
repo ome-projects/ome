@@ -672,6 +672,10 @@ func (s *Gopher) processTaskAttemptWithSourceAdapters(task *GopherTask, allowFal
 			}
 
 			if activeArtifactRestore(ctx, task) {
+				if !allowFallbackDownload {
+					s.demoteToNormalPriority(task)
+					return nil
+				}
 				if err := downloadObjectStorageModel(); err != nil {
 					return err
 				}
