@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 )
@@ -80,15 +82,15 @@ func validateRoutingProbe(probe *v1beta1.RoutingProbeSpec) error {
 			return fmt.Errorf("spec.routing.probe status %d is in both acceptStatuses and gateStatuses", status)
 		}
 	}
-	if probe.Period.Duration <= 0 {
+	period, timeout := routingDuration(probe.Period), routingDuration(probe.Timeout)
+	if period <= 0 {
 		return fmt.Errorf("spec.routing.probe.period must be positive")
 	}
-	if probe.Timeout.Duration <= 0 {
+	if timeout <= 0 {
 		return fmt.Errorf("spec.routing.probe.timeout must be positive")
 	}
-	if probe.Timeout.Duration >= probe.Period.Duration {
-		return fmt.Errorf("spec.routing.probe.timeout (%s) must be shorter than period (%s)",
-			probe.Timeout.Duration, probe.Period.Duration)
+	if timeout >= period {
+		return fmt.Errorf("spec.routing.probe.timeout (%s) must be shorter than period (%s)", timeout, period)
 	}
 	if probe.FailureThreshold <= 0 {
 		return fmt.Errorf("spec.routing.probe.failureThreshold must be positive")
@@ -112,8 +114,8 @@ func routingProbeHasOperationalFields(probe *v1beta1.RoutingProbeSpec) bool {
 		probe.Method != "" ||
 		len(probe.AcceptStatuses) != 0 ||
 		len(probe.GateStatuses) != 0 ||
-		probe.Period.Duration != 0 ||
-		probe.Timeout.Duration != 0 ||
+		probe.Period != nil ||
+		probe.Timeout != nil ||
 		probe.FailureThreshold != 0 ||
 		probe.SuccessThreshold != 0 ||
 		probe.AllFailedPolicy != ""
@@ -129,8 +131,17 @@ func validateRoutingCapacity(capacity *v1beta1.RoutingCapacitySpec) error {
 		}
 		return nil
 	}
-	if capacity.Mode != "" && capacity.Mode != v1beta1.RoutingCapacityModeCeiling && capacity.Mode != v1beta1.RoutingCapacityModeReported {
-		return fmt.Errorf("spec.routing.capacity.mode %q must be Ceiling or Reported", capacity.Mode)
+	switch capacity.Mode {
+	case "", v1beta1.RoutingCapacityModeCeiling, v1beta1.RoutingCapacityModeReported:
+	case v1beta1.RoutingCapacityModeStaticWeights:
+		// StaticWeights weighs each cluster by its guaranteed replicas and polls
+		// nothing.
+		if routingCapacityHasPollFields(capacity) {
+			return fmt.Errorf("spec.routing.capacity.mode StaticWeights polls no endpoint and must not be combined with capacity poll fields")
+		}
+		return nil
+	default:
+		return fmt.Errorf("spec.routing.capacity.mode %q must be Ceiling, Reported, or StaticWeights", capacity.Mode)
 	}
 	if capacity.Path == "" {
 		return fmt.Errorf("spec.routing.capacity.path is required")
@@ -147,15 +158,15 @@ func validateRoutingCapacity(capacity *v1beta1.RoutingCapacitySpec) error {
 	if capacity.Format == "" {
 		return fmt.Errorf("spec.routing.capacity.format is required")
 	}
-	if capacity.Period.Duration <= 0 {
+	period, timeout := routingDuration(capacity.Period), routingDuration(capacity.Timeout)
+	if period <= 0 {
 		return fmt.Errorf("spec.routing.capacity.period must be positive")
 	}
-	if capacity.Timeout.Duration <= 0 {
+	if timeout <= 0 {
 		return fmt.Errorf("spec.routing.capacity.timeout must be positive")
 	}
-	if capacity.Timeout.Duration >= capacity.Period.Duration {
-		return fmt.Errorf("spec.routing.capacity.timeout (%s) must be shorter than period (%s)",
-			capacity.Timeout.Duration, capacity.Period.Duration)
+	if timeout >= period {
+		return fmt.Errorf("spec.routing.capacity.timeout (%s) must be shorter than period (%s)", timeout, period)
 	}
 	if capacity.Samples <= 0 {
 		return fmt.Errorf("spec.routing.capacity.samples must be positive")
@@ -167,34 +178,47 @@ func validateRoutingCapacity(capacity *v1beta1.RoutingCapacitySpec) error {
 		return fmt.Errorf("spec.routing.capacity.quorum (%d) must not exceed samples (%d)",
 			capacity.Quorum, capacity.Samples)
 	}
-	if capacity.MaxAge.Duration <= 0 {
+	maxAge := routingDuration(capacity.MaxAge)
+	if maxAge <= 0 {
 		return fmt.Errorf("spec.routing.capacity.maxAge must be positive")
 	}
-	if capacity.MaxAge.Duration < capacity.Period.Duration {
-		return fmt.Errorf("spec.routing.capacity.maxAge (%s) must be at least period (%s)",
-			capacity.MaxAge.Duration, capacity.Period.Duration)
+	if maxAge < period {
+		return fmt.Errorf("spec.routing.capacity.maxAge (%s) must be at least period (%s)", maxAge, period)
 	}
 	if capacity.Quorum > 1 {
 		intervals := time.Duration(capacity.Quorum)
-		wholePeriods := capacity.MaxAge.Duration / capacity.Period.Duration
+		wholePeriods := maxAge / period
 		if wholePeriods < intervals {
 			return fmt.Errorf("spec.routing.capacity.maxAge (%s) must span at least quorum (%d) period intervals",
-				capacity.MaxAge.Duration, capacity.Quorum)
+				maxAge, capacity.Quorum)
 		}
 	}
 	return nil
 }
 
+// routingDuration returns a routing duration, or zero when it is unset.
+func routingDuration(d *metav1.Duration) time.Duration {
+	if d == nil {
+		return 0
+	}
+	return d.Duration
+}
+
 func routingCapacityHasOperationalFields(capacity *v1beta1.RoutingCapacitySpec) bool {
-	return capacity.Mode != "" || capacity.Path != "" ||
+	return capacity.Mode != "" || routingCapacityHasPollFields(capacity)
+}
+
+// routingCapacityHasPollFields reports whether any endpoint-poll field is set.
+func routingCapacityHasPollFields(capacity *v1beta1.RoutingCapacitySpec) bool {
+	return capacity.Path != "" ||
 		capacity.Method != "" ||
 		capacity.Format != "" ||
 		len(capacity.Options) != 0 ||
-		capacity.Period.Duration != 0 ||
-		capacity.Timeout.Duration != 0 ||
+		capacity.Period != nil ||
+		capacity.Timeout != nil ||
 		capacity.Samples != 0 ||
 		capacity.Quorum != 0 ||
-		capacity.MaxAge.Duration != 0
+		capacity.MaxAge != nil
 }
 
 func validateHTTPStatus(field string, status int32) error {

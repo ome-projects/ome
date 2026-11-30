@@ -69,3 +69,30 @@ func TestListCachedOMENativePodsByName_HandsOutTheHeldPods(t *testing.T) {
 		t.Errorf("the list handed back a copy of %s; want the held pod's own labels", held.Name)
 	}
 }
+
+func TestSharedPodListBorrowsOnlyOnTheCachedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		useIndex bool
+		copies   int
+	}{
+		{"cache without the index", true, 0},
+		{"live reader", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := newDiscoverPodFor("eng-0", "isvc", workload.ComponentEngine)
+			reader := fakeclient.ReadFromMemory(held)
+			list := workload.NewCachedPodList(fakeclient.New(t))
+			got, err := list.Pods(t.Context(), func(ctx context.Context) ([]*corev1.Pod, error) {
+				return ListOMENativePodsByName(ctx, reader, "ns", "isvc", workload.ComponentEngine, tc.useIndex)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertPodSet(t, tc.name, got, map[string]bool{held.Name: true})
+			if reader.Copies != tc.copies {
+				t.Errorf("reader copied %d pods, want %d", reader.Copies, tc.copies)
+			}
+		})
+	}
+}

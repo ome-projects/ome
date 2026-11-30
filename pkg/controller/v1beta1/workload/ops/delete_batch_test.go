@@ -2786,3 +2786,397 @@ func TestDeleteBatchServingExtraWaitsForTheRebuildTheScaleKeeps(t *testing.T) {
 		}
 	})
 }
+
+const splitWaitV1, splitWaitV2 = "engine-v1aaaaaa", "engine-v2bbbbbb"
+
+// splitWaitRebuilding is a kept Instance rebuilding toward the new revision.
+func splitWaitRebuilding(index int32, step string) workload.InstanceStatus {
+	return workload.InstanceStatus{
+		Index: index, Incarnation: 2, Phase: workload.InstancePhaseUpdating, RunningRevision: splitWaitV1, TargetRevision: splitWaitV2,
+		Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: step, TargetRevision: splitWaitV2},
+	}
+}
+
+// splitWaitReady is a settled Instance on the given revision.
+func splitWaitReady(index int32, revision string) workload.InstanceStatus {
+	return workload.InstanceStatus{Index: index, Incarnation: 1, Phase: workload.InstancePhaseReady, RunningRevision: revision, PodCount: 1, ServingPodCount: 1}
+}
+
+// splitWaitPlan is a plan keeping the given indexes.
+func splitWaitPlan(indices ...int32) workload.ComponentPlan {
+	plan := deleteBatchPlan()
+	for _, index := range indices {
+		plan.Instances = append(plan.Instances, workload.InstancePlan{Index: index})
+	}
+	return plan
+}
+
+// splitWaitPods is one pod per index, serving where the map says so.
+func splitWaitPods(serving map[int32]bool) map[int32][]*corev1.Pod {
+	pods := map[int32][]*corev1.Pod{}
+	for index, serves := range serving {
+		pods[index] = []*corev1.Pod{deleteFailurePod(index, serves, splitWaitV1)}
+	}
+	return pods
+}
+
+// splitWaitCase is one row of the retirement split lock.
+type splitWaitCase struct {
+	name        string
+	plan        workload.ComponentPlan
+	statuses    []workload.InstanceStatus
+	blocks      []workload.RetryBlock
+	pods        map[int32][]*corev1.Pod
+	extras      []int32
+	wantTaken   []int32
+	wantWaiting []int32
+	wantKept    int32
+}
+
+func checkSplitWaitCases(t *testing.T, cases []splitWaitCase) {
+	t.Helper()
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			input := deleteBatchInput(deleteBatchOwner(), test.statuses)
+			input.ObservedState.RetryBlocks = test.blocks
+			wait := splitRetirementWait(input, test.plan, test.extras, test.pods)
+			if !equalInt32Slices(wait.taken, test.wantTaken) || !equalInt32Slices(wait.waiting, test.wantWaiting) || wait.kept != test.wantKept {
+				t.Fatalf("taken=%v waiting=%v kept=%d, want taken=%v waiting=%v kept=%d",
+					wait.taken, wait.waiting, wait.kept, test.wantTaken, test.wantWaiting, test.wantKept)
+			}
+		})
+	}
+}
+
+func TestSplitRetirementWaitFindsTheKeptRebuild(t *testing.T) {
+	checkSplitWaitCases(t, []splitWaitCase{
+		{
+			name: "an empty list of extras has no wait",
+			plan: splitWaitPlan(0), statuses: []workload.InstanceStatus{splitWaitRebuilding(0, workload.UpdateStepDrain)},
+			pods: splitWaitPods(map[int32]bool{0: false}), extras: nil,
+			wantTaken: nil, wantWaiting: nil, wantKept: -1,
+		},
+		{
+			name: "two rebuilds hold on the lower index",
+			plan: splitWaitPlan(0, 1),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitRebuilding(1, workload.UpdateStepDrain), splitWaitReady(5, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: false, 1: false, 5: true}), extras: []int32{5},
+			wantTaken: []int32{}, wantWaiting: []int32{5}, wantKept: 0,
+		},
+		{
+			name: "the search skips a serving kept index and holds on the next",
+			plan: splitWaitPlan(0, 1),
+			statuses: []workload.InstanceStatus{
+				splitWaitReady(0, splitWaitV2), splitWaitRebuilding(1, workload.UpdateStepDrain), splitWaitReady(5, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: true, 1: false, 5: true}), extras: []int32{5},
+			wantTaken: []int32{}, wantWaiting: []int32{5}, wantKept: 1,
+		},
+		{
+			name: "a kept index with no recorded row holds nobody",
+			plan: splitWaitPlan(0, 1),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(1, workload.UpdateStepDrain), splitWaitReady(5, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{1: false, 5: true}), extras: []int32{5},
+			wantTaken: []int32{}, wantWaiting: []int32{5}, wantKept: 1,
+		},
+		{
+			name: "the first matching index is retained even when negative",
+			plan: splitWaitPlan(-2, 0),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(-2, workload.UpdateStepDrain), splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitReady(1, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{1: true}), extras: []int32{1},
+			wantTaken: []int32{1}, wantKept: -2,
+		},
+		{
+			name: "an in-place patch holds like a recreate",
+			plan: splitWaitPlan(0),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(0, workload.UpdateStepInPlace), splitWaitReady(1, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: false, 1: true}), extras: []int32{1},
+			wantTaken: []int32{}, wantWaiting: []int32{1}, wantKept: 0,
+		},
+	})
+}
+
+func TestSplitRetirementWaitSkipsARebuildThatCannotHold(t *testing.T) {
+	quiet := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "worker-0"}}
+	checkSplitWaitCases(t, []splitWaitCase{
+		{
+			name: "a serving second pod on the kept instance lets the extra leave",
+			plan: splitWaitPlan(0), extras: []int32{1},
+			statuses: []workload.InstanceStatus{splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitReady(1, splitWaitV1)},
+			pods: map[int32][]*corev1.Pod{
+				0: {quiet, deleteFailurePod(0, true, splitWaitV1)},
+				1: {deleteFailurePod(1, true, splitWaitV1)},
+			},
+			wantTaken: []int32{1}, wantKept: -1,
+		},
+		{
+			name: "a kept index that serves holds nobody",
+			plan: splitWaitPlan(0),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitReady(1, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: true, 1: true}), extras: []int32{1},
+			wantTaken: []int32{1}, wantWaiting: nil, wantKept: -1,
+		},
+		{
+			name: "a kept index whose rebuild is not coming up holds nobody",
+			plan: splitWaitPlan(0),
+			statuses: []workload.InstanceStatus{
+				splitWaitReady(0, splitWaitV2), splitWaitReady(1, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: false, 1: true}), extras: []int32{1},
+			wantTaken: []int32{1}, wantWaiting: nil, wantKept: -1,
+		},
+		{
+			name: "a kept index rebuilding toward a backed-off revision holds nobody",
+			plan: splitWaitPlan(0),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitReady(1, splitWaitV1),
+			},
+			blocks: []workload.RetryBlock{{TargetRevision: splitWaitV2, State: workload.RetryBlockBackoff, AttemptsStarted: 3}},
+			pods:   splitWaitPods(map[int32]bool{0: false, 1: true}), extras: []int32{1},
+			wantTaken: []int32{1}, wantWaiting: nil, wantKept: -1,
+		},
+		{
+			name: "a rebuild among the leaving rows holds nobody",
+			plan: splitWaitPlan(0),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitReady(1, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: false, 1: true}), extras: []int32{0, 1},
+			wantTaken: []int32{0, 1}, wantWaiting: nil, wantKept: -1,
+		},
+		{
+			name: "no kept rebuild takes every extra",
+			plan: splitWaitPlan(0),
+			statuses: []workload.InstanceStatus{
+				splitWaitReady(0, splitWaitV2), splitWaitReady(1, splitWaitV1), splitWaitReady(2, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: false, 1: true, 2: true}), extras: []int32{1, 2},
+			wantTaken: []int32{1, 2}, wantWaiting: nil, wantKept: -1,
+		},
+	})
+}
+
+func TestSplitRetirementWaitSplitsTheLeavingExtras(t *testing.T) {
+	quiet := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "worker-0"}}
+	checkSplitWaitCases(t, []splitWaitCase{
+		{
+			name: "a serving second pod keeps the extra instance waiting",
+			plan: splitWaitPlan(0), extras: []int32{1},
+			statuses:  []workload.InstanceStatus{splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitReady(1, splitWaitV1)},
+			pods:      map[int32][]*corev1.Pod{1: {quiet, deleteFailurePod(1, true, splitWaitV1)}},
+			wantTaken: []int32{}, wantWaiting: []int32{1}, wantKept: 0,
+		},
+		{
+			name: "an extra with no recorded row is taken",
+			plan: splitWaitPlan(0), statuses: []workload.InstanceStatus{splitWaitRebuilding(0, workload.UpdateStepDrain)},
+			pods: splitWaitPods(map[int32]bool{0: false, 1: true}), extras: []int32{1},
+			wantTaken: []int32{1}, wantWaiting: nil, wantKept: 0,
+		},
+		{
+			name: "waiting extras keep increasing input order",
+			plan: splitWaitPlan(0),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitReady(1, splitWaitV1), splitWaitReady(2, splitWaitV1),
+				splitWaitReady(3, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: false, 1: true, 2: false, 3: true}), extras: []int32{1, 2, 3},
+			wantTaken: []int32{2}, wantWaiting: []int32{1, 3}, wantKept: 0,
+		},
+		{
+			name: "waiting extras keep their order and the taken keep theirs",
+			plan: splitWaitPlan(0),
+			statuses: []workload.InstanceStatus{
+				splitWaitRebuilding(0, workload.UpdateStepDrain), splitWaitReady(1, splitWaitV1), splitWaitReady(2, splitWaitV1),
+				splitWaitReady(3, splitWaitV1), splitWaitReady(4, splitWaitV1),
+			},
+			pods: splitWaitPods(map[int32]bool{0: false, 1: true, 2: false, 3: true, 4: false}), extras: []int32{4, 3, 2, 1},
+			wantTaken: []int32{4, 2}, wantWaiting: []int32{3, 1}, wantKept: 0,
+		},
+	})
+}
+
+// This worker occupies slot two on the fifth attempt.
+func slotMemberPod() *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pod-a", Namespace: "prod", Labels: map[string]string{
+			query.LabelRunner: "worker", query.LabelPodOrdinal: "2",
+			query.LabelInstanceIncarnation: "5", query.LabelRevisionHash: "a1b2c3d4",
+		}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+			{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+			{Type: podreadiness.ConditionType, Status: corev1.ConditionTrue},
+		}},
+	}
+}
+
+// memberCase is one row of the member check lock.
+type memberCase struct {
+	name     string
+	pod      func() *corev1.Pod
+	runner   string
+	ordinal  int32
+	attempt  int64
+	revision query.RevisionID
+	want     bool
+}
+
+func checkMemberCases(t *testing.T, cases []memberCase) {
+	t.Helper()
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := servingMemberMatches(test.pod(), test.runner, test.ordinal, test.revision, test.attempt); got != test.want {
+				t.Fatalf("servingMemberMatches = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestServingMemberMatchesNeedsALiveServingPod(t *testing.T) {
+	running := query.RevisionFromName("llama-engine-a1b2c3d4")
+	checkMemberCases(t, []memberCase{
+		{name: "a pod that fills the requested slot matches", pod: slotMemberPod, runner: "worker", ordinal: 2, attempt: 5, revision: running, want: true},
+		{name: "an absent pod cannot fill the slot", pod: func() *corev1.Pod { return nil }, runner: "worker", ordinal: 2, attempt: 5, revision: running},
+		{
+			name: "a pod leaving matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+				return pod
+			},
+		},
+		{
+			name: "a pod that is not ready matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.Status.Conditions = []corev1.PodCondition{{Type: podreadiness.ConditionType, Status: corev1.ConditionTrue}}
+				return pod
+			},
+		},
+		{
+			name: "a pod out of rotation matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.Status.Conditions[1].Status = corev1.ConditionFalse
+				return pod
+			},
+		},
+		{
+			name: "a pod without the serving gate matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+				return pod
+			},
+		},
+		{
+			name: "a failed pod matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); pod.Status.Phase = corev1.PodFailed; return pod },
+		},
+	})
+}
+
+func TestServingMemberMatchesChecksRunnerAndSlot(t *testing.T) {
+	running := query.RevisionFromName("llama-engine-a1b2c3d4")
+	checkMemberCases(t, []memberCase{
+		{
+			name: "a pod of another runner matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); pod.Labels[query.LabelRunner] = "leader"; return pod },
+		},
+		{
+			name: "a pod without a runner label matches", runner: "worker", ordinal: 2, attempt: 5, revision: running, want: true,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); delete(pod.Labels, query.LabelRunner); return pod },
+		},
+		{
+			name: "a pod with an empty runner label matches", runner: "worker", ordinal: 2, attempt: 5, revision: running, want: true,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); pod.Labels[query.LabelRunner] = ""; return pod },
+		},
+		{
+			name: "a pod of another slot matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); pod.Labels[query.LabelPodOrdinal] = "3"; return pod },
+		},
+		{
+			name: "a pod without a slot label reads as slot zero and misses slot two", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); delete(pod.Labels, query.LabelPodOrdinal); return pod },
+		},
+		{
+			name: "a pod without a slot label fills slot zero", runner: "worker", ordinal: 0, attempt: 5, revision: running, want: true,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); delete(pod.Labels, query.LabelPodOrdinal); return pod },
+		},
+		{
+			name: "a pod with an unreadable slot label matches", runner: "worker", ordinal: 2, attempt: 5, revision: running, want: true,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); pod.Labels[query.LabelPodOrdinal] = "bogus"; return pod },
+		},
+	})
+}
+
+func TestServingMemberMatchesChecksAttemptAndRevision(t *testing.T) {
+	running := query.RevisionFromName("llama-engine-a1b2c3d4")
+	checkMemberCases(t, []memberCase{
+		{
+			name: "a pod built by another attempt matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.Labels[query.LabelInstanceIncarnation] = "6"
+				return pod
+			},
+		},
+		{
+			name: "a pod without an attempt label matches", runner: "worker", ordinal: 2, attempt: 5, revision: running, want: true,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				delete(pod.Labels, query.LabelInstanceIncarnation)
+				return pod
+			},
+		},
+		{
+			name: "a pod with an unreadable attempt label matches", runner: "worker", ordinal: 2, attempt: 5, revision: running, want: true,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.Labels[query.LabelInstanceIncarnation] = "bogus"
+				return pod
+			},
+		},
+		{
+			name: "a row at attempt zero accepts any pod attempt", runner: "worker", ordinal: 2, attempt: 0, revision: running, want: true,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.Labels[query.LabelInstanceIncarnation] = "6"
+				return pod
+			},
+		},
+		{
+			name: "a pod on another revision matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.Labels[query.LabelRevisionHash] = "e5f6a7b8"
+				return pod
+			},
+		},
+		{
+			name: "a pod without a revision label matches nothing", runner: "worker", ordinal: 2, attempt: 5, revision: running,
+			pod: func() *corev1.Pod { pod := slotMemberPod(); delete(pod.Labels, query.LabelRevisionHash); return pod },
+		},
+		{
+			name: "an empty running revision accepts any pod revision", runner: "worker", ordinal: 2, attempt: 5, revision: query.RevisionID{}, want: true,
+			pod: func() *corev1.Pod {
+				pod := slotMemberPod()
+				pod.Labels[query.LabelRevisionHash] = "e5f6a7b8"
+				return pod
+			},
+		},
+		{
+			name: "attempt one rejects a pod from attempt five",
+			pod:  slotMemberPod, runner: "worker", ordinal: 2, attempt: 1,
+		},
+	})
+}

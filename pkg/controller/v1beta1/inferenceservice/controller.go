@@ -138,6 +138,7 @@ const inferenceServiceFinalizer = "inferenceservice.finalizers"
 
 // InferenceServiceReconciler reconciles an InferenceService object
 type InferenceServiceReconciler struct {
+	InheritMaxDepth int
 	client.Client
 	ClientConfig *rest.Config
 	Clientset    kubernetes.Interface
@@ -677,7 +678,16 @@ func (p *servicePass) resolveOverlays(ctx context.Context) (bool, error) {
 	}
 	p.in.Overlays = overlays
 	p.in.OverlaysRead = true
-	p.isvc.Status.MountedOverlays = components.MountedOverlaySummary(p.in.Overlays)
+	mounted, err := render.MountedOverlays(p.isvcConfig.ModelPaths.OverlayMountPathPrefix, overlays)
+	if err != nil {
+		// The component needs a mount path before it can replace the last accepted template.
+		p.isvc.Status.SetCondition(v1beta1.OverlaysReady, &knapis.Condition{
+			Type: v1beta1.OverlaysReady, Status: v1.ConditionFalse,
+			Reason: "OverlayMountPathMissing", Message: err.Error(),
+		})
+		return true, nil
+	}
+	p.isvc.Status.MountedOverlays = mounted
 	setOverlaysReadyCondition(p.isvc, p.in.Overlays)
 	return true, nil
 }
@@ -855,7 +865,7 @@ func (p *servicePass) reconcileRolloutRun(ctx context.Context) (bool, error) {
 	}
 	outcome, err := rolloutrun.Reconcile(ctx, rolloutrun.Inputs{
 		Client:                   p.reconciler.Client,
-		Reader:                   p.reconciler.APIReader,
+		Reader:                   irstatus.NewReader(p.reconciler.APIReader, p.reconciler.InstanceStatusDecoder),
 		Recorder:                 p.reconciler.Recorder,
 		ISVC:                     p.isvc,
 		Now:                      p.reconciler.now(),
@@ -869,6 +879,7 @@ func (p *servicePass) reconcileRolloutRun(ctx context.Context) (bool, error) {
 		return false, errors.Wrapf(err, "fails to reconcile rollout run")
 	}
 	p.runOutcome = &outcome
+	canary.RecordFinishedCutover(p.isvc, outcome.FinishedCanary)
 	p.policies = outcome.Policies
 	p.pendingRequeue = SoonestRequeue(p.pendingRequeue, reconcile.Result{RequeueAfter: outcome.RequeueAfter})
 	return true, nil
@@ -883,7 +894,7 @@ func (p *servicePass) bindCanaryToOpenedRun(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	for _, group := range rollout.CanaryGroups(p.isvc, p.policies) {
-		open := canary.RunOpen{Adopted: p.runOutcome.Adopted, Closed: p.runOutcome.Closed}
+		open := canary.RunOpen{Adopted: p.runOutcome.AdoptedGroup(group), Closed: p.runOutcome.Closed}
 		if err := canary.BindRun(ctx, p.reconciler.Client, p.isvc, group, open); err != nil {
 			p.log.Error(err, "Failed to bind canary state to the rollout run")
 			return false, errors.Wrapf(err, "fails to bind canary state to the rollout run")
@@ -921,7 +932,7 @@ func (p *servicePass) flushRunBoundary(context.Context) (bool, error) {
 // the projectors (runScalingCoordinator) and writes no replica itself.
 func (p *servicePass) resolveScalingTargets(ctx context.Context) (bool, error) {
 	targets, err := scaling.ResolveTargets(ctx, p.reconciler.APIReader, p.isvc, p.scalingPolicy, p.scalingSource,
-		p.componentBounds, p.resolved.Modes)
+		p.componentBounds, p.resolved.Modes, autoscaler.DefaultsFromDeployConfig(p.deployConfig))
 	if err != nil {
 		return false, errors.Wrap(err, "resolve component scaling")
 	}
@@ -935,7 +946,7 @@ func (p *servicePass) resolveScalingTargets(ctx context.Context) (bool, error) {
 // piece cannot fail), the policy resolver, the canary's partition resolver
 // for its role and whether the coordinator owns its count.
 func (p *servicePass) buildComponentReconcilers(ctx context.Context) (bool, error) {
-	componentDeps := p.reconciler.buildComponentDeps(p.isvcConfig)
+	componentDeps := p.reconciler.buildComponentDeps(p.isvcConfig, p.deployConfig)
 	if engine := p.resolved.Specs.Engine; engine != nil {
 		piece, _, err := p.resolved.Piece(ctx, p.in, v1beta1.EngineComponent)
 		if err != nil {
@@ -1158,6 +1169,10 @@ func (p *servicePass) canaryDispatchDeps(group *v1beta1.RolloutGroup, analysisCo
 		// Same declarations as the stable Service, so both Services agree.
 		ComponentServicePortAppProtocols: p.componentServicePortAppProtocols,
 	}
+	if p.runOutcome != nil {
+		deps.RollbackAtNextOpen = p.runOutcome.FinishedCanary != nil
+		deps.Adopted = p.runOutcome.RecoveredGroup(group)
+	}
 	if p.rolloutConfig != nil {
 		deps.DefaultReadyTimeout = p.rolloutConfig.DefaultReadyTimeout
 		deps.Requeue = p.rolloutConfig.CanaryRequeue
@@ -1272,7 +1287,7 @@ func (p *servicePass) reconcileIngress(ctx context.Context) (bool, error) {
 // InferenceService, which is its stable endpoint while ingress creation is
 // disabled.
 func (p *servicePass) reconcileExternalService(ctx context.Context) (bool, error) {
-	externalServiceReconciler := external_service.NewExternalServiceReconciler(p.reconciler.Client, p.reconciler.Clientset, p.reconciler.Scheme, p.resolvedIngressConfig)
+	externalServiceReconciler := external_service.NewExternalServiceReconciler(p.reconciler.Client, p.reconciler.Clientset, p.reconciler.Scheme, p.resolvedIngressConfig, p.isvcConfig.PodOnlyPrefixes())
 	p.log.V(1).Info("Reconciling external service for inference service")
 	if err := externalServiceReconciler.Reconcile(ctx, p.isvc); err != nil {
 		return false, errors.Wrapf(err, "fails to reconcile external service")
@@ -1616,21 +1631,12 @@ func (r *InferenceServiceReconciler) FlushStatusThenConsume(ctx context.Context,
 	return nil
 }
 
-// FlushRunBoundary writes the status at the run boundary: as soon as the
-// run layer opened, closed or re-recorded a run, before the pass's
-// coordination step. The group entries the pass carries at that point are
-// its cached copy's, so the write keeps the live ones. The replay driver
-// enters it at the same point of its pass.
+// FlushRunBoundary saves the run and its canary step together before any component acts on the plan.
 func (r *InferenceServiceReconciler) FlushRunBoundary(isvc *v1beta1.InferenceService, deploymentMode constants.DeploymentModeType, base *canary.Base) error {
-	return r.updateStatus(isvc, deploymentMode, base, groupEntriesFromCache)
+	return r.updateStatus(isvc, deploymentMode, base, groupEntriesRunBoundary)
 }
 
-// groupEntries says what a status write carries for the coordination group
-// entries, status.rolloutCoordination and the RolloutCoordinationReady
-// condition. The pass computes them in its coordination step. A write made
-// before that step carries them as the pass's cached copy held them, which
-// is never newer than the live object (the cache trails the previous pass's
-// write, never leads it), so such a write keeps the live entries.
+// groupEntries identifies the parts of status the pass owns at this write.
 type groupEntries int
 
 const (
@@ -1640,6 +1646,10 @@ const (
 	// groupEntriesFromCache marks a write before the coordination step: the
 	// live entries are kept and the pass's copy reads them from then on.
 	groupEntriesFromCache
+	// groupEntriesRunBoundary marks the run-boundary write: the pass has
+	// computed only the run and its step binding, so the write carries
+	// those and keeps the live object for everything else.
+	groupEntriesRunBoundary
 )
 
 func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.InferenceService, deploymentMode constants.DeploymentModeType, base *canary.Base, entries groupEntries) error {
@@ -1665,7 +1675,12 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 		return err
 	}
 	wasReady := inferenceServiceReadiness(existingService.Status)
-	if inferenceServiceStatusEqual(existingService.Status, desiredService.Status) {
+	var waitingStatus func(*v1beta1.InferenceService) *v1beta1.InferenceServiceStatus
+	if entries == groupEntriesComputed {
+		waitingStatus = base.WaitingStatusForWrite(existingService, desiredService)
+	}
+	if inferenceServiceStatusEqual(existingService.Status, desiredService.Status) &&
+		(waitingStatus == nil || waitingStatus(existingService) != &existingService.Status) {
 		// If we didn't change anything then don't call updateStatus.
 		// This is important because the copy we loaded from the informer's
 		// cache may be stale, and we don't want to overwrite a prior update
@@ -1695,23 +1710,65 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 	// stamps component-ready conditions on the same object outside this
 	// function and can flip Ready between the two reads.
 	var preWriteReady *knapis.Condition
+	var keptLiveStatus bool
+	var skippedRemovedRun bool
+	// A retry can replace the pass's status with the live copy. Keep its original decision for every attempt.
+	completion := completedRunToWrite(entries, desiredService.Status.Rollout)
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &v1beta1.InferenceService{}
 		if err := r.APIReader.Get(context.TODO(), namespacedName, latest); err != nil {
 			return err
 		}
+		if base.RetryAfterRunRemoval(latest.Status.Rollout) {
+			desiredService.Status = *latest.Status.DeepCopy()
+			skippedRemovedRun = true
+			return nil
+		}
+		if waitingStatus != nil {
+			if merged := waitingStatus(latest); merged != nil {
+				keptLiveStatus = merged == &latest.Status
+				desiredService.Status = *merged.DeepCopy()
+			}
+		}
 		preWriteReady = latest.Status.GetCondition(knapis.ConditionReady)
-		mergeStatusOverLive(desiredService, latest, base, entries)
+		if entries == groupEntriesRunBoundary {
+			mergeRunBoundaryOverLive(desiredService, latest, base, completion)
+		} else {
+			mergeStatusOverLive(desiredService, latest, base, entries, completion)
+		}
+		if keptLiveStatus {
+			return nil
+		}
 		if err := r.Status().Update(context.TODO(), latest); err != nil {
 			return err
+		}
+		if entries == groupEntriesRunBoundary {
+			// A pass that requeues skips the traffic policy check. Its final write
+			// must carry the policy status this write read from the API server.
+			desiredService.Status.Traffic = latest.Status.Traffic.DeepCopy()
+		}
+		if proposed := desiredService.Status.Rollout; proposed != nil {
+			proposed.ActiveRun = latest.Status.Rollout.ActiveRun
+			proposed.LastRun = latest.Status.Rollout.LastRun
 		}
 		base.Advance(&latest.Status)
 		return nil
 	}); err != nil {
 		return r.recordStatusWriteFailure(desiredService, err)
 	}
+	if skippedRemovedRun {
+		return nil
+	}
+	if keptLiveStatus {
+		return nil
+	}
 	obsmetrics.RecordStatusUpdate(obsmetrics.ControllerISVC, obsmetrics.ResultSuccess)
-	r.recordReadinessChange(desiredService, wasReady, preWriteReady)
+	// The boundary write keeps the live conditions, so it flips no
+	// readiness and fires no event; the pass's final flush reports what the
+	// pass computed.
+	if entries != groupEntriesRunBoundary {
+		r.recordReadinessChange(desiredService, wasReady, preWriteReady)
+	}
 	return nil
 }
 
@@ -1720,7 +1777,7 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 // computed: each Component's lifecycle, a newer run record, a newer canary
 // record and, for a write made before the coordination step, the group
 // entries.
-func mergeStatusOverLive(desiredService, latest *v1beta1.InferenceService, base *canary.Base, entries groupEntries) {
+func mergeStatusOverLive(desiredService, latest *v1beta1.InferenceService, base *canary.Base, entries groupEntries, completion *v1beta1.RolloutRunRecord) {
 	preserved := preserveLifecycleStatus(latest.Status.Components)
 	// Snapshot the live run state before the overwrite: the rollout
 	// run's pinned plan must never move BACKWARD under a writer that
@@ -1739,6 +1796,11 @@ func mergeStatusOverLive(desiredService, latest *v1beta1.InferenceService, base 
 	// re-synced into its working copy so nothing after this write
 	// decides from the stale one.
 	base.PreserveFresh(&desiredService.Status, &latest.Status)
+	if completion != nil && base.StaleForCompletion(completion.RunID, liveRollout) {
+		// The live canary may already belong to the next run. Keep that run and its history together.
+		desiredService.Status = *latest.Status.DeepCopy()
+		return
+	}
 	if entries == groupEntriesFromCache {
 		coordination.KeepLiveEntries(&desiredService.Status, &latest.Status)
 	}
@@ -1746,6 +1808,45 @@ func mergeStatusOverLive(desiredService, latest *v1beta1.InferenceService, base 
 	mergeLifecycleStatus(&latest.Status, preserved)
 	rolloutrun.PreserveNewerRun(&latest.Status, liveRollout, livePreStepHold)
 	liveEntries.KeepPhaseTimes(&latest.Status)
+}
+
+// mergeRunBoundaryOverLive saves the run and its step while other writers keep their status fields.
+func mergeRunBoundaryOverLive(desiredService, latest *v1beta1.InferenceService, base *canary.Base, completion *v1beta1.RolloutRunRecord) {
+	liveRollout := latest.Status.Rollout.DeepCopy()
+	livePreStepHold := preStepHoldOf(&latest.Status)
+	base.PreserveFresh(&desiredService.Status, &latest.Status)
+	if completion != nil && base.StaleForCompletion(completion.RunID, latest.Status.Rollout) {
+		// The live canary may already belong to the next run. Keep that run and its history together.
+		desiredService.Status = *latest.Status.DeepCopy()
+		return
+	}
+	coordination.KeepLiveEntries(&desiredService.Status, &latest.Status)
+	latest.Status.Rollout = desiredService.Status.Rollout
+	base.CarryBinding(&latest.Status, &desiredService.Status)
+	rolloutrun.PreserveNewerRun(&latest.Status, liveRollout, livePreStepHold)
+	if base.Stale() {
+		rolloutrun.ClampChangedPlan(latest, liveRollout)
+	}
+	// A run owns its active plan and history. The policy view belongs to the
+	// pass that reports which policies each group currently resolves.
+	if liveRollout == nil {
+		if latest.Status.Rollout == nil {
+			return
+		}
+		liveRollout = &v1beta1.RolloutStatus{}
+	}
+	liveRollout.ActiveRun, liveRollout.LastRun = nil, nil
+	if run := latest.Status.Rollout; run != nil {
+		liveRollout.ActiveRun, liveRollout.LastRun = run.ActiveRun, run.LastRun
+	}
+	latest.Status.Rollout = liveRollout
+}
+
+func completedRunToWrite(entries groupEntries, status *v1beta1.RolloutStatus) *v1beta1.RolloutRunRecord {
+	if (entries == groupEntriesFromCache || entries == groupEntriesRunBoundary) && status != nil && status.ActiveRun == nil && status.LastRun != nil && status.LastRun.Outcome == v1beta1.RolloutRunCompleted {
+		return status.LastRun
+	}
+	return nil
 }
 
 // recordStatusWriteFailure counts a failed status write by its kind and
@@ -1915,7 +2016,9 @@ func (r *InferenceServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	// Initialize RuntimeSelector
-	r.RuntimeSelector = runtimeselector.New(mgr.GetClient())
+	runtimeSelectorConfig := runtimeselector.NewConfig(mgr.GetClient())
+	runtimeSelectorConfig.InheritMaxDepth = r.InheritMaxDepth
+	r.RuntimeSelector = runtimeselector.NewWithConfig(runtimeSelectorConfig)
 
 	// Initialize AcceleratorClassSelector
 	r.AcceleratorClassSelector = acceleratorclassselector.New(mgr.GetClient())
@@ -2400,8 +2503,8 @@ func setOverlaysReadyCondition(isvc *v1beta1.InferenceService, overlays []isvcut
 
 // buildComponentDeps returns the component dependencies for one
 // reconcile pass: the process-lifetime prototype plus the per-reconcile
-// isvc config (the only non-static field).
-func (r *InferenceServiceReconciler) buildComponentDeps(cfg *controllerconfig.InferenceServicesConfig) *components.ComponentDeps {
+// isvc and deploy config (the only non-static fields).
+func (r *InferenceServiceReconciler) buildComponentDeps(cfg *controllerconfig.InferenceServicesConfig, deploy *controllerconfig.DeployConfig) *components.ComponentDeps {
 	// nil prototype: Reconcile invoked without SetupWithManager (tests).
 	if r.componentDeps == nil {
 		return &components.ComponentDeps{
@@ -2412,10 +2515,12 @@ func (r *InferenceServiceReconciler) buildComponentDeps(cfg *controllerconfig.In
 			Scheme:                    r.Scheme,
 			QuotaAcceleratorResources: r.QuotaAcceleratorResources,
 			Config:                    cfg,
+			AutoscalerDefaults:        autoscaler.DefaultsFromDeployConfig(deploy),
 		}
 	}
 	d := *r.componentDeps
 	d.Config = cfg
+	d.AutoscalerDefaults = autoscaler.DefaultsFromDeployConfig(deploy)
 	return &d
 }
 

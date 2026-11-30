@@ -17,9 +17,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -32,6 +34,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
+	workloadstatus "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
@@ -758,7 +761,7 @@ func TestReconcile_GangInPlaceFallbackIsGatedAsRecreate(t *testing.T) {
 				RunningRevision: "llama-70b-engine-priorrev", PodCount: podCount, ServingPodCount: podCount,
 			}}
 			var consulted []types.UpdateStrategyType
-			in.UpdateGate = func(_ string, strategy types.UpdateStrategyType, _, _ int32) (bool, types.RolloutHoldGate, string) {
+			in.UpdateGate = func(_ int32, _ string, strategy types.UpdateStrategyType, _ types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 				consulted = append(consulted, strategy)
 				if strategy == types.UpdateStrategyInPlaceIfPossible || strategy == types.UpdateStrategyInPlaceOnly {
 					return true, "", ""
@@ -868,7 +871,7 @@ func TestReconcile_SinglePodInPlaceDiffIsGatedAsRecreate(t *testing.T) {
 				RunningRevision: runningName, PodCount: 1, ServingPodCount: 1,
 			}}
 			var consulted []types.UpdateStrategyType
-			in.UpdateGate = func(_ string, strategy types.UpdateStrategyType, _, _ int32) (bool, types.RolloutHoldGate, string) {
+			in.UpdateGate = func(_ int32, _ string, strategy types.UpdateStrategyType, _ types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 				consulted = append(consulted, strategy)
 				if strategy == types.UpdateStrategyInPlaceIfPossible || strategy == types.UpdateStrategyInPlaceOnly {
 					return true, "", ""
@@ -1715,7 +1718,7 @@ func TestReconcile_TheHeldAnswerIsTheHoldBesideABudgetDenial(t *testing.T) {
 		"update to svc-decoder-target held after 3 failed attempt(s): the image cannot be pulled; " +
 		"a corrected revision, or a release of the held revision on the decoder, resumes both sides"
 	var consults int
-	f.in.UpdateGate = func(string, types.UpdateStrategyType, int32, int32) (bool, types.RolloutHoldGate, string) {
+	f.in.UpdateGate = func(int32, string, types.UpdateStrategyType, types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 		consults++
 		return false, types.RolloutHoldGateHeld, heldReason
 	}
@@ -2261,9 +2264,9 @@ func TestReconcile_UpdateAdmissionConsultsTheGateWithTheRowRevision(t *testing.T
 		{Index: 0, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "llama-70b-engine-reva", PodCount: 1, ServingPodCount: 1},
 		{Index: 1, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "llama-70b-engine-revb", PodCount: 1, ServingPodCount: 1},
 	}
-	var consulted []string
-	in.UpdateGate = func(fromRevision string, _ types.UpdateStrategyType, _, _ int32) (bool, types.RolloutHoldGate, string) {
-		consulted = append(consulted, fromRevision)
+	consulted := map[int32][]string{}
+	in.UpdateGate = func(index int32, fromRevision string, _ types.UpdateStrategyType, _ types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+		consulted[index] = append(consulted[index], fromRevision)
 		return false, types.RolloutHoldGateRatio, "projected serving ratio leaves the band"
 	}
 	plan := types.ComponentPlan{
@@ -2284,10 +2287,13 @@ func TestReconcile_UpdateAdmissionConsultsTheGateWithTheRowRevision(t *testing.T
 	if _, err := workload.Reconcile(context.Background(), deps, in, plan, target); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	slices.Sort(consulted)
-	want := []string{"llama-70b-engine-reva", "llama-70b-engine-revb"}
-	if !slices.Equal(consulted, want) {
-		t.Fatalf("gate consulted with %v, want each row's running revision %v", consulted, want)
+	for _, row := range in.ObservedState.InstanceStatuses {
+		if got := consulted[row.Index]; !slices.Equal(got, []string{row.RunningRevision}) {
+			t.Errorf("gate asked about instance %d with revisions %v, want [%s]", row.Index, got, row.RunningRevision)
+		}
+	}
+	if len(consulted) != len(in.ObservedState.InstanceStatuses) {
+		t.Errorf("gate asked about %d distinct instances, want %d", len(consulted), len(in.ObservedState.InstanceStatuses))
 	}
 }
 
@@ -2320,8 +2326,8 @@ func TestReconcile_GangWithLostWorker_RollReplacesItUnderTheGroupBudget(t *testi
 			h := offTargetCrashHarness(t, true, types.UpdateStrategyRecreatePod, 0, 1, policy, replicas)
 			consults, denials := 0, 0
 			groupGate := rollingGroupGate(h, replicas, 0, 1, &consults)
-			h.gate = func(from string, strategy types.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (bool, types.RolloutHoldGate, string) {
-				allowed, gate, reason := groupGate(from, strategy, inFlightSurge, inFlightUnavail)
+			h.gate = func(index int32, from string, strategy types.UpdateStrategyType, inFlight types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+				allowed, gate, reason := groupGate(index, from, strategy, inFlight)
 				if !allowed {
 					denials++
 				}
@@ -2408,8 +2414,8 @@ func TestReconcile_InstanceWithNoPodLeft_RollReplacesItUnderTheGroupBudget(t *te
 				h := offTargetCrashHarness(t, false, types.UpdateStrategyRecreatePod, 0, 1, policy, replicas)
 				consults, denials := 0, 0
 				groupGate := rollingGroupGate(h, replicas, 0, 1, &consults)
-				h.gate = func(from string, strategy types.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (bool, types.RolloutHoldGate, string) {
-					allowed, gate, reason := groupGate(from, strategy, inFlightSurge, inFlightUnavail)
+				h.gate = func(index int32, from string, strategy types.UpdateStrategyType, inFlight types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+					allowed, gate, reason := groupGate(index, from, strategy, inFlight)
 					if !allowed {
 						denials++
 					}
@@ -2491,8 +2497,8 @@ func TestReconcile_InstanceWhosePodStaysTerminating_RollOpensItsRecreateUnderThe
 			h := offTargetCrashHarness(t, false, types.UpdateStrategyRecreatePod, 0, 1, policy, replicas)
 			consults, denials := 0, 0
 			groupGate := rollingGroupGate(h, replicas, 0, 1, &consults)
-			h.gate = func(from string, strategy types.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (bool, types.RolloutHoldGate, string) {
-				allowed, gate, reason := groupGate(from, strategy, inFlightSurge, inFlightUnavail)
+			h.gate = func(index int32, from string, strategy types.UpdateStrategyType, inFlight types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+				allowed, gate, reason := groupGate(index, from, strategy, inFlight)
 				if !allowed {
 					denials++
 				}
@@ -2743,6 +2749,99 @@ func requireBudgetHoldOnServingInstance(t *testing.T, f *terminatingSurgeFixture
 	}
 }
 
+func TestReconcile_AHeldReplacementAndAMissingPodReportTheBudget(t *testing.T) {
+	target := "llama-70b-engine-newtarget"
+	held := servingRow(0)
+	held.Phase = types.InstancePhaseFailed
+	held.ServingPodCount = 0
+	held.TargetRevision = target
+	missing := held
+	missing.Index = 1
+	missing.PodCount = 0
+	pod := enginePod("llama-70b", "prod", 0)
+	pod.Labels[query.LabelRevisionHash] = query.RevisionFromName(target).Hash()
+	pod.Status.Phase = corev1.PodRunning
+	f := budgetFixture(t, []types.InstanceStatus{held, missing, servingRow(2)}, 3, []int32{2}, pod)
+	partition := int32(2)
+	f.plan.UpdateStrategy.RollingUpdate.Partition = &partition
+	f.pass()
+	hold := f.lastHold()
+	if hold == nil || hold.Gate != types.RolloutHoldGateBudget || hold.Target != target ||
+		!strings.Contains(hold.Reason, "unavailability budget 1 exhausted (would become 3)") ||
+		!strings.Contains(hold.Reason, "Instance 0 not serving") || !strings.Contains(hold.Reason, "Instance 1 not serving") {
+		t.Fatalf("the failed replacement and the missing pod must both appear in the budget hold, got %+v", hold)
+	}
+	if row := f.in.ObservedState.Instance(2); row == nil || row.Operation != nil {
+		t.Fatalf("instance 2 must keep serving while its peers are down, got %+v", row)
+	}
+}
+
+func TestReconcile_AHeldFailureWithAServingSourceLeavesRoomForAPeer(t *testing.T) {
+	held := servingRow(0)
+	held.Phase = types.InstancePhaseFailed
+	held.TargetRevision = updateTarget().Name
+	held.ServingPodCount = 0
+	f := budgetFixture(t, []types.InstanceStatus{held, servingRow(1)}, 2, []int32{0, 1})
+	partition := int32(1)
+	f.plan.UpdateStrategy.RollingUpdate.Partition = &partition
+	store := installTestAtomicMutationStore(&f.in)
+
+	f.pass()
+
+	if row := store.statuses[1]; row.Operation == nil || row.Operation.Type != types.InstanceOperationUpdate {
+		t.Fatalf("the source pod still serves, so instance 1 can update at a limit of one: %+v", row)
+	}
+}
+
+func TestReconcile_AHeldFailureCountsWhenTheNextPodRecovers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		recovered bool
+	}{
+		{name: "the next pod serves again", recovered: true},
+		{name: "the next pod still needs an update to recover"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := servingRow(0)
+			held.Phase = types.InstancePhaseFailed
+			held.TargetRevision = updateTarget().Name
+			held.ServingPodCount = 0
+			missing := servingRow(1)
+			missing.PodCount, missing.ServingPodCount = 0, 0
+			peer := servingRow(2)
+			peer.ServingPodCount = 0
+			earlier := servingEnginePod(2)
+			setPodCondition(earlier, corev1.PodReady, corev1.ConditionFalse, time.Time{})
+			current := earlier.DeepCopy()
+			if tc.recovered {
+				current = servingEnginePod(2)
+			}
+			f := budgetFixture(t, []types.InstanceStatus{held, missing, peer}, 3, nil, current)
+			partition := int32(2)
+			f.plan.UpdateStrategy.RollingUpdate.Partition = &partition
+			f.plan.UpdateStrategy.RollingUpdate.MaxUnavailable = intOrStringInt(2)
+			f.deps.APIReader = f.c
+			f.deps.Client = &agedPodCache{Client: f.c, pods: []corev1.Pod{*servingEnginePod(0), *earlier}}
+			store := installTestAtomicMutationStore(&f.in)
+
+			f.pass()
+
+			op := store.statuses[2].Operation
+			if !tc.recovered {
+				if op == nil || op.Type != types.InstanceOperationUpdate {
+					t.Fatalf("instance 2 cannot serve and needs its update, got %+v", op)
+				}
+				return
+			}
+			pod := &corev1.Pod{}
+			err := f.c.Get(t.Context(), client.ObjectKeyFromObject(current), pod)
+			if op != nil || err != nil || pod.DeletionTimestamp != nil || !podreadiness.ReadyAndServing(pod) {
+				t.Fatalf("instances 0 and 1 are out, so instance 2 must keep serving: operation %+v, pod read %v, conditions %+v", op, err, pod.Status.Conditions)
+			}
+		})
+	}
+}
+
 // requireStartAdmitted asserts that the fresh start on idx was admitted: an
 // Update operation on its row and no hold reported.
 func requireStartAdmitted(t *testing.T, f *terminatingSurgeFixture, idx int32) {
@@ -2755,42 +2854,304 @@ func requireStartAdmitted(t *testing.T, f *terminatingSurgeFixture, idx int32) {
 	}
 }
 
-// TestReconcile_ScaleUpInstanceStillStartingHoldsTheRoll: 4 engines under
-// RecreatePod with 1 Instance allowed down are scaled to 5, and the image
-// changes while the fifth pod is still starting. The fifth Instance serves
-// nothing yet, so the roll may take no serving Instance down beside it:
-// the first start is denied by the unavailability budget and every pod
-// stays in rotation. Once the fifth Instance serves, the roll starts.
-func TestReconcile_ScaleUpInstanceStillStartingHoldsTheRoll(t *testing.T) {
+// A failed replacement can keep a peer from updating. The hold names the
+// partition when lowering it would allow a retry, and the budget when it would still deny a start.
+func TestReconcile_HeldAttemptsBudgetDenialReportsThePartitionHold(t *testing.T) {
+	target := "llama-70b-engine-newtarget"
+	heldRow := func(pods int32) types.InstanceStatus {
+		return types.InstanceStatus{Index: 0, Incarnation: 1, Phase: types.InstancePhaseFailed, PodCount: pods,
+			RunningRevision: "llama-70b-engine-priorrev", TargetRevision: target,
+			Operation: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepParked, TargetRevision: target}}
+	}
+	standingPod := func() *corev1.Pod {
+		pod := enginePod("llama-70b", "prod", 0)
+		pod.Labels[query.LabelRevisionHash] = query.RevisionFromName(target).Hash()
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  constants.MainContainerName,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}}
+		return pod
+	}
+	partitioned := func(f *terminatingSurgeFixture) {
+		one := int32(1)
+		f.plan.UpdateStrategy.RollingUpdate.Partition = &one
+	}
+
+	t.Run("the failed replacement stands", func(t *testing.T) {
+		f := budgetFixture(t, []types.InstanceStatus{heldRow(1), servingRow(1)}, 2, []int32{1}, standingPod())
+		partitioned(f)
+
+		f.pass()
+
+		hold := f.lastHold()
+		if hold == nil || hold.Gate != types.RolloutHoldGateRetryBlock || hold.Target != f.target.Name ||
+			!strings.Contains(hold.Reason, "Instance 0") || !strings.Contains(hold.Reason, "partition of 1") ||
+			!strings.Contains(hold.Reason, "lower the partition") ||
+			!strings.Contains(hold.Reason, "push another revision to remove the failed pod") {
+			t.Fatalf("the hold must name instance 0, the partition and both recovery actions, got %+v", hold)
+		}
+		if row := f.in.ObservedState.Instance(1); row == nil || row.Operation != nil {
+			t.Fatalf("Instance 1 must not start while Instance 0 is down, got %+v", row)
+		}
+	})
+
+	t.Run("the failed pod is gone", func(t *testing.T) {
+		f := budgetFixture(t, []types.InstanceStatus{heldRow(0), servingRow(1)}, 2, []int32{1})
+		partitioned(f)
+
+		f.pass()
+
+		requireBudgetHoldOnServingInstance(t, f, 1)
+		if hold := f.lastHold(); !strings.Contains(hold.Reason, "Instance 0") {
+			t.Fatalf("the budget count must name the held Instance 0, got %+v", hold)
+		}
+	})
+
+	t.Run("a rolled outage joins the count", func(t *testing.T) {
+		rolled := types.InstanceStatus{Index: 2, Incarnation: 1, Phase: types.InstancePhaseReady, PodCount: 1, RunningRevision: target}
+		rolledPod := enginePod("llama-70b", "prod", 2)
+		rolledPod.Labels[query.LabelRevisionHash] = query.RevisionFromName(target).Hash()
+		rolledPod.Status.Phase = corev1.PodRunning
+		rolledPod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  constants.MainContainerName,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}}
+		f := budgetFixture(t, []types.InstanceStatus{heldRow(1), servingRow(1), rolled}, 3, []int32{1}, standingPod(), rolledPod)
+		partitioned(f)
+
+		f.pass()
+
+		hold := f.lastHold()
+		if hold == nil || hold.Gate != types.RolloutHoldGateBudget || hold.Target != f.target.Name ||
+			!strings.Contains(hold.Reason, "unavailability budget 1 exhausted (would become 3)") {
+			t.Fatalf("a denial with mixed causes must stay the budget count, got %+v", hold)
+		}
+		if row := f.in.ObservedState.Instance(1); row == nil || row.Operation != nil {
+			t.Fatalf("Instance 1 must not start while two Instances are down, got %+v", row)
+		}
+	})
+
+	t.Run("zero unavailable blocks a start after release", func(t *testing.T) {
+		f := budgetFixture(t, []types.InstanceStatus{heldRow(1), servingRow(1)}, 2, []int32{1}, standingPod())
+		partitioned(f)
+		checkZeroUnavailableHold(t, f)
+	})
+}
+
+func checkZeroUnavailableHold(t *testing.T, f *terminatingSurgeFixture) {
+	t.Helper()
+	rolling := f.plan.UpdateStrategy.RollingUpdate
+	rolling.MaxSurge = intOrStringInt(1)
+	rolling.MaxUnavailable = intOrStringInt(0)
+	for _, partition := range []*int32{rolling.Partition, nil} {
+		rolling.Partition = partition
+		f.pass()
+		hold := f.lastHold()
+		if hold == nil || hold.Gate != types.RolloutHoldGateBudget || hold.Target != f.target.Name ||
+			!strings.Contains(hold.Reason, "unavailability budget 0 exhausted") {
+			t.Errorf("a zero budget prevents a start with or without the partition, got %+v", hold)
+		}
+		if row := f.in.ObservedState.Instance(1); row == nil || row.Operation != nil {
+			t.Fatalf("instance 1 must keep serving at a limit of zero, got %+v", row)
+		}
+	}
+}
+
+// A stopped rebuild of an engine that served keeps its outage slot: the
+// roll holds a peer start at the budget until the rebuild serves again.
+func TestReconcile_StoppedRebuildOfAnEngineThatServedKeepsItsOutageSlot(t *testing.T) {
+	lastReady := metav1.NewTime(time.Unix(1, 0))
+	rows := []types.InstanceStatus{servingRow(0), servingRow(1), servingRow(2), servingRow(3)}
+	rows[3].ReadySince = &lastReady
+	rows[3].RunningRevision = "engine-new-set"
+	rows[3].PodCount, rows[3].ServingPodCount = 0, 0
+	f := budgetFixture(t, rows, 4, []int32{0, 1, 2})
+	_, err := workloadstatus.StampRecreating(t.Context(), f.in, 3, f.target.Name, "replace the failed set", types.UpdateStrategyRecreatePod, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := f.in.ObservedState.Instance(3)
+	if row.Operation == nil || row.RunningRevision != "" || row.ReadySince.IsZero() {
+		t.Fatalf("the failed set should retain the earlier time it served, got %+v", row)
+	}
+	if stopped, err := workloadstatus.StampFailedParkingAttempt(t.Context(), f.in, 3, *row.Operation, nil, ""); err != nil || !stopped {
+		t.Fatalf("stopping the replacement returned %t, %v", stopped, err)
+	}
+	f.pass()
+	if peer := f.in.ObservedState.Instance(0); peer.Operation != nil {
+		t.Fatalf("engine 0 started %s while only three of four engines served", peer.Operation.Step)
+	}
+	requireBudgetHoldOnServingInstance(t, f, 0)
+	requireHoldNames(t, f.lastHold(), "Instance 3")
+	if rebuilt := f.in.ObservedState.Instance(3); rebuilt == nil || rebuilt.Phase != types.InstancePhaseCreating {
+		t.Fatalf("engine 3 should rebuild while the other three serve, got %+v", rebuilt)
+	}
+}
+
+// With four engines serving and one allowed down, the first update can start while the fifth engine boots.
+func TestReconcile_ScaleUpInstanceStillStartingSpendsNoBudget(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name  string
-		fifth func() (types.InstanceStatus, *corev1.Pod)
-		held  bool
+		fifth func() (*types.InstanceStatus, *corev1.Pod)
 	}{
-		{name: "the fifth pod is still starting", held: true, fifth: func() (types.InstanceStatus, *corev1.Pod) {
+		{name: "the fifth pod is still starting", fifth: func() (*types.InstanceStatus, *corev1.Pod) {
 			row := types.InstanceStatus{Index: 4, Incarnation: 1, Phase: types.InstancePhaseCreating, PodCount: 1,
 				Operation: &types.InstanceOperation{Type: types.InstanceOperationCreate, Step: "CreatePods", TargetRevision: "llama-70b-engine-newtarget"}}
-			return row, liveEnginePod("llama-70b", "prod", 4, 0, "newtarget", now.Add(-10*time.Second))
+			return &row, liveEnginePod("llama-70b", "prod", 4, 0, "newtarget", now.Add(-10*time.Second))
 		}},
-		{name: "the fifth Instance serves", fifth: func() (types.InstanceStatus, *corev1.Pod) {
-			return servingRow(4), servingEnginePod(4)
+		{name: "the fifth row is not published yet", fifth: func() (*types.InstanceStatus, *corev1.Pod) {
+			return nil, nil
+		}},
+		{name: "the fifth Instance serves", fifth: func() (*types.InstanceStatus, *corev1.Pod) {
+			row := servingRow(4)
+			return &row, servingEnginePod(4)
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fifthRow, fifthPod := tc.fifth()
-			rows := []types.InstanceStatus{servingRow(0), servingRow(1), servingRow(2), servingRow(3), fifthRow}
-			f := budgetFixture(t, rows, 5, []int32{0, 1, 2, 3}, fifthPod)
+			rows := []types.InstanceStatus{servingRow(0), servingRow(1), servingRow(2), servingRow(3)}
+			var extra []*corev1.Pod
+			if fifthRow != nil {
+				rows = append(rows, *fifthRow)
+			}
+			if fifthPod != nil {
+				extra = append(extra, fifthPod)
+			}
+			f := budgetFixture(t, rows, 5, []int32{0, 1, 2, 3}, extra...)
+
+			f.pass()
+
+			requireStartAdmitted(t, f, 0)
+		})
+	}
+}
+
+// A partition keeps one engine on version 1. Its outage delays the other engines only if it served.
+func TestReconcile_HeldInstanceDown_SpendsTheBudgetOnlyIfItServed(t *testing.T) {
+	brokenAt := metav1.NewTime(time.Date(2025, 12, 31, 23, 59, 0, 0, time.UTC))
+	createdAt := time.Date(2025, 12, 31, 23, 0, 0, 0, time.UTC)
+	waiting := func(pod *corev1.Pod, reason string) *corev1.Pod {
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  constants.MainContainerName,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}},
+		}}
+		return pod
+	}
+	served := func() (types.InstanceStatus, *corev1.Pod) {
+		row := servingRow(0)
+		row.Phase = types.InstancePhaseFailed
+		row.ServingPodCount = 0
+		row.LastFailure = &types.InstanceTermination{Reason: "CrashLoopBackOff", Message: "back-off restarting failed container", Time: brokenAt}
+		pod := enginePod("llama-70b", "prod", 0)
+		pod.CreationTimestamp = metav1.NewTime(createdAt)
+		pod.Status.Phase = corev1.PodRunning
+		return row, waiting(pod, "CrashLoopBackOff")
+	}
+	neverServed := func() (types.InstanceStatus, *corev1.Pod) {
+		row := types.InstanceStatus{Index: 0, Incarnation: 1, Phase: types.InstancePhaseFailed, PodCount: 1,
+			LastFailure: &types.InstanceTermination{Reason: "ImagePullBackOff", Message: "manifest unknown", Time: brokenAt}}
+		return row, waiting(liveEnginePod("llama-70b", "prod", 0, 0, "priorrev", createdAt), "ImagePullBackOff")
+	}
+	cases := []struct {
+		name   string
+		engine func() (types.InstanceStatus, *corev1.Pod)
+		held   bool
+	}{
+		{name: "engine 0 served, then its runner crashed", engine: served, held: true},
+		{name: "engine 0 never served: its first create failed", engine: neverServed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row, pod := tc.engine()
+			rows := []types.InstanceStatus{row, servingRow(1), servingRow(2), servingRow(3), servingRow(4)}
+			f := budgetFixture(t, rows, 5, []int32{1, 2, 3, 4}, pod)
+			partition := int32(1)
+			f.in.DesiredSpec.Pacing = &types.WorkloadPacing{Partition: &partition}
 
 			f.pass()
 
 			if tc.held {
-				requireBudgetHoldOnServingInstance(t, f, 0)
+				requireBudgetHoldOnServingInstance(t, f, 1)
 				return
 			}
-			requireStartAdmitted(t, f, 0)
+			requireStartAdmitted(t, f, 1)
 		})
+	}
+}
+
+// Each of four fresh starts needs the pause gate's approval before it can spend budget.
+func TestReconcile_PausedRollOpensOnlyTheStartsThatFinishTheOpenBatch(t *testing.T) {
+	cases := []struct {
+		name  string
+		gate  *bool
+		check func(t *testing.T, f *terminatingSurgeFixture, started, asked int)
+	}{
+		{name: "no pause gate wired: nothing starts", check: assertPausedRollWithoutAGateStartsNothing},
+		{name: "the next start would open a new batch: nothing starts", gate: ptr.To(false), check: assertPausedRollAskedForEveryStartAndOpenedNone},
+		{name: "the start finishes the open batch: the first Instance starts", gate: ptr.To(true), check: assertPausedRollOpensTheFirstInstance},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []types.InstanceStatus{servingRow(0), servingRow(1), servingRow(2), servingRow(3)}
+			f := budgetFixture(t, rows, 4, []int32{0, 1, 2, 3})
+			f.plan.Paused = true
+			asked := 0
+			if tc.gate != nil {
+				answer := *tc.gate
+				f.in.PauseGate = func() bool {
+					asked++
+					return answer
+				}
+			}
+
+			f.pass()
+
+			tc.check(t, f, updateStartsBelow(f, 4), asked)
+		})
+	}
+}
+
+// updateStartsBelow counts the Instances below n whose row holds an Update
+// operation: the starts the pass opened.
+func updateStartsBelow(f *terminatingSurgeFixture, n int32) int {
+	started := 0
+	for idx := int32(0); idx < n; idx++ {
+		if row := f.in.ObservedState.Instance(idx); row != nil && row.Operation != nil && row.Operation.Type == types.InstanceOperationUpdate {
+			started++
+		}
+	}
+	return started
+}
+
+func assertPausedRollWithoutAGateStartsNothing(t *testing.T, f *terminatingSurgeFixture, started, _ int) {
+	t.Helper()
+	if started != 0 || len(f.holds) != 0 {
+		t.Fatalf("with no pause gate a paused Component starts nothing and runs no update pass, got %d started, holds %v", started, f.holds)
+	}
+}
+
+func assertPausedRollAskedForEveryStartAndOpenedNone(t *testing.T, f *terminatingSurgeFixture, started, asked int) {
+	t.Helper()
+	if started != 0 || asked != 4 || len(f.holds) != 1 || f.holds[0] != nil {
+		t.Fatalf("every start must be asked of the pause gate and none opened, with no hold reported: started %d, asked %d, holds %v", started, asked, f.holds)
+	}
+}
+
+func assertPausedRollOpensTheFirstInstance(t *testing.T, f *terminatingSurgeFixture, started, _ int) {
+	t.Helper()
+	if started != 1 {
+		t.Fatalf("the first Instance starts under the pause and the budget holds the rest, got %d started", started)
+	}
+	if row := f.in.ObservedState.Instance(0); row == nil || row.Operation == nil || row.Operation.Type != types.InstanceOperationUpdate {
+		t.Fatalf("the start on Instance 0 must be admitted under the pause, got %+v", row)
+	}
+	// A start opened this pass, so the budget denial of the next Instance
+	// is not reported, as it is not unpaused.
+	if hold := f.lastHold(); hold != nil {
+		t.Fatalf("progress clears the budget denial of the Instances after the start, got %+v", hold)
 	}
 }
 
@@ -2957,7 +3318,7 @@ func TestReconcile_CrashLoopingInstanceWithNoReadyAnchorHoldsTheRoll(t *testing.
 			named: []string{"Instance 0 not serving (pod ", "restarted, with no record of when the Instance entered Ready, Ready again for less than the 30s window"}},
 		{name: "held by a canary step, Ready again for the whole window", readyAgainFor: 40 * time.Second},
 		{name: "on the revision a revert returns to, Ready again for 5 s of a 30 s window", onTarget: true, readyAgainFor: 5 * time.Second, held: true,
-			named: []string{"Instance 3 on revision "}},
+			named: []string{"Instance 3 on revision ", "serving, not yet proven (pod ", "restarted, with no record of when the Instance entered Ready"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2998,21 +3359,46 @@ func requireHoldNames(t *testing.T, hold *types.RolloutHold, texts ...string) {
 	}
 }
 
-// TestReconcile_KeptFailedReplacementsBesideAStartingScaleUp: the two
-// budget rules read one shape. 24 single-pod engines serve version 1; a
-// push of version 2 left six failed replacements standing beside their
-// serving sources (Instances 0 to 5, recorded Failed with no attempt); the
-// operator scaled to 25 while version 2 was the target, so Instance 24
-// is still starting and has never served; the operator lowers maxSurge to
-// 1 and pushes version 3. The selection lists Instance 24 as the one
-// Instance down outside the roll and the six kept pods as surge slots.
-// Under SurgeThenDrain the first pass starts exactly one Instance that
-// keeps a failed replacement, by evicting it, while the rest wait: a start
-// that adds no pod is charged for no other Instance's kept pod, and the
-// starting Instance is no charge against a surge. Under RecreatePod with
-// one Instance allowed down, the starting Instance is one Instance down
-// already, so no serving Instance starts; once it serves, the first start
-// is admitted.
+// Instance 3 has served for 5 of the required 30 seconds. With only one
+// Instance allowed down, Instance 0 must wait and its hold must explain why.
+func TestReconcile_RolledComebackHoldSaysProvingNotDown(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rows := []types.InstanceStatus{servingRow(0), servingRow(1), servingRow(2), servingRow(3)}
+	rows[3].RunningRevision = "llama-70b-engine-newtarget"
+	rows[3].ReadySince = &metav1.Time{Time: now.Add(-10 * time.Minute)}
+	f := budgetFixture(t, rows, 4, []int32{0, 1, 2}, restartedEnginePod(3, now, 5*time.Second, "newtarget"))
+	f.plan.MinReadySeconds = 30
+
+	f.pass()
+
+	requireBudgetHoldOnServingInstance(t, f, 0)
+	hold := f.lastHold()
+	requireHoldNames(t, hold, "Instance 3 on revision llama-70b-engine-newtarget serving, not yet proven (pod ")
+	if strings.Contains(hold.Reason, "not serving") {
+		t.Fatalf("the hold must not call a serving Instance not serving, got %q", hold.Reason)
+	}
+}
+
+func TestReconcile_RolledHoldWaitsForPodReady(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	pod := restartedEnginePod(3, now, 5*time.Second, "newtarget")
+	for i := range pod.Status.Conditions {
+		if pod.Status.Conditions[i].Type == corev1.PodReady {
+			pod.Status.Conditions[i].Status = corev1.ConditionFalse
+		}
+	}
+	rows := []types.InstanceStatus{servingRow(0), servingRow(1), servingRow(2), servingRow(3)}
+	f := budgetFixture(t, rows, 4, []int32{0, 1, 2}, pod)
+	rows[3].RunningRevision = f.target.Name
+	f.plan.MinReadySeconds = 30
+
+	f.pass()
+
+	requireBudgetHoldOnServingInstance(t, f, 0)
+	requireHoldNames(t, f.lastHold(), "Instance 3 on revision "+f.target.Name+" not serving")
+}
+
+// Six failed replacements occupy surge slots. A new instance still starting leaves one drain available.
 func TestReconcile_KeptFailedReplacementsBesideAStartingScaleUp(t *testing.T) {
 	const replicas = 25
 	const kept = 6
@@ -3063,8 +3449,8 @@ func TestReconcile_KeptFailedReplacementsBesideAStartingScaleUp(t *testing.T) {
 		if ua == nil {
 			t.Fatalf("want an update action; actions = %v", actionKinds(d))
 		}
-		if got := ua.Update.NotServingOutsideRoll; len(got) != 1 || got[0] != replicas-1 {
-			t.Fatalf("NotServingOutsideRoll = %v, want the starting Instance %d alone", got, replicas-1)
+		if got := ua.Update.NotServingOutsideRoll; len(got) != 0 {
+			t.Fatalf("NotServingOutsideRoll = %v, want none: Instance %d never served and holds no slot", got, replicas-1)
 		}
 		if got := len(ua.Update.ExtraPodSurge.LiveSlotsByInstance); got != kept {
 			t.Fatalf("%d Instances hold a kept replacement as a surge slot, want %d", got, kept)
@@ -3102,15 +3488,15 @@ func TestReconcile_KeptFailedReplacementsBesideAStartingScaleUp(t *testing.T) {
 		}
 	})
 
-	t.Run("RecreatePod maxUnavailable 1 waits for the starting Instance", func(t *testing.T) {
+	t.Run("RecreatePod maxUnavailable 1 starts beside the starting Instance", func(t *testing.T) {
 		f := build(t, recreate, false)
 
 		f.pass()
 
-		requireBudgetHoldOnServingInstance(t, f, 0)
-		for idx := int32(0); idx < replicas-1; idx++ {
+		requireStartAdmitted(t, f, 0)
+		for idx := int32(1); idx < replicas-1; idx++ {
 			if row := f.in.ObservedState.Instance(idx); row == nil || row.Operation != nil {
-				t.Fatalf("no serving Instance may start while Instance %d has never served, Instance %d got %+v", replicas-1, idx, row)
+				t.Fatalf("one Instance allowed down: Instance %d must wait behind Instance 0, got %+v", idx, row)
 			}
 		}
 	})
@@ -3313,7 +3699,7 @@ func TestReconcile_InPlaceRetargetAcrossPairingProtocolsGoesThroughTheGate(t *te
 			in.ObservedState.InstanceStatuses = append(in.ObservedState.InstanceStatuses, v1beta1convert.InstanceStatusToWorkload(status))
 		}
 		in.MutateInstance = roundTripMutateInstance(live, isvc, types.ComponentEngine)
-		in.UpdateGate = func(fromRevision string, _ types.UpdateStrategyType, _, _ int32) (bool, types.RolloutHoldGate, string) {
+		in.UpdateGate = func(_ int32, fromRevision string, _ types.UpdateStrategyType, _ types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 			consulted = append(consulted, fromRevision)
 			if target == third && !thirdServedByADecoder {
 				return false, types.RolloutHoldGatePairing, "no serving decoder runs cohort pair-v3 yet"
@@ -3427,11 +3813,11 @@ func TestReconcile_BudgetTwo_ServingUnprovenStartIsCountedOnce(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(objects...).Build()
 	target := updateTarget()
 	var consults []int32
-	in.UpdateGate = func(from string, strategy types.UpdateStrategyType, surge, unavail int32) (bool, types.RolloutHoldGate, string) {
-		consults = append(consults, unavail)
+	in.UpdateGate = func(index int32, from string, strategy types.UpdateStrategyType, inFlight types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+		consults = append(consults, inFlight.Unavailable)
 		// The adapter hands the gate one pod list for the whole pass.
-		allowed, held, reason := coordination.EvaluateUpdateGateWithPods(ctx, c, isvc, v1beta1.EngineComponent, from, target, nil,
-			coordination.GroupDefaults{ProvingGrace: in.StuckPodGrace}, strategy, surge, unavail, func() ([]*corev1.Pod, error) { return pods, nil })
+		allowed, held, reason := coordination.EvaluateInstanceUpdateGate(ctx, c, isvc, v1beta1.EngineComponent, &index, from, target, nil,
+			coordination.GroupDefaults{ProvingGrace: in.StuckPodGrace}, strategy, inFlight.Surge, inFlight.Unavailable, func() ([]*corev1.Pod, error) { return pods, nil })
 		return allowed, types.RolloutHoldGate(held), reason
 	}
 	store := installRepairStore(&in)
@@ -3451,6 +3837,169 @@ func TestReconcile_BudgetTwo_ServingUnprovenStartIsCountedOnce(t *testing.T) {
 	}
 	if !slices.Equal(consults, []int32{0}) {
 		t.Fatalf("gate consults carried in-flight %v, want one consult carrying 0: the start on Instance 0 is not put to the gate and charges it nothing", consults)
+	}
+}
+
+// With room for two rebuilds, the third request must wait even when the
+// group sees the rows written by the first two requests.
+func TestReconcile_GroupBudget_ThePassOpensItsWholeBudgetOnLiveRows(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	two := intstr.FromInt32(2)
+	four := intstr.FromInt32(4)
+	in, plan, _ := crashLoopRepairFixture(t, 4, &four)
+	clk := clocktesting.NewFakeClock(now)
+	in.Clock = clk
+	plan.MinReadySeconds = 30
+	for idx := range in.ObservedState.InstanceStatuses {
+		in.ObservedState.InstanceStatuses[idx].ServingPodCount = 1
+		in.ObservedState.InstanceStatuses[idx].ReadySince = &metav1.Time{Time: now.Add(-10 * time.Minute)}
+	}
+	pods := []*corev1.Pod{servingEnginePod(0), servingEnginePod(1), servingEnginePod(2), servingEnginePod(3)}
+	isvc := rollingGroupISVC(two)
+	in.OwnerObject, in.EventTarget = isvc, isvc
+	replica := publishedEngineReplica(in, 4, 4)
+	replica.Spec.MinReadySeconds = 30
+	objects := []client.Object{isvc, replica}
+	for _, pod := range pods {
+		objects = append(objects, pod)
+	}
+	c := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(objects...).WithStatusSubresource(isvc, replica).Build()
+	target := updateTarget()
+	var consults []int32
+	in.UpdateGate = func(index int32, from string, strategy types.UpdateStrategyType, inFlight types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+		consults = append(consults, inFlight.Unavailable)
+		// The adapter hands the gate one pod list for the whole pass.
+		allowed, held, reason := coordination.EvaluateUpdateGateForPass(ctx, c, isvc, v1beta1.EngineComponent, from, target, nil,
+			coordination.GroupDefaults{ProvingGrace: in.StuckPodGrace}, strategy, inFlight, func() ([]*corev1.Pod, error) { return pods, nil })
+		return allowed, types.RolloutHoldGate(held), reason
+	}
+	store := installRepairStore(&in)
+	mirrorPassWritesToReplica(c, &in, store, replica)
+	deps := types.Deps{Client: c, APIReader: c, Recorder: record.NewFakeRecorder(16), Expectations: types.NewExpectations(), Clock: clk}
+
+	if _, err := workload.Reconcile(ctx, deps, in, plan, target); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	var started []int32
+	for idx := int32(0); idx < 4; idx++ {
+		if s := store.status(idx); s != nil && s.Phase == types.InstancePhaseUpdating {
+			started = append(started, idx)
+		}
+	}
+	if !slices.Equal(started, []int32{0, 1}) {
+		t.Fatalf("starts opened on Instances %v, want [0 1]: the pass's own starts must be counted once", started)
+	}
+	if !slices.Equal(consults, []int32{0, 1, 2, 2}) {
+		t.Fatalf("gate consults carried in-flight %v, want [0 1 2 2]: the third consult is the first the budget refuses", consults)
+	}
+}
+
+// mirrorPassWritesToReplica routes the pass's row writes onto the fake
+// replica's rows as well, as the adapter writes them: the group's gate reads
+// the replica live, so it sees the rows the pass itself opened.
+func mirrorPassWritesToReplica(c client.Client, in *types.ReconcileInput, store *testAtomicMutationStore, replica *v1beta1.InferenceReplica) {
+	mirror := func(ctx context.Context, idx int32) error {
+		s := store.status(idx)
+		if s == nil {
+			return nil
+		}
+		fresh := &v1beta1.InferenceReplica{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(replica), fresh); err != nil {
+			return err
+		}
+		next := v1beta1convert.InstanceStatusFromWorkload(*s)
+		for i := range fresh.Status.InstanceStatuses {
+			if fresh.Status.InstanceStatuses[i].Index == idx {
+				fresh.Status.InstanceStatuses[i] = next
+				break
+			}
+		}
+		return c.Status().Update(ctx, fresh)
+	}
+	mutate := in.MutateInstance
+	in.MutateInstance = func(ctx context.Context, idx int32, mutateRow func(*types.InstanceStatus) bool) error {
+		if err := mutate(ctx, idx, mutateRow); err != nil {
+			return err
+		}
+		return mirror(ctx, idx)
+	}
+	apply := in.ApplyInstanceMutations
+	in.ApplyInstanceMutations = func(ctx context.Context, muts []types.InstanceMutation) error {
+		if err := apply(ctx, muts); err != nil {
+			return err
+		}
+		for _, m := range muts {
+			if m.Remove {
+				continue
+			}
+			if err := mirror(ctx, m.Index); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// One engine is already down. Its rebuild needs no extra slot. With room
+// for three outages, two healthy engines can update and the last must wait.
+func TestReconcile_GroupBudget_ACrashLoopingInstanceBesideThePassesStartsSpendsOneSlot(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	three := intstr.FromInt32(3)
+	four := intstr.FromInt32(4)
+	in, plan, _ := crashLoopRepairFixture(t, 4, &four)
+	clk := clocktesting.NewFakeClock(now)
+	in.Clock = clk
+	plan.MinReadySeconds = 30
+	for idx := range in.ObservedState.InstanceStatuses {
+		in.ObservedState.InstanceStatuses[idx].ServingPodCount = 1
+		in.ObservedState.InstanceStatuses[idx].ReadySince = &metav1.Time{Time: now.Add(-10 * time.Minute)}
+	}
+	pods := []*corev1.Pod{restartedEnginePod(0, now, 5*time.Second, ""), servingEnginePod(1), servingEnginePod(2), servingEnginePod(3)}
+	isvc := rollingGroupISVC(three)
+	in.OwnerObject, in.EventTarget = isvc, isvc
+	replica := publishedEngineReplica(in, 4, 4)
+	replica.Spec.MinReadySeconds = 30
+	objects := []client.Object{isvc, replica}
+	for _, pod := range pods {
+		objects = append(objects, pod)
+	}
+	c := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(objects...).WithStatusSubresource(isvc, replica).Build()
+	target := updateTarget()
+	var consults []int32
+	var lastReason string
+	in.UpdateGate = func(index int32, from string, strategy types.UpdateStrategyType, inFlight types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+		consults = append(consults, inFlight.Unavailable)
+		allowed, held, reason := coordination.EvaluateUpdateGateForPass(ctx, c, isvc, v1beta1.EngineComponent, from, target, nil,
+			coordination.GroupDefaults{ProvingGrace: in.StuckPodGrace}, strategy, inFlight, func() ([]*corev1.Pod, error) { return pods, nil })
+		if !allowed {
+			lastReason = reason
+		}
+		return allowed, types.RolloutHoldGate(held), reason
+	}
+	store := installRepairStore(&in)
+	mirrorPassWritesToReplica(c, &in, store, replica)
+	deps := types.Deps{Client: c, APIReader: c, Recorder: record.NewFakeRecorder(16), Expectations: types.NewExpectations(), Clock: clk}
+
+	if _, err := workload.Reconcile(ctx, deps, in, plan, target); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	var started []int32
+	for idx := int32(0); idx < 4; idx++ {
+		if s := store.status(idx); s != nil && s.Phase == types.InstancePhaseUpdating {
+			started = append(started, idx)
+		}
+	}
+	if !slices.Equal(started, []int32{0, 1, 2}) {
+		t.Fatalf("starts opened on Instances %v, want [0 1 2]: Instance 0's start is charged to nothing and the pass opens its budget beside it", started)
+	}
+	if !slices.Equal(consults, []int32{0, 1, 2}) {
+		t.Fatalf("gate consults carried in-flight %v, want [0 1 2]: the start on Instance 0 is not put to the gate", consults)
+	}
+	const wantHold = "unavailable budget 3 exhausted (current 1, in-flight 2, would become 4)"
+	if !strings.Contains(lastReason, wantHold) {
+		t.Fatalf("the last engine's start was refused with %q, want it to count Instance 0's own outage once: %q", lastReason, wantHold)
 	}
 }
 
@@ -3480,7 +4029,7 @@ func rollingGroupISVC(maxUnavailable intstr.IntOrString) *v1beta1.InferenceServi
 // returns the Instances of that batch.
 func firstBatchDown(t *testing.T, h *recoveryHarness, batch int32) []int32 {
 	t.Helper()
-	h.gate = func(string, types.UpdateStrategyType, int32, int32) (bool, types.RolloutHoldGate, string) {
+	h.gate = func(int32, string, types.UpdateStrategyType, types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 		if escalation.CurrentUnavailableInFlight(h.irStatuses()) >= batch {
 			return false, types.RolloutHoldGateBudget, "the batch is full"
 		}
@@ -3505,7 +4054,7 @@ func firstBatchDown(t *testing.T, h *recoveryHarness, batch int32) []int32 {
 // asked while the row of an Instance in down does not name target yet.
 func gateThatAdmitsEveryStart(h *recoveryHarness, down []int32, target string) (asks, behind *int) {
 	asks, behind = new(int), new(int)
-	h.gate = func(string, types.UpdateStrategyType, int32, int32) (bool, types.RolloutHoldGate, string) {
+	h.gate = func(int32, string, types.UpdateStrategyType, types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 		*asks++
 		for _, idx := range down {
 			if row := h.instance(idx); row == nil || row.TargetRevision != target {
@@ -3582,4 +4131,165 @@ func TestReconcile_TargetMovesWithABatchDown_NoStartBeyondTheBudget(t *testing.T
 			}
 		})
 	}
+}
+
+func TestReconcile_RestartOfAnEarlierSetKeepsTheServingVersionInTraffic(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rows := []types.InstanceStatus{servingRow(0), servingRow(1), servingRow(2), servingRow(3)}
+	current := restartedEnginePod(3, now, 5*time.Second, "newtarget")
+	current.Labels[query.LabelInstanceIncarnation] = "2"
+	old := servingEnginePod(3)
+	old.Name = query.PodName(old.Labels[constants.InferenceServicePodLabelKey], types.ComponentEngine, 3, "worker", 0)
+	old.UID = "old-worker"
+	old.Labels[query.LabelRevisionHash] = "priorrev"
+	old.Labels[query.LabelInstanceIncarnation] = "1"
+	old.Labels[query.LabelRunner] = "worker"
+	f := budgetFixture(t, rows, 4, []int32{0, 1, 2}, old, current)
+	f.plan.RestartPolicy = types.RestartPolicyRecreateInstance
+	f.plan.MinReadySeconds = 30
+	rows[3].ReadySince = &metav1.Time{Time: now.Add(-10 * time.Minute)}
+	f.in.ObservedState.RetryBlocks = []types.RetryBlock{{TargetRevision: f.target.Name, State: types.RetryBlockRetryInProgress, AttemptsStarted: 1}}
+	rows[3].Incarnation = 2
+	rows[3].RunningRevision = f.target.Name
+	rows[3].Phase = types.InstancePhaseRestarting
+	rows[3].Operation = &types.InstanceOperation{Type: types.InstanceOperationRestart}
+	f.plan.Instances[3].Incarnation = 2
+	f.pass()
+	remaining := &corev1.Pod{}
+	if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(current), remaining); err != nil || !podreadiness.ReadyAndServing(remaining) {
+		t.Fatalf("could not stage a serving target pod after the restart: pod=%s, err=%v", current.Name, err)
+	}
+	stored := &corev1.Pod{}
+	err := f.c.Get(context.Background(), client.ObjectKeyFromObject(old), stored)
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	if err == nil && podreadiness.IsServing(stored) {
+		t.Fatalf("the old worker did not drain: row=%+v", rows[3])
+	}
+	hold := f.lastHold()
+	requireHoldNames(t, hold, "Instance 3 on revision "+f.target.Name+" serving, not yet proven")
+	if strings.Contains(hold.Reason, "took Instance 3 out of traffic") {
+		t.Fatalf("the restart removed the old worker, but %s on the target still serves: %s", current.Name, hold.Reason)
+	}
+}
+
+func TestRestartReportsOnlyItsOwnTrafficChange(t *testing.T) {
+	t.Run("restart waits for the Service", func(t *testing.T) { checkRestartAfterUpdateDrain(t, true) })
+	t.Run("restart deletes the pod", func(t *testing.T) { checkRestartAfterUpdateDrain(t, false) })
+}
+
+func checkRestartAfterUpdateDrain(t *testing.T, keep bool) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	pod := restartedEnginePod(0, now, 5*time.Second, "newtarget")
+	rows := []types.InstanceStatus{servingRow(0)}
+	f := budgetFixture(t, rows, 1, nil, pod)
+	f.plan.RestartPolicy = types.RestartPolicyRecreateInstance
+	rows[0].RunningRevision = f.target.Name
+	rows[0].Incarnation = 2
+	rows[0].Phase = types.InstancePhaseRestarting
+	rows[0].Operation = &types.InstanceOperation{Type: types.InstanceOperationRestart}
+	f.plan.Instances[0].Incarnation = 2
+	if keep {
+		name := query.PerRevisionServiceName(f.in.Key.OwnerName, f.plan.Component, pod.Labels[query.LabelRevisionHash])
+		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace, Name: name}}
+		if err := f.c.Create(ctx, svc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := podreadiness.MarkPodNotServing(ctx, f.c, f.c, pod, podreadiness.WriterUpdateInPlace, "update"); err != nil {
+		t.Fatal(err)
+	}
+	if !podreadiness.ReadyAndServing(pod) {
+		t.Fatal("planner did not read a serving pod")
+	}
+	batch := workloadops.NewRestartBatch(f.deps, f.in)
+	_, err := batch.Advance(ctx, f.deps, f.in, f.plan, f.plan.Instances[0], f.target, "", []*corev1.Pod{pod})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := &corev1.Pod{}
+	err = f.c.Get(ctx, client.ObjectKeyFromObject(pod), current)
+	if keep {
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := podreadiness.Message{UserAgent: podreadiness.WriterRestartDrain, Key: "0-2"}
+		if !podreadiness.ContainsNotReadyKey(current, key) {
+			t.Fatal("restart did not add its own key")
+		}
+	} else if !apierrors.IsNotFound(err) {
+		t.Fatalf("wanted the restart to delete the pod, got %v", err)
+	}
+	if ids := batch.OutOfTraffic(); len(ids) != 0 {
+		t.Fatalf("the update had closed the only serving gate before restart wrote its key, but restart reports draining %v", ids)
+	}
+}
+
+func TestReconcile_RestartReportsHowManyGangPodsItDrained(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		updateFirst bool
+		note        string
+	}{
+		{"restart closes both gates", false, "restart took Instance 3 out of traffic"},
+		{"update closes the leader's gate first", true, "restart drained 1 of the 2 target pods the roll observed for Instance 3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, leader := newGangRestartFixture(t)
+			if tc.updateFirst {
+				closeLeaderBeforeRestart(f, leader)
+			}
+			f.pass()
+			hold := f.lastHold()
+			requireHoldNames(t, hold, "Instance 3 on revision "+f.target.Name+" serving, not yet proven", "25s left", tc.note)
+			if tc.updateFirst && strings.Contains(hold.Reason, "restart took Instance 3 out of traffic") {
+				t.Fatalf("the leader had already left traffic when the restart drained the worker: %s", hold.Reason)
+			}
+		})
+	}
+}
+
+func newGangRestartFixture(t *testing.T) (*terminatingSurgeFixture, *corev1.Pod) {
+	t.Helper()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	leader := restartedEnginePod(3, now, 5*time.Second, "newtarget")
+	worker := leader.DeepCopy()
+	owner := leader.Labels[constants.InferenceServicePodLabelKey]
+	leader.Name = query.PodName(owner, types.ComponentEngine, 3, types.RunnerLeader, 0)
+	leader.Labels[query.LabelRunner] = types.RunnerLeader
+	worker.Name = query.PodName(owner, types.ComponentEngine, 3, types.RunnerWorker, 0)
+	worker.Labels[query.LabelRunner] = types.RunnerWorker
+	worker.UID = ktypes.UID(worker.Name)
+	rows := []types.InstanceStatus{servingRow(0), servingRow(1), servingRow(2), servingRow(3)}
+	f := budgetFixture(t, rows, 4, []int32{0, 1, 2}, leader, worker)
+	f.plan.RestartPolicy = types.RestartPolicyRecreateInstance
+	f.plan.MinReadySeconds = 30
+	f.plan.Instances[3].Runners = []types.RunnerPlan{{Name: types.RunnerLeader, Size: 1}, {Name: types.RunnerWorker, Size: 1}}
+	f.plan.Instances[3].Incarnation = 2
+	f.in.ObservedState.RetryBlocks = []types.RetryBlock{{TargetRevision: f.target.Name, State: types.RetryBlockRetryInProgress, AttemptsStarted: 1}}
+	rows[3].PodCount, rows[3].ServingPodCount = 2, 2
+	rows[3].ReadySince = &metav1.Time{Time: now.Add(-10 * time.Minute)}
+	rows[3].Incarnation = 2
+	rows[3].RunningRevision = f.target.Name
+	rows[3].Phase = types.InstancePhaseRestarting
+	rows[3].Operation = &types.InstanceOperation{Type: types.InstanceOperationRestart}
+	return f, leader
+}
+
+func closeLeaderBeforeRestart(f *terminatingSurgeFixture, leader *corev1.Pod) {
+	closed := false
+	f.deps.APIReader = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && !closed {
+				closed = true
+				if err := podreadiness.MarkPodNotServing(ctx, c, c, leader, podreadiness.WriterUpdateRecreateDrain, "update"); err != nil {
+					return err
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
 }

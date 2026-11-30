@@ -39,12 +39,15 @@ func NewRouter(deps *ComponentDeps, in ComponentInputs, routerSpec *v1beta1.Rout
 		BaseComponentFields: base,
 		routerSpec:          routerSpec,
 		deploymentReconciler: &common.DeploymentReconciler{
-			Client:        deps.Client,
-			APIReader:     deps.APIReader,
-			Clientset:     deps.Clientset,
-			Scheme:        deps.Scheme,
-			StatusManager: base.StatusManager,
-			Log:           base.Log,
+			Client:                    deps.Client,
+			APIReader:                 deps.APIReader,
+			Clientset:                 deps.Clientset,
+			Scheme:                    deps.Scheme,
+			StatusManager:             base.StatusManager,
+			ScrapeConfig:              scrapeConfig(&base),
+			Log:                       base.Log,
+			PodOnlyAnnotationPrefixes: deps.Config.PodOnlyPrefixes(),
+			AutoscalerDefaults:        deps.AutoscalerDefaults,
 		},
 	}
 }
@@ -166,6 +169,7 @@ func (r *Router) reconcileDeployment(ctx context.Context, isvc *v1beta1.Inferenc
 			ISVC:                      isvc,
 			Component:                 v1beta1.RouterComponent,
 			ComponentExt:              &r.routerSpec.ComponentExtensionSpec,
+			DefaultMinReplicas:        r.AutoscalerDefaults.MinReplicas,
 			ObjectMeta:                objectMeta,
 			PodSpec:                   podSpec,
 			MultiPod:                  false,
@@ -178,6 +182,7 @@ func (r *Router) reconcileDeployment(ctx context.Context, isvc *v1beta1.Inferenc
 			ResolvedAutoscaler:        res.Resolved,
 			PreserveAutoscaler:        res.Hold,
 			QuotaAcceleratorResources: r.QuotaAcceleratorResources,
+			PodOnlyAnnotationPrefixes: r.InferenceServiceConfig.PodOnlyPrefixes(),
 			Client:                    r.Client,
 			Reader:                    r.APIReader,
 		})

@@ -254,3 +254,77 @@ func TestStampMigrationSourceRestored_FollowsTheLivePodsOnce(t *testing.T) {
 }
 
 func ptr(row types.InstanceStatus) *types.InstanceStatus { return &row }
+
+func TestMigrationSurgeStoppedByPlacement_NamesTheGracesFailedWriteAlone(t *testing.T) {
+	source := int32(0)
+	migrateOp := func(uuid string) *types.InstanceOperation {
+		return &types.InstanceOperation{ID: "migrate-" + uuid + "-surge", Type: types.InstanceOperationMigrate, Step: types.MigrateStepCreateSurge, RequestUUID: uuid, SurgeIndex: &source}
+	}
+	stopped := types.InstanceStatus{Index: 1, Incarnation: 1, Phase: types.InstancePhaseFailed, Operation: migrateOp("req-1"),
+		LastFailure: &types.InstanceTermination{Reason: types.WaitingReasonUnschedulable}}
+	live := stopped
+	live.Phase = types.InstancePhaseCreating
+	otherRequest := stopped
+	otherRequest.Operation = migrateOp("req-2")
+	ranARevision := stopped
+	ranARevision.RunningRevision = "rev-a"
+	noOperation := stopped
+	noOperation.Operation = nil
+	for _, tc := range []struct {
+		name string
+		row  *types.InstanceStatus
+		want bool
+	}{
+		{"stopped by the grace", &stopped, true},
+		{"the live surge", &live, false},
+		{"another request's surge", &otherRequest, false},
+		{"a surge that ran a revision", &ranARevision, false},
+		{"a Failed row with no operation", &noOperation, false},
+		{"no row", nil, false},
+	} {
+		if got := MigrationSurgeStoppedByPlacement(tc.row, "req-1", source); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestResumeMigrationSurge_WritesCreatingOverTheGracesFailedWriteOnly(t *testing.T) {
+	now := time.Date(2026, time.September, 21, 0, 0, 0, 0, time.UTC)
+	source := int32(0)
+	migrateOp := &types.InstanceOperation{ID: "migrate-req-1-surge", Type: types.InstanceOperationMigrate, Step: types.MigrateStepCreateSurge, RequestUUID: "req-1", SurgeIndex: &source}
+	failure := &types.InstanceTermination{Reason: types.WaitingReasonUnschedulable, Time: metav1.NewTime(now)}
+	w := newRowWriter(
+		types.InstanceStatus{Index: 1, Incarnation: 1, Phase: types.InstancePhaseFailed, Operation: migrateOp, LastFailure: failure},
+		types.InstanceStatus{Index: 2, Incarnation: 1, Phase: types.InstancePhaseCreating, Operation: migrateOp},
+	)
+	ctx := context.Background()
+
+	if err := ResumeMigrationSurge(ctx, w.input(now), 1, "req-2", source); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResumeMigrationSurge(ctx, w.input(now), 1, "req-1", source+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResumeMigrationSurge(ctx, w.input(now), 2, "req-1", source); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResumeMigrationSurge(ctx, w.input(now), 7, "req-1", source); err != nil {
+		t.Fatal(err)
+	}
+	if w.writes != 0 {
+		t.Fatalf("another request's surge, a live surge and an appended slot must write nothing; writes=%d", w.writes)
+	}
+	if err := ResumeMigrationSurge(ctx, w.input(now), 1, "req-1", source); err != nil {
+		t.Fatal(err)
+	}
+	row := w.rows[1]
+	if w.writes != 1 || row.Phase != types.InstancePhaseCreating || row.Operation == nil || row.Operation.RequestUUID != "req-1" || row.LastFailure == nil {
+		t.Fatalf("row = %+v, want Creating with the Migrate operation and the failure record kept", row)
+	}
+	if err := ResumeMigrationSurge(ctx, w.input(now), 1, "req-1", source); err != nil {
+		t.Fatal(err)
+	}
+	if w.writes != 1 {
+		t.Fatal("a surge already live must write nothing")
+	}
+}

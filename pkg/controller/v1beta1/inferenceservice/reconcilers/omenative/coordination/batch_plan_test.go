@@ -59,6 +59,7 @@ func worstGap(prefill, decode int32, prefillMarks, decodeMarks []int32) float64 
 // tolerance of 20 (2:1, 4:2, 6:3, 8:4, 9:5, 11:6, 12:7, 12:8, two
 // to one for four batches), and the full 2.0 of plain steps at 100.
 func TestPairedBatchPlan_WorkedShapes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name                    string
 		prefill, decode         int32
@@ -128,6 +129,7 @@ func TestPairedBatchPlan_WorkedShapes(t *testing.T) {
 // with no step, or with nothing to roll, leaves both sides on their own
 // steps: the plan is empty rather than a stall.
 func TestPairedBatchPlan_PlansNothingWithoutASteppingSide(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                    string
 		prefill, decode         int32
@@ -152,6 +154,7 @@ func TestPairedBatchPlan_PlansNothingWithoutASteppingSide(t *testing.T) {
 // is taken; at tolerance 3 nothing fits and the batch closest to the line,
 // 1 and 1, is taken rather than the smallest step.
 func TestFitBatch_TakesTheLargestBatchWithinTheTolerance(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		tolerance    int32
 		wantP, wantD int32

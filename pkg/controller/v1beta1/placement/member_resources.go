@@ -153,29 +153,45 @@ func countReadyMemberRows(ir *v1beta1.InferenceReplica, byIndex map[int32][]*cor
 	return ready
 }
 
-// memberRowReady reports whether a row's live pods prove it ready: a steady,
-// admitted row with no operation, whose live pods are exactly its cohort and
-// a whole gang where it has one, each Ready and serving on the row's own
-// attempt and revision.
+// memberRowReady counts a ready row only when all its pods can serve together.
 func memberRowReady(row v1beta1.OMENativeInstanceStatus, live []*corev1.Pod, gangSizes map[string]int32) bool {
-	if row.Phase != v1beta1.OMENativeInstanceReady || !row.Admitted || row.Operation != nil || row.PodCount <= 0 || int64(len(live)) != int64(row.PodCount) || row.ServingPodCount != row.PodCount {
-		return false
-	}
+	return memberRowShapeReady(row, len(live)) && memberPodCohortReady(row, live, gangSizes)
+}
+
+// memberRowShapeReady reports whether the row itself can be ready: a steady,
+// admitted row with no operation, whose reported counts match its live pods.
+func memberRowShapeReady(row v1beta1.OMENativeInstanceStatus, liveCount int) bool {
+	return row.Phase == v1beta1.OMENativeInstanceReady && row.Admitted && row.Operation == nil &&
+		row.PodCount > 0 && int64(liveCount) == int64(row.PodCount) && row.ServingPodCount == row.PodCount
+}
+
+// memberPodCohortReady checks the gang width and serving identity of every live pod.
+func memberPodCohortReady(row v1beta1.OMENativeInstanceStatus, live []*corev1.Pod, gangSizes map[string]int32) bool {
 	revision := query.RevisionHashFromControllerRevisionName(row.RunningRevision)
 	for _, pod := range live {
+		// occupiedMemberSlots validated these pod labels before counting the row.
 		slot, _ := memberSlot(pod)
-		expected := int32(1)
-		if slot.Group != "" {
-			expected = gangSizes[slot.Group]
-		}
-		if expected <= 0 || int64(len(live)) != int64(expected) {
-			return false
-		}
-		if slot.Incarnation != row.Incarnation || slot.Revision != revision || !livePodReady(pod) {
+		if !cohortWidthFits(slot, len(live), gangSizes) || !podServesRowAttempt(slot, row, revision, pod) {
 			return false
 		}
 	}
 	return true
+}
+
+// cohortWidthFits reports whether the live pods fill the width the pod's gang
+// promises, or the single slot when the pod names no gang.
+func cohortWidthFits(slot memberPodSlot, liveCount int, gangSizes map[string]int32) bool {
+	expected := int32(1)
+	if slot.Group != "" {
+		expected = gangSizes[slot.Group]
+	}
+	return expected > 0 && int64(liveCount) == int64(expected)
+}
+
+// podServesRowAttempt reports whether the pod serves on the row's own attempt
+// and revision, Ready and serving.
+func podServesRowAttempt(slot memberPodSlot, row v1beta1.OMENativeInstanceStatus, revision string, pod *corev1.Pod) bool {
+	return slot.Incarnation == row.Incarnation && slot.Revision == revision && livePodReady(pod)
 }
 
 // memberReservations are the surge slots the member's update and migration
@@ -285,40 +301,80 @@ func (r *memberReservations) reserveMigrationSurges(migrations []v1beta1.Migrati
 
 // memberGangSizes reads the expected shape carried by each live gang, which
 // can differ from the component's current runner templates during a rollout.
-// One list covers the component so the read cost does not grow with replicas;
-// a gang the list misses is still read by name.
 func memberGangSizes(ctx context.Context, reads client.Reader, ir *v1beta1.InferenceReplica, pods []corev1.Pod) (map[string]int32, error) {
 	sizes := map[string]int32{}
-	var listed map[string]*unstructured.Unstructured
-	for _, pod := range pods {
-		name := pod.Labels[query.LabelPodGroup]
+	reader := memberGangReader{reads: reads, ir: ir}
+	for i := range pods {
+		name := pods[i].Labels[query.LabelPodGroup]
 		if name == "" || sizes[name] > 0 {
 			continue
 		}
-		if listed == nil {
-			var err error
-			if listed, err = listMemberGangs(ctx, reads, ir); err != nil {
-				return nil, err
-			}
+		size, err := reader.verifiedSize(ctx, name)
+		if err != nil {
+			return nil, err
 		}
-		group, ok := listed[name]
-		if !ok {
-			group = &unstructured.Unstructured{}
-			group.SetGroupVersionKind(schedulingv1alpha1.SchemeGroupVersion.WithKind(constants.PodGroupKind))
-			if err := reads.Get(ctx, client.ObjectKey{Namespace: ir.Namespace, Name: name}, group); err != nil {
-				return nil, err
-			}
-		}
-		if group.GetUID() == "" || !group.GetDeletionTimestamp().IsZero() || !controlledByMember(metav1.GetControllerOf(group), ir) {
-			return nil, fmt.Errorf("gang %q has unverified component identity", name)
-		}
-		size, found, err := unstructured.NestedInt64(group.Object, "spec", "minMember")
-		if err != nil || !found || size <= 1 || size > math.MaxInt32 {
-			return nil, fmt.Errorf("gang %q has unresolved size", name)
-		}
-		sizes[name] = int32(size)
+		sizes[name] = size
 	}
 	return sizes, nil
+}
+
+// memberGangReader shares one component list across its gang reads. Each missing name needs one Get.
+type memberGangReader struct {
+	reads  client.Reader
+	ir     *v1beta1.InferenceReplica
+	listed map[string]*unstructured.Unstructured
+}
+
+// read returns the gang by name from the component list, or by a direct read
+// when the list misses it. The list is taken on the first read.
+func (r *memberGangReader) read(ctx context.Context, name string) (*unstructured.Unstructured, error) {
+	if r.listed == nil {
+		listed, err := listMemberGangs(ctx, r.reads, r.ir)
+		if err != nil {
+			return nil, err
+		}
+		r.listed = listed
+	}
+	if group, ok := r.listed[name]; ok {
+		return group, nil
+	}
+	group := &unstructured.Unstructured{}
+	group.SetGroupVersionKind(schedulingv1alpha1.SchemeGroupVersion.WithKind(constants.PodGroupKind))
+	if err := r.reads.Get(ctx, client.ObjectKey{Namespace: r.ir.Namespace, Name: name}, group); err != nil {
+		return nil, err
+	}
+	return group, nil
+}
+
+// verifiedSize returns the minimum pod count of a live gang controlled by this replica.
+func (r *memberGangReader) verifiedSize(ctx context.Context, name string) (int32, error) {
+	group, err := r.read(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	if err := checkMemberGangIdentity(group, name, r.ir); err != nil {
+		return 0, err
+	}
+	return memberGangSize(group, name)
+}
+
+// checkMemberGangIdentity refuses a gang the count cannot trust: one without
+// an identity, one under deletion, or one another component controls.
+func checkMemberGangIdentity(group *unstructured.Unstructured, name string, ir *v1beta1.InferenceReplica) error {
+	if group.GetUID() == "" || !group.GetDeletionTimestamp().IsZero() || !controlledByMember(metav1.GetControllerOf(group), ir) {
+		return fmt.Errorf("gang %q has unverified component identity", name)
+	}
+	return nil
+}
+
+// memberGangSize reads the width the gang promises its scheduler. Only a
+// whole gang wider than one pod counts.
+func memberGangSize(group *unstructured.Unstructured, name string) (int32, error) {
+	size, found, err := unstructured.NestedInt64(group.Object, "spec", "minMember")
+	if err != nil || !found || size <= 1 || size > math.MaxInt32 {
+		return 0, fmt.Errorf("gang %q has unresolved size", name)
+	}
+	return int32(size), nil
 }
 
 // listMemberGangs indexes the component's gangs by name through the service

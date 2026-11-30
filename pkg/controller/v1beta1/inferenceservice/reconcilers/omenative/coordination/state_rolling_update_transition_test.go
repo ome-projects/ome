@@ -213,6 +213,7 @@ var rollingUpdateRows = []rollingUpdateRow{
 }
 
 func TestRollingUpdateTransition(t *testing.T) {
+	t.Parallel()
 	for _, row := range rollingUpdateRows {
 		t.Run(row.name, func(t *testing.T) {
 			var got GroupTransition

@@ -43,10 +43,19 @@ data:
       "replicas": {{ toJson . }}{{- end }}{{- with .Values.ome.controller.terminationGracePeriodSeconds }},
       "terminationGracePeriodSeconds": {{ . }}{{- end }}{{- if not (kindIs "invalid" .Values.ome.controller.minReadySeconds) }},
       "minReadySeconds": {{ .Values.ome.controller.minReadySeconds }}{{- end }}{{- with .Values.ome.controller.updateStrategy }},
-      "updateStrategy": {{ toJson . }}{{- end }}
+      "updateStrategy": {{ toJson . }}{{- end }}{{- if not (kindIs "invalid" .Values.ome.controller.defaultCPUUtilizationPercent) }},
+      "defaultCPUUtilizationPercent": {{ toJson .Values.ome.controller.defaultCPUUtilizationPercent }}{{- end }}
     }
 {{- with .Values.ome.controller.podDisruptionBudget }}
   podDisruptionBudget: |-
+    {{- toJson . | nindent 4 }}
+{{- end }}
+{{- with .Values.ome.controller.servingRuntime }}
+  servingRuntime: |-
+    {{- toJson . | nindent 4 }}
+{{- end }}
+{{- with .Values.ome.controller.modelPaths }}
+  modelPaths: |-
     {{- toJson . | nindent 4 }}
 {{- end }}
 {{- with .Values.ome.controller.tpuSliceProvisioning }}
@@ -361,6 +370,10 @@ data:
 {{- if .Values.ome.controller.acceleratorResources }}
   acceleratorResources: |-
     {{- toJson .Values.ome.controller.acceleratorResources | nindent 4 }}
+{{- end }}
+{{- if .Values.ome.controller.podOnlyAnnotationPrefixes }}
+  podOnlyAnnotationPrefixes: |-
+    {{- toJson .Values.ome.controller.podOnlyAnnotationPrefixes | nindent 4 }}
 {{- end }}
   modelInit: |-
     {

@@ -1,7 +1,6 @@
 package pod
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 )
 
 func TestNewServingSidecarInjector_ValidMissingOrBadJSON_OnlyBadJSONErrors(t *testing.T) {
@@ -22,7 +22,8 @@ func TestNewServingSidecarInjector_ValidMissingOrBadJSON_OnlyBadJSONErrors(t *te
 		{
 			name: "valid config",
 			configData: map[string]string{
-				servingSidecarConfigMapKeyName: `{"image":"ome/agent:1","compartmentId":"c1","authType":"InstancePrincipal"}`,
+				controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
+				servingSidecarConfigMapKeyName:        `{"image":"ome/agent:1","compartmentId":"c1","authType":"InstancePrincipal"}`,
 			},
 			expectError: false,
 		},
@@ -34,7 +35,8 @@ func TestNewServingSidecarInjector_ValidMissingOrBadJSON_OnlyBadJSONErrors(t *te
 		{
 			name: "malformed JSON returns error instead of panicking",
 			configData: map[string]string{
-				servingSidecarConfigMapKeyName: `{"image": not-json`,
+				controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
+				servingSidecarConfigMapKeyName:        `{"image": not-json`,
 			},
 			expectError: true,
 		},
@@ -64,6 +66,7 @@ func TestNewServingSidecarInjector_ValidMissingOrBadJSON_OnlyBadJSONErrors(t *te
 // override that value in every pod.
 func TestInjectServingSidecar_AgentConfig_SetsAgentEnvWithoutWeightInfoPath(t *testing.T) {
 	configMap := &v1.ConfigMap{Data: map[string]string{
+		controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
 		servingSidecarConfigMapKeyName: `{
 			"image": "ome/agent:1",
 			"memoryRequest": "100Mi",
@@ -110,8 +113,8 @@ func TestInjectServingSidecar_AgentConfig_SetsAgentEnvWithoutWeightInfoPath(t *t
 	assert.Equal(t, "InstancePrincipal", envByName[constants.AgentAuthTypeEnvVarKey])
 	assert.Equal(t, "c1", envByName[constants.AgentCompartmentIDEnvVarKey])
 	assert.Equal(t, "us-test-1", envByName[constants.AgentRegionEnvVarKey])
-	assert.Equal(t, filepath.Join(constants.ModelDefaultMountPathPrefix, "tfew"), envByName[constants.AgentUnzippedFineTunedWeightDirectory])
-	assert.Equal(t, constants.FineTunedWeightDownloadMountPath, envByName[constants.AgentZippedFineTunedWeightDirectory])
+	assert.Equal(t, "/opt/ml/tfew", envByName[constants.AgentUnzippedFineTunedWeightDirectory])
+	assert.Equal(t, "/mnt/finetuned/download", envByName[constants.AgentZippedFineTunedWeightDirectory])
 }
 
 // newTestServingSidecarInjector builds an injector from a fully-populated
@@ -119,7 +122,16 @@ func TestInjectServingSidecar_AgentConfig_SetsAgentEnvWithoutWeightInfoPath(t *t
 // inferenceservice-config ConfigMap carries.
 func newTestServingSidecarInjector(t *testing.T, authType string) *ServingSidecarInjector {
 	t.Helper()
-	injector, err := newServingSidecarInjector(&v1.ConfigMap{Data: map[string]string{
+	cm := servingSidecarTestConfig(t, authType)
+	injector, err := newServingSidecarInjector(cm)
+	require.NoError(t, err)
+	return injector
+}
+
+func servingSidecarTestConfig(t *testing.T, authType string) *v1.ConfigMap {
+	t.Helper()
+	return &v1.ConfigMap{Data: map[string]string{
+		controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
 		servingSidecarConfigMapKeyName: `{
   "image": "ghcr.io/test/serving-agent:test",
   "compartmentId": "compartment-1",
@@ -130,9 +142,7 @@ func newTestServingSidecarInjector(t *testing.T, authType string) *ServingSideca
   "cpuRequest": "100m",
   "cpuLimit": "1"
 }`,
-	}})
-	require.NoError(t, err)
-	return injector
+	}}
 }
 
 // sidecarTestPod returns a pod carrying the sidecar trigger annotations
@@ -208,13 +218,13 @@ func TestInjectServingSidecar_HappyPath(t *testing.T) {
 	assert.Equal(t, "region-1", env[constants.AgentRegionEnvVarKey])
 	assert.Equal(t, "/opt/ml/lora", env[constants.AgentUnzippedFineTunedWeightDirectory],
 		"unzipped dir must be the strategy-suffixed model mount prefix")
-	assert.Equal(t, constants.FineTunedWeightDownloadMountPath, env[constants.AgentZippedFineTunedWeightDirectory])
+	assert.Equal(t, "/mnt/finetuned/download", env[constants.AgentZippedFineTunedWeightDirectory])
 
 	// Mount order: download dir first, then the strategy-scoped weight dir,
 	// both backed by the shared model emptyDir.
 	require.Len(t, sidecar.VolumeMounts, 2)
 	assert.Equal(t, constants.ModelEmptyDirVolumeName, sidecar.VolumeMounts[0].Name)
-	assert.Equal(t, constants.FineTunedWeightDownloadMountPath, sidecar.VolumeMounts[0].MountPath)
+	assert.Equal(t, "/mnt/finetuned/download", sidecar.VolumeMounts[0].MountPath)
 	assert.Equal(t, constants.FineTunedWeightDownloadVolumeMountSubPath, sidecar.VolumeMounts[0].SubPath)
 	assert.Equal(t, constants.ModelEmptyDirVolumeName, sidecar.VolumeMounts[1].Name)
 	assert.Equal(t, "/opt/ml/lora", sidecar.VolumeMounts[1].MountPath)
@@ -284,7 +294,8 @@ func TestInjectServingSidecar_IncompleteConfig_Errors(t *testing.T) {
 	// them must be rejected at injection time, not silently render an
 	// empty-image sidecar.
 	injector, err := newServingSidecarInjector(&v1.ConfigMap{Data: map[string]string{
-		servingSidecarConfigMapKeyName: `{"image": "ghcr.io/test/serving-agent:test"}`,
+		controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
+		servingSidecarConfigMapKeyName:        `{"image": "ghcr.io/test/serving-agent:test"}`,
 	}})
 	require.NoError(t, err)
 
@@ -310,4 +321,42 @@ func TestInjectServingSidecar_OKEWorkloadIdentity(t *testing.T) {
 		require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 		assert.True(t, *pod.Spec.AutomountServiceAccountToken)
 	})
+}
+
+func TestServingSidecarPathsComeFromTheModelPathsBlock(t *testing.T) {
+	cm := servingSidecarTestConfig(t, "InstancePrincipal")
+	cm.Data[controllerconfig.ModelPathsConfigName] = `{"fineTunedWeightMountPathPrefix":"/weights","fineTunedWeightDownloadPath":"/weights/download"}`
+	injector, err := newServingSidecarInjector(cm)
+	require.NoError(t, err)
+	pod := sidecarTestPod(nil)
+	require.NoError(t, injector.InjectServingSidecar(pod))
+	sidecar := findContainer(pod.Spec.Containers, constants.ServingSidecarContainerName)
+	require.NotNil(t, sidecar)
+	mounts := map[string]bool{}
+	for _, m := range sidecar.VolumeMounts {
+		mounts[m.MountPath] = true
+	}
+	require.True(t, mounts["/weights/download"] && mounts["/weights/lora"], "mounts %v", mounts)
+	env := map[string]string{}
+	for _, e := range sidecar.Env {
+		env[e.Name] = e.Value
+	}
+	require.Equal(t, "/weights/lora", env[constants.AgentUnzippedFineTunedWeightDirectory])
+	require.Equal(t, "/weights/download", env[constants.AgentZippedFineTunedWeightDirectory])
+
+	delete(cm.Data, controllerconfig.ModelPathsConfigName)
+	bare, err := newServingSidecarInjector(cm)
+	require.NoError(t, err)
+	err = bare.InjectServingSidecar(sidecarTestPod(nil))
+	require.ErrorContains(t, err, "modelPaths.fineTunedWeightMountPathPrefix")
+}
+
+func TestServingSidecarRequiresItsDownloadPath(t *testing.T) {
+	cm := servingSidecarTestConfig(t, "InstancePrincipal")
+	cm.Data[controllerconfig.ModelPathsConfigName] = `{"fineTunedWeightMountPathPrefix":"/weights"}`
+	injector, err := newServingSidecarInjector(cm)
+	require.NoError(t, err)
+	pod := sidecarTestPod(nil)
+	require.ErrorContains(t, injector.InjectServingSidecar(pod), "modelPaths.fineTunedWeightDownloadPath")
+	require.Nil(t, findContainer(pod.Spec.Containers, constants.ServingSidecarContainerName))
 }

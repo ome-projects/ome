@@ -47,6 +47,9 @@ const (
 	// retain the exact key already present in OME-generated worker affinity so
 	// immutable live pods and their PodGroup cannot drift apart during rollout.
 	AnnotationTopologyKey = "ome.io/topology-key"
+	// AnnotationGangPlacementKey records the key OME chose when it created a gang member.
+	// An empty value means that the gang started without a key.
+	AnnotationGangPlacementKey = "ome.io/gang-placement-key"
 	// AnnotationWorkerSize carries a revision's worker pods per Instance on its
 	// ControllerRevision, stamped at create from the hashed payload, so the
 	// width a gang was minted at is read from metadata without decoding the
@@ -54,6 +57,21 @@ const (
 	AnnotationWorkerSize = "ome.io/worker-size"
 	ManagedByOMENative   = "OMENative"
 )
+
+// WorkloadOwnedPodAnnotation reports which pod annotations OME writes independently of the template.
+func WorkloadOwnedPodAnnotation(key string) bool {
+	return key == AnnotationGangPlacementKey || key == constants.InferenceServiceInPlaceImageTransitionAnnotationKey
+}
+
+// HasRequiredAffinityForTopologyKey includes an operator's rule even when it selects another application.
+func HasRequiredAffinityForTopologyKey(terms []corev1.PodAffinityTerm, key string) bool {
+	for i := range terms {
+		if terms[i].TopologyKey == key {
+			return true
+		}
+	}
+	return false
+}
 
 // WorkloadOwnedLabel reports whether key is a label the workload stamps on
 // every pod it renders (identity, revision hash, pairing protocol, pod-group):

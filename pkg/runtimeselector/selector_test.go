@@ -5,9 +5,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -45,6 +48,47 @@ func TestNewSelector(t *testing.T) {
 	assert.NotNil(t, selector)
 	_, ok := selector.(*defaultSelector)
 	assert.True(t, ok)
+}
+
+func TestAutomaticSelectionRespectsInheritanceDepth(t *testing.T) {
+	model := &v1beta1.BaseModelSpec{ModelFormat: v1beta1.ModelFormat{Name: "example"}}
+	service := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a"}}
+	spec := v1beta1.ServingRuntimeSpec{SupportedModelFormats: []v1beta1.SupportedModelFormat{{
+		ModelFormat: &model.ModelFormat, AutoSelect: ptr(true),
+	}}}
+	parent := &v1beta1.ClusterServingRuntime{ObjectMeta: metav1.ObjectMeta{Name: "parent"}}
+	parent.Spec.Containers = []corev1.Container{{Name: "runner", Image: "example:v1"}}
+	fallback := &v1beta1.ClusterServingRuntime{ObjectMeta: metav1.ObjectMeta{Name: "standalone"}, Spec: spec}
+	child := &v1beta1.ServingRuntime{ObjectMeta: metav1.ObjectMeta{
+		Name: "child", Namespace: service.Namespace,
+		Annotations: map[string]string{constants.RuntimeInheritFromAnnotationKey: parent.Name},
+	}, Spec: spec}
+	cl := fakeclient.New(t, fakeclient.WithObjects(child, parent, fallback))
+	for _, tc := range []struct {
+		depth int
+		want  []string
+	}{
+		{1, []string{fallback.Name}},
+		{2, []string{child.Name, fallback.Name}},
+		{0, []string{child.Name, fallback.Name}},
+	} {
+		cfg := NewConfig(cl)
+		cfg.InheritMaxDepth = tc.depth
+		selector := NewWithConfig(cfg)
+		matches, err := selector.GetCompatibleRuntimes(t.Context(), model, service, service.Namespace)
+		require.NoError(t, err)
+		var names []string
+		for _, match := range matches {
+			names = append(names, match.Name)
+		}
+		require.Equal(t, tc.want, names, "limit %d", tc.depth)
+		choice, err := selector.SelectRuntime(t.Context(), model, service)
+		require.NoError(t, err)
+		require.Equal(t, tc.want[0], choice.Name)
+		if choice.Name == child.Name {
+			require.Equal(t, parent.Spec.Containers, choice.Spec.Containers)
+		}
+	}
 }
 
 func TestValidateModel(t *testing.T) {

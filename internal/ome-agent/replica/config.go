@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/viper"
 
 	"sigs.k8s.io/ome/internal/ome-agent/replica/common"
+	"sigs.k8s.io/ome/internal/ome-agent/replica/replicator"
 	"sigs.k8s.io/ome/pkg/afero"
 	"sigs.k8s.io/ome/pkg/agentconfig"
 	"sigs.k8s.io/ome/pkg/logging"
@@ -31,6 +32,8 @@ type Config struct {
 	// It must stop the previous uploader before starting another with the same ID.
 	ArtifactUploadLockOwnerID string `mapstructure:"artifact_upload_lock_owner_id"`
 
+	Transfer replicator.MultipartTransfer `mapstructure:"replica"`
+
 	Source struct {
 		StorageURIStr  string `mapstructure:"storage_uri" validate:"required"`
 		OCIOSDataStore *ociobjectstore.OCIOSDataStore
@@ -44,6 +47,19 @@ type Config struct {
 		PVCFileSystem  *afero.OsFs
 		ChecksumConfig *common.ChecksumConfig `mapstructure:"checksum"`
 	} `mapstructure:"target"`
+}
+
+func (c *Config) transferSettings() []agentconfig.TransferSetting {
+	return []agentconfig.TransferSetting{
+		agentconfig.PartSize("replica.upload_chunk_size_mb", c.Transfer.UploadChunkSizeMB),
+		agentconfig.Count("replica.upload_threads", c.Transfer.UploadThreads),
+		agentconfig.PartSize("replica.download_chunk_size_mb", c.Transfer.DownloadChunkSizeMB),
+		agentconfig.Count("replica.download_threads", c.Transfer.DownloadThreads),
+	}
+}
+
+func (c *Config) validateTransfer() error {
+	return agentconfig.ValidateTransferSettings(c.transferSettings())
 }
 
 // defaultConfig holds the values a replica run uses unless its file sets them.
@@ -64,6 +80,9 @@ func defaultConfig() Config {
 func newConfig(v *viper.Viper, params replicaParams) (*Config, error) {
 	c, err := agentconfig.Load(v, defaultConfig())
 	if err != nil {
+		return nil, err
+	}
+	if err := agentconfig.CheckTransferInput(v, c.transferSettings()); err != nil {
 		return nil, err
 	}
 	c.AnotherLogger = params.AnotherLogger
@@ -96,7 +115,7 @@ func (c *Config) Validate() error {
 	if err := storage.ValidateStorageURI(c.Target.StorageURIStr); err != nil {
 		return fmt.Errorf("invalid target storage URI %s - %w", c.Target.StorageURIStr, err)
 	}
-	return nil
+	return c.validateTransfer()
 }
 
 func (c *Config) ValidateRequiredDependencies(sourceStorageType storage.StorageType, targetStorageType storage.StorageType) error {

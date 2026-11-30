@@ -58,17 +58,20 @@ type ObjectTransfer interface {
 	Upload(store *ociobjectstore.OCIOSDataStore, object ociobjectstore.ObjectURI, filePath string) error
 }
 
-// MultipartTransfer moves objects with the store's multipart download and upload.
-type MultipartTransfer struct{}
+// MultipartTransfer controls the part size and thread count for each direction of a copy.
+type MultipartTransfer struct {
+	UploadChunkSizeMB   int `mapstructure:"upload_chunk_size_mb"`
+	UploadThreads       int `mapstructure:"upload_threads"`
+	DownloadChunkSizeMB int `mapstructure:"download_chunk_size_mb"`
+	DownloadThreads     int `mapstructure:"download_threads"`
+}
 
-func (MultipartTransfer) Download(store *ociobjectstore.OCIOSDataStore, object ociobjectstore.ObjectURI, directory string) error {
+func (t MultipartTransfer) Download(store *ociobjectstore.OCIOSDataStore, object ociobjectstore.ObjectURI, directory string) error {
 	if store == nil {
 		return fmt.Errorf("source ociOSDataStore is nil")
 	}
 
-	err := store.MultipartDownload(object, directory,
-		ociobjectstore.WithChunkSize(DefaultDownloadChunkSizeInMB),
-		ociobjectstore.WithThreads(DefaultDownloadThreads))
+	err := t.download(store, object, directory)
 	if err != nil {
 		store.Config.AnotherLogger.Errorf("Failed to download object %s: %+v", object.ObjectName, err)
 		return err
@@ -76,15 +79,30 @@ func (MultipartTransfer) Download(store *ociobjectstore.OCIOSDataStore, object o
 	return nil
 }
 
-func (MultipartTransfer) Upload(store *ociobjectstore.OCIOSDataStore, object ociobjectstore.ObjectURI, filePath string) error {
+func (t MultipartTransfer) Upload(store *ociobjectstore.OCIOSDataStore, object ociobjectstore.ObjectURI, filePath string) error {
 	if store == nil {
 		return fmt.Errorf("target ociOSDataStore is nil")
 	}
 
-	err := store.MultipartFileUpload(filePath, object, DefaultUploadChunkSizeInMB, DefaultUploadThreads)
+	err := t.upload(store, object, filePath)
 	if err != nil {
 		store.Config.AnotherLogger.Errorf("Failed to upload %s: %+v", object.ObjectName, err)
 		return err
 	}
 	return nil
+}
+
+type multipartStore interface {
+	MultipartDownload(ociobjectstore.ObjectURI, string, ...ociobjectstore.DownloadOption) error
+	MultipartFileUpload(string, ociobjectstore.ObjectURI, int, int) error
+}
+
+func (t MultipartTransfer) download(store multipartStore, object ociobjectstore.ObjectURI, directory string) error {
+	return store.MultipartDownload(object, directory,
+		ociobjectstore.WithChunkSize(t.DownloadChunkSizeMB),
+		ociobjectstore.WithThreads(t.DownloadThreads))
+}
+
+func (t MultipartTransfer) upload(store multipartStore, object ociobjectstore.ObjectURI, filePath string) error {
+	return store.MultipartFileUpload(filePath, object, t.UploadChunkSizeMB, t.UploadThreads)
 }

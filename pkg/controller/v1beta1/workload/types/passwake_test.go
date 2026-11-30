@@ -3,6 +3,8 @@ package types
 import (
 	"testing"
 	"time"
+
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 func TestPassWake_KeepsTheEarliestInterval(t *testing.T) {
@@ -38,5 +40,20 @@ func TestPassWake_IsNilSafe(t *testing.T) {
 	w.Observe(time.Second)
 	if w.Pending() != 0 || w.Bare() {
 		t.Fatalf("a nil sink reports nothing: got pending=%v bare=%v", w.Pending(), w.Bare())
+	}
+}
+
+// A check for a retry record waits behind work that requested controller
+// backoff. With an explicit rollout interval, the earlier check wins.
+func TestPassWake_RecoveryCheckWithOtherRequests(t *testing.T) {
+	var w PassWake
+	w.Observe(0)
+	w.ObserveRetryRecord(20 * time.Second)
+	if got := w.Result(ctrl.Result{}); got != RequeueNow() {
+		t.Fatalf("next check %+v, want a rate-limited retry", got)
+	}
+	w.Observe(30 * time.Second)
+	if got := w.Result(ctrl.Result{}); got != PassRequeue(20*time.Second) {
+		t.Fatalf("next check %+v, want 20s", got)
 	}
 }

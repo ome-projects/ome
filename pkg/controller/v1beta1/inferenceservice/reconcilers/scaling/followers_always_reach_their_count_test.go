@@ -629,7 +629,7 @@ func (w *modelWorld) pass(st *modelState) passResult {
 		modes[m.comp] = constants.OMENative
 	}
 	st.statusBefore = st.status.DeepCopy()
-	targets, err := ResolveTargets(w.ctx, store, isvc, policy, source, bounds, modes)
+	targets, err := ResolveTargets(w.ctx, store, isvc, policy, source, bounds, modes, autoscaler.Defaults{MinReplicas: ptr.To(1)})
 	if err != nil {
 		res.err = fmt.Errorf("resolve targets: %w", err)
 		return res

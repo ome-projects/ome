@@ -16,6 +16,7 @@ import (
 // observation to the request the manager's cache answers without a copy,
 // and the live observation, the canary's, to a plain list.
 func TestObservePerRevisionPods_AsksTheCacheForItsOwnPods(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	engine := v1beta1.EngineComponent
 	lists := fakeclient.CountingVerb(fakeclient.List).OnKind(&corev1.PodList{})
@@ -50,6 +51,7 @@ func TestObservePerRevisionPods_AsksTheCacheForItsOwnPods(t *testing.T) {
 // and copies none of them, and the pass leaves the service and the pods as
 // they were.
 func TestCoordinationPassCopiesNoPod(t *testing.T) {
+	t.Parallel()
 	shapes := passFleetShapes()
 	f := buildPassFleet(t, shapes[len(shapes)-1])
 	f.pass(t)

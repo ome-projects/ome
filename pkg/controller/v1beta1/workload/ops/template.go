@@ -3,10 +3,12 @@ package ops
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
@@ -32,6 +34,63 @@ type podTemplate struct {
 	// ends the attempt and charges the revision; a repair rebuilding the
 	// revision the Instance already ran sets refusalIsTheRepairsToRetry.
 	refusal refusedCreateReading
+}
+
+// rebuildExclusions applies moves in order and skips a move that would remove a member's last eligible node.
+func (t podTemplate) rebuildExclusions(ctx context.Context, nodes client.Reader, inst workload.InstancePlan) ([]workload.NodeExclusion, error) {
+	exclusions := inst.ExcludedNodes
+	if !slices.ContainsFunc(exclusions, func(e workload.NodeExclusion) bool { return e.EveryRevision }) {
+		return exclusions, nil
+	}
+	avoidHosts := excludedRevisionHostnames(exclusions, t.revision)
+	hasWorker := slices.ContainsFunc(inst.Runners, func(runner workload.RunnerPlan) bool {
+		return runner.Name == workload.RunnerWorker && runner.Size > 0
+	})
+	choices, err := t.memberNodeChoices(ctx, nodes, hasWorker, avoidHosts)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(exclusions), func(exclusion workload.NodeExclusion) bool {
+		return exclusion.EveryRevision && !excludeMoveNode(choices, exclusion.Node)
+	}), nil
+}
+
+// excludedRevisionHostnames collects the hostnames ruled out by relocations for this revision.
+func excludedRevisionHostnames(exclusions []workload.NodeExclusion, revision query.RevisionID) sets.Set[string] {
+	hostnames := sets.New[string]()
+	for _, exclusion := range exclusions {
+		if !exclusion.EveryRevision && exclusionBindsRevision(exclusion, revision) {
+			hostnames.Insert(exclusion.Node)
+		}
+	}
+	return hostnames
+}
+
+// excludeMoveNode removes the node from every member's choices unless it is a member's only choice.
+func excludeMoveNode(choices []sets.Set[string], node string) bool {
+	for _, allowed := range choices {
+		if len(allowed) == 1 && allowed.Has(node) {
+			return false
+		}
+	}
+	for _, allowed := range choices {
+		allowed.Delete(node)
+	}
+	return true
+}
+
+// A manual request names a Kubernetes node. A fixed node or hostname in the template must remain available.
+func movePlacementConflicts(spec *corev1.PodSpec, excluded []string) bool {
+	if spec == nil || len(excluded) == 0 {
+		return false
+	}
+	if spec.NodeName != "" && slices.Contains(excluded, spec.NodeName) {
+		return true
+	}
+	if hostname := spec.NodeSelector[corev1.LabelHostname]; hostname != "" && slices.Contains(excluded, hostname) {
+		return true
+	}
+	return requiredPlacementConflicts(spec, excluded, true)
 }
 
 // desiredTemplate is the Component's current template, stamped with rev.

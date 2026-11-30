@@ -30,8 +30,7 @@ import (
 //     shadowing Resolve applies (a same-namespace parent hides a
 //     cluster-scoped one of the same name). Honouring it here would also
 //     silently drop dependents at the moment a shadowing parent is deleted.
-//   - Depth is uncapped. A chain longer than RuntimeInheritMaxDepth is
-//     invalid, and its members need the reconcile that reports so.
+//   - Visit every depth so the controller also reports chains that exceed the configured limit.
 //
 // Scope is enforced where it cannot cause a miss: a ServingRuntime is only
 // inheritable from within its own namespace, so a namespaced node never

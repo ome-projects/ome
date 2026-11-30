@@ -35,6 +35,7 @@ func keepLiveStatus(phase v1beta1.CoordinationPhase, ready corev1.ConditionStatu
 // dropped, and the conditions stay sorted by type as the condition manager
 // keeps them.
 func TestKeepLiveEntries(t *testing.T) {
+	t.Parallel()
 	ready := apis.ConditionType(v1beta1.RolloutCoordinationReady)
 
 	t.Run("the live entry and its condition replace the copy's", func(t *testing.T) {

@@ -1,7 +1,7 @@
 package placementprojection
 
 import (
-	"time"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ome "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	v "sigs.k8s.io/ome/pkg/cli/report/v1alpha1"
@@ -92,8 +92,8 @@ func routingProbeIntent(probe *ome.RoutingProbeSpec) v.PlacementRoutingProbeInte
 	out.Method = routingMethod(probe.Method)
 	out.AcceptStatusCount = len(probe.AcceptStatuses)
 	out.GateStatusCount = len(probe.GateStatuses)
-	out.Period = routingDeclaredDuration(probe.Period.Duration)
-	out.Timeout = routingDeclaredDuration(probe.Timeout.Duration)
+	out.Period = routingDeclaredDuration(probe.Period)
+	out.Timeout = routingDeclaredDuration(probe.Timeout)
 	out.FailureThreshold = probe.FailureThreshold
 	out.SuccessThreshold = probe.SuccessThreshold
 	switch probe.AllFailedPolicy {
@@ -121,19 +121,20 @@ func routingCapacityIntent(capacity *ome.RoutingCapacitySpec) v.PlacementRouting
 	out.Method = routingMethod(capacity.Method)
 	out.FormatPresent = capacity.Format != ""
 	out.OptionCount = len(capacity.Options)
-	out.Period = routingDeclaredDuration(capacity.Period.Duration)
-	out.Timeout = routingDeclaredDuration(capacity.Timeout.Duration)
+	out.Period = routingDeclaredDuration(capacity.Period)
+	out.Timeout = routingDeclaredDuration(capacity.Timeout)
 	out.Samples = capacity.Samples
 	out.Quorum = capacity.Quorum
-	out.MaxAge = routingDeclaredDuration(capacity.MaxAge.Duration)
+	out.MaxAge = routingDeclaredDuration(capacity.MaxAge)
 	return out
 }
 
-func routingDeclaredDuration(value time.Duration) string {
-	if value == 0 {
+// routingDeclaredDuration renders a duration the spec declares. An unset or zero duration renders as empty.
+func routingDeclaredDuration(value *metav1.Duration) string {
+	if value == nil || value.Duration == 0 {
 		return ""
 	}
-	return value.String()
+	return value.Duration.String()
 }
 
 func routingPublisherIntent(publisher *ome.RoutingPublisherSpec) v.PlacementRoutingPublisherIntent {

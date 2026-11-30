@@ -2,9 +2,11 @@ package escalation_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -412,7 +414,7 @@ func TestReconcileGatedDeadlines_PausedHoldParksAndRearms(t *testing.T) {
 		t.Fatalf("ReconcileGatedDeadlines (held): %v", err)
 	}
 	if !(*store)[0].Operation.Deadline.IsZero() {
-		t.Errorf("held Deadline: got %v want zero (parked)", (*store)[0].Operation.Deadline)
+		t.Errorf("held deadline: got %v, want zero while admission holds the instance", (*store)[0].Operation.Deadline)
 	}
 
 	released := []workloadtypes.InstanceStatus{{
@@ -958,5 +960,797 @@ func TestReconcilePausedMigrationDeadlines_NoWindowLeavesAClearedClockStanding(t
 	}
 	if f.writes != 1 {
 		t.Fatalf("writes = %d, want 1 (the clearing)", f.writes)
+	}
+}
+
+type gatedDeadlineWrite struct {
+	index    int32
+	deadline metav1.Time
+}
+
+// gatedLockFixture runs ReconcileGatedDeadlines over rows with a fixed
+// clock and records every deadline write in order. failOn makes the
+// write for that row fail with the mapped error.
+type gatedLockFixture struct {
+	input  workloadtypes.ReconcileInput
+	store  []workloadtypes.InstanceStatus
+	writes []gatedDeadlineWrite
+	failOn map[int32]error
+}
+
+func newGatedLockFixture(now time.Time, rows []workloadtypes.InstanceStatus, failOn map[int32]error) *gatedLockFixture {
+	fixture := &gatedLockFixture{failOn: failOn}
+	fixture.store = copyDeadlineRows(rows)
+	fixture.input = workloadtypes.ReconcileInput{
+		Clock: clocktesting.NewFakeClock(now),
+		MutateInstance: func(_ context.Context, index int32, mutate func(*workloadtypes.InstanceStatus) bool) error {
+			if err, ok := fixture.failOn[index]; ok {
+				return err
+			}
+			for i := range fixture.store {
+				if fixture.store[i].Index != index {
+					continue
+				}
+				if mutate(&fixture.store[i]) {
+					fixture.writes = append(fixture.writes, gatedDeadlineWrite{index: index, deadline: fixture.store[i].Operation.Deadline})
+				}
+				return nil
+			}
+			return nil
+		},
+	}
+	return fixture
+}
+
+// Each writer gets its own operation so changing a deadline leaves the example and its observation intact.
+func copyDeadlineRows(rows []workloadtypes.InstanceStatus) []workloadtypes.InstanceStatus {
+	copied := append([]workloadtypes.InstanceStatus(nil), rows...)
+	for position, row := range rows {
+		if row.Operation != nil {
+			operation := *row.Operation
+			copied[position].Operation = &operation
+		}
+	}
+	return copied
+}
+
+// The shared clocks and deadlines the lock tables build on.
+var (
+	lockNow          = time.Unix(0, 0).UTC()
+	lockWindow       = 30 * time.Minute
+	lockStopped      = metav1.Time{}
+	lockExpired      = metav1.NewTime(lockNow.Add(-time.Hour))
+	lockRunning      = metav1.NewTime(lockNow.Add(20 * time.Minute))
+	lockStarted      = metav1.NewTime(lockNow.Add(lockWindow))
+	lockLiveHour     = metav1.NewTime(lockNow.Add(time.Hour))
+	lockRefusedAt    = metav1.NewTime(lockNow.Add(-time.Minute))
+	lockWriteRefused = errors.New("write refused")
+)
+
+const refusedHeldDeadline = "park deadline for held instance 0: write refused"
+
+func lockOperation(waiting string, deadline metav1.Time, surge *int32, refused *metav1.Time) *workloadtypes.InstanceOperation {
+	return &workloadtypes.InstanceOperation{Type: workloadtypes.InstanceOperationCreate, Waiting: waiting, Deadline: deadline, SurgeIndex: surge, CapacityRefusedAt: refused}
+}
+
+func lockRow(index int32, phase workloadtypes.InstancePhase, operation *workloadtypes.InstanceOperation) workloadtypes.InstanceStatus {
+	return workloadtypes.InstanceStatus{Index: index, Phase: phase, Operation: operation}
+}
+
+func lockRecord(request string, trigger workloadtypes.MigrationTrigger, phase workloadtypes.MigrationPhase, deadline metav1.Time) workloadtypes.MigrationRecord {
+	return workloadtypes.MigrationRecord{RequestUUID: request, Trigger: trigger, Phase: phase, SourceInstance: 2, Deadline: deadline}
+}
+
+func lockSurgeIndex(value int32) *int32 {
+	return &value
+}
+
+func lockClosedFresh(record workloadtypes.MigrationRecord) workloadtypes.MigrationRecord {
+	record.Phase = workloadtypes.MigrationPhaseCompleted
+	return record
+}
+
+func lockStoppedFresh(record workloadtypes.MigrationRecord) workloadtypes.MigrationRecord {
+	record.Deadline = metav1.Time{}
+	return record
+}
+
+func lockStartedFresh(record workloadtypes.MigrationRecord) workloadtypes.MigrationRecord {
+	record.Deadline = lockLiveHour
+	return record
+}
+
+// Advancing after each read makes two clock readings give different deadlines.
+type deadlinePassClock struct {
+	*clocktesting.FakeClock
+	reads int
+}
+
+func (clock *deadlinePassClock) Now() time.Time {
+	current := clock.FakeClock.Now()
+	clock.reads++
+	clock.Step(time.Second)
+	return current
+}
+
+func TestReconcileGatedDeadlines_RestartsUseOneTime(t *testing.T) {
+	rows := []workloadtypes.InstanceStatus{
+		lockRow(7, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil)),
+		lockRow(2, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil)),
+	}
+	fixture := newGatedLockFixture(lockNow, rows, nil)
+	clock := &deadlinePassClock{FakeClock: clocktesting.NewFakeClock(lockNow)}
+	fixture.input.Clock = clock
+	if err := escalation.ReconcileGatedDeadlines(context.Background(), fixture.input, rows, nil, lockWindow); err != nil {
+		t.Fatal(err)
+	}
+	if clock.reads != 1 {
+		t.Errorf("read the clock %d times for two instances, want once", clock.reads)
+	}
+	checkGatedLockWrites(t, []gatedDeadlineWrite{{index: 7, deadline: lockStarted}, {index: 2, deadline: lockStarted}}, fixture.writes)
+}
+
+func TestReconcilePausedMigrationDeadlines_RestartsUseOneTime(t *testing.T) {
+	records := []workloadtypes.MigrationRecord{
+		lockRecord("second", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseAccepted, lockStopped),
+		lockRecord("first", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockStopped),
+	}
+	fixture := newMigrationLockFixture(lockNow, records)
+	clock := &deadlinePassClock{FakeClock: clocktesting.NewFakeClock(lockNow)}
+	fixture.input.Clock = clock
+	if err := escalation.ReconcilePausedMigrationDeadlines(context.Background(), fixture.input, false, lockWindow); err != nil {
+		t.Fatal(err)
+	}
+	if clock.reads != 1 {
+		t.Errorf("read the clock %d times for two moves, want once", clock.reads)
+	}
+	expected := map[string]metav1.Time{"first": lockStarted, "second": lockStarted}
+	checkMigrationLockDeadlines(t, expected, fixture.store, "stored")
+	checkMigrationLockDeadlines(t, expected, fixture.input.ObservedState.Migrations, "observed")
+}
+
+type gatedLockCase struct {
+	name            string
+	rows            []workloadtypes.InstanceStatus
+	gated           map[int32]bool
+	timeout         time.Duration
+	failOn          map[int32]error
+	wantError       string
+	want            map[int32]metav1.Time
+	wantNoOperation bool
+	wantWrites      []gatedDeadlineWrite
+}
+
+var gatedLockCases = []gatedLockCase{
+	{
+		name:            "a row with no operation is left alone while gated",
+		rows:            []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, nil)},
+		gated:           map[int32]bool{0: true},
+		timeout:         lockWindow,
+		wantNoOperation: true,
+	},
+	{
+		name:    "a Ready row keeps its deadline while gated",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseReady, lockOperation("", lockRunning, nil, nil))},
+		gated:   map[int32]bool{0: true},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockRunning},
+	},
+	{
+		name:    "a Failed row keeps its deadline while gated",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseFailed, lockOperation("", lockExpired, nil, nil))},
+		gated:   map[int32]bool{0: true},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockExpired},
+	},
+	{
+		name:    "a Deleting row keeps its deadline while gated",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseDeleting, lockOperation("", lockExpired, nil, nil))},
+		gated:   map[int32]bool{0: true},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockExpired},
+	},
+	{
+		name:    "a Pending row keeps its deadline while gated",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhasePending, lockOperation("", lockRunning, nil, nil))},
+		gated:   map[int32]bool{0: true},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockRunning},
+	},
+	{
+		name: "an update attempt the escalation pass stopped keeps a live deadline while gated",
+		rows: []workloadtypes.InstanceStatus{{
+			Index: 0,
+			Phase: workloadtypes.InstancePhaseUpdating,
+			Operation: &workloadtypes.InstanceOperation{
+				Type:           workloadtypes.InstanceOperationUpdate,
+				Step:           workloadtypes.UpdateStepParked,
+				TargetRevision: "own-engine-newhash",
+				Waiting:        string(workloadtypes.RolloutHoldGateRetryBlock),
+				Deadline:       lockRunning,
+			},
+		}},
+		gated:   map[int32]bool{0: true},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockRunning},
+	},
+	{
+		name:    "a gate-held row with a stopped clock is not written again",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil))},
+		gated:   map[int32]bool{0: true},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockStopped},
+	},
+	{
+		name:    "a released row with a stopped clock and no window keeps it stopped",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil))},
+		gated:   map[int32]bool{},
+		timeout: 0,
+		want:    map[int32]metav1.Time{0: lockStopped},
+	},
+	{
+		name:    "a released row with a stopped clock and a negative window keeps it stopped",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil))},
+		gated:   map[int32]bool{},
+		timeout: -time.Second,
+		want:    map[int32]metav1.Time{0: lockStopped},
+	},
+	{
+		// No write is attempted, so a failing writer is never
+		// asked and the pass reports no error.
+		name:    "a released row with a stopped clock and no window reports no error when writes fail",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil))},
+		gated:   map[int32]bool{},
+		timeout: 0,
+		failOn:  map[int32]error{0: lockWriteRefused},
+		want:    map[int32]metav1.Time{0: lockStopped},
+	},
+	{
+		name:       "an admission-unavailable wait stops the clock",
+		rows:       []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation(workloadtypes.RejectionReasonAdmissionUnavailable, lockExpired, nil, nil))},
+		gated:      map[int32]bool{},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockStopped},
+		wantWrites: []gatedDeadlineWrite{{index: 0, deadline: lockStopped}},
+	},
+	{
+		name:       "a node-unknown wait stops the clock",
+		rows:       []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation(workloadtypes.WaitingReasonNodeUnknown, lockExpired, nil, nil))},
+		gated:      map[int32]bool{},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockStopped},
+		wantWrites: []gatedDeadlineWrite{{index: 0, deadline: lockStopped}},
+	},
+	{
+		name:       "a recorded quota refusal without its token stops the clock",
+		rows:       []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockExpired, nil, &lockRefusedAt))},
+		gated:      map[int32]bool{},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockStopped},
+		wantWrites: []gatedDeadlineWrite{{index: 0, deadline: lockStopped}},
+	},
+	{
+		name:       "a pod-group wait on the row itself stops the clock",
+		rows:       []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation(workloadtypes.WaitingReasonPodGroupTerminating, lockExpired, nil, nil))},
+		gated:      map[int32]bool{},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockStopped},
+		wantWrites: []gatedDeadlineWrite{{index: 0, deadline: lockStopped}},
+	},
+	{
+		name: "a gate entry for another row does not hold this row",
+		rows: []workloadtypes.InstanceStatus{
+			lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockExpired, nil, nil)),
+			lockRow(1, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil)),
+		},
+		gated:      map[int32]bool{7: true},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockExpired, 1: lockStarted},
+		wantWrites: []gatedDeadlineWrite{{index: 1, deadline: lockStarted}},
+	},
+	{
+		name:       "a gate entry set to false does not hold the row",
+		rows:       []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil))},
+		gated:      map[int32]bool{0: false},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockStarted},
+		wantWrites: []gatedDeadlineWrite{{index: 0, deadline: lockStarted}},
+	},
+	{
+		name:    "a surge index with no row leaves a live deadline running",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseUpdating, lockOperation("", lockExpired, lockSurgeIndex(9), nil))},
+		gated:   map[int32]bool{},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockExpired},
+	},
+	{
+		name:       "a surge index with no row starts a stopped clock again",
+		rows:       []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseUpdating, lockOperation("", lockStopped, lockSurgeIndex(9), nil))},
+		gated:      map[int32]bool{},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockStarted},
+		wantWrites: []gatedDeadlineWrite{{index: 0, deadline: lockStarted}},
+	},
+	{
+		name: "a surge row with no wait leaves the source deadline running",
+		rows: []workloadtypes.InstanceStatus{
+			{Index: 0, Phase: workloadtypes.InstancePhaseUpdating, Operation: &workloadtypes.InstanceOperation{Type: workloadtypes.InstanceOperationUpdate, Step: workloadtypes.UpdateStepSurge, SurgeIndex: lockSurgeIndex(1), Deadline: lockExpired}},
+			lockRow(1, workloadtypes.InstancePhaseCreating, lockOperation("", lockRunning, nil, nil)),
+		},
+		gated:   map[int32]bool{},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockExpired, 1: lockRunning},
+	},
+	{
+		name: "a surge row with no operation starts the source clock again",
+		rows: []workloadtypes.InstanceStatus{
+			{Index: 0, Phase: workloadtypes.InstancePhaseUpdating, Operation: &workloadtypes.InstanceOperation{Type: workloadtypes.InstanceOperationUpdate, Step: workloadtypes.UpdateStepSurge, SurgeIndex: lockSurgeIndex(1), Deadline: lockStopped}},
+			lockRow(1, workloadtypes.InstancePhaseCreating, nil),
+		},
+		gated:      map[int32]bool{},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockStarted},
+		wantWrites: []gatedDeadlineWrite{{index: 0, deadline: lockStarted}},
+	},
+	{
+		name:       "a restart measures the window from the pass that clears the hold",
+		rows:       []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil))},
+		gated:      map[int32]bool{},
+		timeout:    lockWindow,
+		want:       map[int32]metav1.Time{0: lockStarted},
+		wantWrites: []gatedDeadlineWrite{{index: 0, deadline: lockStarted}},
+	},
+	{
+		name:    "a wait the engine itself must answer keeps the clock running",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseUpdating, lockOperation(workloadtypes.WaitingReasonSourceUnrouted, lockExpired, nil, nil))},
+		gated:   map[int32]bool{},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockExpired},
+	},
+	{
+		name:    "a wait on a retired replacement keeps the clock running",
+		rows:    []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseUpdating, lockOperation(workloadtypes.WaitingReasonRetiredReplacementTerminating, lockExpired, nil, nil))},
+		gated:   map[int32]bool{},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockExpired},
+	},
+	{
+		name:      "a refused write while held names the instance",
+		rows:      []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockExpired, nil, nil))},
+		gated:     map[int32]bool{0: true},
+		timeout:   lockWindow,
+		failOn:    map[int32]error{0: lockWriteRefused},
+		wantError: refusedHeldDeadline,
+		want:      map[int32]metav1.Time{0: lockExpired},
+	},
+	{
+		name:      "a refused write after the release names the instance",
+		rows:      []workloadtypes.InstanceStatus{lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil))},
+		gated:     map[int32]bool{},
+		timeout:   lockWindow,
+		failOn:    map[int32]error{0: lockWriteRefused},
+		wantError: "restart deadline for released instance 0: write refused",
+		want:      map[int32]metav1.Time{0: lockStopped},
+	},
+	{
+		name: "a refused write stops the pass at that row",
+		rows: []workloadtypes.InstanceStatus{
+			lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockExpired, nil, nil)),
+			lockRow(1, workloadtypes.InstancePhaseCreating, lockOperation("", lockExpired, nil, nil)),
+		},
+		gated:     map[int32]bool{0: true, 1: true},
+		timeout:   lockWindow,
+		failOn:    map[int32]error{0: lockWriteRefused},
+		wantError: refusedHeldDeadline,
+		want:      map[int32]metav1.Time{0: lockExpired, 1: lockExpired},
+	},
+	{
+		name: "one pass stops, starts and leaves each clock in row order",
+		rows: []workloadtypes.InstanceStatus{
+			lockRow(0, workloadtypes.InstancePhaseCreating, lockOperation("", lockExpired, nil, nil)),
+			lockRow(1, workloadtypes.InstancePhaseCreating, lockOperation("", lockStopped, nil, nil)),
+			lockRow(2, workloadtypes.InstancePhaseCreating, lockOperation("", lockRunning, nil, nil)),
+			lockRow(3, workloadtypes.InstancePhaseReady, lockOperation("", lockRunning, nil, nil)),
+		},
+		gated:   map[int32]bool{0: true, 3: true},
+		timeout: lockWindow,
+		want:    map[int32]metav1.Time{0: lockStopped, 1: lockStarted, 2: lockRunning, 3: lockRunning},
+		wantWrites: []gatedDeadlineWrite{
+			{index: 0, deadline: lockStopped},
+			{index: 1, deadline: lockStarted},
+		},
+	},
+}
+
+func runGatedLockCase(t *testing.T, now time.Time, testCase gatedLockCase, writeRefused error) {
+	t.Helper()
+	observed := copyDeadlineRows(testCase.rows)
+	fixture := newGatedLockFixture(now, testCase.rows, testCase.failOn)
+	err := escalation.ReconcileGatedDeadlines(context.Background(), fixture.input, observed, testCase.gated, testCase.timeout)
+	checkGatedLockError(t, testCase, err, writeRefused)
+	if difference := cmp.Diff(testCase.rows, observed); difference != "" {
+		t.Errorf("deadline pass changed the observed instances (-before +after)\n%s", difference)
+	}
+	checkGatedLockDeadlines(t, testCase.want, fixture.store)
+	if testCase.wantNoOperation && (len(fixture.store) != 1 || fixture.store[0].Operation != nil) {
+		t.Errorf("the row must still carry no operation: %+v", fixture.store)
+	}
+	checkGatedLockWrites(t, testCase.wantWrites, fixture.writes)
+}
+
+func checkGatedLockError(t *testing.T, testCase gatedLockCase, err error, writeRefused error) {
+	t.Helper()
+	if testCase.wantError == "" {
+		if err != nil {
+			t.Fatalf("unexpected deadline error: %v", err)
+		}
+		return
+	}
+	if err == nil || err.Error() != testCase.wantError || !errors.Is(err, writeRefused) {
+		t.Fatalf("error = %v, want %q wrapping the refused write", err, testCase.wantError)
+	}
+}
+
+func checkGatedLockDeadlines(t *testing.T, want map[int32]metav1.Time, store []workloadtypes.InstanceStatus) {
+	t.Helper()
+	for index, wantDeadline := range want {
+		var got metav1.Time
+		found := false
+		for i := range store {
+			if store[i].Index == index && store[i].Operation != nil {
+				got, found = store[i].Operation.Deadline, true
+			}
+		}
+		if !found {
+			t.Fatalf("row %d: the stored row carries no operation", index)
+		}
+		if !got.Equal(&wantDeadline) {
+			t.Errorf("row %d deadline: got %v want %v", index, got, wantDeadline)
+		}
+	}
+}
+
+func checkGatedLockWrites(t *testing.T, want, got []gatedDeadlineWrite) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("writes: got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i].index != want[i].index || !got[i].deadline.Equal(&want[i].deadline) {
+			t.Errorf("write %d: got %+v want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestReconcileGatedDeadlines_LockRules(t *testing.T) {
+	for _, testCase := range gatedLockCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			runGatedLockCase(t, lockNow, testCase, lockWriteRefused)
+		})
+	}
+}
+
+func TestReconcileGatedDeadlines_WritesOnceDuringEachWait(t *testing.T) {
+	for _, wait := range []struct {
+		name    string
+		reason  string
+		gate    bool
+		refusal *metav1.Time
+		onSurge bool
+	}{
+		{name: "admission gate", gate: true},
+		{name: "quota refusal time", refusal: &lockRefusedAt},
+		{name: "quota", reason: workloadtypes.RejectionReasonQuotaExceeded},
+		{name: "admission unavailable", reason: workloadtypes.RejectionReasonAdmissionUnavailable},
+		{name: "unschedulable", reason: workloadtypes.WaitingReasonUnschedulable},
+		{name: "pod group", reason: workloadtypes.WaitingReasonPodGroupTerminating},
+		{name: "unknown node", reason: workloadtypes.WaitingReasonNodeUnknown},
+		{name: "capacity provisioning", reason: workloadtypes.WaitingReasonCapacityProvisioning},
+		{name: "pause", reason: workloadtypes.WaitingReasonPaused},
+		{name: "replacement waiting for quota", onSurge: true},
+	} {
+		t.Run(wait.name, func(t *testing.T) {
+			rows := []workloadtypes.InstanceStatus{lockRow(2, workloadtypes.InstancePhaseCreating,
+				lockOperation(wait.reason, lockRunning, nil, wait.refusal))}
+			if wait.onSurge {
+				rows[0].Phase = workloadtypes.InstancePhaseUpdating
+				rows[0].Operation.Type = workloadtypes.InstanceOperationUpdate
+				rows[0].Operation.Step = workloadtypes.UpdateStepSurge
+				rows[0].Operation.SurgeIndex = lockSurgeIndex(4)
+				rows = append(rows, lockRow(4, workloadtypes.InstancePhaseCreating,
+					lockOperation(workloadtypes.RejectionReasonQuotaExceeded, lockStopped, nil, nil)))
+			}
+			checkHeldDeadlineOnTwoPasses(t, rows, map[int32]bool{2: wait.gate})
+		})
+	}
+}
+
+func checkHeldDeadlineOnTwoPasses(t *testing.T, rows []workloadtypes.InstanceStatus, gated map[int32]bool) {
+	t.Helper()
+	fixture := newGatedLockFixture(lockNow, rows, nil)
+	if err := escalation.ReconcileGatedDeadlines(context.Background(), fixture.input, rows, gated, lockWindow); err != nil {
+		t.Fatal(err)
+	}
+	checkGatedLockWrites(t, []gatedDeadlineWrite{{index: 2, deadline: lockStopped}}, fixture.writes)
+	fixture.input.MutateInstance = func(_ context.Context, index int32, _ func(*workloadtypes.InstanceStatus) bool) error {
+		t.Fatalf("instance %d already waits with a stopped clock", index)
+		return nil
+	}
+	if err := escalation.ReconcileGatedDeadlines(context.Background(), fixture.input, fixture.store, gated, lockWindow); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// migrationLockFixture runs ReconcilePausedMigrationDeadlines over move
+// records with a fixed clock and counts the writes that land. alterFresh
+// swaps the fresh record a write decides on, and fail makes the write
+// for that record fail.
+type migrationLockFixture struct {
+	input      workloadtypes.ReconcileInput
+	store      []workloadtypes.MigrationRecord
+	writes     int
+	alterFresh func(workloadtypes.MigrationRecord) workloadtypes.MigrationRecord
+	fail       map[string]error
+}
+
+func newMigrationLockFixture(now time.Time, records []workloadtypes.MigrationRecord) *migrationLockFixture {
+	fixture := &migrationLockFixture{}
+	fixture.store = append([]workloadtypes.MigrationRecord(nil), records...)
+	fixture.input = workloadtypes.ReconcileInput{
+		Clock: clocktesting.NewFakeClock(now),
+		MutateMigration: func(_ context.Context, request string, mutate func(*workloadtypes.MigrationRecord) bool) error {
+			if err, ok := fixture.fail[request]; ok {
+				return err
+			}
+			for i := range fixture.store {
+				if fixture.store[i].RequestUUID != request {
+					continue
+				}
+				if fixture.alterFresh != nil {
+					fixture.store[i] = fixture.alterFresh(fixture.store[i])
+				}
+				fresh := fixture.store[i]
+				if mutate(&fresh) {
+					fixture.store[i] = fresh
+					fixture.writes++
+				}
+				return nil
+			}
+			return nil
+		},
+	}
+	fixture.input.ObservedState.Migrations = append([]workloadtypes.MigrationRecord(nil), records...)
+	return fixture
+}
+
+type migrationLockCase struct {
+	name         string
+	records      []workloadtypes.MigrationRecord
+	paused       bool
+	timeout      time.Duration
+	noWriter     bool
+	alterFresh   func(workloadtypes.MigrationRecord) workloadtypes.MigrationRecord
+	fail         map[string]error
+	wantError    string
+	wantStore    map[string]metav1.Time
+	wantObserved map[string]metav1.Time
+	wantWrites   int
+}
+
+var migrationLockCases = []migrationLockCase{
+	{
+		name:       "an Auto record with no deadline is left alone",
+		records:    []workloadtypes.MigrationRecord{lockRecord("relocation", workloadtypes.MigrationTriggerAuto, workloadtypes.MigrationPhaseRelocated, lockStopped)},
+		paused:     false,
+		timeout:    lockWindow,
+		wantStore:  map[string]metav1.Time{"relocation": lockStopped},
+		wantWrites: 0,
+	},
+	{
+		// Production never writes an open Auto record; the row
+		// holds the trigger rule apart from the phase rule.
+		name:       "an Auto record still open is left alone under a pause",
+		records:    []workloadtypes.MigrationRecord{lockRecord("relocation", workloadtypes.MigrationTriggerAuto, workloadtypes.MigrationPhaseAccepted, lockLiveHour)},
+		paused:     true,
+		timeout:    lockWindow,
+		wantStore:  map[string]metav1.Time{"relocation": lockLiveHour},
+		wantWrites: 0,
+	},
+	{
+		name:       "a manual record that failed keeps its deadline under a pause",
+		records:    []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseFailed, lockLiveHour)},
+		paused:     true,
+		timeout:    lockWindow,
+		wantStore:  map[string]metav1.Time{"move-1": lockLiveHour},
+		wantWrites: 0,
+	},
+	{
+		name:         "a closed manual record leaves the observed copy alone under a pause",
+		records:      []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseCompleted, lockLiveHour)},
+		paused:       true,
+		timeout:      lockWindow,
+		wantStore:    map[string]metav1.Time{"move-1": lockLiveHour},
+		wantObserved: map[string]metav1.Time{"move-1": lockLiveHour},
+		wantWrites:   0,
+	},
+	{
+		name:       "a missing migration writer errors naming the record",
+		records:    []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockLiveHour)},
+		paused:     true,
+		timeout:    lockWindow,
+		noWriter:   true,
+		wantError:  "ReconcilePausedMigrationDeadlines: MutateMigration not wired (uuid=move-1)",
+		wantStore:  map[string]metav1.Time{"move-1": lockLiveHour},
+		wantWrites: 0,
+	},
+	{
+		name:         "a paused move with a stopped clock needs no writer",
+		records:      []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseAccepted, lockStopped)},
+		paused:       true,
+		timeout:      lockWindow,
+		noWriter:     true,
+		wantStore:    map[string]metav1.Time{"move-1": lockStopped},
+		wantObserved: map[string]metav1.Time{"move-1": lockStopped},
+	},
+	{
+		name:       "a missing writer is fine when no record needs a write",
+		records:    []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockLiveHour)},
+		paused:     false,
+		timeout:    lockWindow,
+		noWriter:   true,
+		wantStore:  map[string]metav1.Time{"move-1": lockLiveHour},
+		wantWrites: 0,
+	},
+	{
+		name:         "a record another pass closed is not written again",
+		records:      []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockLiveHour)},
+		paused:       true,
+		timeout:      lockWindow,
+		alterFresh:   lockClosedFresh,
+		wantStore:    map[string]metav1.Time{"move-1": lockLiveHour},
+		wantObserved: map[string]metav1.Time{"move-1": lockStopped},
+		wantWrites:   0,
+	},
+	{
+		name:         "a record another pass already stopped is not written again",
+		records:      []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockLiveHour)},
+		paused:       true,
+		timeout:      lockWindow,
+		alterFresh:   lockStoppedFresh,
+		wantStore:    map[string]metav1.Time{"move-1": lockStopped},
+		wantObserved: map[string]metav1.Time{"move-1": lockStopped},
+		wantWrites:   0,
+	},
+	{
+		name:         "a record another pass already started is not written again",
+		records:      []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockStopped)},
+		paused:       false,
+		timeout:      lockWindow,
+		alterFresh:   lockStartedFresh,
+		wantStore:    map[string]metav1.Time{"move-1": lockLiveHour},
+		wantObserved: map[string]metav1.Time{"move-1": lockStarted},
+		wantWrites:   0,
+	},
+	{
+		name:       "a refused migration write names the record",
+		records:    []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockLiveHour)},
+		paused:     true,
+		timeout:    lockWindow,
+		fail:       map[string]error{"move-1": lockWriteRefused},
+		wantError:  "set the deadline of migration move-1 for the pause: write refused",
+		wantStore:  map[string]metav1.Time{"move-1": lockLiveHour},
+		wantWrites: 0,
+	},
+	{
+		name: "a refused migration write stops the pass at that record",
+		records: []workloadtypes.MigrationRecord{
+			lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockLiveHour),
+			lockRecord("move-2", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseAccepted, lockLiveHour),
+		},
+		paused:     true,
+		timeout:    lockWindow,
+		fail:       map[string]error{"move-1": lockWriteRefused},
+		wantError:  "set the deadline of migration move-1 for the pause: write refused",
+		wantStore:  map[string]metav1.Time{"move-1": lockLiveHour, "move-2": lockLiveHour},
+		wantWrites: 0,
+	},
+	{
+		name: "only the move written before a refusal changes",
+		records: []workloadtypes.MigrationRecord{
+			lockRecord("first", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseAccepted, lockRunning),
+			lockRecord("second", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockExpired),
+			lockRecord("third", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseAccepted, lockLiveHour),
+		},
+		paused:       true,
+		timeout:      lockWindow,
+		fail:         map[string]error{"second": lockWriteRefused},
+		wantError:    "set the deadline of migration second for the pause: write refused",
+		wantStore:    map[string]metav1.Time{"first": lockStopped, "second": lockExpired, "third": lockLiveHour},
+		wantObserved: map[string]metav1.Time{"first": lockStopped, "second": lockExpired, "third": lockLiveHour},
+		wantWrites:   1,
+	},
+	{
+		name:         "a write lands on the observed copy in the same pass",
+		records:      []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockLiveHour)},
+		paused:       true,
+		timeout:      lockWindow,
+		wantStore:    map[string]metav1.Time{"move-1": lockStopped},
+		wantObserved: map[string]metav1.Time{"move-1": lockStopped},
+		wantWrites:   1,
+	},
+	{
+		name:       "an unpaused live deadline with no window keeps running",
+		records:    []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockLiveHour)},
+		paused:     false,
+		timeout:    0,
+		wantStore:  map[string]metav1.Time{"move-1": lockLiveHour},
+		wantWrites: 0,
+	},
+	{
+		name:       "a stopped clock with no window needs no writer after the pause",
+		records:    []workloadtypes.MigrationRecord{lockRecord("move-1", workloadtypes.MigrationTriggerManual, workloadtypes.MigrationPhaseSurgePending, lockStopped)},
+		paused:     false,
+		timeout:    0,
+		noWriter:   true,
+		wantStore:  map[string]metav1.Time{"move-1": lockStopped},
+		wantWrites: 0,
+	},
+}
+
+func runMigrationLockCase(t *testing.T, now time.Time, testCase migrationLockCase, writeRefused error) {
+	t.Helper()
+	fixture := newMigrationLockFixture(now, testCase.records)
+	fixture.alterFresh = testCase.alterFresh
+	fixture.fail = testCase.fail
+	if testCase.noWriter {
+		fixture.input.MutateMigration = nil
+	}
+	err := escalation.ReconcilePausedMigrationDeadlines(context.Background(), fixture.input, testCase.paused, testCase.timeout)
+	checkMigrationLockError(t, testCase, err, writeRefused)
+	checkMigrationLockDeadlines(t, testCase.wantStore, fixture.store, "stored")
+	checkMigrationLockDeadlines(t, testCase.wantObserved, fixture.input.ObservedState.Migrations, "observed")
+	if fixture.writes != testCase.wantWrites {
+		t.Errorf("writes: got %d want %d", fixture.writes, testCase.wantWrites)
+	}
+}
+
+func checkMigrationLockError(t *testing.T, testCase migrationLockCase, err error, writeRefused error) {
+	t.Helper()
+	if testCase.wantError != "" {
+		if err == nil || err.Error() != testCase.wantError {
+			t.Fatalf("error: got %v want %q", err, testCase.wantError)
+		}
+	} else if err != nil {
+		t.Fatalf("ReconcilePausedMigrationDeadlines: %v", err)
+	}
+	if testCase.wantError != "" && testCase.fail != nil && !errors.Is(err, writeRefused) {
+		t.Fatalf("error: got %v want it to wrap the refused write", err)
+	}
+}
+
+func checkMigrationLockDeadlines(t *testing.T, want map[string]metav1.Time, records []workloadtypes.MigrationRecord, where string) {
+	t.Helper()
+	for request, wantDeadline := range want {
+		found := false
+		for i := range records {
+			if records[i].RequestUUID != request {
+				continue
+			}
+			found = true
+			if !records[i].Deadline.Equal(&wantDeadline) {
+				t.Errorf("%s %s deadline: got %v want %v", where, request, records[i].Deadline, wantDeadline)
+			}
+		}
+		if !found {
+			t.Fatalf("%s record %s is missing", where, request)
+		}
+	}
+}
+
+func TestReconcilePausedMigrationDeadlines_LockRules(t *testing.T) {
+	for _, testCase := range migrationLockCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			runMigrationLockCase(t, lockNow, testCase, lockWriteRefused)
+		})
 	}
 }

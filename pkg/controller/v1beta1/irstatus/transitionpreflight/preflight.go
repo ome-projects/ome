@@ -208,32 +208,50 @@ func isTransportError(err error) bool {
 // deriveReasons turns the per-check results into the no-go reasons the
 // report lists.
 func (c *ClusterReport) deriveReasons(inventory *Inventory) {
+	c.addManagerReason(inventory)
+	c.addConfigurationReason(inventory)
+	c.addSchemaReason()
+	c.addReplicaReasons(inventory)
+	sort.SliceStable(c.Reasons, func(i, j int) bool { return c.Reasons[i].Kind < c.Reasons[j].Kind })
+}
+
+// addManagerReason records a manager read failure, or a running image that
+// differs from the approved one.
+func (c *ClusterReport) addManagerReason(inventory *Inventory) {
 	switch {
-	case c.Manager.Error != "" && c.Manager.transport:
-		c.fail(ReasonUnreachable, "%s", c.Manager.Error)
 	case c.Manager.Error != "":
-		c.fail(ReasonUnexpectedImage, "%s", c.Manager.Error)
+		c.addReadFailure(ReasonUnexpectedImage, c.Manager.transport, c.Manager.Error)
 	case !c.Manager.ImageMatches:
 		c.fail(ReasonUnexpectedImage, "manager container %q runs %q, expected %q", inventory.Manager.Container, c.Manager.Image, inventory.ManagerImage)
 	}
+}
 
+// addConfigurationReason records a configuration read failure, or observed
+// settings that differ from the approved ones.
+func (c *ClusterReport) addConfigurationReason(inventory *Inventory) {
 	switch {
-	case c.Config.Error != "" && c.Config.transport:
-		c.fail(ReasonUnreachable, "%s", c.Config.Error)
 	case c.Config.Error != "":
-		c.fail(ReasonConfigMismatch, "%s", c.Config.Error)
+		c.addReadFailure(ReasonConfigMismatch, c.Config.transport, c.Config.Error)
 	case !c.Config.Matches:
 		c.fail(ReasonConfigMismatch, "omenativeStatus is %s, expected %s", c.Config.Observed, inventory.OMENativeStatus)
 	}
+}
 
-	switch {
-	case c.Schema.OK:
-	case c.Schema.stale:
-		c.fail(ReasonStaleSchema, "%s", c.Schema.Error)
-	default:
-		c.fail(ReasonUnreachable, "%s", c.Schema.Error)
+// addSchemaReason reports an incompatible schema separately from a failure to read it.
+func (c *ClusterReport) addSchemaReason() {
+	if c.Schema.OK {
+		return
 	}
+	kind := ReasonUnreachable
+	if c.Schema.stale {
+		kind = ReasonStaleSchema
+	}
+	c.fail(kind, "%s", c.Schema.Error)
+}
 
+// addReplicaReasons records the failed list page and every representation
+// problem found in the pages already read.
+func (c *ClusterReport) addReplicaReasons(inventory *Inventory) {
 	if c.Replicas.FailedPage != nil {
 		c.fail(ReasonFailedPage, "InferenceReplica list page %d failed: %s", c.Replicas.FailedPage.Page, c.Replicas.FailedPage.Error)
 	}
@@ -248,7 +266,16 @@ func (c *ClusterReport) deriveReasons(inventory *Inventory) {
 	if len(c.Replicas.Undecodable) != 0 {
 		c.fail(ReasonUndecodable, "%d InferenceReplica objects cannot be decoded: %s", len(c.Replicas.Undecodable), c.Replicas.Undecodable)
 	}
-	sort.SliceStable(c.Reasons, func(i, j int) bool { return c.Reasons[i].Kind < c.Reasons[j].Kind })
+}
+
+// addReadFailure records a failed read: a transport failure is unreachable,
+// a failed response keeps the check's own kind.
+func (c *ClusterReport) addReadFailure(kind ReasonKind, transport bool, detail string) {
+	if transport {
+		c.fail(ReasonUnreachable, "%s", detail)
+		return
+	}
+	c.fail(kind, "%s", detail)
 }
 
 func (c *ClusterReport) fail(kind ReasonKind, format string, args ...any) {

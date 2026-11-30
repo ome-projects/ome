@@ -10,6 +10,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -623,6 +625,9 @@ func TestAllPlanPlacesRatioFloorsOnEveryMember(t *testing.T) {
 	}
 }
 
+// Placement status uses this word for a member where the service can run.
+const memberAllocationTerm = "home"
+
 func TestAllPlanReportsUnresolvedMemberPolicy(t *testing.T) {
 	f := newBackendFixture(t, v1beta1.PlacementModeAll)
 	if err := f.reconciler.Get(t.Context(), client.ObjectKeyFromObject(f.source), f.source); err != nil {
@@ -645,7 +650,7 @@ func TestAllPlanReportsUnresolvedMemberPolicy(t *testing.T) {
 	if condition == nil || condition.Reason != "AwaitingHomeInputs" {
 		t.Fatalf("unresolved member did not hold inputs: %+v", condition)
 	}
-	if !strings.Contains(condition.Message, "home policy is unresolved on member-b: ") {
+	if !strings.Contains(condition.Message, memberAllocationTerm+" policy is unresolved on member-b: ") {
 		t.Fatalf("condition message does not name the unresolved member: %q", condition.Message)
 	}
 	for _, candidate := range live.Status.Placement.Candidates {
@@ -763,5 +768,683 @@ func acknowledgeMemberAt(t *testing.T, f *backendFixture, name string, replicas 
 		if err := worker.Update(t.Context(), ir); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// refusalRow is one unusable input and the error text it must fail with.
+type refusalRow struct {
+	name       string
+	editSource func(*v1beta1.InferenceService)
+	clusters   func() []v1beta1.WorkloadCluster
+	wantErr    string
+	check      func(*testing.T, plan.Proposal)
+}
+
+// runRefusalRows holds that every row fails with its cause and keeps whatever
+// the earlier steps seeded.
+func runRefusalRows(t *testing.T, rows []refusalRow) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			source := srcISVCMode(v1beta1.PlacementModeAll, "")
+			clusters := twoMemberClusters()
+			if row.clusters != nil {
+				clusters = row.clusters()
+			}
+			if row.editSource != nil {
+				row.editSource(source)
+			}
+			r, _ := newPlacer(testScheme(t), fakeClusters{m: map[string]workloadcluster.SelectivelyCachingClient{}})
+			proposal, holds, err := r.allProposal(t.Context(), source, clusters, []string{"member-a", "member-b"})
+			if err == nil || err.Error() != row.wantErr {
+				t.Fatalf("error = %v, want %q", err, row.wantErr)
+			}
+			if len(holds) != 0 {
+				t.Fatalf("a refused proposal holds members: %v", holds)
+			}
+			if proposal.Mode != v1beta1.PlacementModeAll {
+				t.Fatalf("a refused proposal left All mode: %q", proposal.Mode)
+			}
+			row.check(t, proposal)
+		})
+	}
+}
+
+// twoMemberClusters is the inventory the refusal rows start from.
+func twoMemberClusters() []v1beta1.WorkloadCluster {
+	return []v1beta1.WorkloadCluster{*readyWC("member-a", nil), *readyWC("member-b", nil)}
+}
+
+// standingAllPlan is an accepted All-mode plan of the row's source.
+func standingAllPlan() *v1beta1.PlacementPlanStatus {
+	return &v1beta1.PlacementPlanStatus{SourceUID: "uid-1", Mode: v1beta1.PlacementModeAll}
+}
+
+// requireEmptyAssignments holds that a refused proposal seeded nothing.
+func requireEmptyAssignments(t *testing.T, p plan.Proposal) {
+	t.Helper()
+	if len(p.Assignments) != 0 {
+		t.Fatalf("a refused proposal seeded assignments: %+v", p.Assignments)
+	}
+}
+
+// TestAllProposalRefusesBrokenInput holds that a rejected selector, a broken
+// inventory or an underivable service fails the proposal with its cause.
+func TestAllProposalRefusesBrokenInput(t *testing.T) {
+	runRefusalRows(t, []refusalRow{
+		{name: "a placement mode the validator rejects",
+			editSource: func(s *v1beta1.InferenceService) { s.Spec.Placement.Mode = "bogus" },
+			wantErr:    "spec.placement.mode must explicitly select Single, All, Split, or SplitByCapacity",
+			check:      requireEmptyAssignments},
+		{name: "a registration without a name",
+			clusters: func() []v1beta1.WorkloadCluster {
+				nameless := *readyWC("member-a", nil)
+				nameless.Name = ""
+				return []v1beta1.WorkloadCluster{nameless}
+			},
+			wantErr: memberAllocationTerm + " inventory requires distinct identified registrations",
+			check:   requireEmptyAssignments},
+		{name: "a registration without an identity",
+			clusters: func() []v1beta1.WorkloadCluster {
+				unidentified := *readyWC("member-a", nil)
+				unidentified.UID = ""
+				return []v1beta1.WorkloadCluster{unidentified}
+			},
+			wantErr: memberAllocationTerm + " inventory requires distinct identified registrations",
+			check:   requireEmptyAssignments},
+		{name: "a repeated registration name",
+			clusters: func() []v1beta1.WorkloadCluster {
+				return []v1beta1.WorkloadCluster{*readyWC("member-a", nil), *readyWC("member-a", nil)}
+			},
+			wantErr: memberAllocationTerm + " inventory requires distinct identified registrations",
+			check:   requireEmptyAssignments},
+		{name: "a rollout reference with no resolved body",
+			editSource: func(s *v1beta1.InferenceService) {
+				s.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{PolicyRef: &v1beta1.RolloutPolicyRef{Name: "missing"}}}}
+			},
+			wantErr: `derive prod/svc: rollout group 0 references RolloutPolicy "missing" with no resolved body staged; refusing to derive a half-inflated spec`,
+			check: func(t *testing.T, p plan.Proposal) {
+				t.Helper()
+				if len(p.Assignments) != 2 {
+					t.Fatalf("seeded assignments = %d, want both members", len(p.Assignments))
+				}
+			}},
+	})
+}
+
+func TestAllProposalReturnsDigestErrorBeforeAssigningMembers(t *testing.T) {
+	fixture := newBackendFixture(t, v1beta1.PlacementModeAll)
+	// An integer-or-string value with neither type cannot be written as JSON.
+	fixture.source.Spec.Engine.MinAvailable = &intstr.IntOrString{Type: intstr.String + 1}
+	_, digestErr := allInputDigest(fixture.source, nil)
+	if digestErr == nil {
+		t.Fatal("expected the input digest to fail")
+	}
+
+	proposal, holds, err := fixture.reconciler.allProposal(t.Context(), fixture.source, fixture.clusters, []string{"member-a", "member-b"})
+	if err == nil || err.Error() != digestErr.Error() {
+		t.Fatalf("error = %v, want %v", err, digestErr)
+	}
+	want := plan.Proposal{Mode: v1beta1.PlacementModeAll, Assignments: map[string]v1beta1.CandidateAllocationStatus{}}
+	if diff := cmp.Diff(want, proposal); diff != "" {
+		t.Fatalf("refused proposal (-want +got):\n%s", diff)
+	}
+	if holds != nil {
+		t.Fatalf("member errors = %v, want nil", holds)
+	}
+}
+
+// TestAllProposalRefusesStandingFromAnotherModeOrSource holds that a standing plan from
+// another mode or source, a member without authority or registration, or a
+// changed registration identity fails the proposal with its cause.
+func TestAllProposalRefusesStandingFromAnotherModeOrSource(t *testing.T) {
+	runRefusalRows(t, []refusalRow{
+		{name: "a standing plan accepted in another mode",
+			editSource: func(s *v1beta1.InferenceService) {
+				previous := standingAllPlan()
+				previous.Mode = v1beta1.PlacementModeSingle
+				s.Status.Placement = &v1beta1.PlacementStatus{Plan: previous}
+			},
+			wantErr: "standing allocation must be reconciled in its accepted placement mode",
+			check:   requireEmptyAssignments},
+		{name: "a standing plan accepted for another source",
+			editSource: func(s *v1beta1.InferenceService) {
+				previous := standingAllPlan()
+				previous.SourceUID = "other"
+				s.Status.Placement = &v1beta1.PlacementStatus{Plan: previous}
+			},
+			wantErr: "standing allocation must be reconciled in its accepted placement mode",
+			check:   requireEmptyAssignments},
+		{name: "a standing member without allocation authority",
+			editSource: func(s *v1beta1.InferenceService) {
+				previous := standingAllPlan()
+				previous.AdoptionDigest, previous.PauseSurge = "kept", true
+				s.Status.Placement = &v1beta1.PlacementStatus{Plan: previous, Candidates: []v1beta1.CandidatePlacement{{Cluster: "member-a"}}}
+			},
+			wantErr: "standing " + memberAllocationTerm + ` "member-a" has no allocation authority`,
+			check: func(t *testing.T, p plan.Proposal) {
+				t.Helper()
+				if p.AdoptionDigest != "kept" || !p.PauseSurge {
+					t.Fatalf("carried plan fields = %q/%t, want kept/true", p.AdoptionDigest, p.PauseSurge)
+				}
+				requireEmptyAssignments(t, p)
+			}},
+		{name: "a standing member with no identified registration",
+			editSource: func(s *v1beta1.InferenceService) {
+				s.Status.Placement = &v1beta1.PlacementStatus{Candidates: []v1beta1.CandidatePlacement{{Cluster: "member-z"}}}
+			},
+			wantErr: "standing " + memberAllocationTerm + ` "member-z" has no identified registration`,
+			check: func(t *testing.T, p plan.Proposal) {
+				t.Helper()
+				if p.AdoptionDigest == "" || p.AdoptionDigest != p.InputDigest {
+					t.Fatalf("adoption digest = %q, input digest = %q", p.AdoptionDigest, p.InputDigest)
+				}
+				requireEmptyAssignments(t, p)
+			}},
+		{name: "a matched member whose registration identity changed",
+			editSource: func(s *v1beta1.InferenceService) {
+				s.Status.Placement = &v1beta1.PlacementStatus{Plan: standingAllPlan(), Candidates: []v1beta1.CandidatePlacement{
+					{Cluster: "member-a", Allocation: &v1beta1.CandidateAllocationStatus{ClusterUID: "old-uid"}},
+				}}
+			},
+			wantErr: memberAllocationTerm + ` "member-a" registration identity changed`,
+			check: func(t *testing.T, p plan.Proposal) {
+				t.Helper()
+				if got := p.Assignments["member-a"].ClusterUID; got != "old-uid" {
+					t.Fatalf("carried member identity = %q, want the standing one", got)
+				}
+			}},
+	})
+}
+
+// standingPolicy is a member policy that carries the given engine minimum.
+func standingPolicy(replicas int32) *v1beta1.PlacementHomePolicy {
+	return &v1beta1.PlacementHomePolicy{InputDigest: "standing", ReplicaFloors: []v1beta1.PlacementComponentFloor{
+		{Component: v1beta1.EngineComponent, Replicas: replicas},
+	}}
+}
+
+// resolveRow is one fleet shape and what the proposal must say about it.
+type resolveRow struct {
+	name     string
+	eligible []string
+	arrange  func(*testing.T, *backendFixture) *v1beta1.InferenceService
+	check    func(*testing.T, *backendFixture, plan.Proposal, []string)
+}
+
+// runResolveRows proposes for every row's fleet and checks the result.
+func runResolveRows(t *testing.T, rows []resolveRow) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			f := newBackendFixture(t, v1beta1.PlacementModeAll)
+			source := f.source
+			if row.arrange != nil {
+				source = row.arrange(t, f)
+			}
+			eligible := []string{"member-a", "member-b"}
+			if row.eligible != nil {
+				eligible = row.eligible
+			}
+			proposal, holds, err := f.reconciler.allProposal(t.Context(), source, f.clusters, eligible)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row.check(t, f, proposal, holds)
+		})
+	}
+}
+
+// requireResolvedMember holds that the member resolved at the plan's inputs
+// with the wanted desired count.
+func requireResolvedMember(t *testing.T, p plan.Proposal, name string, want int32) v1beta1.CandidateAllocationStatus {
+	t.Helper()
+	a := p.Assignments[name]
+	if a.InventoryPending || a.HomeInputsPending || !a.Matched || a.DesiredHome == nil {
+		t.Fatalf("%s did not resolve: %+v", name, a)
+	}
+	if a.DesiredHome.InputDigest != p.InputDigest {
+		t.Fatalf("%s resolved behind the plan inputs: %q vs %q", name, a.DesiredHome.InputDigest, p.InputDigest)
+	}
+	if a.DesiredReplicas != want {
+		t.Fatalf("%s desired = %d, want %d", name, a.DesiredReplicas, want)
+	}
+	return a
+}
+
+// requireAdoptedMember holds that the member resolved and was taken as current.
+func requireAdoptedMember(t *testing.T, p plan.Proposal, name string, want int32) {
+	t.Helper()
+	a := requireResolvedMember(t, p, name, want)
+	if a.CurrentHome == nil || a.CurrentReplicas != want {
+		t.Fatalf("%s was not taken as current: %+v", name, a)
+	}
+}
+
+// requireUnadoptedMember holds that the member resolved and kept waiting.
+func requireUnadoptedMember(t *testing.T, p plan.Proposal, name string, want int32) {
+	t.Helper()
+	a := requireResolvedMember(t, p, name, want)
+	if a.CurrentHome != nil || a.CurrentReplicas != 0 {
+		t.Fatalf("%s was taken as current: %+v", name, a)
+	}
+}
+
+// requireKeptAdoption holds that the plan still adopts its first members.
+func requireKeptAdoption(t *testing.T, p plan.Proposal) {
+	t.Helper()
+	if p.AdoptionDigest == "" || p.AdoptionDigest != p.InputDigest {
+		t.Fatalf("adoption digest = %q, input digest = %q", p.AdoptionDigest, p.InputDigest)
+	}
+}
+
+// settleWithUnknownPeer settles two members at an engine minimum of 3 while a
+// third member's inventory stays unknown, then rewrites the standing counts
+// in memory: member-a runs the given count, member-b runs nothing.
+func settleWithUnknownPeer(t *testing.T, f *backendFixture, runningA int32) *v1beta1.InferenceService {
+	t.Helper()
+	if err := f.reconciler.Get(t.Context(), client.ObjectKeyFromObject(f.source), f.source); err != nil {
+		t.Fatal(err)
+	}
+	f.source.Spec.Engine.MinReplicas = ptr.To(3)
+	if err := f.reconciler.Update(t.Context(), f.source); err != nil {
+		t.Fatal(err)
+	}
+	cluster := readyWC("member-c", nil)
+	if err := f.reconciler.Create(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	f.clusters = append(f.clusters, *cluster)
+	live := f.reconcile(t)
+	if live.Status.Placement == nil || live.Status.Placement.Plan == nil {
+		t.Fatal("no accepted plan")
+	}
+	if live.Status.Placement.Plan.AdoptionDigest == "" {
+		t.Fatal("unknown peer inventory was treated as complete")
+	}
+	for i := range live.Status.Placement.Candidates {
+		candidate := &live.Status.Placement.Candidates[i]
+		switch candidate.Cluster {
+		case "member-a":
+			candidate.Allocation.CurrentHome = standingPolicy(runningA)
+			candidate.Allocation.CurrentReplicas = runningA
+		case "member-b":
+			candidate.Allocation.CurrentHome = nil
+			candidate.Allocation.CurrentReplicas = 0
+		}
+	}
+	return live
+}
+
+// TestAllProposalResolvesMembers holds, for a service that runs on every
+// member, which members resolve, which wait, and what each hold names.
+func TestAllProposalResolvesMembers(t *testing.T) {
+	runResolveRows(t, []resolveRow{
+		{name: "every member resolves and clears the adoption digest",
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 0 {
+					t.Fatalf("resolved members hold: %v", holds)
+				}
+				if p.AdoptionDigest != "" {
+					t.Fatalf("adoption digest = %q, want it cleared", p.AdoptionDigest)
+				}
+				requireResolvedMember(t, p, "member-a", 1)
+				requireResolvedMember(t, p, "member-b", 1)
+			}},
+		{name: "an unreachable member holds only itself and the resolved member is taken as current",
+			arrange: func(_ *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				delete(f.connections.m, "member-b")
+				return f.source
+			},
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 1 || !strings.Contains(holds[0], "policy is unresolved on member-b") {
+					t.Fatalf("holds = %v", holds)
+				}
+				requireKeptAdoption(t, p)
+				requireAdoptedMember(t, p, "member-a", 1)
+				if b := p.Assignments["member-b"]; !b.InventoryPending || !b.HomeInputsPending {
+					t.Fatalf("member-b did not wait: %+v", b)
+				}
+			}},
+		{name: "an ineligible member waits without a hold",
+			eligible: []string{"member-a"},
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 0 {
+					t.Fatalf("an ineligible member holds: %v", holds)
+				}
+				requireKeptAdoption(t, p)
+				requireAdoptedMember(t, p, "member-a", 1)
+				if b := p.Assignments["member-b"]; !b.Matched || !b.HomeInputsPending || b.DesiredHome != nil {
+					t.Fatalf("member-b did not wait: %+v", b)
+				}
+			}},
+		{name: "an unmatched member leaves its desired policy empty",
+			arrange: func(_ *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				f.source.Spec.Placement.ClusterAffinity = testAffinity("metadata.name=member-a")
+				return f.source
+			},
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 0 {
+					t.Fatalf("an unmatched member holds: %v", holds)
+				}
+				if p.AdoptionDigest != "" {
+					t.Fatalf("adoption digest = %q, want it cleared", p.AdoptionDigest)
+				}
+				requireResolvedMember(t, p, "member-a", 1)
+				if b := p.Assignments["member-b"]; b.Matched || b.HomeInputsPending || b.DesiredHome != nil || b.DesiredReplicas != 0 {
+					t.Fatalf("member-b kept a desired policy: %+v", b)
+				}
+			}},
+	})
+}
+
+func TestAllProposalReadsAndReportsMembersInNameOrder(t *testing.T) {
+	fixture := newBackendFixture(t, v1beta1.PlacementModeAll)
+	clear(fixture.connections.m)
+	clusters := []v1beta1.WorkloadCluster{fixture.clusters[1], fixture.clusters[0]}
+
+	var reads []string
+	fixture.reconciler.APIReader = fakeclient.Wrap(t, fixture.reconciler.Client.(client.WithWatch),
+		fakeclient.EditedRead(func(cluster *v1beta1.WorkloadCluster) {
+			reads = append(reads, cluster.Name)
+		}))
+	_, holds, err := fixture.reconciler.allProposal(t.Context(), fixture.source, clusters, []string{"member-b", "member-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each member needs a registration read for its inventory and one for its policy.
+	wantReads := []string{"member-a", "member-a", "member-b", "member-b"}
+	if diff := cmp.Diff(wantReads, reads); diff != "" {
+		t.Errorf("registration reads (-want +got):\n%s", diff)
+	}
+	wantCauses := []string{
+		`policy is unresolved on member-a: cluster "member-a" has no connection for its accepted UID`,
+		`policy is unresolved on member-b: cluster "member-b" has no connection for its accepted UID`,
+	}
+	if len(holds) != len(wantCauses) {
+		t.Fatalf("member errors = %q, want one per member", holds)
+	}
+	for i, cause := range wantCauses {
+		if !strings.HasSuffix(holds[i], cause) {
+			t.Errorf("member error %d = %q, want suffix %q", i, holds[i], cause)
+		}
+	}
+}
+
+// TestAllProposalAdoptsResolvedPeers holds which resolved members a waiting
+// first plan takes as current, and which vetoes keep them waiting.
+func TestAllProposalAdoptsResolvedPeers(t *testing.T) {
+	runResolveRows(t, []resolveRow{
+		{name: "an unmatched member with unknown inventory keeps the resolved member waiting",
+			arrange: func(_ *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				f.source.Spec.Placement.ClusterAffinity = testAffinity("metadata.name=member-a")
+				delete(f.connections.m, "member-b")
+				return f.source
+			},
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 0 {
+					t.Fatalf("an unmatched member holds: %v", holds)
+				}
+				requireKeptAdoption(t, p)
+				requireUnadoptedMember(t, p, "member-a", 1)
+				if b := p.Assignments["member-b"]; !b.InventoryPending {
+					t.Fatalf("member-b did not wait: %+v", b)
+				}
+			}},
+		{name: "a member running more than desired keeps the resolved peer waiting",
+			eligible: []string{"member-a", "member-b", "member-c"},
+			arrange: func(t *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				return settleWithUnknownPeer(t, f, 5)
+			},
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 1 || !strings.Contains(holds[0], "policy is unresolved on member-c") {
+					t.Fatalf("holds = %v", holds)
+				}
+				requireKeptAdoption(t, p)
+				if a := p.Assignments["member-a"]; a.DesiredReplicas != 3 || a.CurrentReplicas != 5 {
+					t.Fatalf("member-a desired/current = %d/%d, want 3/5", a.DesiredReplicas, a.CurrentReplicas)
+				}
+				requireUnadoptedMember(t, p, "member-b", 3)
+			}},
+		{name: "a member at its desired count lets the resolved peer be taken as current",
+			eligible: []string{"member-a", "member-b", "member-c"},
+			arrange: func(t *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				return settleWithUnknownPeer(t, f, 3)
+			},
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 1 || !strings.Contains(holds[0], "policy is unresolved on member-c") {
+					t.Fatalf("holds = %v", holds)
+				}
+				requireKeptAdoption(t, p)
+				requireAdoptedMember(t, p, "member-b", 3)
+			}},
+	})
+}
+
+// TestAllProposalKeepsSettledAdoptionCleared holds that a settled plan keeps
+// its cleared adoption digest while members join or wait.
+func TestAllProposalKeepsSettledAdoptionCleared(t *testing.T) {
+	runResolveRows(t, []resolveRow{
+		{name: "a new member on a settled plan does not adopt standing resources as new inventory",
+			eligible: []string{"member-a", "member-b", "member-c"},
+			arrange: func(t *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				live := f.reconcile(t)
+				cluster := readyWC("member-c", nil)
+				if err := f.reconciler.Create(t.Context(), cluster); err != nil {
+					t.Fatal(err)
+				}
+				f.clusters = append(f.clusters, *cluster)
+				worker := emptyWorker(testScheme(t))
+				derived := DeriveISVC(f.source, "", "")
+				if err := worker.Create(t.Context(), derived); err != nil {
+					t.Fatal(err)
+				}
+				f.connections.m["member-c"] = workloadcluster.NewNeverCachingClient(worker)
+				return live
+			},
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 0 {
+					t.Fatalf("a refused adoption holds: %v", holds)
+				}
+				if p.AdoptionDigest != "" {
+					t.Fatalf("adoption digest = %q, want it kept cleared", p.AdoptionDigest)
+				}
+				if a := p.Assignments["member-a"]; a.CurrentHome == nil {
+					t.Fatalf("member-a lost its standing policy: %+v", a)
+				}
+				c := p.Assignments["member-c"]
+				if !c.InventoryPending || c.HomeInputsPending || c.DesiredHome == nil {
+					t.Fatalf("member-c was inventoried or left unresolved: %+v", c)
+				}
+				if c.DesiredHome.InputDigest != p.InputDigest || c.DesiredReplicas != 1 {
+					t.Fatalf("member-c resolved away from the plan inputs: %+v", c)
+				}
+			}},
+		{name: "a settled plan keeps its cleared adoption digest while a member waits",
+			arrange: func(t *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				live := f.reconcile(t)
+				delete(f.connections.m, "member-b")
+				return live
+			},
+			check: func(t *testing.T, _ *backendFixture, p plan.Proposal, holds []string) {
+				if len(holds) != 1 || !strings.Contains(holds[0], "policy is unresolved on member-b") {
+					t.Fatalf("holds = %v", holds)
+				}
+				if p.AdoptionDigest != "" {
+					t.Fatalf("adoption digest = %q, want it kept cleared", p.AdoptionDigest)
+				}
+				if a := p.Assignments["member-a"]; a.CurrentHome == nil {
+					t.Fatalf("member-a lost its standing policy: %+v", a)
+				}
+				if b := p.Assignments["member-b"]; !b.HomeInputsPending {
+					t.Fatalf("member-b did not wait: %+v", b)
+				}
+			}},
+	})
+}
+
+// additivePolicy is a member policy at the plan's inputs: an engine minimum
+// and a decoder minimum.
+func additivePolicy(engine, decoder int32) *v1beta1.PlacementHomePolicy {
+	return &v1beta1.PlacementHomePolicy{InputDigest: "intent", ReplicaFloors: []v1beta1.PlacementComponentFloor{
+		{Component: v1beta1.EngineComponent, Replicas: engine},
+		{Component: v1beta1.DecoderComponent, Replicas: decoder},
+	}}
+}
+
+// adoptableMember is a matched member that resolved its policy at the plan's
+// inputs and still runs nothing: the shape additive provisioning takes.
+func adoptableMember() v1beta1.CandidateAllocationStatus {
+	return v1beta1.CandidateAllocationStatus{
+		ClusterUID: "member-uid", Matched: true,
+		DesiredHome: additivePolicy(3, 2), DesiredReplicas: 3,
+	}
+}
+
+// adoptedMember is adoptableMember once the plan takes it as current.
+func adoptedMember() v1beta1.CandidateAllocationStatus {
+	a := adoptableMember()
+	a.CurrentHome, a.CurrentReplicas = additivePolicy(3, 2), 3
+	return a
+}
+
+// additiveProposal is a first plan whose members a and b both resolved at the
+// plan's inputs; edit changes one thing about it or its matched set.
+func additiveProposal(edit func(*plan.Proposal, map[string]types.UID)) (plan.Proposal, map[string]types.UID) {
+	proposal := plan.Proposal{Mode: v1beta1.PlacementModeAll, InputDigest: "intent", AdoptionDigest: "intent", Assignments: map[string]v1beta1.CandidateAllocationStatus{
+		"a": adoptableMember(), "b": adoptableMember(),
+	}}
+	matched := map[string]types.UID{"a": "a-uid", "b": "b-uid"}
+	if edit != nil {
+		edit(&proposal, matched)
+	}
+	return proposal, matched
+}
+
+// additiveMemberB edits member b of an additive proposal.
+func additiveMemberB(change func(*v1beta1.CandidateAllocationStatus)) func(*plan.Proposal, map[string]types.UID) {
+	return func(proposal *plan.Proposal, _ map[string]types.UID) {
+		b := proposal.Assignments["b"]
+		change(&b)
+		proposal.Assignments["b"] = b
+	}
+}
+
+// TestAcceptAdditiveProvisioningKeepsThePlanWhenAMemberShrinksOrMayServe holds
+// that an unmatched member that may still serve, or any member running more
+// than desired, keeps every member's current allocation.
+func TestAcceptAdditiveProvisioningKeepsThePlanWhenAMemberShrinksOrMayServe(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*plan.Proposal, map[string]types.UID)
+	}{
+		{name: "an unmatched member with pending inventory blocks every adoption", edit: func(p *plan.Proposal, _ map[string]types.UID) {
+			p.Assignments["c"] = v1beta1.CandidateAllocationStatus{ClusterUID: "c-uid", InventoryPending: true}
+		}},
+		{name: "an unmatched member holding a policy blocks every adoption", edit: func(p *plan.Proposal, _ map[string]types.UID) {
+			p.Assignments["c"] = v1beta1.CandidateAllocationStatus{ClusterUID: "c-uid", CurrentHome: additivePolicy(3, 2), CurrentReplicas: 3}
+		}},
+		{name: "an unmatched member with zero engines and a decoder policy blocks every adoption", edit: func(p *plan.Proposal, _ map[string]types.UID) {
+			p.Assignments["c"] = v1beta1.CandidateAllocationStatus{ClusterUID: "c-uid", CurrentHome: additivePolicy(0, 2)}
+		}},
+		{name: "a member running one replica more than desired blocks every adoption", edit: additiveMemberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.CurrentHome, a.CurrentReplicas = additivePolicy(3, 2), 4
+		})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proposal, matched := additiveProposal(tt.edit)
+			before, _ := additiveProposal(tt.edit)
+			acceptAdditiveProvisioning(&proposal, matched)
+			if diff := cmp.Diff(before, proposal); diff != "" {
+				t.Fatalf("the plan changed (-before +after):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestAcceptAdditiveProvisioningAdoptsResolvedMembers holds that every member
+// that resolved at the plan's inputs takes its desired policy as current,
+// while a member that waits, holds a policy, lacks one or sits behind the
+// plan's inputs keeps its own.
+func TestAcceptAdditiveProvisioningAdoptsResolvedMembers(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*plan.Proposal, map[string]types.UID)
+		want map[string]v1beta1.CandidateAllocationStatus
+	}{
+		{name: "resolved members take their desired policy as current",
+			want: map[string]v1beta1.CandidateAllocationStatus{"a": adoptedMember(), "b": adoptedMember()}},
+		{name: "a member waiting for inventory is passed over",
+			edit: additiveMemberB(func(a *v1beta1.CandidateAllocationStatus) { a.InventoryPending = true }),
+			want: map[string]v1beta1.CandidateAllocationStatus{"a": adoptedMember(), "b": func() v1beta1.CandidateAllocationStatus {
+				b := adoptableMember()
+				b.InventoryPending = true
+				return b
+			}()}},
+		{name: "a member waiting for inputs is passed over",
+			edit: additiveMemberB(func(a *v1beta1.CandidateAllocationStatus) { a.HomeInputsPending = true }),
+			want: map[string]v1beta1.CandidateAllocationStatus{"a": adoptedMember(), "b": func() v1beta1.CandidateAllocationStatus {
+				b := adoptableMember()
+				b.HomeInputsPending = true
+				return b
+			}()}},
+		{name: "a member that already holds a policy is passed over",
+			edit: additiveMemberB(func(a *v1beta1.CandidateAllocationStatus) {
+				a.CurrentHome, a.CurrentReplicas = additivePolicy(3, 2), 3
+			}),
+			want: map[string]v1beta1.CandidateAllocationStatus{"a": adoptedMember(), "b": func() v1beta1.CandidateAllocationStatus {
+				b := adoptableMember()
+				b.CurrentHome, b.CurrentReplicas = additivePolicy(3, 2), 3
+				return b
+			}()}},
+		{name: "a member without a resolved policy is passed over",
+			edit: additiveMemberB(func(a *v1beta1.CandidateAllocationStatus) { a.DesiredHome, a.DesiredReplicas = nil, 0 }),
+			want: map[string]v1beta1.CandidateAllocationStatus{"a": adoptedMember(), "b": func() v1beta1.CandidateAllocationStatus {
+				b := adoptableMember()
+				b.DesiredHome, b.DesiredReplicas = nil, 0
+				return b
+			}()}},
+		{name: "a member behind the plan inputs is passed over",
+			edit: additiveMemberB(func(a *v1beta1.CandidateAllocationStatus) { a.DesiredHome.InputDigest = "older" }),
+			want: map[string]v1beta1.CandidateAllocationStatus{"a": adoptedMember(), "b": func() v1beta1.CandidateAllocationStatus {
+				b := adoptableMember()
+				b.DesiredHome.InputDigest = "older"
+				return b
+			}()}},
+		{name: "an unmatched member with nothing left is passed over",
+			edit: func(p *plan.Proposal, _ map[string]types.UID) {
+				p.Assignments["c"] = v1beta1.CandidateAllocationStatus{ClusterUID: "c-uid"}
+			},
+			want: map[string]v1beta1.CandidateAllocationStatus{
+				"a": adoptedMember(), "b": adoptedMember(),
+				"c": {ClusterUID: "c-uid"},
+			}},
+		{name: "a member already at its desired count still takes the policy",
+			edit: additiveMemberB(func(a *v1beta1.CandidateAllocationStatus) { a.CurrentReplicas = 3 }),
+			want: map[string]v1beta1.CandidateAllocationStatus{"a": adoptedMember(), "b": adoptedMember()}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proposal, matched := additiveProposal(tt.edit)
+			acceptAdditiveProvisioning(&proposal, matched)
+			if diff := cmp.Diff(tt.want, proposal.Assignments); diff != "" {
+				t.Fatalf("assignments (-want +got):\n%s", diff)
+			}
+			if proposal.InputDigest != "intent" || proposal.AdoptionDigest != "intent" {
+				t.Fatalf("the plan's own fields changed: %+v", proposal)
+			}
+		})
+	}
+}
+
+// TestAcceptAdditiveProvisioningCopiesTheAdoptedPolicy holds that the policy a
+// member takes is its own copy: a later change to the resolved policy does
+// not reach the accepted one.
+func TestAcceptAdditiveProvisioningCopiesTheAdoptedPolicy(t *testing.T) {
+	proposal, matched := additiveProposal(nil)
+	acceptAdditiveProvisioning(&proposal, matched)
+	a := proposal.Assignments["a"]
+	a.DesiredHome.ReplicaFloors[0].Replicas = 9
+	if diff := cmp.Diff(additivePolicy(3, 2), a.CurrentHome); diff != "" {
+		t.Fatalf("the accepted policy follows the resolved one (-want +got):\n%s", diff)
 	}
 }

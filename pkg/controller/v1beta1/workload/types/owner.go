@@ -313,20 +313,10 @@ func RebuildComingUp(s *InstanceStatus) bool {
 	return s.Operation.Step == UpdateStepDrain || s.Operation.Step == UpdateStepInPlace
 }
 
-// RecreateOfUnservingRow reports a fresh update start that takes nothing
-// further offline: a Failed row with no serving pod, recreated in place
-// on a non-surge strategy. A gang whose leader is gone publishes no
-// serving pod however many workers keep the gate, since an Instance with
-// no routable serving pod serves nothing. The coordination gate already
-// counts its outage in its serving-based unavailability, so this start
-// skips the gate consult; a surge strategy keeps it, because its gate
-// counts surge pods and the recreate adds one. A Ready row is read as
-// unserving from its pods rather than from the published counter
-// (evidence.PodSetServesNothing), because the counter trails the pods by
-// a pass.
-func RecreateOfUnservingRow(s *InstanceStatus, strategy UpdateStrategyType) bool {
-	return FailedWithNoServingPod(s) && !UpdateContinuation(s) &&
-		strategy != UpdateStrategySurgeThenDrain
+// FreshStartOnUnservingRow reports whether a Failed instance needs a new update
+// and its last status publication counted no serving pods.
+func FreshStartOnUnservingRow(s *InstanceStatus) bool {
+	return FailedWithNoServingPod(s) && !UpdateContinuation(s)
 }
 
 // FailedWithNoServingPod reports a Failed row whose published serving

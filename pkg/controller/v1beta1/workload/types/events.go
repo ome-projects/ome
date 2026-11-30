@@ -148,6 +148,9 @@ const (
 	// manually.
 	EventReasonFoundOrphan EventReason = "FoundOrphan"
 
+	// EventReasonExtraPodRemovalRequested reports a delete before the serving pod can update in place.
+	EventReasonExtraPodRemovalRequested EventReason = "ExtraPodRemovalRequested"
+
 	// EventReasonSupersededWreckageCleaned fires when the corrective-
 	// edit cleanup deletes pods keyed to a superseded revision — debris
 	// a failed rollout left behind that no revision-diff trigger could

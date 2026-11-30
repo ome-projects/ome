@@ -93,15 +93,37 @@ func OperationParked(op *InstanceOperation) bool {
 // InstancesNotServingClause names, for a hold's reason, the Instances
 // already on revision that do not serve it: "; Instance 3 on revision
 // <rev> not serving", "; Instances 0, 2 on revision <rev> not serving".
-// Empty when there are none. The update pass and the status writer both
-// word the hold they stand behind through it, so an operator reads one
-// account whichever of them reports the hold.
-func InstancesNotServingClause(indices []int32, revision string) string {
+// Empty when there are none. An Instance the unproven map names serves
+// the revision but has not held Ready for the proving window, so the
+// clause reads it as serving with why, never as down: "; Instance 3 on
+// revision <rev> serving, not yet proven (pod X restarted since Ready,
+// ...)". The update pass and the status writer both word the hold they
+// stand behind through it, so an operator reads one account whichever of
+// them reports the hold.
+func InstancesNotServingClause(indices []int32, revision string, unproven map[int32]string) string {
 	if len(indices) == 0 {
 		return ""
 	}
-	noun, list := InstanceNoun(indices)
-	return fmt.Sprintf("; %s %s on revision %s not serving", noun, list, revision)
+	anyProving := false
+	for _, idx := range indices {
+		if unproven[idx] != "" {
+			anyProving = true
+			break
+		}
+	}
+	if !anyProving {
+		noun, list := InstanceNoun(indices)
+		return fmt.Sprintf("; %s %s on revision %s not serving", noun, list, revision)
+	}
+	parts := make([]string, 0, len(indices))
+	for _, idx := range indices {
+		if why := unproven[idx]; why != "" {
+			parts = append(parts, fmt.Sprintf("Instance %d on revision %s serving, not yet proven (%s)", idx, revision, why))
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("Instance %d on revision %s not serving", idx, revision))
+	}
+	return "; " + strings.Join(parts, "; ")
 }
 
 // InstanceNoun is the noun and the comma-joined list a clause names a

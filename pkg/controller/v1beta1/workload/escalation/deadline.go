@@ -46,69 +46,66 @@ func isTransientPhase(p types.InstancePhase) bool {
 	return types.TransientPhase(p)
 }
 
-// ReconcileGatedDeadlines keeps InstanceReadyTimeout measured from
-// admission, not from operation start, so a workload an external
-// authority legitimately holds queued is not failed by the deadline
-// backstop (the escalation pass additionally skips gated Instances
-// outright, covering the window before a gate-enter is parked).
-//
-// Two waits qualify, both external to the workload:
-//   - a pod still carrying an admission scheduling gate (e.g. Kueue) —
-//     supplied by the caller in `gated`, which maps Instance index ->
-//     "any of its pods is gated";
-//   - an operation parked on an external waiting token
-//     (instanceHeldExternally): admission refused the create for lack of
-//     quota, or the scheduler found no placement for the pods. Neither
-//     wait can be read off a scheduling gate — the quota refusal leaves
-//     no pod at all — so it is recorded on the Operation instead, on the
-//     surge row for a gang surge, which the source is held by in turn.
-//
-// For each transient-phase Instance with an in-flight Operation:
-//   - held    -> PARK: zero the deadline (the "never expires" sentinel
-//     the deadline predicate already honors). The clock pauses.
-//   - released with a parked (zero) deadline -> RESTART: now+timeout. The
-//     clock starts from admission.
-//   - released with a live (non-zero) deadline -> untouched, so the
-//     no-hold path behaves exactly as the per-op writer stamped it.
-//
-// A non-positive timeout means no readiness window is configured at either
-// level, so there is no clock to restart and the zero deadline stands.
-//
-// Edge-triggered: it writes only on the hold-enter (park) and hold-exit
-// (restart) transitions — a workload queued for hours does not churn its
-// status.
+// ReconcileGatedDeadlines stops the ready timeout during admission gates or external waits on an instance or its replacement.
+// Releasing the instance starts a full configured window from the time of this pass.
 func ReconcileGatedDeadlines(ctx context.Context, input types.ReconcileInput, instances []types.InstanceStatus, gated map[int32]bool, timeout time.Duration) error {
 	now := input.Now()
 	for i := range instances {
-		s := &instances[i]
-		// A parked attempt runs no clock, whichever phase its pods give it.
-		if s.Operation == nil || !isTransientPhase(s.Phase) || types.StateOf(s) == types.StateUpdateParked {
-			continue
-		}
-		held := gated[s.Index] || instanceHeldExternally(s, instances)
-		switch {
-		case held && !s.Operation.Deadline.IsZero():
-			if err := status.StampDeadline(ctx, input, s.Index, metav1.Time{}); err != nil {
-				return fmt.Errorf("park deadline for held instance %d: %w", s.Index, err)
-			}
-		case !held && s.Operation.Deadline.IsZero() && timeout > 0:
-			if err := status.StampDeadline(ctx, input, s.Index, types.DeadlineAt(metav1.NewTime(now), timeout)); err != nil {
-				return fmt.Errorf("restart deadline for released instance %d: %w", s.Index, err)
-			}
+		if err := reconcileGatedDeadline(ctx, &input, &instances[i], instances, gated, now, timeout); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// instanceHeldExternally reports whether s's operation is waiting on
-// something outside the workload's control — quota the apiserver refused
-// it, or a placement the scheduler could not find. It reads its own
-// waiting token, or the one on the surge row its Operation.SurgeIndex
-// points at. The surge indirection matters because a gang surge creates
-// pods under the SURGE index while the governing operation and its
-// deadline live on the SOURCE: without it, the source's clock would keep
-// running through a wait its own replacement is stuck in. Mirrors how an
-// admission-gated surge bucket parks its source.
+// reconcileGatedDeadline writes only when an instance needs its deadline stopped or started.
+func reconcileGatedDeadline(passContext context.Context, input *types.ReconcileInput, row *types.InstanceStatus, instances []types.InstanceStatus, gated map[int32]bool, now time.Time, timeout time.Duration) error {
+	if !instanceHasTimedOperation(row) {
+		return nil
+	}
+	held := gated[row.Index] || instanceHeldExternally(row, instances)
+	switch decideClockMove(held, row.Operation.Deadline.IsZero(), timeout) {
+	case clockStop:
+		if writeError := status.StampDeadline(passContext, *input, row.Index, metav1.Time{}); writeError != nil {
+			return fmt.Errorf("park deadline for held instance %d: %w", row.Index, writeError)
+		}
+	case clockStart:
+		if writeError := status.StampDeadline(passContext, *input, row.Index, types.DeadlineAt(metav1.NewTime(now), timeout)); writeError != nil {
+			return fmt.Errorf("restart deadline for released instance %d: %w", row.Index, writeError)
+		}
+	}
+	return nil
+}
+
+// instanceHasTimedOperation includes transient phases while an operation is open.
+// An update attempt that escalation has stopped cannot gain a new deadline.
+func instanceHasTimedOperation(row *types.InstanceStatus) bool {
+	return row.Operation != nil && isTransientPhase(row.Phase) && types.StateOf(row) != types.StateUpdateParked
+}
+
+// clockMove describes the action for a deadline in this pass.
+type clockMove int
+
+const (
+	clockKeep clockMove = iota
+	clockStop
+	clockStart
+)
+
+// decideClockMove stops a running deadline during a wait and starts a stopped deadline when the wait clears.
+// A restart needs a positive readiness window.
+func decideClockMove(waitCoversRow, deadlineStopped bool, window time.Duration) clockMove {
+	switch {
+	case waitCoversRow && !deadlineStopped:
+		return clockStop
+	case !waitCoversRow && deadlineStopped && window > 0:
+		return clockStart
+	default:
+		return clockKeep
+	}
+}
+
+// instanceHeldExternally checks for an external wait on the operation or the replacement that serves it.
 func instanceHeldExternally(s *types.InstanceStatus, statuses []types.InstanceStatus) bool {
 	if s == nil || s.Operation == nil {
 		return false
@@ -116,11 +113,16 @@ func instanceHeldExternally(s *types.InstanceStatus, statuses []types.InstanceSt
 	if types.OperationExternallyHeld(s.Operation) {
 		return true
 	}
-	if s.Operation.SurgeIndex == nil {
+	return surgeRowHeld(s.Operation.SurgeIndex, statuses)
+}
+
+// surgeRowHeld reads the first instance with the replacement index, where the scheduler or admission wait is recorded.
+func surgeRowHeld(surge *int32, statuses []types.InstanceStatus) bool {
+	if surge == nil {
 		return false
 	}
 	for i := range statuses {
-		if statuses[i].Index == *s.Operation.SurgeIndex {
+		if statuses[i].Index == *surge {
 			return types.OperationExternallyHeld(statuses[i].Operation)
 		}
 	}
@@ -148,55 +150,56 @@ func deadlineTermination(now time.Time, op *types.InstanceOperation) *types.Inst
 	}
 }
 
-// ReconcilePausedMigrationDeadlines keeps a move record's window measured
-// outside the operator's pause, as ReconcileGatedDeadlines does for the
-// operations on the move's two rows. A paused Component drives no record
-// and plans no expiry, so a record whose window ran out under the pause
-// would otherwise close Failed on the first pass after the pause clears,
-// its replacement retired and its source restored, for a wait the
-// operator asked for.
-//
-// For each open Manual record:
-//   - paused with a live deadline -> the deadline is zeroed; the record's
-//     clock stops, and a zero deadline never expires.
-//   - not paused with a zero deadline -> now + timeout; the clock starts
-//     again from the pass the pause clears, a full window as for a row.
-//   - anything else -> untouched, so a record no pause has held keeps the
-//     deadline the accept pass gave it.
-//
-// A non-positive timeout means no readiness window is configured, so a
-// zero deadline stands. Writes happen only on the two transitions.
+// ReconcilePausedMigrationDeadlines stops the deadlines of open manual moves while the component is paused.
+// When the pause ends, each stopped clock gets a full configured window from the time of this pass.
 func ReconcilePausedMigrationDeadlines(ctx context.Context, input types.ReconcileInput, paused bool, timeout time.Duration) error {
 	now := metav1.NewTime(input.Now())
 	for i := range input.ObservedState.Migrations {
-		rec := &input.ObservedState.Migrations[i]
-		if rec.Trigger != types.MigrationTriggerManual || rec.Phase.Terminal() {
-			continue
+		if err := reconcilePausedMigrationDeadline(ctx, &input, &input.ObservedState.Migrations[i], paused, timeout, now); err != nil {
+			return err
 		}
-		var next metav1.Time
-		switch {
-		case paused && !rec.Deadline.IsZero():
-			next = metav1.Time{}
-		case !paused && rec.Deadline.IsZero() && timeout > 0:
-			next = types.DeadlineAt(now, timeout)
-		default:
-			continue
-		}
-		if input.MutateMigration == nil {
-			return fmt.Errorf("ReconcilePausedMigrationDeadlines: MutateMigration not wired (uuid=%s)", rec.RequestUUID)
-		}
-		if err := input.MutateMigration(ctx, rec.RequestUUID, func(m *types.MigrationRecord) bool {
-			// Decided again on the fresh record: a clock another pass
-			// already moved the same way is left as it is.
-			if m.Phase.Terminal() || m.Deadline.IsZero() == next.IsZero() {
-				return false
-			}
-			m.Deadline = next
-			return true
-		}); err != nil {
-			return fmt.Errorf("set the deadline of migration %s for the pause: %w", rec.RequestUUID, err)
-		}
-		rec.Deadline = next
 	}
 	return nil
+}
+
+// reconcilePausedMigrationDeadline updates the observed deadline after the writer succeeds.
+// Another writer may already have stopped or started the stored clock.
+func reconcilePausedMigrationDeadline(passContext context.Context, input *types.ReconcileInput, record *types.MigrationRecord, paused bool, timeout time.Duration, now metav1.Time) error {
+	if !isOpenManualMigration(record) {
+		return nil
+	}
+	var next metav1.Time
+	switch decideClockMove(paused, record.Deadline.IsZero(), timeout) {
+	case clockStop:
+		next = metav1.Time{}
+	case clockStart:
+		next = types.DeadlineAt(now, timeout)
+	default:
+		return nil
+	}
+	if input.MutateMigration == nil {
+		return fmt.Errorf("ReconcilePausedMigrationDeadlines: MutateMigration not wired (uuid=%s)", record.RequestUUID)
+	}
+	if writeError := input.MutateMigration(passContext, record.RequestUUID, func(fresh *types.MigrationRecord) bool {
+		if keepFreshMigrationDeadline(fresh, next) {
+			return false
+		}
+		fresh.Deadline = next
+		return true
+	}); writeError != nil {
+		return fmt.Errorf("set the deadline of migration %s for the pause: %w", record.RequestUUID, writeError)
+	}
+	record.Deadline = next
+	return nil
+}
+
+// isOpenManualMigration identifies the operator-requested moves whose deadlines follow a component pause.
+func isOpenManualMigration(record *types.MigrationRecord) bool {
+	return record.Trigger == types.MigrationTriggerManual && !record.Phase.Terminal()
+}
+
+// keepFreshMigrationDeadline preserves a closed move or a clock already in the requested state.
+// Another writer may have given a running clock a different deadline.
+func keepFreshMigrationDeadline(fresh *types.MigrationRecord, next metav1.Time) bool {
+	return fresh.Phase.Terminal() || fresh.Deadline.IsZero() == next.IsZero()
 }

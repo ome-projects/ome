@@ -35,7 +35,7 @@ func cutoverRolling(in ReconcileInputs, cs *v1beta1.CanaryStatus, steps int) boo
 // pass. A request a unit holds, or one another unit's canary can still
 // apply, is that unit's and is left for it.
 func ignoreRollback(in ReconcileInputs, cs *v1beta1.CanaryStatus, take func(string)) {
-	if !rollbackRequestSpendable(in.ISVC, in.Policies, in.Component, cs) {
+	if in.RollbackAtNextOpen || !rollbackRequestSpendable(in.ISVC, in.Policies, in.Component, cs) {
 		return
 	}
 	emit(in.Recorder, in.ISVC, corev1.EventTypeWarning, EventReasonCanaryRollbackIgnored,
@@ -222,6 +222,7 @@ func endTakenBackCanary(in ReconcileInputs, cs *v1beta1.CanaryStatus) *Result {
 // no record reads: Stable, as before its push, or RollingBack while the
 // Instances of a roll the operator took back are still coming back.
 func clearRecord(in ReconcileInputs, phase v1beta1.RolloutPhase) *Result {
+	delete(in.ISVC.Status.Annotations, firstWaitKey(in.Component))
 	rollout.SetCanaryStatusFor(&in.ISVC.Status, in.Component, nil)
 	if !anyUnitRecord(in.ISVC) {
 		in.ISVC.Status.Canary = nil
@@ -378,7 +379,7 @@ func applyHolds(ctx context.Context, in ReconcileInputs, g *v1beta1.RolloutGroup
 				ignoreForce(in, cs, take, why)
 				return cs, reconcileRollback(in, cs), nil
 			}
-		} else if rollbackRequestPending(in.ISVC) && (int(cs.CurrentStep) < steps || cutoverRolling(in, cs, steps)) {
+		} else if !in.RollbackAtNextOpen && rollbackRequestPending(in.ISVC) && (int(cs.CurrentStep) < steps || cutoverRolling(in, cs, steps)) {
 			// A rollback is the operator's decision about the canary, parked
 			// or not: it ends a Failed park and drains the rejected revision,
 			// toward an empty stable revision too, which is said out loud. It
@@ -392,6 +393,7 @@ func applyHolds(ctx context.Context, in ReconcileInputs, g *v1beta1.RolloutGroup
 			forceUndoneByRollback(cs)
 			cs.RollbackRequested = true
 			cs.Failed = nil
+			cs.StepHold = nil
 			recordRollback(in.ISVC, in.Component, "manual")
 			return cs, reconcileRollback(in, cs), nil
 		}
@@ -488,6 +490,7 @@ func applyHolds(ctx context.Context, in ReconcileInputs, g *v1beta1.RolloutGroup
 		if !in.RunActive {
 			return nil, &Result{Active: false}, nil
 		}
+		delete(in.ISVC.Status.Annotations, firstWaitKey(in.Component))
 		rollout.SetCanaryStatusFor(&in.ISVC.Status, in.Component, &v1beta1.CanaryStatus{
 			TargetID:           in.TargetID,
 			CanaryRevisionHash: in.CanaryRevisionHash,
@@ -498,4 +501,23 @@ func applyHolds(ctx context.Context, in ReconcileInputs, g *v1beta1.RolloutGroup
 		cs = rollout.CanaryStatusFor(&in.ISVC.Status, in.Component)
 	}
 	return cs, nil, nil
+}
+
+// The new run keeps the saved step. Traffic still follows healthy partners, and a failed check can stop the rollout.
+func holdRecoveredStep(ctx context.Context, in ReconcileInputs, cs *v1beta1.CanaryStatus, plan *v1beta1.GroupCanary, state rollout.CanaryState, partition int32) *Result {
+	holdGroupTraffic(in)
+	step := plan.Steps[cs.CurrentStep]
+	if stepIsAnalysis(step) && (state == rollout.CanaryStateServing || state == rollout.CanaryStateDraining) {
+		switch evaluateStep(ctx, in, cs, step) {
+		case decRollback:
+			return rollBackOnGateFailure(in, cs)
+		case decFailed:
+			if int(cs.CurrentStep) == len(plan.Steps)-1 {
+				returnTrafficToStable(in)
+			}
+			parkFailed(in, cs, v1beta1.CanaryFailureAnalysisStalled)
+			return (&Result{Active: true, Partition: in.DesiredReplicas}).wake(in.ParkedRequeue)
+		}
+	}
+	return (&Result{Active: true, Partition: partition}).wake(in.Requeue)
 }

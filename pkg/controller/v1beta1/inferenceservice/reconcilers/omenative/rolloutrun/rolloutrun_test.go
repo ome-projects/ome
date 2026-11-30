@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -16,6 +17,8 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
 
@@ -63,6 +66,9 @@ func irFixture(current, target string) *v1beta1.InferenceReplica {
 func testInputs(t *testing.T, isvc *v1beta1.InferenceService, objects ...runtime.Object) Inputs {
 	t.Helper()
 	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := v1beta1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -572,6 +578,253 @@ func TestStragglersOpenARun(t *testing.T) {
 	}
 }
 
+// The move links the source and its copy. Both requested Instances stay on version 1.
+func TestStragglersWithNoTrailerOpenNoRun(t *testing.T) {
+	ir := replicaWithMoveCopy()
+	checkCopyRun(t, ir, false)
+}
+
+func replicaWithMoveCopy() *v1beta1.InferenceReplica {
+	ir := irFixture(oldRev, oldRev)
+	asked, source, copyIndex := int32(2), int32(0), int32(2)
+	ir.Spec.Replicas = &asked
+	ir.Status.Replicas = 3
+	ir.Status.UpdatedReplicas = 2
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+		{Index: source, Phase: v1beta1.OMENativeInstanceMigrating, RunningRevision: oldRev, Operation: &v1beta1.InstanceOperation{
+			Type: v1beta1.InstanceOperationMigrate, RequestUUID: "move-a", SurgeIndex: &copyIndex,
+		}},
+		{Index: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: oldRev},
+		{Index: copyIndex, Phase: v1beta1.OMENativeInstanceCreating, Operation: &v1beta1.InstanceOperation{
+			Type: v1beta1.InstanceOperationMigrate, RequestUUID: "move-a", SurgeIndex: &source,
+		}},
+	}
+	return ir
+}
+
+func serviceWithMovePeer() (*v1beta1.InferenceService, *v1beta1.InferenceReplica) {
+	isvc := isvcFixture(v1beta1.RolloutGroup{
+		Components:    []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+		RollingUpdate: &v1beta1.GroupRollingUpdate{},
+	})
+	two := 2
+	isvc.Spec.Engine.MinReplicas = &two
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: &two}}
+	peer := updatedIR("llm-a-decoder", decoderRev, decoderRev, int32(two))
+	wanted := int32(two)
+	peer.Spec.Replicas = &wanted
+	return isvc, peer
+}
+
+func checkCopyRun(t *testing.T, ir *v1beta1.InferenceReplica, wantOpen bool) {
+	t.Helper()
+	isvc, peer := serviceWithMovePeer()
+	in := testInputs(t, isvc, ir, peer)
+	in.Reader = irstatus.NewReader(in.Reader, irstatus.NewDecoder(uint64(ir.Status.Replicas)))
+	if _, err := Reconcile(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if got := v1beta1.RolloutRunActive(isvc); got != wantOpen {
+		t.Fatalf("run open = %v, want %v for the move and its peer", got, wantOpen)
+	}
+}
+
+// A move accepted during the push keeps building version 2 when the operator asks for version 1 again.
+func TestReturnToThePreviousVersionWhileAMoveBuilds(t *testing.T) {
+	isvc, peer := serviceWithMovePeer()
+	initial := replicaWithMoveCopy()
+	initial.Status.InstanceStatuses = initial.Status.InstanceStatuses[:2]
+	initial.Status.InstanceStatuses[0].Operation = nil
+	initial.Status.InstanceStatuses[0].Phase = v1beta1.OMENativeInstanceReady
+	initial.Status.UpdateRevision = newRev
+	initial.Status.Replicas, initial.Status.UpdatedReplicas = 2, 0
+	if out := pass(t, isvc, initial, peer); !out.Opened {
+		t.Fatalf("the push to version 2 did not open a run: %+v", out)
+	}
+	firstID := isvc.Status.Rollout.ActiveRun.RunID
+	ir := replicaWithMoveCopy()
+	ir.Status.UpdateRevision, ir.Status.UpdatedReplicas = newRev, 0
+	ir.Status.InstanceStatuses[0].Operation.TargetRevision = newRev
+	ir.Status.InstanceStatuses[2].Operation.TargetRevision = newRev
+	if out := pass(t, isvc, ir, peer); out.Opened || !v1beta1.RolloutRunActive(isvc) {
+		t.Fatalf("the move must keep the push open: %+v", out)
+	}
+	ir.Status.UpdateRevision, ir.Status.UpdatedReplicas = oldRev, 2
+	out := pass(t, isvc, ir, peer)
+	last, active := isvc.Status.Rollout.LastRun, isvc.Status.Rollout.ActiveRun
+	if last == nil || last.RunID != firstID || last.Outcome != v1beta1.RolloutRunSuperseded {
+		t.Fatalf("the return did not close the first run: %+v", last)
+	}
+	if !out.Opened || active == nil || active.RunID == firstID || pinnedTargetFor(t, active, v1beta1.EngineComponent).Revision != hashOf(t, oldRev) {
+		t.Fatalf("the two serving versions agree but the move still builds version 2: %+v", active)
+	}
+}
+
+// When the live pods change before the next status report, the drain check
+// still needs a plan to protect the only serving pair.
+func TestTheReturnKeepsTheLastServingPartner(t *testing.T) {
+	t.Run("only one pair serves", func(t *testing.T) {
+		checkReturnDrain(t, false, "cannot pair")
+	})
+	t.Run("one of two prefills would lose its partner", func(t *testing.T) {
+		checkReturnDrain(t, true, "with 1 pairable serving Instance(s)")
+	})
+}
+
+func checkReturnDrain(t *testing.T, bothVersionsServe bool, why string) {
+	t.Helper()
+	isvc, peer := serviceWithMovePeer()
+	zero := intstr.FromInt(0)
+	isvc.Spec.Rollout.Groups[0].RollingUpdate.MaxUnavailable = &zero
+	ir := replicaWithMoveCopy()
+	ir.Status.InstanceStatuses[0].Operation.TargetRevision = newRev
+	ir.Status.InstanceStatuses[2].Operation.TargetRevision = newRev
+	engineCopy := servingProtocolPod(isvc, v1beta1.EngineComponent, "2", newRev, "v2")
+	decoderOld := servingProtocolPod(isvc, v1beta1.DecoderComponent, "0", decoderRev, "v1")
+	decoderNew := servingProtocolPod(isvc, v1beta1.DecoderComponent, "1", decoderNewRev, "v2")
+	objects := []runtime.Object{ir, peer, engineCopy, decoderOld, decoderNew}
+	if bothVersionsServe {
+		objects = append(objects, servingProtocolPod(isvc, v1beta1.EngineComponent, "1", oldRev, "v1"))
+	}
+	in := testInputs(t, isvc, objects...)
+	if _, err := Reconcile(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{
+		Name: decoderRev, Namespace: isvc.Namespace, Annotations: map[string]string{query.LabelPairingProtocol: "v1"},
+	}}
+	allowed, gate, reason := coordination.EvaluatePairingDrain(context.Background(), in.Reader, isvc,
+		v1beta1.DecoderComponent, target, coordination.GroupDefaults{}, []string{decoderNew.Name})
+	if allowed || gate != v1beta1.RolloutHoldGatePairing || !strings.Contains(reason, why) {
+		t.Fatalf("losing the one decoder that serves the prefill copy must wait: allowed=%t gate=%s reason=%s", allowed, gate, reason)
+	}
+}
+
+func servingProtocolPod(isvc *v1beta1.InferenceService, comp v1beta1.ComponentType, index, revision, protocol string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: isvc.Name + "-" + string(comp) + "-" + index + "-default-0", Namespace: isvc.Namespace,
+			Labels: map[string]string{
+				constants.InferenceServicePodLabelKey: isvc.Name, constants.OMEComponentLabel: string(comp),
+				query.LabelManagedBy: query.ManagedByOMENative, query.LabelRunner: "default",
+				query.LabelInstanceIdx: index, query.LabelPodOrdinal: "0", query.LabelPairingProtocol: protocol,
+				query.LabelRevisionHash: query.RevisionFromName(revision).Hash(),
+			},
+		},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+	}
+}
+
+func TestRunWhenAMoveSharesTheTarget(t *testing.T) {
+	tests := []struct {
+		name     string
+		change   func(*v1beta1.InferenceReplica)
+		wantOpen bool
+	}{
+		{"move accepted for a different version", func(ir *v1beta1.InferenceReplica) {
+			ir.Status.InstanceStatuses[0].Operation.TargetRevision = newRev
+			ir.Status.InstanceStatuses[2].Operation.TargetRevision = newRev
+		}, true},
+		{"another row runs the previous version", func(ir *v1beta1.InferenceReplica) {
+			ir.Status.InstanceStatuses[2].RunningRevision = newRev
+			ir.Status.InstanceStatuses[2].Operation = nil
+		}, true},
+		{"create observed before the scale reaches the replica", func(ir *v1beta1.InferenceReplica) {
+			ir.Status.InstanceStatuses[2].Operation = &v1beta1.InstanceOperation{Type: v1beta1.InstanceOperationCreate}
+		}, true},
+		{"the replica asks for a third Instance", func(ir *v1beta1.InferenceReplica) {
+			*ir.Spec.Replicas = 3
+		}, true},
+		{"the counters outlast the move", func(ir *v1beta1.InferenceReplica) {
+			ir.Status.InstanceStatuses = ir.Status.InstanceStatuses[:2]
+		}, false},
+		{"the copy names itself as the source", func(ir *v1beta1.InferenceReplica) {
+			ir.Status.InstanceStatuses[2].Operation.SurgeIndex = &ir.Status.InstanceStatuses[2].Index
+		}, true},
+		{"the rows are missing", func(ir *v1beta1.InferenceReplica) {
+			ir.Status.InstanceStatuses = nil
+		}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ir := replicaWithMoveCopy()
+			tc.change(ir)
+			checkCopyRun(t, ir, tc.wantOpen)
+		})
+	}
+}
+
+func TestAnExpiredMoveLeavesItsCopyForDeletion(t *testing.T) {
+	ir := replicaWithMoveCopy()
+	copyRow := &ir.Status.InstanceStatuses[2]
+	ir.Status.Migrations = []v1beta1.MigrationStatus{{Phase: v1beta1.MigrationPhaseFailed, SurgeInstance: &copyRow.Index}}
+	ir.Status.InstanceStatuses[0].Operation = nil
+	copyRow.Operation = nil
+	checkCopyRun(t, ir, false)
+	copyRow.Phase = v1beta1.OMENativeInstanceFailed
+	checkCopyRun(t, ir, false)
+	copyRow.Phase = v1beta1.OMENativeInstanceDeleting
+	copyRow.Operation = &v1beta1.InstanceOperation{Type: v1beta1.InstanceOperationDelete}
+	checkCopyRun(t, ir, false)
+	copyRow.Phase = v1beta1.OMENativeInstanceCreating
+	copyRow.Operation = &v1beta1.InstanceOperation{Type: v1beta1.InstanceOperationCreate}
+	checkCopyRun(t, ir, true)
+}
+
+// An update building another version still needs a rollout when the target moves back.
+func TestAnUpdateTowardAnotherRevisionOpensARun(t *testing.T) {
+	isvc := isvcFixture(v1beta1.RolloutGroup{
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
+		BlueGreen:  &v1beta1.GroupBlueGreen{},
+	})
+	ir := irFixture(oldRev, oldRev)
+	asked := int32(2)
+	ir.Spec.Replicas = &asked
+	ir.Status.Replicas = 3
+	ir.Status.UpdatedReplicas = 2
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, RunningRevision: oldRev},
+		{Index: 1, RunningRevision: oldRev},
+		{Index: 2, RunningRevision: oldRev, Operation: &v1beta1.InstanceOperation{
+			Type: v1beta1.InstanceOperationUpdate, TargetRevision: newRev,
+		}},
+	}
+	in := testInputs(t, isvc, ir)
+
+	if _, err := Reconcile(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if !v1beta1.RolloutRunActive(isvc) {
+		t.Fatal("an update toward another revision off the agreeing pair must open a run")
+	}
+}
+
+func TestUnreadableCopyRowsWaitForAReadableReplica(t *testing.T) {
+	isvc := isvcFixture(v1beta1.RolloutGroup{
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
+		BlueGreen:  &v1beta1.GroupBlueGreen{},
+	})
+	ir := replicaWithMoveCopy()
+	limit := uint64(ir.Status.Replicas)
+	columns, err := irstatus.EncodeColumns(ir.Status.InstanceStatuses, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoding := v1beta1.InstanceStatusEncodingColumnarV2
+	ir.Status.InstanceStatusEncoding = &encoding
+	ir.Status.InstanceStatusColumns = columns
+	ir.Status.InstanceStatuses = nil
+	in := testInputs(t, isvc, ir)
+	in.Reader = irstatus.NewReader(in.Client, irstatus.NewDecoder(limit-1))
+	if out, err := Reconcile(context.Background(), in); err == nil || out.StateChanged || v1beta1.RolloutRunActive(isvc) {
+		t.Fatalf("a replica over the configured limit changed the run: outcome=%+v error=%v", out, err)
+	}
+	in.Reader = irstatus.NewReader(in.Client, irstatus.NewDecoder(limit))
+	if out, err := Reconcile(context.Background(), in); err != nil || out.StateChanged || v1beta1.RolloutRunActive(isvc) {
+		t.Fatalf("the readable move opened a run: outcome=%+v error=%v", out, err)
+	}
+}
+
 // The sticky-rejected canary target must not re-open runs: after a rollback
 // hold, the IR keeps naming the rejected revision as its spec target and its
 // instances sit on stable, so both divergence clauses would otherwise fire.
@@ -769,6 +1022,101 @@ func TestPreserveNewerRunKeepsFresherPin(t *testing.T) {
 	PreserveNewerRun(staleOpen, liveClosed, false)
 	if staleOpen.Rollout.ActiveRun != nil || staleOpen.Rollout.LastRun == nil {
 		t.Fatal("a fresher close must not be resurrected by a stale open copy")
+	}
+}
+
+// A second write for the same run and outcome keeps the first recorded close.
+func TestPreserveNewerRunKeepsTheFirstCloseOfARun(t *testing.T) {
+	first := metav1.NewTime(time.Unix(1000, 0))
+	later := metav1.NewTime(time.Unix(2000, 0))
+
+	// The stale pass re-closes run-7 Completed a thousand seconds after
+	// the live object closed it; no run is open on either side.
+	stale := &v1beta1.InferenceServiceStatus{Rollout: &v1beta1.RolloutStatus{
+		LastRun: &v1beta1.RolloutRunRecord{RunID: "run-7", Outcome: v1beta1.RolloutRunCompleted, ClosedAt: &later},
+	}}
+	live := &v1beta1.RolloutStatus{
+		LastRun: &v1beta1.RolloutRunRecord{RunID: "run-7", Outcome: v1beta1.RolloutRunCompleted, ClosedAt: &first},
+	}
+	PreserveNewerRun(stale, live, false)
+	if got := stale.Rollout.LastRun.ClosedAt; !got.Equal(&first) {
+		t.Fatalf("the first close of run-7 stands, got %v want %v", got, &first)
+	}
+
+	// Both passes close run-7 and open another run.
+	staleRetarget := &v1beta1.InferenceServiceStatus{Rollout: &v1beta1.RolloutStatus{
+		ActiveRun: &v1beta1.RolloutRun{RunID: "run-9", OpenedAt: later, PinnedAt: later},
+		LastRun:   &v1beta1.RolloutRunRecord{RunID: "run-7", Outcome: v1beta1.RolloutRunSuperseded, ClosedAt: &later},
+	}}
+	liveRetarget := &v1beta1.RolloutStatus{
+		ActiveRun: &v1beta1.RolloutRun{RunID: "run-8", OpenedAt: first, PinnedAt: first},
+		LastRun:   &v1beta1.RolloutRunRecord{RunID: "run-7", Outcome: v1beta1.RolloutRunSuperseded, ClosedAt: &first},
+	}
+	PreserveNewerRun(staleRetarget, liveRetarget, false)
+	if got := staleRetarget.Rollout.LastRun.ClosedAt; !got.Equal(&first) {
+		t.Fatalf("the first close of run-7 stands beside a successor, got %v want %v", got, &first)
+	}
+
+	// Another outcome for the same run is a genuine conflict, not a
+	// re-close: the newer clock wins.
+	conflict := &v1beta1.InferenceServiceStatus{Rollout: &v1beta1.RolloutStatus{
+		LastRun: &v1beta1.RolloutRunRecord{RunID: "run-7", Outcome: v1beta1.RolloutRunRolledBack, ClosedAt: &later},
+	}}
+	PreserveNewerRun(conflict, live, false)
+	if got := conflict.Rollout.LastRun.ClosedAt; !got.Equal(&later) {
+		t.Fatalf("a conflicting outcome keeps the newer clock, got %v want %v", got, &later)
+	}
+
+	// Another run's close is a newer boundary, not a re-close: the newer
+	// clock wins.
+	other := &v1beta1.InferenceServiceStatus{Rollout: &v1beta1.RolloutStatus{
+		LastRun: &v1beta1.RolloutRunRecord{RunID: "run-8", Outcome: v1beta1.RolloutRunCompleted, ClosedAt: &later},
+	}}
+	PreserveNewerRun(other, live, false)
+	if got := other.Rollout.LastRun; got.RunID != "run-8" || !got.ClosedAt.Equal(&later) {
+		t.Fatalf("another run's close keeps the newer clock, got %+v", got)
+	}
+}
+
+func TestFirstCloseNeedsAnIDAndARecordedTime(t *testing.T) {
+	first := metav1.NewTime(time.Unix(10, 0))
+	later := metav1.NewTime(time.Unix(20, 0))
+	for _, tc := range []struct {
+		name string
+		id   string
+		at   *metav1.Time
+	}{
+		{"missing time", "run-a", nil},
+		{"zero time", "run-a", &metav1.Time{}},
+		{"missing ID", "", &first},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
+				RunID: tc.id, Outcome: v1beta1.RolloutRunCompleted, ClosedAt: tc.at,
+			}}
+			pass := &v1beta1.InferenceServiceStatus{Rollout: live.DeepCopy()}
+			pass.Rollout.LastRun.ClosedAt = &later
+			PreserveNewerRun(pass, live, false)
+			if got := pass.Rollout.LastRun.ClosedAt; !got.Equal(&later) {
+				t.Fatalf("the pass has a close time of %v, the write kept %v", later, got)
+			}
+		})
+	}
+}
+
+func TestMatchingRollbackKeepsTheRecordedDecoderRevision(t *testing.T) {
+	first := metav1.NewTime(time.Unix(10, 0))
+	later := metav1.NewTime(time.Unix(20, 0))
+	live := &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
+		RunID: "run-a", Outcome: v1beta1.RolloutRunRolledBack, ClosedAt: &first,
+		TargetRevisions: []v1beta1.RolloutRunTarget{{Component: v1beta1.DecoderComponent, Revision: "v2"}},
+	}}
+	pass := &v1beta1.InferenceServiceStatus{Rollout: live.DeepCopy()}
+	pass.Rollout.LastRun.ClosedAt = &later
+	pass.Rollout.LastRun.TargetRevisions[0].Revision = "v3"
+	PreserveNewerRun(pass, live, false)
+	if got := pass.Rollout.LastRun.TargetRevisions[0].Revision; got != "v2" {
+		t.Fatalf("the decoder rolled back from v2, the record now says %s", got)
 	}
 }
 

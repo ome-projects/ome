@@ -688,7 +688,7 @@ func (w *pairWorld) pass(st *pairState) {
 	policies := out.Policies
 	if out.Opened {
 		for _, g := range rollout.CanaryGroups(isvc, policies) {
-			if err := BindRun(w.ctx, c, isvc, g, RunOpen{Adopted: out.Adopted, Closed: out.Closed}); err != nil {
+			if err := BindRun(w.ctx, c, isvc, g, RunOpen{Adopted: out.AdoptedGroup(g), Closed: out.Closed}); err != nil {
 				w.fail("bind run: %v", err)
 			}
 		}

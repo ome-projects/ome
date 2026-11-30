@@ -34,6 +34,7 @@ func TestSanitizeOverlayName_HyphenUnderscoreCollision(t *testing.T) {
 }
 
 func TestOverlayMountPath(t *testing.T) {
-	assert.Equal(t, "/opt/ml/model-overlays/foo-pvc", OverlayMountPath("foo-pvc"))
-	assert.Equal(t, "/opt/ml/model-overlays/llama-70b-pd-test", OverlayMountPath("llama-70b-pd-test"))
+	assert.Equal(t, "/weights", OverlayMountPath("/", "weights"))
+	assert.Equal(t, "/opt/ml/model-overlays/foo-pvc", OverlayMountPath("/opt/ml/model-overlays", "foo-pvc"))
+	assert.Equal(t, "/opt/ml/model-overlays/llama-70b-pd-test", OverlayMountPath("/opt/ml/model-overlays", "llama-70b-pd-test"))
 }

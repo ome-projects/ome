@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -242,12 +243,53 @@ func MigrationSourceOwnsRemoval(row *types.InstanceStatus, requestUUID string, s
 // first-incarnation Creating row with no revision yet, pinned to
 // requestUUID and back to the source at sourceIdx.
 func MigrationSurgeOwnsPromotion(row *types.InstanceStatus, requestUUID string, sourceIdx int32) bool {
+	return migrationSurgeInPhase(row, types.InstancePhaseCreating, requestUUID, sourceIdx)
+}
+
+// MigrationSurgeStoppedByPlacement identifies the replacement that the placement
+// grace period marked Failed while the move still owned it.
+func MigrationSurgeStoppedByPlacement(row *types.InstanceStatus, requestUUID string, sourceIdx int32) bool {
+	return migrationSurgeInPhase(row, types.InstancePhaseFailed, requestUUID, sourceIdx)
+}
+
+func migrationSurgeInPhase(row *types.InstanceStatus, phase types.InstancePhase, requestUUID string, sourceIdx int32) bool {
 	return row != nil && row.Incarnation == 1 && row.ActiveOrdinal == 0 &&
-		row.Phase == types.InstancePhaseCreating && row.RunningRevision == "" &&
+		row.Phase == phase && row.RunningRevision == "" &&
 		row.TargetRevision == "" && row.Operation != nil &&
 		row.Operation.Type == types.InstanceOperationMigrate &&
 		row.Operation.RequestUUID == requestUUID &&
 		row.Operation.SurgeIndex != nil && *row.Operation.SurgeIndex == sourceIdx
+}
+
+// ResumeMigrationSurge rechecks ownership on the fresh status before it restores
+// Creating. The move keeps its operation and the failure that explains the delay.
+func ResumeMigrationSurge(ctx context.Context, input types.ReconcileInput, surgeIdx int32, requestUUID string, sourceIdx int32) error {
+	return input.MutateInstance(ctx, surgeIdx, func(s *types.InstanceStatus) bool {
+		if !MigrationSurgeStoppedByPlacement(s, requestUUID, sourceIdx) {
+			return false
+		}
+		s.Phase = types.InstancePhaseCreating
+		return true
+	})
+}
+
+// SetMigrationGateWait names or clears the queue wait only while the same
+// move owns the replacement and no other hold has claimed its status.
+func SetMigrationGateWait(ctx context.Context, input types.ReconcileInput, surge *types.InstanceStatus, gated bool) error {
+	before, after := "", corev1.PodReasonSchedulingGated
+	if !gated {
+		before, after = after, before
+	}
+	owner := Capture(surge)
+	return input.MutateInstance(ctx, surge.Index, func(s *types.InstanceStatus) bool {
+		if !owner.Matches(*s) || s.Operation.Waiting != before {
+			return false
+		}
+		op := *s.Operation
+		op.Waiting = after
+		s.Operation = &op
+		return true
+	})
 }
 
 // MigrationPromotedSurgeMatches reports a surge the promote terminator

@@ -1,0 +1,40 @@
+{
+  "recordedOn": {
+    "date": "2026-11-27",
+    "machine": "linux/amd64, 384 cores, go1.26.7"
+  },
+  "reason": "Allocation and byte budgets cover a workload-mode pass through the controller and the in-process test API server. The server handles the Kueue applies in the same process. Each memory budget records the smallest of 20 samples. Each node in these fleets has one accelerator resource, so its resource entries are already sorted. The per-kind request counts are exact.",
+  "tolerancePercent": 10,
+  "budgets": {
+    "quotas=100/nodes=4000/allocations": 1209630,
+    "quotas=100/nodes=4000/apiserver/apply/ClusterQueue": 90,
+    "quotas=100/nodes=4000/apiserver/apply/Cohort": 10,
+    "quotas=100/nodes=4000/apiserver/apply/LocalQueue": 180,
+    "quotas=100/nodes=4000/apiserver/get/ClusterQueue": 90,
+    "quotas=100/nodes=4000/apiserver/get/Cohort": 10,
+    "quotas=100/nodes=4000/apiserver/get/LocalQueue": 180,
+    "quotas=100/nodes=4000/apiserver/list/AcceleratorQuota": 1,
+    "quotas=100/nodes=4000/apiserver/list/ClusterQueue": 2,
+    "quotas=100/nodes=4000/apiserver/list/Cohort": 1,
+    "quotas=100/nodes=4000/apiserver/list/LocalQueue": 1,
+    "quotas=100/nodes=4000/apiserver/list/Node": 1,
+    "quotas=100/nodes=4000/apiserver/list/ResourceFlavor": 2,
+    "quotas=100/nodes=4000/bytes": 124952176,
+    "quotas=100/nodes=4000/capacity-allocations": 4003,
+    "quotas=20/nodes=1000/allocations": 236394,
+    "quotas=20/nodes=1000/apiserver/apply/ClusterQueue": 15,
+    "quotas=20/nodes=1000/apiserver/apply/Cohort": 5,
+    "quotas=20/nodes=1000/apiserver/apply/LocalQueue": 30,
+    "quotas=20/nodes=1000/apiserver/get/ClusterQueue": 15,
+    "quotas=20/nodes=1000/apiserver/get/Cohort": 5,
+    "quotas=20/nodes=1000/apiserver/get/LocalQueue": 30,
+    "quotas=20/nodes=1000/apiserver/list/AcceleratorQuota": 1,
+    "quotas=20/nodes=1000/apiserver/list/ClusterQueue": 2,
+    "quotas=20/nodes=1000/apiserver/list/Cohort": 1,
+    "quotas=20/nodes=1000/apiserver/list/LocalQueue": 1,
+    "quotas=20/nodes=1000/apiserver/list/Node": 1,
+    "quotas=20/nodes=1000/apiserver/list/ResourceFlavor": 2,
+    "quotas=20/nodes=1000/bytes": 24541216,
+    "quotas=20/nodes=1000/capacity-allocations": 1003
+  }
+}

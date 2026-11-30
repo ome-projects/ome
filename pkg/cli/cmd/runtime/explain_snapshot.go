@@ -15,6 +15,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/cli/paging"
+	"sigs.k8s.io/ome/pkg/runtimeinheritance"
 )
 
 var (
@@ -514,6 +515,28 @@ func (s *runtimeCandidateSnapshot) rawSpec(
 		return nil
 	}
 	return item.Spec.DeepCopy()
+}
+
+// effectiveSpec merges a candidate with its inherit-from chain the way the
+// operator's selector does while it ranks candidates. Parents come from the
+// capture: a namespaced runtime looks in its namespace first, a cluster
+// runtime looks at cluster scope only.
+func (s *runtimeCandidateSnapshot) effectiveSpec(
+	ctx context.Context,
+	candidate runtimeCandidate,
+	maxDepth int,
+) (*v1beta1.ServingRuntimeSpec, error) {
+	if s == nil || s.client == nil {
+		return nil, errRuntimeSnapshotInconsistent
+	}
+	if candidate.isCluster {
+		spec, _, err := runtimeinheritance.ResolveClusterRuntime(ctx, s.client, candidate.name, maxDepth)
+		return spec, err
+	}
+	spec, _, err := runtimeinheritance.ResolveNamespacedRuntime(
+		ctx, s.client, s.client.namespace, candidate.name, maxDepth,
+	)
+	return spec, err
 }
 
 func (s *runtimeCandidateSnapshot) validate() error {

@@ -112,6 +112,9 @@ spec:
         - "--cover-resources={{ $cover }}"
         - "--enrolled-namespaces={{ $enrolled }}"
         - "--field-manager={{ include "ome-quota-manager.fieldManager" $ }}"
+        {{- range ($.Values.quotaManager.materialize.admissionChecks | default list) }}
+        - "--cluster-queue-admission-check={{ required "quotaManager.materialize.admissionChecks[].name is required" .name }}{{ with .onFlavors }}={{ join "," . }}{{ end }}"
+        {{- end }}
         {{- end }}
         {{- end }}
         - "--webhook={{ .Values.quotaManager.webhook.enabled }}"

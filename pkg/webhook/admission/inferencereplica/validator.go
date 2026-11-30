@@ -91,7 +91,8 @@ var log = logf.Log.WithName("inferencereplica-validation-webhook")
 // +kubebuilder:webhook:verbs=create;update,path=/validate-ome-io-v1beta1-inferencereplica,mutating=false,failurePolicy=fail,groups=ome.io,resources=inferencereplicas,versions=v1beta1,name=inferencereplica.ome-webhook-server.validator,sideEffects=None,admissionReviewVersions=v1
 // +kubebuilder:object:generate=false
 type Validator struct {
-	Decoder admission.Decoder
+	InheritMaxDepth int
+	Decoder         admission.Decoder
 	// TPUSliceProvisioning is the slice provisioning the controller runs,
 	// nil when it provisions no slices. Nodes, set with it, reads the nodes
 	// an Instance's slice demand is resolved against.
@@ -431,7 +432,8 @@ func (v *Validator) admitRuntimePiece(ctx context.Context, w write) admission.Re
 // the controller reports it on the replica and renders when it appears.
 func (v *Validator) runtimePieceMissing(ctx context.Context, namespace string, spec v1beta1.InferenceReplicaSpec) (string, error) {
 	ref := spec.RuntimeRef
-	rt, isCluster, err := runtimeselector.NewDefaultRuntimeFetcher(v.Reader).GetRuntime(ctx, ref.Name, namespace, runtimeselector.RefKind(ref))
+	fetcher := runtimeselector.NewDefaultRuntimeFetcherWithInheritDepth(v.Reader, v.InheritMaxDepth)
+	rt, isCluster, err := fetcher.GetRuntime(ctx, ref.Name, namespace, runtimeselector.RefKind(ref))
 	if runtimeselector.IsRuntimeNotFoundError(err) {
 		return "", nil
 	}

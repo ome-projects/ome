@@ -68,6 +68,7 @@ func parentGenAnnotation(gen int64) map[string]string {
 // --- activeSequentialComponent (pure helper shared with state machine) ---
 
 func TestActiveSequentialComponent_PicksFirstInFlight(t *testing.T) {
+	t.Parallel()
 	order := []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent}
 	components := map[v1beta1.ComponentType]ComponentObservation{
 		v1beta1.DecoderComponent: {Component: v1beta1.DecoderComponent, RolloutInFlight: true},
@@ -83,6 +84,7 @@ func TestActiveSequentialComponent_PicksFirstInFlight(t *testing.T) {
 }
 
 func TestActiveSequentialComponent_SkipsCompletedToFindRolling(t *testing.T) {
+	t.Parallel()
 	order := []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent}
 	components := map[v1beta1.ComponentType]ComponentObservation{
 		v1beta1.DecoderComponent: {Component: v1beta1.DecoderComponent, RolloutInFlight: false},
@@ -98,6 +100,7 @@ func TestActiveSequentialComponent_SkipsCompletedToFindRolling(t *testing.T) {
 }
 
 func TestActiveSequentialComponent_NoneInFlightReturnsFalse(t *testing.T) {
+	t.Parallel()
 	order := []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent}
 	components := map[v1beta1.ComponentType]ComponentObservation{
 		v1beta1.DecoderComponent: {Component: v1beta1.DecoderComponent, RolloutInFlight: false},
@@ -109,6 +112,7 @@ func TestActiveSequentialComponent_NoneInFlightReturnsFalse(t *testing.T) {
 }
 
 func TestActiveSequentialComponent_RespectsOrderNotMapIteration(t *testing.T) {
+	t.Parallel()
 	// Both Components rolling — should pick decoder because it's first
 	// in Order, regardless of map iteration order.
 	order := []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent}
@@ -238,6 +242,7 @@ func setComponentReadyAt(isvc *v1beta1.InferenceService, c v1beta1.ComponentType
 }
 
 func TestCheckSequentialGate_NilISVC(t *testing.T) {
+	t.Parallel()
 	allowed, _ := CheckSequentialGate(context.Background(), nil, nil, v1beta1.EngineComponent)
 	if !allowed {
 		t.Errorf("nil ISVC should bypass the gate")
@@ -245,6 +250,7 @@ func TestCheckSequentialGate_NilISVC(t *testing.T) {
 }
 
 func TestCheckSequentialGate_NoCoordBlock(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{}
 	client := fakeClientForSeqISVC(isvc)
 	allowed, _ := CheckSequentialGate(context.Background(), client, isvc, v1beta1.EngineComponent)
@@ -254,6 +260,7 @@ func TestCheckSequentialGate_NoCoordBlock(t *testing.T) {
 }
 
 func TestCheckSequentialGate_ComponentNotInAnyGroup(t *testing.T) {
+	t.Parallel()
 	isvc := mkSequentialFixture("seq-isvc", 0)
 	// Router isn't in the [decoder, engine] group.
 	client := fakeClientForSeqISVC(isvc)
@@ -264,6 +271,7 @@ func TestCheckSequentialGate_ComponentNotInAnyGroup(t *testing.T) {
 }
 
 func TestCheckSequentialGate_NonSequentialGroupBypasses(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
 			Rollout: &v1beta1.RolloutSpec{
@@ -286,6 +294,7 @@ func TestCheckSequentialGate_NonSequentialGroupBypasses(t *testing.T) {
 }
 
 func TestCheckSequentialGate_IdleGroupBypasses(t *testing.T) {
+	t.Parallel()
 	// Spec declares Sequential, but no Component has a target revision
 	// — no rollout in flight, so the gate must bypass (the dispatcher
 	// won't even call it if there's no work, but if it does, this is
@@ -301,6 +310,7 @@ func TestCheckSequentialGate_IdleGroupBypasses(t *testing.T) {
 }
 
 func TestCheckSequentialGate_ActiveComponentAllowed(t *testing.T) {
+	t.Parallel()
 	// Decoder is rolling (target!=current); engine is idle.
 	// Decoder IS the active Component — gate must allow.
 	isvc := mkSequentialFixture("seq-isvc", 0)
@@ -314,6 +324,7 @@ func TestCheckSequentialGate_ActiveComponentAllowed(t *testing.T) {
 }
 
 func TestCheckSequentialGate_NonActiveComponentDenied(t *testing.T) {
+	t.Parallel()
 	// Decoder is rolling; engine is also bumped but Sequential says
 	// engine must wait. The gate must deny for engine and name the
 	// active Component in the reason.
@@ -334,6 +345,7 @@ func TestCheckSequentialGate_NonActiveComponentDenied(t *testing.T) {
 }
 
 func TestCheckSequentialGate_LaterComponentActiveDeniesEarlier(t *testing.T) {
+	t.Parallel()
 	// Decoder is already on rev2 (completed). Engine is rolling
 	// (rev1→rev2). Engine is the active Component now. If the
 	// dispatcher asks about decoder again (e.g., scale-up adds another
@@ -356,6 +368,7 @@ func TestCheckSequentialGate_LaterComponentActiveDeniesEarlier(t *testing.T) {
 }
 
 func TestCheckSequentialGate_SoakHoldsActiveComponent(t *testing.T) {
+	t.Parallel()
 	// Decoder completed at T=now-1s (recorded in its Ready
 	// condition's LastTransitionTime); engine is now active (rolling).
 	// Soak is 15s → gate must deny engine for the remaining ~14s.
@@ -385,6 +398,7 @@ func TestCheckSequentialGate_SoakHoldsActiveComponent(t *testing.T) {
 // rewriting status (and resetting rolloutHold.since) on every reconcile for
 // the entire soak window.
 func TestCheckSequentialGate_SoakReasonStableAcrossElapsedTime(t *testing.T) {
+	t.Parallel()
 	const soak = 15 * time.Second
 	consult := func(finishedAgo time.Duration) (bool, string) {
 		isvc := mkSequentialFixture("seq-isvc", soak)
@@ -406,6 +420,7 @@ func TestCheckSequentialGate_SoakReasonStableAcrossElapsedTime(t *testing.T) {
 }
 
 func TestCheckSequentialGate_SoakReleasesAfterDuration(t *testing.T) {
+	t.Parallel()
 	// Same shape as the hold case but decoder's Ready transition
 	// is well past the soak window — gate allows.
 	const soak = 5 * time.Second
@@ -421,6 +436,7 @@ func TestCheckSequentialGate_SoakReleasesAfterDuration(t *testing.T) {
 }
 
 func TestCheckSequentialGate_SoakNotArmedForFirstComponent(t *testing.T) {
+	t.Parallel()
 	// Decoder (first in Order) is the active Component. No prior
 	// Component completed → no soak to honor. Gate must allow even
 	// with a configured soak.
@@ -435,32 +451,28 @@ func TestCheckSequentialGate_SoakNotArmedForFirstComponent(t *testing.T) {
 	}
 }
 
-func TestCheckSequentialGate_SoakWithoutPriorReadyBypasses(t *testing.T) {
-	// active==component AND a previous Component is recorded as
-	// completed, BUT no Ready condition has been written yet —
-	// soak gate has no clock, must default to allow.
+// The engine waits for readiness even before the group records the decoder's finish.
+func TestCheckSequentialGate_APreviousMemberWithNoReadyConditionHoldsTheNext(t *testing.T) {
+	t.Parallel()
 	const soak = 5 * time.Second
 	isvc := mkSequentialFixture("seq-isvc", soak)
 	setComponentRevisions(isvc, v1beta1.DecoderComponent, "rev2", "rev2")
 	setComponentRevisions(isvc, v1beta1.EngineComponent, "rev1", "rev2")
-	// No Ready condition on decoder.
 	client := fakeClientForSeqISVC(isvc)
 	allowed, reason := CheckSequentialGate(context.Background(), client, isvc, v1beta1.EngineComponent)
-	if !allowed {
-		t.Errorf("missing prior Ready must bypass soak: %s", reason)
+	const want = "Sequential.Soak: engine held while decoder is not Ready; it starts once decoder is Ready and the 5s soak after decoder has elapsed"
+	if allowed || reason != want {
+		t.Errorf("a previous member with no Ready condition must hold the next member; got allowed=%v reason=%q, want held with %q", allowed, reason, want)
 	}
 }
 
-func TestCheckSequentialGate_SoakWithPriorReadyFalseBypasses(t *testing.T) {
-	// Decoder's Ready condition is present but False (no rollout
-	// has finished yet on the previous Component). The gate must NOT
-	// fall back to time.Now() — return zero time so the soak doesn't
-	// fire on a bogus clock.
+// A decoder under its serving minimum holds the engine from its first start.
+func TestCheckSequentialGate_APreviousMemberReadyFalseHoldsTheNextBeforeTheFinishIsRecorded(t *testing.T) {
+	t.Parallel()
 	const soak = 5 * time.Second
 	isvc := mkSequentialFixture("seq-isvc", soak)
 	setComponentRevisions(isvc, v1beta1.DecoderComponent, "rev2", "rev2")
 	setComponentRevisions(isvc, v1beta1.EngineComponent, "rev1", "rev2")
-	// Ready=False on decoder.
 	cs := isvc.Status.Components[v1beta1.DecoderComponent]
 	cs.Lifecycle.Conditions = []metav1.Condition{{
 		Type:               conditionReady,
@@ -471,12 +483,58 @@ func TestCheckSequentialGate_SoakWithPriorReadyFalseBypasses(t *testing.T) {
 	isvc.Status.Components[v1beta1.DecoderComponent] = cs
 	client := fakeClientForSeqISVC(isvc)
 	allowed, reason := CheckSequentialGate(context.Background(), client, isvc, v1beta1.EngineComponent)
-	if !allowed {
-		t.Errorf("Ready=False must not arm soak clock: %s", reason)
+	const want = "Sequential.Soak: engine held while decoder is not Ready; it starts once decoder is Ready and the 5s soak after decoder has elapsed"
+	if allowed || reason != want {
+		t.Errorf("a previous member whose Ready condition is False must hold the next member; got allowed=%v reason=%q, want held with %q", allowed, reason, want)
 	}
 }
 
+// The engine waits five minutes from the decoder's recorded finish when its
+// last instance is ready before its replica publishes the current revision.
+func TestCheckSequentialGate_TheNextMemberWaitsUntilTheGroupRecordsTheFinish(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const wait = 5 * time.Minute
+	// The decoder's instances serve version 2 while its replica still reports version 1.
+	picture := func(t *testing.T) (*v1beta1.InferenceService, client.Client) {
+		t.Helper()
+		isvc := sequentialChainISVC(wait)
+		decoder := chainMemberIR(isvc, v1beta1.DecoderComponent, "aaaa", "bbbb", "bbbb", metav1.ConditionTrue, time.Now())
+		decoder.Status.Conditions = []metav1.Condition{{Type: conditionReady, Status: metav1.ConditionUnknown, Reason: "RolloutInProgress", LastTransitionTime: metav1.Now()}}
+		engine := chainMemberIR(isvc, v1beta1.EngineComponent, "aaaa", "bbbb", "aaaa", metav1.ConditionUnknown, time.Now())
+		return isvc, testClient(append(chainPods(isvc, "bbbb", "aaaa"), decoder, engine)...)
+	}
+	const unrecorded = "Sequential.Soak: engine waits for the group to record that decoder finished; it starts once decoder is Ready and the 5m0s soak after decoder has elapsed"
+	const running = "Sequential.Soak: engine waiting out the 5m0s soak after decoder"
+	t.Run("before the group's pass the engine is held for the record, with one reason on every consult", func(t *testing.T) {
+		isvc, c := picture(t)
+		for consult := 0; consult < 2; consult++ {
+			allowed, reason := CheckSequentialGate(ctx, c, isvc, v1beta1.EngineComponent)
+			if allowed || reason != unrecorded {
+				t.Fatalf("consult %d: the decoder's finish is not on record; got allowed=%v reason=%q, want held with %q", consult+1, allowed, reason, unrecorded)
+			}
+		}
+	})
+	t.Run("the group's pass records the finish and the wait runs from it", func(t *testing.T) {
+		isvc, c := picture(t)
+		sequentialChainPass(ctx, t, isvc, c, time.Now(), 0, v1beta1.CompositePhaseSequentialAwaiting)
+		allowed, reason := CheckSequentialGate(ctx, c, isvc, v1beta1.EngineComponent)
+		if allowed || reason != running {
+			t.Fatalf("the finish was recorded this instant; got allowed=%v reason=%q, want held with %q", allowed, reason, running)
+		}
+	})
+	t.Run("the wait measured from the record admits the engine once it has passed", func(t *testing.T) {
+		isvc, c := picture(t)
+		sequentialChainPass(ctx, t, isvc, c, time.Now().Add(-wait-time.Second), 0, v1beta1.CompositePhaseSequentialAwaiting)
+		allowed, reason := CheckSequentialGate(ctx, c, isvc, v1beta1.EngineComponent)
+		if !allowed {
+			t.Fatalf("the wait after the recorded finish has passed; the gate still holds: %s", reason)
+		}
+	})
+}
+
 func TestCheckSequentialGate_PostDecoderConvergence_AllowsEngine(t *testing.T) {
+	t.Parallel()
 	// End-to-end post-convergence reproduction of a sequential-rollout
 	// stall:
 	//
@@ -526,6 +584,7 @@ func TestCheckSequentialGate_PostDecoderConvergence_AllowsEngine(t *testing.T) {
 }
 
 func TestCheckSequentialGate_SoakWindowRespected(t *testing.T) {
+	t.Parallel()
 	// Companion to PostDecoderConvergence_AllowsEngine: SAME ISVC shape
 	// (decoder converged, engine pending), but the previous Component's
 	// Ready transition is WITHIN the soak window. The gate must deny
@@ -555,6 +614,7 @@ func TestCheckSequentialGate_SoakWindowRespected(t *testing.T) {
 }
 
 func TestCheckSequentialGate_MomentOfBump(t *testing.T) {
+	t.Parallel()
 	// Reproduces a same-instant bump (gap=0s between decoder/engine
 	// creationTimestamps when both spec
 	// annotations are bumped in the same operator action):
@@ -639,6 +699,8 @@ func seqReadyIR(isvcName string, c v1beta1.ComponentType, currentHash, updateHas
 			Index:           int32(i),
 			Phase:           v1beta1.OMENativeInstanceReady,
 			RunningRevision: rev(runningHash),
+			PodCount:        1,
+			ServingPodCount: 1,
 		}
 	}
 	return &v1beta1.InferenceReplica{
@@ -677,6 +739,7 @@ func seqReadyIR(isvcName string, c v1beta1.ComponentType, currentHash, updateHas
 // fake IRs carried no Replicas/InstanceStatuses, so ReachedDesiredShape
 // returned false and AtDesiredShape was accidentally false.
 func TestCheckSequentialGate_MomentOfBump_SteadyStateInstances(t *testing.T) {
+	t.Parallel()
 	isvc := mkSequentialFixture("seq-isvc", 0)
 	isvc.Generation = 2 // operator's spec bump just landed
 
@@ -708,6 +771,7 @@ func TestCheckSequentialGate_MomentOfBump_SteadyStateInstances(t *testing.T) {
 // converged to its staged shape, AtDesiredShape must be computed and the
 // gate must release the next Component.
 func TestCheckSequentialGate_StagedPartitionReleasesNext(t *testing.T) {
+	t.Parallel()
 	// The partition lives only on the projected IR spec — the raw ISVC
 	// carries no lifecycle at all, modeling a partition inherited from
 	// the ServingRuntime. The gate must still recognize the staged shape.
@@ -734,6 +798,7 @@ func TestCheckSequentialGate_StagedPartitionReleasesNext(t *testing.T) {
 }
 
 func TestCheckSequentialGate_ProjectionLagOnlyOneComponent(t *testing.T) {
+	t.Parallel()
 	// Defensive: only decoder's projection is stale (engine already
 	// re-projected for the live generation). Decoder's projection lag
 	// alone is enough to pin it as the active Sequential Component;
@@ -756,6 +821,7 @@ func TestCheckSequentialGate_ProjectionLagOnlyOneComponent(t *testing.T) {
 }
 
 func TestCheckSequentialGate_LaterOnlyBumpReleasesLaterComponent(t *testing.T) {
+	t.Parallel()
 	// Partial bump: only the engine — later in Order — was changed.
 	// After the projector's pass, the untouched decoder carries a
 	// current parent-generation stamp with converged revisions and a
@@ -784,6 +850,7 @@ func TestCheckSequentialGate_LaterOnlyBumpReleasesLaterComponent(t *testing.T) {
 }
 
 func TestCheckSequentialGate_StampAheadOfISVCReadHolds(t *testing.T) {
+	t.Parallel()
 	// Strict-equality guard on the projection signal: a
 	// parent-generation stamp AHEAD of the ISVC in hand means the gate
 	// is deciding against a stale ISVC read — the projector has
@@ -808,6 +875,7 @@ func TestCheckSequentialGate_StampAheadOfISVCReadHolds(t *testing.T) {
 }
 
 func TestCheckSequentialGate_StatusAheadOfIRGenerationHolds(t *testing.T) {
+	t.Parallel()
 	// Strict-equality guard on the same-object signal: a status block
 	// recording a generation the IR object in hand does not carry
 	// means the read is torn (a stale IR paired with a newer status
@@ -836,6 +904,7 @@ func TestCheckSequentialGate_StatusAheadOfIRGenerationHolds(t *testing.T) {
 // hand, and the next member in the Order waits on it. After a controller
 // upgrade every replica reads this way until the projector's first pass.
 func TestCheckSequentialGate_AReplicaWithoutAParentGenerationAnnotationReadsInFlight(t *testing.T) {
+	t.Parallel()
 	cases := map[string]map[string]string{
 		"missing":    nil,
 		"unreadable": {constants.InferenceReplicaParentGenerationAnnotationKey: "x"},
@@ -860,6 +929,7 @@ func TestCheckSequentialGate_AReplicaWithoutAParentGenerationAnnotationReadsInFl
 }
 
 func TestCheckSequentialGate_GenerationCaughtUpAndIdleBypasses(t *testing.T) {
+	t.Parallel()
 	// Once every Component's ObservedGeneration matches isvc.Generation
 	// AND revisions are converged, the gate must bypass (no rollout in
 	// flight anywhere). This is the steady-state read; without it the
@@ -882,6 +952,7 @@ func TestCheckSequentialGate_GenerationCaughtUpAndIdleBypasses(t *testing.T) {
 }
 
 func TestCheckSequentialGate_NoOrderBypasses(t *testing.T) {
+	t.Parallel()
 	// Defensive: a 2-Component group with no Order set resolves to a
 	// (non-Sequential) blueGreen group — the spec cannot express
 	// "Sequential without Order" (Sequential is a run of single-Component
@@ -946,6 +1017,7 @@ func revName(isvcName string, c v1beta1.ComponentType, hash string) string {
 }
 
 func TestCheckSequentialGate_StagedLeaderHandsOffToNext(t *testing.T) {
+	t.Parallel()
 	// Engine (first in Order) reached its desired staged shape: partition=1
 	// holds one instance on OLD, one instance rolled to NEW, both Ready. Its
 	// revisions still skew (CurrentRevision=OLD != UpdateRevision=NEW) so
@@ -976,6 +1048,7 @@ func TestCheckSequentialGate_StagedLeaderHandsOffToNext(t *testing.T) {
 }
 
 func TestCheckSequentialGate_UnconvergedLeaderStillBlocks(t *testing.T) {
+	t.Parallel()
 	// Regression: engine is in flight and NOT at its desired shape (an
 	// instance is still Updating on OLD, none on NEW). It must STILL be the
 	// active/blocking Component; decoder's gate stays denied.
@@ -1008,6 +1081,7 @@ func TestCheckSequentialGate_UnconvergedLeaderStillBlocks(t *testing.T) {
 // why the spec change isn't visible yet.
 
 func TestEmitSequentialDeferred_NotSequentialPolicy(t *testing.T) {
+	t.Parallel()
 	rec := record.NewFakeRecorder(10)
 	isvc := &v1beta1.InferenceService{}
 	g := ResolvedGroup{
@@ -1028,6 +1102,7 @@ func TestEmitSequentialDeferred_NotSequentialPolicy(t *testing.T) {
 }
 
 func TestEmitSequentialDeferred_NoComponentRolling(t *testing.T) {
+	t.Parallel()
 	rec := record.NewFakeRecorder(10)
 	isvc := &v1beta1.InferenceService{}
 	g := ResolvedGroup{
@@ -1048,6 +1123,7 @@ func TestEmitSequentialDeferred_NoComponentRolling(t *testing.T) {
 }
 
 func TestEmitSequentialDeferred_ActiveButNoLaterBump(t *testing.T) {
+	t.Parallel()
 	rec := record.NewFakeRecorder(10)
 	isvc := &v1beta1.InferenceService{}
 	g := ResolvedGroup{
@@ -1074,6 +1150,7 @@ func TestEmitSequentialDeferred_ActiveButNoLaterBump(t *testing.T) {
 // reported. The same Component short of its staged shape still defers the
 // later one.
 func TestEmitSequentialDeferred_AStagedEarlierComponentDefersNothing(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Policy: v1beta1.CoordinationPolicySequential,
 		Order:  []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
@@ -1105,6 +1182,7 @@ func TestEmitSequentialDeferred_AStagedEarlierComponentDefersNothing(t *testing.
 }
 
 func TestEmitSequentialDeferred_FiresWhenLaterComponentAlsoBumped(t *testing.T) {
+	t.Parallel()
 	rec := record.NewFakeRecorder(10)
 	isvc := &v1beta1.InferenceService{}
 	g := ResolvedGroup{
@@ -1139,6 +1217,7 @@ func TestEmitSequentialDeferred_FiresWhenLaterComponentAlsoBumped(t *testing.T) 
 }
 
 func TestEmitSequentialDeferred_MultipleLaterComponentsFireMultipleEvents(t *testing.T) {
+	t.Parallel()
 	rec := record.NewFakeRecorder(10)
 	isvc := &v1beta1.InferenceService{}
 	g := ResolvedGroup{
@@ -1163,6 +1242,7 @@ func TestEmitSequentialDeferred_MultipleLaterComponentsFireMultipleEvents(t *tes
 }
 
 func TestEmitSequentialDeferred_NilRecorder(t *testing.T) {
+	t.Parallel()
 	// Must not panic on nil recorder.
 	g := ResolvedGroup{
 		Policy: v1beta1.CoordinationPolicySequential,
@@ -1179,6 +1259,7 @@ func TestEmitSequentialDeferred_NilRecorder(t *testing.T) {
 }
 
 func TestEmitSequentialDeferred_EmptyOrder(t *testing.T) {
+	t.Parallel()
 	rec := record.NewFakeRecorder(10)
 	isvc := &v1beta1.InferenceService{}
 	g := ResolvedGroup{
@@ -1222,6 +1303,7 @@ func indexOf(s, sub string) int {
 }
 
 func TestEmitSequentialDeferred_DedupWhenActiveUnchanged(t *testing.T) {
+	t.Parallel()
 	rec := record.NewFakeRecorder(10)
 	isvc := &v1beta1.InferenceService{}
 	g := ResolvedGroup{
@@ -1244,6 +1326,7 @@ func TestEmitSequentialDeferred_DedupWhenActiveUnchanged(t *testing.T) {
 }
 
 func TestEmitSequentialDeferred_FiresWhenActiveAdvances(t *testing.T) {
+	t.Parallel()
 	rec := record.NewFakeRecorder(10)
 	isvc := &v1beta1.InferenceService{}
 	g := ResolvedGroup{
@@ -1282,6 +1365,7 @@ var _ = corev1.EventTypeWarning
 // CheckUnavailabilityGate / CheckSequentialGate wrappers.
 
 func TestResolveGateContext_NilISVC(t *testing.T) {
+	t.Parallel()
 	ctx := ResolveGateContext(context.Background(), nil, nil, v1beta1.EngineComponent)
 	if !ctx.ShortCircuit {
 		t.Fatalf("nil ISVC: want ShortCircuit=true, got %+v", ctx)
@@ -1292,6 +1376,7 @@ func TestResolveGateContext_NilISVC(t *testing.T) {
 }
 
 func TestResolveGateContext_NoCoordBlock(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{}
 	ctx := ResolveGateContext(context.Background(), nil, isvc, v1beta1.EngineComponent)
 	if !ctx.ShortCircuit {
@@ -1303,6 +1388,7 @@ func TestResolveGateContext_NoCoordBlock(t *testing.T) {
 }
 
 func TestResolveGateContext_ComponentNotInAnyGroup(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
 			Rollout: &v1beta1.RolloutSpec{
@@ -1325,6 +1411,7 @@ func TestResolveGateContext_ComponentNotInAnyGroup(t *testing.T) {
 }
 
 func TestResolveGateContext_ResolvesGroup(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
 			Rollout: &v1beta1.RolloutSpec{
@@ -1363,6 +1450,7 @@ func TestResolveGateContext_ResolvesGroup(t *testing.T) {
 // "no coordination block" / "component not in any coord group"
 // branches is what makes the wrapper safe to keep as a 1-liner.
 func TestGateContextCheckRatio_ShortCircuitsAllowed(t *testing.T) {
+	t.Parallel()
 	ctx := GateContext{
 		ShortCircuit: true,
 		ShortReason:  "no coordination block",
@@ -1387,6 +1475,7 @@ func TestGateContextCheckRatio_ShortCircuitsAllowed(t *testing.T) {
 // RolloutInFlight=false on the rolling peer would admit a second
 // Component and break the at-most-one-rolling invariant.
 func TestCheckSequentialGate_ReadErrorFailsClosed(t *testing.T) {
+	t.Parallel()
 	isvc := mkSequentialFixture("seq-isvc", 0)
 	setComponentRevisions(isvc, v1beta1.DecoderComponent, "rev1", "rev2")
 	setComponentRevisions(isvc, v1beta1.EngineComponent, "rev1", "rev2")
@@ -1400,13 +1489,10 @@ func TestCheckSequentialGate_ReadErrorFailsClosed(t *testing.T) {
 	}
 }
 
-// TestCheckSequentialGate_SoakIgnoresLegacyAvailableCondition pins the
-// soak anchor to the IR Ready condition. The old "Available" condition
-// type has had no producer since its stamper was deleted; a stray one
-// left in status must not arm (or satisfy) the soak clock — absent a
-// Ready=True transition there is no completion timestamp, so the gate
-// allows.
+// Only a Ready transition can start the wait before the group records a finish.
+// A replica with just an Available condition holds the next member on readiness.
 func TestCheckSequentialGate_SoakIgnoresLegacyAvailableCondition(t *testing.T) {
+	t.Parallel()
 	const soak = time.Hour
 	isvc := mkSequentialFixture("seq-isvc", soak)
 	setComponentRevisions(isvc, v1beta1.DecoderComponent, "rev2", "rev2")
@@ -1421,8 +1507,9 @@ func TestCheckSequentialGate_SoakIgnoresLegacyAvailableCondition(t *testing.T) {
 	isvc.Status.Components[v1beta1.DecoderComponent] = cs
 	cl := fakeClientForSeqISVC(isvc)
 	allowed, reason := CheckSequentialGate(context.Background(), cl, isvc, v1beta1.EngineComponent)
-	if !allowed {
-		t.Errorf("legacy Available condition must not arm the soak clock: %s", reason)
+	const want = "Sequential.Soak: engine held while decoder is not Ready; it starts once decoder is Ready and the 1h0m0s soak after decoder has elapsed"
+	if allowed || reason != want {
+		t.Errorf("with only an Available condition, got allowed=%v reason=%q, want held with %q", allowed, reason, want)
 	}
 }
 
@@ -1450,6 +1537,7 @@ func stagedIR(isvcName string, c v1beta1.ComponentType, currentHash, updateHash 
 // does after an engine with no partition, and is admitted once they have
 // passed.
 func TestCheckSequentialGate_TheWaitAfterReadinessIsMeasuredAfterAStagedComponent(t *testing.T) {
+	t.Parallel()
 	const name = "seq-isvc"
 	isvc := mkSequentialFixtureEngineFirst(name)
 	isvc.Spec.Rollout.Groups[0].Soak = &metav1.Duration{Duration: 10 * time.Minute}
@@ -1536,6 +1624,7 @@ func seqReplicaWithRows(isvc *v1beta1.InferenceService, c v1beta1.ComponentType,
 // under a partition of 6, every Instance on the old revision, rests the
 // same way, and one scaled to 4 under a partition of 2 still rolls.
 func TestCheckSequentialGate_APartitionAboveTheOldCountReleasesTheNextComponent(t *testing.T) {
+	t.Parallel()
 	dec, eng := v1beta1.DecoderComponent, v1beta1.EngineComponent
 	revision := func(c v1beta1.ComponentType, hash string) string { return "seq-isvc-" + string(c) + "-" + hash }
 	fleet := func(c v1beta1.ComponentType, onNew, onOld int) []string {
@@ -1585,6 +1674,7 @@ func TestCheckSequentialGate_APartitionAboveTheOldCountReleasesTheNextComponent(
 // engine stays held; the pods are Ready again at t+3m and the engine is
 // admitted at t+5m, not t+8m.
 func TestCheckSequentialGate_TheWaitRunsFromTheRecordedFinishThroughAReadinessLoss(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const wait = 5 * time.Minute
 	// picture is the chain as of now, with the decoder finished finishedAgo
@@ -1655,6 +1745,7 @@ func mkSequentialFixtureInOrder(name string, order ...v1beta1.ComponentType) *v1
 // decoder the push did not touch rests done at its staged shape and the
 // router starts.
 func TestCheckSequentialGate_ALaterComponentWaitsUntilTheStagedOneRecordsThePush(t *testing.T) {
+	t.Parallel()
 	const name = "seq-isvc"
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	isvc := mkSequentialFixtureInOrder(name, eng, dec, rtr)

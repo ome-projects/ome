@@ -289,10 +289,11 @@ func pairingSidePods(ctx context.Context, reads client.Reader, isvc *v1beta1.Inf
 }
 
 // servedProtocol reports the pairing protocol of a pod that takes requests.
-// It reports false for a pod being deleted, a worker, a pod that is not
-// Ready, one taken out of rotation, and one behind no Service.
+// It reports false for a pod being deleted, a pod in a terminal phase
+// whatever its conditions read, a worker, a pod that is not Ready, one
+// taken out of rotation, and one behind no Service.
 func servedProtocol(prefix string, comp v1beta1.ComponentType, pod *corev1.Pod) (string, bool) {
-	if pod.DeletionTimestamp != nil || !query.RoutedRunner(pod) {
+	if pod.DeletionTimestamp != nil || query.IsTerminalPod(pod) || !query.RoutedRunner(pod) {
 		return "", false
 	}
 	if !podreadiness.IsPodReady(pod) || podreadiness.HeldNotServing(pod) || query.RoutedServiceForPod(prefix, workloadtypes.ComponentType(comp), pod) == "" {

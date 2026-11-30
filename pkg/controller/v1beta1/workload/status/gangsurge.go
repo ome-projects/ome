@@ -24,13 +24,16 @@ import (
 // Idempotent.
 func stampGangSurging(ctx context.Context, input types.ReconcileInput, idx, surgeIdx int32, targetRev string, strategy types.UpdateStrategyType, timeout time.Duration) error {
 	now := metav1.NewTime(input.Now())
+	var opened metav1.Time
 	err := input.MutateInstance(ctx, idx, func(s *types.InstanceStatus) bool {
-		return stampGangSurgeSource(s, idx, surgeIdx, targetRev, strategy, timeout, now)
+		changed := stampGangSurgeSource(s, idx, surgeIdx, targetRev, strategy, timeout, now)
+		opened = s.Operation.StartedAt
+		return changed
 	})
 	if err != nil {
 		return err
 	}
-	return RetryBlockAttemptStarted(ctx, input, targetRev)
+	return entryStampAttemptStarted(ctx, input, targetRev, opened.Time)
 }
 
 // StampGangSurgeTarget stamps the TARGET index of a gang surge:
@@ -163,7 +166,7 @@ func StartGangSurge(
 			return status != nil && desiredTargetIdentity.Matches(*status)
 		},
 	}
-	return write.commit(ctx, input, []types.InstanceMutation{sourceMutation, targetMutation}, targetRev, RetryBlockStartAttempt)
+	return write.commit(ctx, input, []types.InstanceMutation{sourceMutation, targetMutation}, targetRev, RetryBlockStartAttemptAt(desiredSource.Operation.StartedAt.Time))
 }
 
 // StampGangSurgeDrainStep moves a gang surge's SOURCE from Step=Surge to
@@ -364,8 +367,8 @@ func ResetGangSurgeSourceAndRemoveMarker(
 		counted = failure.counted(input, metav1.NewTime(input.Now()))
 	}
 	committed, err := endGangSurgePair(ctx, deps, input, source, marker, surgeIdx, sourceRunningRev, reset, counted.revision(), counted.write())
-	if err == nil && committed && counted.heldAttempts() > 0 && input.WarnRetryHeld != nil {
-		input.WarnRetryHeld(failedTargetRev, counted.heldAttempts(), failureReason)
+	if err == nil && committed {
+		input.RetryHoldCommitted(failedTargetRev, counted.heldAttempts(), failureReason)
 	}
 	return committed, err
 }
@@ -430,65 +433,61 @@ func FailedWithoutOperationMutation(idx int32, termination *types.InstanceTermin
 	}}
 }
 
-// endGangSurgePair commits the end of a gang surge pair: the source's end
-// mutation and the removal of the marker, fenced on both identities,
-// proved once before the adapter finalizes the surge index's resources
-// and again on the write, with the retry-block mutation, when there is
-// one, in the same write. A block standing against prunedRevision is
-// pruned first, the way a promote onto it would. Reports whether this
-// pass committed the end.
+// OME checks both gangs before cleanup and again when it ends the old gang's
+// operation, removes the pair record and applies the requested retry change.
 func endGangSurgePair(
-	ctx context.Context,
-	deps types.Deps,
-	input types.ReconcileInput,
-	source *types.InstanceStatus,
-	marker *types.InstanceStatus,
-	surgeIdx int32,
-	prunedRevision string,
-	end types.InstanceMutation,
-	retryRevision string,
-	mutateRetryBlock func(*types.RetryBlock) types.RetryBlockDisposition,
+	ctx context.Context, deps types.Deps, input types.ReconcileInput,
+	oldGang, pairRecord *types.InstanceStatus, newGangIndex int32,
+	prunedRevision string, end types.InstanceMutation,
+	retryRevision string, mutateRetryBlock func(*types.RetryBlock) types.RetryBlockDisposition,
 ) (bool, error) {
 	write, err := newGuardedWrite(input)
-	if err != nil {
+	if err != nil || pairRecord == nil {
 		return false, err
 	}
-	if marker == nil {
-		return false, nil
-	}
-
-	sourceIdentity := Capture(source)
-	markerIdentity := Capture(marker)
-	guard := write.guard(func(rows types.InstanceMutationSnapshot) bool {
-		currentMarker, found := rows.Instances[surgeIdx]
-		return sourceIdentity.holds(rows) && found && markerIdentity.Matches(currentMarker)
-	})
-	if held, err := guardHolds(ctx, input, source.Index, guard); !held {
+	guard := write.guard(sameGangSurgePair(Capture(oldGang), Capture(pairRecord), newGangIndex))
+	if held, err := guardHolds(ctx, input, oldGang.Index, guard); !held {
 		return false, err
 	}
-	if prunedRevision != "" && types.FindRetryBlock(input.ObservedState.RetryBlocks, prunedRevision) != nil {
-		if err := RetryBlockPruneOnPromote(ctx, input, prunedRevision); err != nil {
-			return false, err
-		}
+	if err := pruneOldGangRetry(ctx, input, prunedRevision); err != nil {
+		return false, err
 	}
-
-	if input.FinalizeInstanceResources != nil {
-		complete, err := input.FinalizeInstanceResources(ctx, surgeIdx)
-		if err != nil {
-			return false, err
-		}
-		if !complete {
-			return false, nil
-		}
+	if complete, err := finalizeNewGangResources(ctx, input, newGangIndex); err != nil || !complete {
+		return false, err
 	}
 
 	end.BatchPrecondition = guard
 	end.OnCommit = func(_, _ *types.InstanceStatus) {
 		write.committed = true
-		deps.ExpectationsCache().Forget(input.Key.Namespace, input.Key.OwnerName, input.Key.Component, surgeIdx)
+		deps.ExpectationsCache().Forget(input.Key.Namespace, input.Key.OwnerName, input.Key.Component, newGangIndex)
 	}
-	removeMarker := types.InstanceMutation{Index: surgeIdx, Remove: true}
-	return write.commit(ctx, input, []types.InstanceMutation{end, removeMarker}, retryRevision, mutateRetryBlock)
+	removeRecord := types.InstanceMutation{Index: newGangIndex, Remove: true}
+	return write.commit(ctx, input, []types.InstanceMutation{end, removeRecord}, retryRevision, mutateRetryBlock)
+}
+
+// Each index must still identify the gang and operation the pass read.
+// An old gang with no open operation can match.
+func sameGangSurgePair(oldGang, pairRecord Identity, newGangIndex int32) func(types.InstanceMutationSnapshot) bool {
+	return func(rows types.InstanceMutationSnapshot) bool {
+		current, found := rows.Instances[newGangIndex]
+		return oldGang.holds(rows) && found && pairRecord.Matches(current)
+	}
+}
+
+// Only a retry record the pass saw for the old gang's revision can need pruning.
+func pruneOldGangRetry(requestContext context.Context, input types.ReconcileInput, revision string) error {
+	if revision == "" || types.FindRetryBlock(input.ObservedState.RetryBlocks, revision) == nil {
+		return nil
+	}
+	return RetryBlockPruneOnPromote(requestContext, input, revision)
+}
+
+// The pair can end when the new gang's resources are gone or the adapter needs no cleanup.
+func finalizeNewGangResources(requestContext context.Context, input types.ReconcileInput, newGangIndex int32) (bool, error) {
+	if input.FinalizeInstanceResources == nil {
+		return true, nil
+	}
+	return input.FinalizeInstanceResources(requestContext, newGangIndex)
 }
 
 // GangSurgeTargetMarker reports which marker state a target slot was
@@ -562,76 +561,85 @@ type gangSurgeSlotRestore struct {
 	settled   func(row, desired *types.InstanceStatus) bool
 }
 
-// restoreGangSurgeSlot is the write both restores share: it puts the
-// pair's replacement row at the surge index into the form r names,
-// fenced on the source identity. An empty slot is claimed; the pair's
-// claim already at r.step is confirmed; the pair's claim at the other
-// step is moved by r.moveClaim or, with none, confirmed as it stands;
-// any other occupant stops the write. Reports what the slot holds once
-// the write is done (the live claim, the cleanup claim, or the row this
-// pass wrote), Unclaimed when the rows moved under the write or it
-// failed.
+// A restore reports the pair's existing step or that this write restored the record.
 func (w *guardedWrite) restoreGangSurgeSlot(ctx context.Context, input types.ReconcileInput, r gangSurgeSlotRestore) (GangSurgeTargetMarker, error) {
-	desired := gangSurgeTargetRow(r.surgeIdx, r.revision, r.step, r.timeout, metav1.NewTime(input.Now()))
-	sourceIdentity := Capture(r.source)
-	wanted := gangSurgeClaimAt(r.step)
-	holds := GangSurgeTargetMarkerUnclaimed
-	// confirmed records that the slot already carries claim: the write is
-	// done without writing.
-	confirmed := func(claim GangSurgeTargetMarker) {
-		holds, w.confirmed = claim, true
-	}
-	// answer is what the write does with the row in the slot. Reports
-	// whether the row changed.
-	answer := func(row *types.InstanceStatus) bool {
-		switch claim := gangSurgeClaimOf(row, r.revision); {
-		case claim == GangSurgeTargetMarkerUnclaimed:
-			if !EmptyGangSurgeTargetSlot(row) {
-				return false
-			}
-			*row = Clone(desired)
-			return true
-		case claim != wanted && r.moveClaim != nil:
-			r.moveClaim(row)
-			return true
-		default:
-			confirmed(claim)
-			return false
-		}
+	slot := gangSurgeSlotWrite{
+		request: r, write: w,
+		desired: gangSurgeTargetRow(r.surgeIdx, r.revision, r.step, r.timeout, metav1.NewTime(input.Now())),
+		oldGang: Capture(r.source),
 	}
 	mutation := types.InstanceMutation{
-		Index:  r.surgeIdx,
-		Mutate: answer,
-		BatchPrecondition: w.guard(func(rows types.InstanceMutationSnapshot) bool {
-			holds = GangSurgeTargetMarkerUnclaimed
-			if !sourceIdentity.holds(rows) {
-				return false
-			}
-			current, found := rows.Instances[r.surgeIdx]
-			if !found {
-				return true
-			}
-			claim := gangSurgeClaimOf(&current, r.revision)
-			if claim == GangSurgeTargetMarkerUnclaimed {
-				return false
-			}
-			if claim == wanted || r.moveClaim == nil {
-				confirmed(claim)
-			}
-			return true
-		}),
-		Postcondition: func(row *types.InstanceStatus) bool {
-			return r.settled(row, &desired)
-		},
+		Index:             r.surgeIdx,
+		BatchPrecondition: w.guard(slot.canRestorePairRecord),
+		Mutate:            slot.restorePairRecord,
+		Postcondition:     func(row *types.InstanceStatus) bool { return r.settled(row, &slot.desired) },
 		OnCommit: func(_, _ *types.InstanceStatus) {
-			holds, w.committed = GangSurgeTargetMarkerRestored, true
+			slot.result, w.committed = GangSurgeTargetMarkerRestored, true
 		},
 	}
 	done, err := w.commit(ctx, input, []types.InstanceMutation{mutation}, "", nil)
 	if err != nil || !done {
 		return GangSurgeTargetMarkerUnclaimed, err
 	}
-	return holds, nil
+	return slot.result, nil
+}
+
+// Each retry reads the old gang and the pair's record again before reporting a result.
+type gangSurgeSlotWrite struct {
+	request gangSurgeSlotRestore
+	write   *guardedWrite
+	desired types.InstanceStatus
+	oldGang Identity
+	result  GangSurgeTargetMarker
+}
+
+// The old gang must still match. The new gang's index must be absent or hold the pair's record.
+func (s *gangSurgeSlotWrite) canRestorePairRecord(rows types.InstanceMutationSnapshot) bool {
+	s.result = GangSurgeTargetMarkerUnclaimed
+	if !s.oldGang.holds(rows) {
+		return false
+	}
+	current, found := rows.Instances[s.request.surgeIdx]
+	if !found {
+		return true
+	}
+	claim := gangSurgeClaimOf(&current, s.request.revision)
+	if claim == GangSurgeTargetMarkerUnclaimed {
+		return false
+	}
+	s.confirmKeptRecord(claim)
+	return true
+}
+
+// An empty row can take the record. The pair's own record can stay or change steps.
+func (s *gangSurgeSlotWrite) restorePairRecord(row *types.InstanceStatus) bool {
+	switch claim := gangSurgeClaimOf(row, s.request.revision); {
+	case claim == GangSurgeTargetMarkerUnclaimed:
+		return s.fillEmptySlot(row)
+	case s.confirmKeptRecord(claim):
+		return false
+	default:
+		s.request.moveClaim(row)
+		return true
+	}
+}
+
+// Another occupant keeps its row. An empty row gets its own copy for this write attempt.
+func (s *gangSurgeSlotWrite) fillEmptySlot(row *types.InstanceStatus) bool {
+	if !EmptyGangSurgeTargetSlot(row) {
+		return false
+	}
+	*row = Clone(s.desired)
+	return true
+}
+
+// A record at the requested step stays, as does the other step when the caller requests no move.
+func (s *gangSurgeSlotWrite) confirmKeptRecord(claim GangSurgeTargetMarker) bool {
+	if claim != gangSurgeClaimAt(s.request.step) && s.request.moveClaim != nil {
+		return false
+	}
+	s.result, s.write.confirmed = claim, true
+	return true
 }
 
 // gangSurgeClaimOf reports the pair's claim row carries for revision:
@@ -723,7 +731,7 @@ func StampReplacementLost(termination *types.InstanceTermination) func(*types.In
 			keepOperationWithoutDeadline(s)
 			changed = true
 		}
-		if termination != nil && !sameFailureIdentity(s.LastFailure, termination) {
+		if termination != nil && (changed || !sameFailureIdentity(s.LastFailure, termination)) {
 			captured := *termination
 			s.LastFailure = &captured
 			changed = true
@@ -732,74 +740,129 @@ func StampReplacementLost(termination *types.InstanceTermination) func(*types.In
 	}
 }
 
-// RearmGangSurgeRebuild opens the next attempt of a gang surge whose
-// replacement died after the hand-over: the SOURCE goes back to Updating
-// at its drain step with the retry counted on the operation and a fresh
-// deadline from now, and the pinned revision's due backoff becomes the
-// attempt in progress in the same write. Fenced on the source identity.
-// The same write clears the placement wait the ended attempt left on the
-// replacement's row (endedAttemptWaitClear), so the next attempt never
-// starts from it, even when the hold pass's write that clears it did not
-// land. Reports whether this pass re-armed.
+// RecordReplacementLost returns the loss saved on the instance. Cleanup can run
+// again after more pods disappear and needs the count and time that ended the attempt.
+func RecordReplacementLost(ctx context.Context, input types.ReconcileInput, idx int32, loss *types.InstanceTermination) (*types.InstanceTermination, bool, error) {
+	writeLoss := StampReplacementLost(loss)
+	var saved *types.InstanceTermination
+	committed, err := ApplyStamp(ctx, input, idx, func(row *types.InstanceStatus) bool {
+		changed := writeLoss(row)
+		saved = row.LastFailure
+		return changed
+	})
+	return saved, committed, err
+}
+
+// RearmGangSurgeRebuild starts replacing a lost gang member immediately because its loss already counted.
+// The write checks the source's identity and clears the replacement's placement wait.
 func RearmGangSurgeRebuild(
 	ctx context.Context,
 	input types.ReconcileInput,
 	source, replacement *types.InstanceStatus,
 	timeout time.Duration,
 ) (bool, error) {
-	if source == nil || source.Operation == nil || source.Operation.TargetRevision == "" {
+	targetRevision, ok := gangSurgeRebuildTarget(source)
+	if !ok {
 		return false, nil
 	}
-	clears := endedAttemptWaitClear(replacement, source.Operation.TargetRevision)
-	now := metav1.NewTime(input.Now())
-	identity := Capture(source)
-	retry := source.Operation.RetryCount + 1
-	rearm := func(s *types.InstanceStatus) bool {
-		if !identity.Matches(*s) {
-			return false
-		}
-		s.Phase = types.InstancePhaseUpdating
-		op := *s.Operation
-		op.RetryCount = retry
-		op.StartedAt = now
-		op.LastProgressAt = now
-		op.Deadline = types.DeadlineAt(now, timeout)
-		s.Operation = &op
-		return true
-	}
-	pin := source.Operation.TargetRevision
+	clears := endedAttemptWaitClear(replacement, targetRevision)
+	rebuild := newGangSurgeRebuild(source, clears, input.Now(), timeout)
 	if input.ApplyInstanceMutationsWithRetryBlock == nil {
-		// With no batched write, the wait goes first: the source opens the
-		// next attempt only once the replacement's row no longer carries it.
-		for _, clear := range clears {
-			if err := input.MutateInstance(ctx, clear.Index, clear.Mutate); err != nil {
-				return false, err
-			}
-		}
-		committed := false
-		if err := input.MutateInstance(ctx, source.Index, func(s *types.InstanceStatus) bool {
-			committed = rearm(s)
-			return committed
-		}); err != nil || !committed {
+		return rebuild.commitWithoutBatch(ctx, input)
+	}
+	return rebuild.commitInBatch(ctx, input)
+}
+
+// The operation records the revision to use when a replacement loses a member.
+func gangSurgeRebuildTarget(source *types.InstanceStatus) (string, bool) {
+	if source == nil || source.Operation == nil || source.Operation.TargetRevision == "" {
+		return "", false
+	}
+	return source.Operation.TargetRevision, true
+}
+
+// Both writers use the same source identity, retry count and clock reading.
+type gangSurgeRebuild struct {
+	identity Identity
+	retry    int32
+	started  metav1.Time
+	deadline metav1.Time
+	target   string
+	source   *types.InstanceStatus
+	clears   []types.InstanceMutation
+}
+
+func newGangSurgeRebuild(source *types.InstanceStatus, clears []types.InstanceMutation, now time.Time, timeout time.Duration) gangSurgeRebuild {
+	started := metav1.NewTime(now)
+	return gangSurgeRebuild{
+		identity: Capture(source),
+		retry:    source.Operation.RetryCount + 1,
+		started:  started,
+		deadline: types.DeadlineAt(started, timeout),
+		target:   source.Operation.TargetRevision,
+		source:   source,
+		clears:   clears,
+	}
+}
+
+// A later pass may have started another operation on this source.
+func (rebuild gangSurgeRebuild) openAttempt(row *types.InstanceStatus) bool {
+	if !rebuild.identity.Matches(*row) {
+		return false
+	}
+	row.Phase = types.InstancePhaseUpdating
+	operation := *row.Operation
+	operation.RetryCount = rebuild.retry
+	operation.StartedAt = rebuild.started
+	operation.LastProgressAt = rebuild.started
+	operation.Deadline = rebuild.deadline
+	row.Operation = &operation
+	return true
+}
+
+// A failed wait write stops the rebuild. A replacement claimed by another operation keeps its wait.
+func (rebuild gangSurgeRebuild) commitWithoutBatch(ctx context.Context, input types.ReconcileInput) (bool, error) {
+	for _, clear := range rebuild.clears {
+		if err := input.MutateInstance(ctx, clear.Index, clear.Mutate); err != nil {
 			return false, err
 		}
-		return true, RetryBlockAttemptStarted(ctx, input, pin)
 	}
+	// The wait writer may refresh the rows the caller read in place.
+	committed := false
+	if err := input.MutateInstance(ctx, rebuild.source.Index, func(row *types.InstanceStatus) bool {
+		committed = rebuild.openAttempt(row)
+		return committed
+	}); err != nil || !committed {
+		return false, err
+	}
+	if input.MutateRetryBlock == nil {
+		return true, nil
+	}
+	if err := input.MutateRetryBlock(ctx, rebuild.target, RetryBlockStartAttempt); err != nil {
+		return true, fmt.Errorf("mark retry in progress (rev=%s): %w", rebuild.target, err)
+	}
+	return true, nil
+}
+
+// The source, replacement wait and retry record share one status write.
+func (rebuild gangSurgeRebuild) commitInBatch(ctx context.Context, input types.ReconcileInput) (bool, error) {
 	write, err := newGuardedWrite(input)
 	if err != nil {
 		return false, err
 	}
 	mutation := types.InstanceMutation{
-		Index:             source.Index,
-		Mutate:            rearm,
-		BatchPrecondition: write.guard(identity.holds),
-		Postcondition: func(row *types.InstanceStatus) bool {
-			return row != nil && row.Phase == types.InstancePhaseUpdating &&
-				row.Operation != nil && row.Operation.RetryCount == retry
-		},
-		OnCommit: write.recordCommit,
+		Index:             rebuild.source.Index,
+		Mutate:            rebuild.openAttempt,
+		BatchPrecondition: write.guard(rebuild.identity.holds),
+		Postcondition:     rebuild.matchesOpenedAttempt,
+		OnCommit:          write.recordCommit,
 	}
-	return write.commit(ctx, input, append([]types.InstanceMutation{mutation}, clears...), pin, RetryBlockStartAttempt)
+	return write.commit(ctx, input, append([]types.InstanceMutation{mutation}, rebuild.clears...), rebuild.target, RetryBlockStartAttempt)
+}
+
+func (rebuild gangSurgeRebuild) matchesOpenedAttempt(row *types.InstanceStatus) bool {
+	return row != nil && row.Phase == types.InstancePhaseUpdating &&
+		row.Operation != nil && row.Operation.RetryCount == rebuild.retry
 }
 
 // endedAttemptWaitClear is the mutation that retires the placement wait a

@@ -102,6 +102,7 @@ func (p lockstepPicture) objects() []client.Object {
 // one; the start is admitted, and the drain gate releases the kept pod once
 // the old Instances have moved.
 func TestEvaluateUpdateGate_TheLockstepWaivesAPeerThePairingGatesHoldStill(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	inPlace, surge := v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategySurgeThenDrain
 	twelveFour := map[v1beta1.ComponentType]int32{eng: 12, dec: 4}
@@ -179,6 +180,7 @@ func TestEvaluateUpdateGate_TheLockstepWaivesAPeerThePairingGatesHoldStill(t *te
 // peer already on the target protocol on every Instance that has its own
 // revision roll to run and no start of the old cohort left to hold.
 func TestEvaluateUpdateGate_TheLockstepHoldsASideWhosePeerCanStillMove(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	inPlace, surge := v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategySurgeThenDrain
 	twelveFour := map[v1beta1.ComponentType]int32{eng: 12, dec: 4}

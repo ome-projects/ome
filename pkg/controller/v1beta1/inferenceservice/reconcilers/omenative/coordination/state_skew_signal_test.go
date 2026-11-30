@@ -105,6 +105,7 @@ func singlePodDecoder(promoted int32) *v1beta1.InferenceReplica {
 // replacement is promoted in its place, the engine serves 4 again and the
 // answer is the same.
 func TestComputeTransition_AReplacementGangServingBesideItsSourceRaisesNoSkew(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		engine *v1beta1.InferenceReplica
@@ -135,6 +136,7 @@ func TestComputeTransition_AReplacementGangServingBesideItsSourceRaisesNoSkew(t 
 // open, 3 gangs serve beside 4 decoders, and the decoder's next step would
 // widen the gap to 3:5, so the signal says so as well.
 func TestComputeTransition_ARealSkewWithoutAGangSurgeStillRaisesTheSignal(t *testing.T) {
+	t.Parallel()
 	gangDown := gangRollReplica(gangRollFixture{desired: 4})
 	gangDown.Status.InstanceStatuses[0].ServingPodCount, gangDown.Status.InstanceStatuses[0].AvailablePodCount = 0, 0
 	gangDown.Status.ServingReplicas--

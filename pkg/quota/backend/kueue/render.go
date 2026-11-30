@@ -90,10 +90,31 @@ func renderClusterQueue(node *tree.Node, flavors map[string]struct{}, opts Optio
 	if preemption := renderPreemption(node.Quota.Spec.Preemption); preemption != nil {
 		spec = spec.WithPreemption(preemption)
 	}
+	if strategy := admissionChecksStrategy(opts.AdmissionChecks); strategy != nil {
+		spec = spec.WithAdmissionChecksStrategy(strategy)
+	}
 
 	return kueueac.ClusterQueue(node.Name()).
 		WithLabels(labelsFor(node, opts)).
 		WithSpec(spec), skipped
+}
+
+// admissionChecksStrategy lists the configured checks in their configured
+// order. With none it returns nil, so the ClusterQueue carries no strategy and
+// this field owner claims no field it does not set.
+func admissionChecksStrategy(rules []AdmissionCheckRule) *kueueac.AdmissionChecksStrategyApplyConfiguration {
+	if len(rules) == 0 {
+		return nil
+	}
+	strategy := kueueac.AdmissionChecksStrategy()
+	for _, r := range rules {
+		rule := kueueac.AdmissionCheckStrategyRule().WithName(kueuev1beta2.AdmissionCheckReference(r.Name))
+		for _, f := range r.OnFlavors {
+			rule = rule.WithOnFlavors(kueuev1beta2.ResourceFlavorReference(f))
+		}
+		strategy = strategy.WithAdmissionChecks(rule)
+	}
+	return strategy
 }
 
 // resourceGroup builds the single group. Every flavor must enumerate every

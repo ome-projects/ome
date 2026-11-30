@@ -49,7 +49,7 @@ func TestBuildServiceDefaultPortAppProtocol(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ext := &v1beta1.ComponentExtensionSpec{ServicePortAppProtocols: tc.appProtocols}
-			svc := buildService(metav1.ObjectMeta{Name: "test-service"}, ext, podSpec, nil)
+			svc := buildService(metav1.ObjectMeta{Name: "test-service"}, ext, podSpec, nil, nil)
 			if len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Name != "main" {
 				t.Fatalf("ports: got %+v want one default port named main", svc.Spec.Ports)
 			}

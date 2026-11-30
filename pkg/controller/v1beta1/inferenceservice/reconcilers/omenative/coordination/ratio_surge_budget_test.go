@@ -180,6 +180,7 @@ func expectSurgeAdmitted(t *testing.T, isvc *v1beta1.InferenceService, c client.
 // the same hold applies. On 8 gangs the budget is 2 and the third surge is held
 // while two pairs stand.
 func TestEvaluateUpdateGate_AGangSurgeRowDoesNotWidenTheGroupSurgeBudget(t *testing.T) {
+	t.Parallel()
 	isvc := gangRollService(v1beta1.CoordinationPolicyBlueGreen)
 	t.Run("no-pair-open-4-rows", func(t *testing.T) {
 		c := gangRollClient(t, gangRollFixture{desired: 4})
@@ -209,6 +210,7 @@ func TestEvaluateUpdateGate_AGangSurgeRowDoesNotWidenTheGroupSurgeBudget(t *test
 // against the 4 gangs the spec asks for, so one open pair (5 rows) spends it,
 // and a replica that records no desired count is sized by its rows.
 func TestCheckSurge_PercentBudgetIsSizedByTheDesiredCountNotTheRows(t *testing.T) {
+	t.Parallel()
 	isvc := gangRollService(v1beta1.CoordinationPolicyBlueGreen)
 	ask := func(t *testing.T, ir *v1beta1.InferenceReplica, inFlight int32) (bool, string) {
 		t.Helper()
@@ -239,6 +241,7 @@ func TestCheckSurge_PercentBudgetIsSizedByTheDesiredCountNotTheRows(t *testing.T
 // and under rollingUpdate (ScalingDown), and a gang whose pods died beside an
 // open pair (Failed).
 func TestEvaluateUpdateGate_SurgeBudgetHoldsWhateverPhaseTheGroupReads(t *testing.T) {
+	t.Parallel()
 	blueGreen, rolling := v1beta1.CoordinationPolicyBlueGreen, v1beta1.CoordinationPolicyRollingUpdate
 	cases := []struct {
 		name    string

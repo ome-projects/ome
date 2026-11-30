@@ -355,26 +355,26 @@ var tableKnown = map[string]string{
 	"names-a-revision-nothing-serves-while-the-other-waits-for-its-endpoint": "the only pod that serves is not a Ready endpoint of its routed Service yet, so its revision carries nothing, the status names the wait, and the table stands on the revision it had",
 	"names-a-revision-nothing-serves-while-nothing-serves":                   "no pod of the Component serves, so no revision could carry the traffic and the table stands as it was",
 	"share-returns-to-a-pod-that-came-back":                                  "a revision whose pod stopped serving lost its share and takes it back when the pod is listed again; the table follows the pods the endpoints controller lists",
-	"record-names-the-new-revision-while-an-old-pod-still-runs":              "the rolled-out record names the new revision as soon as it alone has listed pods, while an old pod between two exits still runs the old revision",
-	"record-moves-back-to-the-old-revision":                                  "the rolled-out record returns to the old revision when the new revision's pods stop serving and an old pod serves alone",
 }
 
 // tableFailing are the classes that are defects wherever they appear.
 var tableFailing = map[string]bool{
-	"sum-not-100":                                             true,
-	"pass-reads-the-pods-unlike-the-world":                    true,
-	"names-a-revision-before-its-pod-is-listed":               true,
-	"names-a-revision-nothing-serves-while-another-is-listed": true,
-	"names-a-revision-nothing-serves-with-no-word-why":        true,
-	"a-listed-revision-is-left-out":                           true,
-	"share-off-the-listed-pod-count":                          true,
-	"latest-flag-off-the-target":                              true,
-	"untouched-side-moved":                                    true,
-	"moved-with-no-listed-change":                             true,
-	"stale-past-the-next-pass":                                true,
-	"waits-for-its-endpoint-past-the-lag":                     true,
-	"roll-did-not-finish":                                     true,
-	"did-not-end-on-the-new-revision-alone":                   true,
+	"record-names-the-new-revision-while-an-old-pod-still-runs": true,
+	"record-moves-back-to-the-old-revision":                     true,
+	"sum-not-100":                                               true,
+	"pass-reads-the-pods-unlike-the-world":                      true,
+	"names-a-revision-before-its-pod-is-listed":                 true,
+	"names-a-revision-nothing-serves-while-another-is-listed":   true,
+	"names-a-revision-nothing-serves-with-no-word-why":          true,
+	"a-listed-revision-is-left-out":                             true,
+	"share-off-the-listed-pod-count":                            true,
+	"latest-flag-off-the-target":                                true,
+	"untouched-side-moved":                                      true,
+	"moved-with-no-listed-change":                               true,
+	"stale-past-the-next-pass":                                  true,
+	"waits-for-its-endpoint-past-the-lag":                       true,
+	"roll-did-not-finish":                                       true,
+	"did-not-end-on-the-new-revision-alone":                     true,
 }
 
 func tableFails(class string) bool {
@@ -880,7 +880,7 @@ func (w *tableWorld) writeReplica(c v1beta1.ComponentType) {
 			status.ServingReplicas++
 			status.AvailableReplicas++
 		}
-		if inst.running == tableNew {
+		if inst.running == inst.target {
 			status.UpdatedReplicas++
 			if row.ReadyPodCount == row.PodCount {
 				status.UpdatedReadyReplicas++
@@ -1428,6 +1428,7 @@ func tableNamed(name string, only []string) bool {
 // side, or stays behind the pods past the next pass; every other picture
 // is a known reading, named with what the operator sees.
 func TestTrafficTable_EveryTickOfAnInPlacePushNamesOnlyRevisionsThatServe(t *testing.T) {
+	t.Parallel()
 	full := os.Getenv("OME_TRAFFIC_TABLE_HUNT") == "full"
 	only := strings.Split(os.Getenv("OME_TRAFFIC_TABLE_HUNT_ONLY"), ",")
 	workers := 4
@@ -1512,6 +1513,7 @@ func (w *tableWorld) failOnDefects(t *testing.T) {
 // One tick later the pods are listed and version 2 takes its share of the
 // listed pods, with the wait cleared.
 func TestTrafficTable_ARelabelledPodCarriesNoShareUntilItsRoutedServiceListsIt(t *testing.T) {
+	t.Parallel()
 	w := newTableWorld(t, twelveByEight())
 	w.push()
 	first, second := w.engine[0].pods[0], w.engine[1].pods[0]
@@ -1553,6 +1555,7 @@ func TestTrafficTable_ARelabelledPodCarriesNoShareUntilItsRoutedServiceListsIt(t
 // The pass that reads the pod listed moves everything to version 2, and
 // nothing names version 1 again.
 func TestTrafficTable_AnOldPodBetweenTwoExitsCarriesNoShare(t *testing.T) {
+	t.Parallel()
 	w := newTableWorld(t, twoByTwo())
 	w.push()
 	moved, old := w.engine[0].pods[0], w.engine[1].pods[0]
@@ -1596,6 +1599,7 @@ func TestTrafficTable_AnOldPodBetweenTwoExitsCarriesNoShare(t *testing.T) {
 // return: the table follows the endpoints controller's list up and down,
 // and nothing holds a share off a pod that came back between two exits.
 func TestTrafficTable_TheShareFollowsAnOldPodThatComesAndGoes(t *testing.T) {
+	t.Parallel()
 	cfg := twelveByEight()
 	cfg.oldPod, cfg.up, cfg.down, cfg.offset = oldPodLoops, 4, 2, 0
 	w := newTableWorld(t, cfg)
@@ -1634,6 +1638,7 @@ func TestTrafficTable_TheShareFollowsAnOldPodThatComesAndGoes(t *testing.T) {
 // a share near its pod count: 7 old and 4 new listed pods read 64 and 36,
 // never 63 and 36.
 func TestTrafficTable_WeightsSumToOneHundredAndEveryListedRevisionHasItsShare(t *testing.T) {
+	t.Parallel()
 	cfg := twelveByEight()
 	cfg.oldPod, cfg.up, cfg.down, cfg.offset = oldPodLoops, 4, 2, 0
 	w := newTableWorld(t, cfg)
@@ -1673,6 +1678,7 @@ func TestTrafficTable_WeightsSumToOneHundredAndEveryListedRevisionHasItsShare(t 
 // the table stands through them. The last step takes the old revision out
 // of the table and is written at once, whatever the band.
 func TestTrafficTable_TheDeadbandKeepsTheTableStillWhileAnOldPodComesAndGoes(t *testing.T) {
+	t.Parallel()
 	cfg := twelveByEight()
 	cfg.oldPod, cfg.up, cfg.down, cfg.offset, cfg.deadband = oldPodLoops, 4, 2, 0, 10
 	w := newTableWorld(t, cfg)
@@ -1709,30 +1715,26 @@ func TestTrafficTable_TheDeadbandKeepsTheTableStillWhileAnOldPodComesAndGoes(t *
 	t.Logf("%d ticks; the old pod alone moved the listed pods on %d ticks and the table on none; moves %v", w.tick, flaps, w.report.moves)
 }
 
-// TestTrafficTable_TheRolledOutRecordAdvancesWhileAnOldPodStillRuns records
-// what the rolled-out record does. 2 prefill pushed in place one at
-// a time: the relabelled pod of Instance 0 is listed on version 2 while
-// Instance 1's old pod is out of rotation for its own patch, still running
-// version 1. The record names version 2 as the rolled-out revision, with
-// version 1 as the previous one, before Instance 1 has moved: the record
-// reads one revision with listed pods as the roll's end and does not count
-// the pod the roll holds out of rotation.
-func TestTrafficTable_TheRolledOutRecordAdvancesWhileAnOldPodStillRuns(t *testing.T) {
+func TestTrafficTable_TheRolledOutRecordWaitsForTheLastInstance(t *testing.T) {
+	t.Parallel()
 	w := newTableWorld(t, twoByTwo())
 	w.push()
 	old := w.engine[1].pods[0]
+	if !w.stepUntil(40, func() bool { return w.table(v1beta1.EngineComponent)[tableNew] == 100 }) {
+		t.Fatalf("version 2 never received all traffic: %s", w.rows())
+	}
+	if old.gone || old.revision != tableOld || w.latestRecord(v1beta1.EngineComponent) != tableOld {
+		t.Fatalf("the record must stay on version 1 while the second instance still runs it: %s", w.rows())
+	}
 	if !w.stepUntil(40, func() bool { return w.latestRecord(v1beta1.EngineComponent) == tableNew }) {
 		t.Fatalf("the record never moved to version 2: %s", w.rows())
 	}
 	cs := w.isvc.Status.Components[v1beta1.EngineComponent]
-	if old.revision != tableOld || old.gone {
-		t.Fatalf("the record moves while the old pod still runs version 1; here the old pod reads %s: %s", old.revision, w.rows())
+	if !old.gone && old.revision == tableOld {
+		t.Fatalf("the record moved while the old pod still runs version 1: %s", w.rows())
 	}
 	if query.RevisionFromName(cs.PreviousRolledoutRevision).Hash() != tableOld {
 		t.Fatalf("the previous revision must read version 1, got %q", cs.PreviousRolledoutRevision)
-	}
-	if n := w.report.counts["record-names-the-new-revision-while-an-old-pod-still-runs"]; n != 1 {
-		t.Fatalf("the early record must be read once, counted %d", n)
 	}
 	w.run()
 	w.failOnDefects(t)

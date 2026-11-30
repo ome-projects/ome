@@ -55,20 +55,20 @@ func weightOn(isvc *v1beta1.InferenceService, comp v1beta1.ComponentType, hash s
 	return 0
 }
 
-// expectParkedOnCrash asserts the unit parked where it stood: Failed with a
-// reason, at step, no traffic on the canary revision and every weighted
-// target on a serving revision, and the crash named in an event.
+// expectParkedOnCrash asserts the unit stopped where it stood: Failed with
+// the crash loop named, at step, with no traffic on the canary revision
+// and the crash named in an event.
 func expectParkedOnCrash(t *testing.T, isvc *v1beta1.InferenceService, in ReconcileInputs, rec *record.FakeRecorder, step int32) {
 	t.Helper()
 	cs := rollout.CanaryStatusFor(&isvc.Status, in.Component)
 	if got := rollout.StateOf(cs, phaseOf(isvc), len(isvc.Spec.Rollout.Groups[0].Canary.Steps)); got != rollout.CanaryStateFailed {
-		t.Fatalf("a canary that keeps dying after serving must park Failed, got state %q phase %q status %+v", got, phaseOf(isvc), cs)
+		t.Fatalf("a canary that keeps dying after serving must read Failed, got state %q phase %q status %+v", got, phaseOf(isvc), cs)
 	}
 	if cs.CurrentStep != step {
-		t.Fatalf("the park must hold the step where the canary broke: step %d, want %d", cs.CurrentStep, step)
+		t.Fatalf("the stop must hold the step where the canary broke: step %d, want %d", cs.CurrentStep, step)
 	}
-	if cs.Failed == nil || cs.Failed.Reason == "" {
-		t.Fatalf("the park must say why the ladder stopped, got %+v", cs.Failed)
+	if cs.Failed == nil || cs.Failed.Reason != v1beta1.CanaryFailureCrashLoop {
+		t.Fatalf("the stop must name the crash loop, got %+v", cs.Failed)
 	}
 	if w := weightOn(isvc, in.Component, in.CanaryRevisionHash); w != 0 {
 		t.Fatalf("no traffic may name the broken revision at the park, got %d%% (%+v)", w, isvc.Status.Components[in.Component].Traffic)
@@ -175,6 +175,45 @@ func TestReconcile_CanaryCrashAfterSoakParksTheNextStep(t *testing.T) {
 	if cs.CurrentStep != 1 || phaseOf(isvc) != v1beta1.RolloutPhaseFailed || weightOn(isvc, in.Component, "new") != 0 {
 		t.Fatalf("a parked ladder must not promote the broken revision, got step %d phase %q traffic %+v",
 			cs.CurrentStep, phaseOf(isvc), isvc.Status.Components[in.Component].Traffic)
+	}
+}
+
+// A canary pod that keeps dying after it served stops the unit at its step,
+// and the stop names the crash: the hold reason is the detected crash loop,
+// never the capacity wait's reason for a pod that never came up.
+func TestReconcile_CanaryCrashLoopHoldNamesTheCrash(t *testing.T) {
+	isvc := pinActiveRun(canaryISVC(soakedLadder(20*time.Second), nil))
+	rec := record.NewFakeRecorder(8)
+	t0 := time.Unix(100000, 0)
+	in := baseInputs(isvc, map[string]int32{"new": 1, "old": 7})
+	in.DesiredReplicas = 8
+	in.Recorder = rec
+	in.Now = t0
+	mustReconcile(t, isvc, in) // the split serves at 10%; the timed wait starts here
+	if phaseOf(isvc) != v1beta1.RolloutPhasePaused || weightOn(isvc, in.Component, "new") != 10 {
+		t.Fatalf("the first step must serve its split before the story starts, got phase %q traffic %+v", phaseOf(isvc), isvc.Status.Components[in.Component].Traffic)
+	}
+
+	// Eight seconds into the timed wait the canary pod is caught in a crash
+	// loop, down again after the kubelet restarted it; this pass sees it down.
+	in.Crash = engineCrash()
+	in.PerRevisionPods = map[string]int32{"new": 0, "old": 7}
+	in.Now = t0.Add(8 * time.Second)
+	mustReconcile(t, isvc, in)
+
+	cs := rollout.CanaryStatusFor(&isvc.Status, in.Component)
+	if cs.Failed == nil || cs.Failed.Reason != v1beta1.CanaryFailureCrashLoop {
+		t.Fatalf("a canary pod that keeps dying must stop the unit with the crash loop named, got %+v", cs.Failed)
+	}
+	events := drain(rec)
+	held := false
+	for _, ev := range events {
+		if strings.Contains(ev, EventReasonCanaryRollHeld) && strings.Contains(ev, "(CrashLoop)") {
+			held = true
+		}
+	}
+	if !held {
+		t.Fatalf("the hold event must name the crash loop, got %v", events)
 	}
 }
 

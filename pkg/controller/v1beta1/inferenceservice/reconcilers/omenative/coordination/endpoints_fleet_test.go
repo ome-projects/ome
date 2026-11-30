@@ -71,6 +71,7 @@ func (f *endpointReadingFixture) read(t testing.TB) {
 // per pod at either size: what it builds per revision, the routed
 // Service's name among it, it builds once.
 func TestEndpointReadingStaysWithinBudget(t *testing.T) {
+	// Allocation samples read process-wide counters and temporarily set GOMAXPROCS to one.
 	golden := allocbudget.Open(t, filepath.Join("testdata", "endpoint_reading_allocations.json"), *updateEndpointReadingAllocations)
 	defer golden.Close()
 	for _, n := range []int{1000, 4000} {

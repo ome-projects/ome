@@ -1,0 +1,156 @@
+package replay
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	kvalidation "k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
+)
+
+// PairingProtocolPatch carries a service edit as seen by this component.
+// A null protocol clears the field. A null annotation deletes that key.
+type PairingProtocolPatch struct {
+	Protocol    *string                       `json:"protocol"`
+	Annotations map[string]map[string]*string `json:"annotations,omitempty"`
+}
+
+func validateProtocolEvent(ev TimelineEvent) error {
+	if ev.Variant != "" {
+		return fmt.Errorf("replay: %s takes no variant", ev.ID)
+	}
+	if ev.Args.Pairing == nil {
+		return fmt.Errorf("replay: %s needs a protocol token or an explicit null to clear the field", ev.ID)
+	}
+	return validateProtocolToken(ev.Args.Pairing.Protocol)
+}
+
+func validateProtocolToken(token *string) error {
+	if token == nil {
+		return nil
+	}
+	if *token == "" {
+		return fmt.Errorf("replay: use an explicit null to clear the pairing protocol")
+	}
+	if problems := kvalidation.IsValidLabelValue(*token); len(problems) != 0 {
+		return fmt.Errorf("replay: the protocol must fit a Kubernetes label value: %s", strings.Join(problems, ", "))
+	}
+	return nil
+}
+
+func (d *driver) projectedProtocol(patch PairingProtocolPatch) (*string, error) {
+	role, _ := v1beta1.RoleOf(v1beta1.ComponentType(d.opts.Component))
+	if !role.Pairs {
+		if _, ok := patch.Annotations[string(role.Type)]; ok {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("the service does not project a pairing protocol onto %q", d.opts.Component)
+	}
+	_, editsEncoder := patch.Annotations[string(v1beta1.EncoderComponent)]
+	if (role.Type == v1beta1.EncoderComponent || editsEncoder) && patch.Protocol != nil && !ptr.Equal(patch.Protocol, d.spec.PairingProtocol) {
+		return nil, fmt.Errorf("a service with an encoder can only keep or clear its protocol")
+	}
+	return patch.Protocol, nil
+}
+
+func applyPairingProtocol(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
+	if err := validateProtocolEvent(ev); err != nil {
+		return "", err
+	}
+	patch := ev.Args.Pairing
+	token, err := d.projectedProtocol(*patch)
+	if err != nil {
+		return "", fmt.Errorf("replay: %s: %w", ev.ID, err)
+	}
+	if d.ownerGone {
+		return "", fmt.Errorf("replay: %s: the projected replica was deleted", ev.ID)
+	}
+	for _, component := range slices.Sorted(maps.Keys(patch.Annotations)) {
+		if _, ok := v1beta1.RoleOf(v1beta1.ComponentType(component)); !ok {
+			return "", fmt.Errorf("replay: %s: no component role %q can receive template annotations", ev.ID, component)
+		}
+	}
+	annotations := d.spec.PodAnnotations
+	changes, editAnnotations := patch.Annotations[string(d.opts.Component)]
+	if editAnnotations {
+		annotations = mergeProtocolAnnotations(annotations, changes)
+	}
+	if !ptr.Equal(d.spec.PairingProtocol, token) || !maps.Equal(d.spec.PodAnnotations, annotations) {
+		err := d.writeOwnerSpec(ctx, func(spec *v1beta1.InferenceReplicaSpec) {
+			spec.PairingProtocol = token
+			if editAnnotations {
+				for i := range spec.Runners {
+					meta := &spec.Runners[i].Template.ObjectMeta
+					meta.Annotations = mergeProtocolAnnotations(meta.Annotations, changes)
+				}
+			}
+		})
+		if err != nil {
+			return "", err
+		}
+		d.spec.PairingProtocol = token
+		d.spec.PodAnnotations = annotations
+	}
+	return fmt.Sprintf("protocol=%q generation=%d", ptr.Deref(token, ""), d.owner.Generation), nil
+}
+
+func mergeProtocolAnnotations(current map[string]string, patch map[string]*string) map[string]string {
+	if patch == nil {
+		return nil
+	}
+	updated := maps.Clone(current)
+	if updated == nil {
+		updated = make(map[string]string)
+	}
+	for key, value := range patch {
+		if value == nil {
+			delete(updated, key)
+		} else {
+			updated[key] = *value
+		}
+	}
+	return updated
+}
+
+// Revisions that share an image can carry different protocols. A walk can
+// name the stored revision to select the template its rollback needs.
+func (d *driver) rollbackTarget(ctx context.Context, name string) (*appsv1.ControllerRevision, string, error) {
+	var history appsv1.ControllerRevisionList
+	if err := d.cli.List(ctx, &history, client.InNamespace(d.opts.Namespace), client.MatchingLabels(d.selectorLabels())); err != nil {
+		return nil, "", err
+	}
+	var matches []*appsv1.ControllerRevision
+	for i := range history.Items {
+		cr := &history.Items[i]
+		payload, err := revision.PayloadFromControllerRevision(cr)
+		if err != nil {
+			return nil, "", err
+		}
+		if payload == nil || payload.PodSpec == nil || len(payload.PodSpec.Containers) == 0 {
+			return nil, "", fmt.Errorf("replay: rollback revision %s carries no runner image", cr.Name)
+		}
+		image := payload.PodSpec.Containers[0].Image
+		if cr.Name == name {
+			return cr, image, nil
+		}
+		if image == name {
+			matches = append(matches, cr)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, "", fmt.Errorf("replay: no stored revision has name or image %q", name)
+	case 1:
+		return matches[0], name, nil
+	default:
+		return nil, "", fmt.Errorf("replay: multiple stored revisions run image %q. Use the ControllerRevision name to roll back", name)
+	}
+}

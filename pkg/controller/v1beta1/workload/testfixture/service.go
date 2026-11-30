@@ -126,6 +126,7 @@ func MutateInstanceOnReplica(c client.Client, isvc *v1beta1.InferenceService, co
 			ActiveOrdinal:   row.ActiveOrdinal,
 			Operation:       OperationToAPI(row.Operation),
 			LastFailure:     TerminationToAPI(row.LastFailure),
+			Conditions:      row.Conditions,
 		}
 		if pos == -1 {
 			ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, updated)
@@ -190,6 +191,7 @@ func rowFromAPI(s v1beta1.OMENativeInstanceStatus) types.InstanceStatus {
 		ActiveOrdinal:   s.ActiveOrdinal,
 		Operation:       OperationFromAPI(s.Operation),
 		LastFailure:     TerminationFromAPI(s.LastFailure),
+		Conditions:      s.Conditions,
 	}
 }
 

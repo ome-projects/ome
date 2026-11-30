@@ -60,16 +60,15 @@ import (
 // ran. A hold does not go from one text to another and back while no pod,
 // row or spec of either side changed. A hold that waits on the other side
 // names that side, a wait it names is the named row's own, and an Instance
-// it lists as down has no pod serving. Four pictures are read and kept as
-// known. Two are how the text is meant to read: the text
+// it lists as down has no pod serving, while one whose pods came back and
+// have not held Ready for the proving window reads as serving, not yet
+// proven. Three pictures are read and kept as known. Two are how the text
+// is meant to read: the text
 // counts a replacement whose old pods are still leaving as not serving,
 // because a surge replacement settles only once its old pods are gone;
 // and the text names an Instance of the other side by that side's index,
 // which a reader that looks it up among the holder's own rows will not
-// find. In the other two the text can mislead a reader:
-// the text says an Instance is not serving while its row is
-// Ready and its pods serve, because they came back and have not held
-// Ready for the proving window; and a text stands while a repair holds
+// find. In the third a text stands while a repair holds
 // the holder's pass, since such a pass ends before the update position,
 // so after a corrected push it can name the previous target.
 //
@@ -210,6 +209,8 @@ type holdWorld struct {
 	history   map[v1beta1.ComponentType][]holdStep
 	// holdTicks counts the ticks on which some side carried a hold.
 	holdTicks int
+	// Count a serving claim only when the pods support it.
+	provingTicks int
 	// lastRepairTick is the last tick on which the restart pass had a
 	// repair open on each side, and lastRebuildTick the last tick on which
 	// each Instance was under a repair, a rebuild or a scale attempt.
@@ -548,10 +549,11 @@ type holdSide struct {
 	// notServing lists the Instances on the target that the roll's own
 	// reader counts as not serving: no serving pod, or pods that came back
 	// and have not held Ready for the proving window. A budget or retry
-	// hold names them.
+	// hold names them, the proving ones as serving, not yet proven.
 	notServing map[int32]bool
 	// proving lists the Instances among them whose row is Ready and whose
-	// pods all serve the target: an operator reads them as up.
+	// pods all serve the target: an operator reads them as up, and the
+	// hold says so.
 	proving map[int32]bool
 	// waiting is what each Instance's attempt waits on, by its row.
 	waiting map[int32]string
@@ -576,7 +578,7 @@ type holdStep struct {
 var (
 	holdBatchRe  = regexp.MustCompile(`^(engine|decoder|router) batch (\d+) waits for (engine|decoder|router) batch (\d+) to serve( first)? \((\d+) of (\d+) serving`)
 	holdNamedRe  = regexp.MustCompile(`Instances? (\d+(?:, \d+)*)(?: to (\d+))?`)
-	holdClauseRe = regexp.MustCompile(`Instances? ([\d, ]+) on revision (\S+) not serving`)
+	holdClauseRe = regexp.MustCompile(`Instances? (\d+(?:, \d+)*) on revision (\S+) (not serving|serving, not yet proven)`)
 	// holdDownRe is an Instance a budget hold lists as down beside the roll.
 	holdDownRe = regexp.MustCompile(`Instance (\d+) not serving \(no routed pod in rotation\)`)
 	// holdWaitRe is a wait note: "decoder Instance 0 Unschedulable" or
@@ -584,28 +586,21 @@ var (
 	holdWaitRe = regexp.MustCompile(`(engine|decoder|router) Instance (\d+) ([A-Za-z]+)`)
 )
 
-// holdClauseRevision is the revision a hold's not-serving clause names, ""
-// when the text carries none.
-func holdClauseRevision(reason string) string {
-	m := holdClauseRe.FindStringSubmatch(reason)
-	if m == nil {
-		return ""
-	}
-	return m[2]
+type holdInstanceClause struct {
+	index    int32
+	revision string
+	proving  bool
 }
 
-// holdClauseInstances parses the Instances a hold's not-serving clause
-// names.
-func holdClauseInstances(reason string) []int32 {
-	m := holdClauseRe.FindStringSubmatch(reason)
-	if m == nil {
-		return nil
-	}
-	var out []int32
-	for _, f := range strings.Split(m[1], ",") {
-		n, err := strconv.Atoi(strings.TrimSpace(f))
-		if err == nil {
-			out = append(out, int32(n))
+// Each Instance in the message belongs to the revision named beside it.
+func holdInstanceClauses(reason string) []holdInstanceClause {
+	var out []holdInstanceClause
+	for _, match := range holdClauseRe.FindAllStringSubmatch(reason, -1) {
+		for _, name := range strings.Split(match[1], ", ") {
+			n, err := strconv.ParseInt(name, 10, 32)
+			if err == nil {
+				out = append(out, holdInstanceClause{int32(n), match[2], match[3] == "serving, not yet proven"})
+			}
 		}
 	}
 	return out
@@ -818,7 +813,8 @@ func (h *holdWorld) readSideRows(s *holdSide, ir *v1beta1.InferenceReplica, sp s
 			if !sp.serving[row.Index] || rolledNotServing {
 				s.notServing[row.Index] = true
 			}
-			if sp.serving[row.Index] && rolledNotServing && row.Phase == v1beta1.OMENativeInstanceReady {
+			if sp.serving[row.Index] && rolledNotServing && row.Phase == v1beta1.OMENativeInstanceReady &&
+				query.PodSetReadyAndServing(sp.byIdx[row.Index], h.podsPerInstance(s.comp)) {
 				s.proving[row.Index] = true
 			}
 		}
@@ -1024,12 +1020,15 @@ func (h *holdWorld) previousTextStands(s, prev *holdSide, idx int32) bool {
 }
 
 // readNotServingClause reads the "Instance N on revision X not serving"
-// clause of a budget or retry hold: it names the roll's target; it names
+// and "Instance N on revision X serving, not yet proven" clauses of a
+// budget or retry hold: they name the roll's target; a down clause names
 // an Instance the roll's own reader counted as not serving at one end of
-// the tick; and an Instance it names whose row is Ready and whose pods
-// serve, up again inside the proving window, is the known picture. An
-// Instance the hold lists as down beside the roll ("no routed pod in
-// rotation") has no pod serving at one end of the tick.
+// the tick, and never one proving at both ends, whose row is Ready with
+// its pods serving, up again inside the proving window; a proving clause
+// names one proving at one end of the tick. The passes read the pods as
+// the previous tick left them, so proving at both ends means the pass
+// read proving pods. An Instance the hold lists as down beside the roll
+// ("no routed pod in rotation") has no pod serving at one end of the tick.
 func (h *holdWorld) readNotServingClause(s, prev *holdSide, unchanged bool) {
 	for _, m := range holdDownRe.FindAllStringSubmatch(s.hold.Reason, -1) {
 		n, _ := strconv.Atoi(m[1])
@@ -1038,33 +1037,60 @@ func (h *holdWorld) readNotServingClause(s, prev *holdSide, unchanged bool) {
 			h.recordStale(s, prev, idx, "hold-names-a-down-instance-that-serves", "%s hold lists Instance %d as down with no routed pod in rotation while a pod of it served at both ends of the tick: %s", s.comp, idx, s.hold.Reason)
 		}
 	}
-	rev := holdClauseRevision(s.hold.Reason)
-	if rev == "" {
-		return
+	for _, clause := range holdInstanceClauses(s.hold.Reason) {
+		h.readInstanceClause(s, prev, clause, unchanged)
 	}
-	if rev != s.target {
-		if unchanged && prev.target == s.target {
-			// The clause's Instances are the ones a repair may be rebuilding.
-			idx := int32(-1)
-			if named := holdClauseInstances(s.hold.Reason); len(named) > 0 {
-				idx = named[0]
-			}
-			h.recordStale(s, prev, idx, "hold-names-a-previous-target", "%s hold still names revision %s one pass after the roll's target moved to %s: %s", s.comp, shortRev(rev), shortRev(s.target), s.hold.Reason)
-		}
-		return
-	}
-	for _, idx := range holdClauseInstances(s.hold.Reason) {
-		if !s.rows[idx] {
-			continue
-		}
-		if s.proving[idx] {
-			h.record("hold-names-a-proving-instance-as-not-serving", "%s hold names Instance %d as not serving while its row is Ready and its pods serve the target; its pods came back and have not held Ready for the proving window: %s", s.comp, idx, s.hold.Reason)
-		}
-		if unchanged && !prev.notServing[idx] && !s.notServing[idx] {
-			h.recordStale(s, prev, idx, "hold-outlives-its-not-serving-instance", "%s hold names Instance %d as not serving one pass after it served again: %s", s.comp, idx, s.hold.Reason)
+}
+
+func (h *holdWorld) readInstanceClause(s, prev *holdSide, c holdInstanceClause, unchanged bool) {
+	idx := c.index
+	if c.revision != s.target {
+		if c.proving && !unchanged {
+			h.readServingClaimOnOtherRevision(s, prev, c)
 			return
 		}
+		if prev.target == s.target {
+			h.recordStale(s, prev, idx, "hold-names-a-previous-target", "%s hold names revision %s for Instance %d while the target is %s: %s", s.comp, shortRev(c.revision), idx, shortRev(s.target), s.hold.Reason)
+		}
+		return
 	}
+	if !s.rows[idx] {
+		return
+	}
+	if c.proving {
+		h.readServingClaim(s, prev, idx, unchanged)
+		return
+	}
+	if s.proving[idx] && prev.proving[idx] {
+		h.recordStale(s, prev, -1, "hold-names-a-proving-instance-as-not-serving", "%s hold names Instance %d as down while its pods serve the target: %s", s.comp, idx, s.hold.Reason)
+	}
+	if unchanged && !prev.notServing[idx] && !s.notServing[idx] {
+		h.recordStale(s, prev, idx, "hold-outlives-its-not-serving-instance", "%s hold names Instance %d as down one pass after it served again: %s", s.comp, idx, s.hold.Reason)
+	}
+}
+
+func (h *holdWorld) readServingClaimOnOtherRevision(s, prev *holdSide, c holdInstanceClause) {
+	if c.revision == prev.target && prev.proving[c.index] {
+		h.provingTicks++
+		return
+	}
+	h.record("hold-names-a-previous-target", "%s published a new hold for Instance %d on %s without a serving set on that version: %s", s.comp, c.index, shortRev(c.revision), s.hold.Reason)
+}
+
+func (h *holdWorld) readServingClaim(s, prev *holdSide, idx int32, unchanged bool) {
+	if s.proving[idx] || (prev.proving[idx] && prev.target == s.target) {
+		h.provingTicks++
+		return
+	}
+	if unchanged && !s.notServing[idx] && !prev.notServing[idx] {
+		h.recordStale(s, prev, idx, "hold-outlives-its-proving-instance", "%s hold names Instance %d after its pods have met the wait: %s", s.comp, idx, s.hold.Reason)
+		return
+	}
+	if unchanged {
+		h.recordStale(s, prev, idx, "hold-names-a-down-instance-as-proving", "%s hold still calls Instance %d serving while its pods do not serve: %s", s.comp, idx, s.hold.Reason)
+		return
+	}
+	h.record("hold-names-a-down-instance-as-proving", "%s hold calls Instance %d serving while its pods do not serve: %s", s.comp, idx, s.hold.Reason)
 }
 
 // readBatchWait reads a batch-step hold whose text stood through the tick
@@ -1428,7 +1454,6 @@ func holdConfigs(full bool) []holdConfig {
 var knownHoldClasses = map[string]string{
 	"hold-counts-lag-the-pods":                                "a surge replacement counts as serving its batch only once the old pods it replaces are gone, so while they leave the text counts it as not serving although every new pod serves; the hold clears on the pass after the old pods are gone",
 	"hold-names-a-peer-instance-absent-from-the-holders-rows": "a hold names an Instance of the other side by that side's own index; the index is not an Instance of the holder, and a reader that looks it up among the holder's rows will not find it",
-	"hold-names-a-proving-instance-as-not-serving":            "a budget or retry hold says an Instance is not serving while its row is Ready and its pods serve, because its pods came back from a crash or a rebuild and have not held Ready for the proving window; an operator reads the Instance as up and the text as wrong; this model leaves open whether the text should say so",
 	"hold-stands-while-a-repair-consumes-the-pass":            "a pass the restart pass takes for a repair, and the passes that settle a rebuilt set, end before the update position and leave the previous hold text standing: while a repair runs on the holder the text can lag the peer's rows by several passes, and while the named Instance is being rebuilt, and for two passes after, the text can name it as it was and, after a corrected push, name the previous target; this model leaves open whether the status writer should clear or refresh a hold whose target has left",
 	"unavailable-budget-exceeded/none":                        "the world's own loss (a crashing runner, a lost node, no room) takes Instances down beside the roll; the reference roll with nothing broken is held to the budgets when the moments are captured",
 	"surge-budget-exceeded/none":                              "the world's own loss (a crashing runner, a lost node, no room) takes Instances down beside the roll; the reference roll with nothing broken is held to the budgets when the moments are captured",
@@ -1644,6 +1669,50 @@ func TestRatioHoldPublication_AReplacementKeepsTheHoldCountUntilTheOldGangLeaves
 	h.failOnClass(t, "hold-counts-stale-against-the-peers-rows", "a hold carried counts the peer's rows did not show")
 }
 
+// TestRatioHoldPublication_AProvingInstanceReadsAsServingNotDown: the gang
+// shape under the keep-ratio setting; the pushed decoder revision exits
+// twenty seconds after it serves, every time, until its retry schedule
+// holds it, then a corrected push lands. While a decoder Instance serves
+// again inside the proving window, a budget or retry hold that counts it
+// names it as serving, not yet proven, never as not serving, and never
+// names a down Instance as proving.
+func TestRatioHoldPublication_AProvingInstanceReadsAsServingNotDown(t *testing.T) {
+	h, snaps := holdLockWorld(t, holdLockConfig(2, 2, 2, 2, v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategySurgeThenDrain, true, true, true))
+	before := h.provingTicks
+	h.run(holdProbe{kind: holdProbeCrashFixAtHeld}, snaps[atIdle], holdTickBound(false))
+	if h.provingTicks == before {
+		t.Fatalf("the picture moved: no hold named a proving Instance as serving, not yet proven\n%s", strings.Join(h.trace, "\n"))
+	}
+	h.failOnClass(t, "hold-names-a-proving-instance-as-not-serving", "a hold named a proving Instance as not serving outside a repair")
+	h.failOnClass(t, "hold-names-a-down-instance-as-proving", "a hold named a down Instance as serving, not yet proven")
+	h.failOnClass(t, "hold-outlives-its-proving-instance", "a hold stood one full pass after its proving Instance served again")
+}
+
+func TestRatioHoldPublication_ReadsEachServingClaim(t *testing.T) {
+	h := newHoldWorld(t, holdLockConfig(2, 2, 2, 0, v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategyRecreatePod, false, true, false))
+	side := &holdSide{
+		comp: v1beta1.DecoderComponent, target: "v2", rows: map[int32]bool{0: true, 1: true},
+		notServing: map[int32]bool{0: true, 1: true},
+		hold:       &v1beta1.RolloutHold{Gate: v1beta1.RolloutHoldGateBudget},
+	}
+	side.hold.Reason = "Instance 0 on revision v2 not serving; Instance 1 on revision v2 serving, not yet proven"
+	h.readNotServingClause(side, side, true)
+	if h.classes["hold-names-a-down-instance-as-proving"] != 1 || h.provingTicks != 0 {
+		t.Errorf("two observations with both Instances down: classes=%v matched=%d", h.classes, h.provingTicks)
+	}
+	side.proving = map[int32]bool{1: true}
+	side.hold.Reason = "Instance 0 on revision v2 not serving; Instance 1 on revision v1 serving, not yet proven"
+	h.readNotServingClause(side, side, true)
+	if h.classes["hold-names-a-previous-target"] != 1 || h.provingTicks != 0 {
+		t.Errorf("Instance 1 serves v2 and the hold names v1: classes=%v matched=%d", h.classes, h.provingTicks)
+	}
+	side.hold.Reason = "Instance 0 on revision v2 not serving; Instance 1 on revision v2 serving, not yet proven"
+	h.readNotServingClause(side, side, true)
+	if h.provingTicks != 1 {
+		t.Errorf("Instance 1 serves the named version: matched=%d, want 1", h.provingTicks)
+	}
+}
+
 // TestRatioHoldPublication_NoHoldStandsAfterACorrectedPushConverges: the
 // same gang shape; the pushed decoder revision exits twenty seconds after
 // it serves, every time, until its retry schedule holds it; the engine
@@ -1804,4 +1873,73 @@ func TestRatioHoldPublication_ARebuiltSurgeSourceBesideItsFailedReplacement(t *t
 	h.classifyEnd(h.playOut(holdTickBound(false)))
 	h.failOnClass(t, "holds-forever/none", "the corrected push did not land on every Instance")
 	h.failOnClass(t, "hold-stands-after-the-roll-converged", "a hold stood one pass after the corrected push converged")
+}
+
+func TestRatioHoldPublication_AReadyWorkerNeedsItsWholeGang(t *testing.T) {
+	h := newHoldWorld(t, holdLockConfig(2, 2, 2, 0, v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategyRecreatePod, false, true, false))
+	const target = "example-decoder-v2"
+	side := h.readSide(v1beta1.DecoderComponent, nil)
+	side.target = target
+	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+		{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+		{Type: corev1.ContainersReady, Status: corev1.ConditionTrue},
+		{Type: query.ServingConditionType, Status: corev1.ConditionTrue},
+	}}}
+	ir := &v1beta1.InferenceReplica{Status: v1beta1.InferenceReplicaStatus{
+		UpdateRevision: target, InstanceStatuses: []v1beta1.OMENativeInstanceStatus{{Index: 0, RunningRevision: target, Phase: v1beta1.OMENativeInstanceReady}},
+	}}
+	sp := sidePods{serving: map[int32]bool{0: true}, byIdx: map[int32][]*corev1.Pod{0: {pod}}}
+	h.readSideRows(side, ir, sp)
+	if !side.notServing[0] || side.proving[0] {
+		t.Fatalf("one of two required pods exists: charged=%v, reported serving=%v", side.notServing[0], side.proving[0])
+	}
+}
+
+func TestRatioHoldPublication_NewWaitDuringARepair(t *testing.T) {
+	h := newHoldWorld(t, holdLockConfig(2, 2, 1, 0, v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategyRecreatePod, false, true, false))
+	side := h.readSide(v1beta1.DecoderComponent, nil)
+	side.target = "v2"
+	ir := &v1beta1.InferenceReplica{Status: v1beta1.InferenceReplicaStatus{
+		UpdateRevision: side.target, InstanceStatuses: []v1beta1.OMENativeInstanceStatus{{
+			Index: 1, RunningRevision: "v1", Phase: v1beta1.OMENativeInstanceRestarting,
+		}},
+	}}
+	h.readSideRows(side, ir, sidePods{})
+	previous := *side
+	previous.hold = nil
+	h.lastSides[side.comp] = &previous
+	for _, tc := range []struct {
+		version string
+		class   string
+	}{
+		{"v2", "hold-names-a-down-instance-as-proving"},
+		{"v1", "hold-names-a-previous-target"},
+	} {
+		side.hold = &v1beta1.RolloutHold{Gate: v1beta1.RolloutHoldGateBudget,
+			Reason: "Instance 1 on revision " + tc.version + " serving, not yet proven"}
+		h.readStaleHold(side, nil)
+		if h.classes[tc.class] != 1 || h.provingTicks != 0 {
+			t.Fatalf("a new message names %s while Instance 1 has no pods: %v, matched %d", tc.version, h.classes, h.provingTicks)
+		}
+	}
+}
+
+func TestRatioHoldPublication_NewWaitOnThePreviousVersion(t *testing.T) {
+	h := newHoldWorld(t, holdLockConfig(2, 2, 1, 0, v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategyRecreatePod, false, true, false))
+	side := h.readSide(v1beta1.DecoderComponent, nil)
+	side.target = "v2"
+	previous := *side
+	previous.target = "v1"
+	previous.proving = map[int32]bool{1: true}
+	h.lastSides[side.comp] = &previous
+	side.hold = &v1beta1.RolloutHold{Gate: v1beta1.RolloutHoldGateBudget, Reason: "Instance 1 on revision v1 serving, not yet proven"}
+	h.readStaleHold(side, nil)
+	if h.provingTicks != 1 || len(h.classes) != 0 {
+		t.Fatalf("Instance 1 served version 1 before the target changed: matched %d, classes %v", h.provingTicks, h.classes)
+	}
+	previous.proving[1] = false
+	h.readStaleHold(side, nil)
+	if h.provingTicks != 1 || h.classes["hold-names-a-previous-target"] != 1 {
+		t.Fatalf("neither observation had a serving version 1 pod: matched %d, classes %v", h.provingTicks, h.classes)
+	}
 }

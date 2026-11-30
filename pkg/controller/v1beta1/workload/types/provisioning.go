@@ -34,6 +34,16 @@ type Provisioner interface {
 	// explanation changes only when the state of the capacity does: the
 	// hold records each new explanation as a new fact.
 	Pending(ctx context.Context, input ReconcileInput, plan ComponentPlan, inst InstancePlan, runner RunnerPlan, ordinal int32) (message string, pending bool, err error)
+
+	// Queued reports whether inst's pods wait on a queue that admits them
+	// before their capacity is readied. The create site then asks Confine
+	// in place of Place.
+	Queued(ctx context.Context, input ReconcileInput, plan ComponentPlan, inst InstancePlan) (bool, error)
+
+	// Confine returns the node selector and annotations of a queued
+	// Instance's pod, which is created at once, before its capacity.
+	// ready=false withholds the create, for a pod no capacity can take.
+	Confine(ctx context.Context, input ReconcileInput, plan ComponentPlan, inst InstancePlan, runner RunnerPlan, ordinal int32) (nodeSelector, annotations map[string]string, ready bool, err error)
 }
 
 // CapacityProvisioningTermination is the evidence record for the hold:

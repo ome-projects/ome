@@ -55,6 +55,7 @@ func counterFor(metricName string, labels prometheus.Labels) float64 {
 }
 
 func TestRecordGroupPhase_IncrementsCounter(t *testing.T) {
+	t.Parallel()
 	labels := prometheus.Labels{"namespace": testNS, "isvc": "m1-isvc", "group": "g0", "phase": "Surging"}
 	start := counterFor("ome_omenative_rollout_group_phase_total", labels)
 	RecordGroupPhase(testNS, "m1-isvc", "g0", "Surging")
@@ -66,6 +67,7 @@ func TestRecordGroupPhase_IncrementsCounter(t *testing.T) {
 }
 
 func TestSetPerRevisionServiceCount_ReplacesValue(t *testing.T) {
+	t.Parallel()
 	labels := prometheus.Labels{"namespace": testNS, "isvc": "m2-isvc", "component": "engine"}
 	SetPerRevisionServiceCount(testNS, "m2-isvc", "engine", 3)
 	if v := counterFor("ome_omenative_per_revision_service_total", labels); v != 3 {
@@ -78,6 +80,7 @@ func TestSetPerRevisionServiceCount_ReplacesValue(t *testing.T) {
 }
 
 func TestRecordGroupFailure_IncrementsPerReason(t *testing.T) {
+	t.Parallel()
 	labelsA := prometheus.Labels{"namespace": testNS, "isvc": "m3-isvc", "group": "g0", "reason": "ReadyTimeout"}
 	labelsB := prometheus.Labels{"namespace": testNS, "isvc": "m3-isvc", "group": "g0", "reason": "Other"}
 	start := counterFor("ome_omenative_rollout_group_failure_total", labelsA)
@@ -92,6 +95,7 @@ func TestRecordGroupFailure_IncrementsPerReason(t *testing.T) {
 }
 
 func TestRecordGroupTransition_IncrementsCounter(t *testing.T) {
+	t.Parallel()
 	labels := prometheus.Labels{"namespace": testNS, "isvc": "m4-isvc", "group": "g0", "from": "Surging", "to": "Shifting"}
 	start := counterFor("ome_omenative_rollout_group_transition_total", labels)
 	RecordGroupTransition(testNS, "m4-isvc", "g0", "Surging", "Shifting")
@@ -101,6 +105,7 @@ func TestRecordGroupTransition_IncrementsCounter(t *testing.T) {
 }
 
 func TestRecordGroupTransition_SamePhaseIsNoOp(t *testing.T) {
+	t.Parallel()
 	labels := prometheus.Labels{"namespace": testNS, "isvc": "m4b-isvc", "group": "g0", "from": "Idle", "to": "Idle"}
 	start := counterFor("ome_omenative_rollout_group_transition_total", labels)
 	RecordGroupTransition(testNS, "m4b-isvc", "g0", "Idle", "Idle")
@@ -110,6 +115,7 @@ func TestRecordGroupTransition_SamePhaseIsNoOp(t *testing.T) {
 }
 
 func TestRecordRatioSkew_IncrementsCounter(t *testing.T) {
+	t.Parallel()
 	labels := prometheus.Labels{"namespace": testNS, "isvc": "m5-isvc", "group": "g0"}
 	start := counterFor("ome_omenative_ratio_skew_total", labels)
 	RecordRatioSkew(testNS, "m5-isvc", "g0")
@@ -120,6 +126,7 @@ func TestRecordRatioSkew_IncrementsCounter(t *testing.T) {
 }
 
 func TestRecordMixedPairing_IncrementsCounter(t *testing.T) {
+	t.Parallel()
 	labels := prometheus.Labels{"namespace": testNS, "isvc": "m6-isvc", "group": "g0"}
 	start := counterFor("ome_omenative_mixed_pairing_total", labels)
 	RecordMixedPairing(testNS, "m6-isvc", "g0")
@@ -129,6 +136,7 @@ func TestRecordMixedPairing_IncrementsCounter(t *testing.T) {
 }
 
 func TestMetricsAcceptProductionLabelShapes(t *testing.T) {
+	t.Parallel()
 	// Prometheus label values may contain any UTF-8; sanitization is the
 	// caller's job. Verify the production shape (hyphenated names, enum
 	// values) doesn't panic and lands in the registry.
@@ -143,6 +151,7 @@ func TestMetricsAcceptProductionLabelShapes(t *testing.T) {
 }
 
 func TestCountersAreMonotonic(t *testing.T) {
+	t.Parallel()
 	labels := prometheus.Labels{"namespace": testNS, "isvc": "m8-isvc", "group": "g0", "phase": "Idle"}
 	var last float64
 	for i := 0; i < 5; i++ {
@@ -156,6 +165,7 @@ func TestCountersAreMonotonic(t *testing.T) {
 }
 
 func TestGaugeDecrementOnLowerSet(t *testing.T) {
+	t.Parallel()
 	labels := prometheus.Labels{"namespace": testNS, "isvc": "m9-isvc", "component": "decoder"}
 	SetPerRevisionServiceCount(testNS, "m9-isvc", "decoder", 5)
 	if v := counterFor("ome_omenative_per_revision_service_total", labels); v != 5 {
@@ -172,6 +182,7 @@ func TestGaugeDecrementOnLowerSet(t *testing.T) {
 }
 
 func TestPhaseLabelMatchesEnumString(t *testing.T) {
+	t.Parallel()
 	// Kept on purpose: dashboards keyed on the phase string break if the enum is
 	// renamed. Force a deliberate decision by failing here when an
 	// existing enum value stops being writable as-is.
@@ -196,6 +207,7 @@ func TestPhaseLabelMatchesEnumString(t *testing.T) {
 }
 
 func TestEmptyArgsAreNoOp(t *testing.T) {
+	t.Parallel()
 	RecordGroupPhase(testNS, "", "g", "Surging")
 	RecordGroupPhase(testNS, "i", "", "Surging")
 	RecordGroupPhase(testNS, "i", "g", "")
@@ -223,6 +235,7 @@ func TestEmptyArgsAreNoOp(t *testing.T) {
 }
 
 func TestNamespaceLabelDisambiguatesSameNamedISVC(t *testing.T) {
+	t.Parallel()
 	// Same isvc name in two namespaces must produce independent series.
 	RecordGroupPhase("nsA", "shared", "g0", "Idle")
 	RecordGroupPhase("nsB", "shared", "g0", "Idle")
@@ -240,6 +253,7 @@ func TestNamespaceLabelDisambiguatesSameNamedISVC(t *testing.T) {
 }
 
 func TestDeleteForISVC_DropsSeries(t *testing.T) {
+	t.Parallel()
 	const ns, name = "del-ns", "del-isvc"
 	RecordGroupPhase(ns, name, "g0", "Idle")
 	RecordRatioSkew(ns, name, "g0")

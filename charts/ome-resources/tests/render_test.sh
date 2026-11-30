@@ -196,12 +196,47 @@ grep -Fq '"slice":{"annotations":{},"readyStates":["READY"]}' <<<"${tpu_slice_co
 if grep -Fq 'minReadySeconds' <<<"${controller_config}"; then
   fail "deploy.minReadySeconds was rendered when unset"
 fi
+grep -Fq '"defaultWorkerSize":1' <<<"${controller_config}" ||
+  fail "deploy.replicas.defaultWorkerSize was not rendered"
+grep -Fq '"defaultCPUUtilizationPercent": 80' <<<"${controller_config}" ||
+  fail "deploy.defaultCPUUtilizationPercent was not rendered"
 
-# The pod and preset webhooks read their tables from the ConfigMap and carry
-# none of their own, so the chart's blocks and the kustomize profile's must be
-# the same tables.
+# The chart creates OME's Kueue AdmissionCheck only when it has both the
+# check's name and the controllerName OME answers, and only on a cluster that
+# serves Kueue's v1beta2 AdmissionCheck API.
+slice_check_provisioning='{"chipResource":"example.com/tpu","accelerators":{"acc-a":{"sliceType":"type-a","chipsPerHost":4,"topologies":["2x2x1"]}},"slice":{"annotations":{},"readyStates":["READY"]},"admissionCheck":{"controllerName":"ome.io/tpu-slice"}}'
+render_slice_check() {
+  "${helm_bin}" template ome-resources "${chart_dir}" --namespace ome "$@"
+}
+admission_check="$(render_slice_check \
+  --set-json "ome.controller.tpuSliceProvisioning=${slice_check_provisioning}" \
+  --set ome.controller.kueueAdmissionCheckName=tpu-slices \
+  --api-versions kueue.x-k8s.io/v1beta2/AdmissionCheck)"
+[[ "$(grep -c '^kind: AdmissionCheck$' <<<"${admission_check}")" -eq 1 ]] ||
+  fail "a configured slice admission check did not render exactly one AdmissionCheck"
+admission_check_object="$("${yq_bin}" -o=json -I=0 'select(.kind == "AdmissionCheck") | {"apiVersion": .apiVersion, "name": .metadata.name, "controllerName": .spec.controllerName}' <<<"${admission_check}")"
+[[ "${admission_check_object}" == '{"apiVersion":"kueue.x-k8s.io/v1beta2","name":"tpu-slices","controllerName":"ome.io/tpu-slice"}' ]] ||
+  fail "the AdmissionCheck does not carry the configured name and controllerName: ${admission_check_object}"
+for scenario in "no Kueue API" "no check name" "no controllerName"; do
+  case "${scenario}" in
+    "no Kueue API")
+      args=(--set-json "ome.controller.tpuSliceProvisioning=${slice_check_provisioning}"
+        --set ome.controller.kueueAdmissionCheckName=tpu-slices) ;;
+    "no check name")
+      args=(--set-json "ome.controller.tpuSliceProvisioning=${slice_check_provisioning}"
+        --api-versions kueue.x-k8s.io/v1beta2/AdmissionCheck) ;;
+    "no controllerName")
+      args=(--set ome.controller.kueueAdmissionCheckName=tpu-slices
+        --api-versions kueue.x-k8s.io/v1beta2/AdmissionCheck) ;;
+  esac
+  if grep -q '^kind: AdmissionCheck$' <<<"$(render_slice_check "${args[@]}")"; then
+    fail "an AdmissionCheck rendered with ${scenario}"
+  fi
+done
+
+# Both installations supply the same webhook, runtime inheritance and metrics settings.
 kustomize_config="${chart_dir}/../../config/configmap/inferenceservice.yaml"
-for key in metricsAggregator rdma runtimeProfiles runtimePresets; do
+for key in metricsAggregator rdma runtimeProfiles runtimePresets modelPaths servingRuntime podMonitor; do
   chart_block="$("${yq_bin}" -o=json -I=0 ".data.${key} | fromjson | sort_keys(..)" <<<"${controller_config}")"
   kustomize_block="$("${yq_bin}" -o=json -I=0 ".data.${key} | fromjson | sort_keys(..)" "${kustomize_config}")"
   [[ -n "${chart_block}" && "${chart_block}" == "${kustomize_block}" ]] ||
@@ -1241,6 +1276,28 @@ accelerator_resources_cleared="$("${helm_bin}" template ome-resources "${chart_d
   --show-only templates/ome-controller/configmap.yaml)"
 if grep -Fq 'acceleratorResources' <<<"${accelerator_resources_cleared}"; then
   fail "acceleratorResources key was rendered when the list was cleared"
+fi
+
+# The chart's default list holds the common monitoring and network annotation prefixes.
+grep -Fq '["k8s.grafana.com/","loki.grafana.com/","prometheus.io/","networking.gke.io/"]' <<<"${controller_config}" ||
+  fail "default pod-only annotation prefixes were not rendered"
+
+pod_only_prefixes_overridden="$("${helm_bin}" template ome-resources "${chart_dir}" \
+  --namespace ome \
+  --set-json 'ome.controller.podOnlyAnnotationPrefixes=["scrape.example.com/"]' \
+  --show-only templates/ome-controller/configmap.yaml)"
+grep -Fq '["scrape.example.com/"]' <<<"${pod_only_prefixes_overridden}" ||
+  fail "pod-only annotation prefixes override was not rendered"
+if grep -Fq 'k8s.grafana.com/' <<<"${pod_only_prefixes_overridden}"; then
+  fail "the override kept a default pod-only annotation prefix"
+fi
+
+pod_only_prefixes_cleared="$("${helm_bin}" template ome-resources "${chart_dir}" \
+  --namespace ome \
+  --set-json 'ome.controller.podOnlyAnnotationPrefixes=[]' \
+  --show-only templates/ome-controller/configmap.yaml)"
+if grep -Fq 'podOnlyAnnotationPrefixes' <<<"${pod_only_prefixes_cleared}"; then
+  fail "podOnlyAnnotationPrefixes key was rendered when the list was cleared"
 fi
 
 # quotaAcceleratorResources decides which workloads carry the Kueue queue-name

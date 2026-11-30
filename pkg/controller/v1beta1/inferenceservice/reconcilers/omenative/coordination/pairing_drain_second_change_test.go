@@ -88,6 +88,7 @@ func decoderPod(decoders int, ordinal int) string {
 // With no engine on v2 at all the drain waits, as on a first change, for
 // an engine of the cohort the replacement runs.
 func TestEvaluatePairingDrain_SecondChange_HandOverIsJudgedOnThePinnedCohort(t *testing.T) {
+	t.Parallel()
 	for _, shape := range []struct {
 		name              string
 		engines, decoders int
@@ -119,6 +120,7 @@ func TestEvaluatePairingDrain_SecondChange_HandOverIsJudgedOnThePinnedCohort(t *
 // a pairable minimum of six, so the drain is held on it. When no engine serves
 // v2 the replacement partners nothing yet and may leave.
 func TestEvaluatePairingDrain_SecondChange_WithdrawingThePartnerReplacementIsHeld(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v3")
 
 	oneByOne := secondChangeFleet(isvc, 1, 1, true)

@@ -28,21 +28,17 @@ type Bounds struct {
 	Max int32
 }
 
-// EffectiveComponentBounds is the exported form of the dispatch bounds
-// computation (min nil/<=0 -> 1; max clamped up to min).
-func EffectiveComponentBounds(c *v1beta1.ComponentExtensionSpec) Bounds {
-	minR, maxR := minMaxReplicas(c)
+// EffectiveComponentBounds returns the bounds that an InferenceReplica's policy and scaler share.
+func EffectiveComponentBounds(c *v1beta1.ComponentExtensionSpec, defaults Defaults) Bounds {
+	minR, maxR, _ := minMaxReplicas(c, defaults)
 	return Bounds{Min: minR, Max: maxR}
 }
 
-// RawEffectiveComponentBounds mirrors the RawDeployment dispatch bounds
-// (rawMinMaxReplicas) for the render side: a declared min of 0 is kept —
-// scale-to-zero is legal for typed KEDA on Raw — instead of floored to 1,
-// so a policy template's {{ .MinReplicas }} renders the same number the
-// dispatch will stamp. Whether min 0 is actually dispatchable stays the
-// dispatcher's call; render only needs the matching arithmetic.
-func RawEffectiveComponentBounds(c *v1beta1.ComponentExtensionSpec) Bounds {
-	minR := defaultDispatchMinReplicas
+// RawEffectiveComponentBounds returns the bounds used for a Deployment's policy and scaler.
+// A typed KEDA scaler can scale down to an explicit minimum of zero.
+func RawEffectiveComponentBounds(c *v1beta1.ComponentExtensionSpec, defaults Defaults) Bounds {
+	minimum, _ := defaults.minReplicasDefault()
+	minR := minimum
 	if c != nil && c.MinReplicas != nil && *c.MinReplicas >= 0 {
 		minR = int32(*c.MinReplicas)
 	}
@@ -50,13 +46,10 @@ func RawEffectiveComponentBounds(c *v1beta1.ComponentExtensionSpec) Bounds {
 	if c != nil && c.MaxReplicas >= 0 {
 		maxR = int32(c.MaxReplicas)
 	}
-	if maxR < minR {
-		maxR = minR
+	if maxR == 0 && minR == 0 {
+		maxR = minimum
 	}
-	if maxR < defaultDispatchMinReplicas {
-		maxR = defaultDispatchMinReplicas
-	}
-	return Bounds{Min: minR, Max: maxR}
+	return Bounds{Min: minR, Max: max(maxR, minR)}
 }
 
 // PolicyOutcome is the result of resolving one component's policy ref; a

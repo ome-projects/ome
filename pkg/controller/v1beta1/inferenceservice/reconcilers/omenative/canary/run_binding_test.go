@@ -554,3 +554,18 @@ func TestBindRunReadsAKeptRecordIntoAnEditedStepList(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveredGroupTargetKeepsItsStepWithNoPrimaryRevision(t *testing.T) {
+	isvc := canaryRunFixture()
+	g := rollout.CanaryGroup(isvc, rollout.Policies{})
+	isvc.Status.Canary = &v1beta1.CanaryStatus{
+		TargetID:              activeCanaryTargetID(isvc, g),
+		CurrentStep:           1,
+		ObservedTrafficWeight: 10,
+	}
+	bindRun(t, isvc, g, true)
+	cs := isvc.Status.Canary
+	if cs.CanaryRevisionHash != "router-a" || cs.CurrentStep != 1 || cs.ObservedTrafficWeight != 10 {
+		t.Fatalf("the recovered router should keep its step and ten percent traffic: %+v", cs)
+	}
+}

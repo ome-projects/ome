@@ -441,6 +441,7 @@ func passFleetCases(tb testing.TB) []*passFleet {
 // its reads of the cache and of the live reader; a pass at rest writes
 // nothing and leaves the cache's pods as they were.
 func TestCoordinationPassAtRestStaysWithinBudget(t *testing.T) {
+	// Allocation samples read process-wide counters and temporarily set GOMAXPROCS to one.
 	golden := allocbudget.Open(t, filepath.Join("testdata", "coordination_pass_allocations.json"), *updateCoordinationPassAllocations)
 	defer golden.Close()
 	for _, f := range passFleetCases(t) {

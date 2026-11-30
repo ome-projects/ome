@@ -112,6 +112,7 @@ func (m servingCountMember) count(tb testing.TB) {
 // endpoint reading) and once per member on every canary dispatch, over every
 // pod of the Component.
 func TestServingCountAtRestStaysWithinBudget(t *testing.T) {
+	// Allocation samples read process-wide counters and temporarily set GOMAXPROCS to one.
 	golden := allocbudget.Open(t, filepath.Join("testdata", "serving_count_allocations.json"), *updateServingCountAllocations)
 	defer golden.Close()
 	for _, m := range servingCountMembers() {

@@ -60,7 +60,7 @@ func dependenciesFrom(config Config) replicator.Dependencies {
 		TargetStore:          config.Target.OCIOSDataStore,
 		SourceFiles:          config.Source.PVCFileSystem,
 		TargetFiles:          config.Target.PVCFileSystem,
-		Transfer:             replicator.MultipartTransfer{},
+		Transfer:             config.Transfer,
 	}
 	if config.Source.HubClient != nil {
 		dependencies.HubClient = config.Source.HubClient

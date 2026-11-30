@@ -74,6 +74,12 @@ type GateContext struct {
 	// consult.
 	ComponentPods PodSource
 
+	// A ready gang keeps the size of its version when the operator changes the worker count.
+	workerSizeByRevision map[string]int32
+
+	// candidateIndex identifies the instance asking to start.
+	candidateIndex *int32
+
 	// TargetRevision is the ControllerRevision the Component's Instances
 	// move to in this pass: the rollback revision while a rollback is
 	// recorded, else the spec target. The pairing gate reads the target
@@ -89,6 +95,13 @@ type GateContext struct {
 
 	// Scope says which gates read Group.
 	Scope GroupScope
+
+	// InFlightInstances lists the starts already included in this pass's budget counts.
+	// The group counts their slots even before the replica publishes them.
+	InFlightInstances []int32
+
+	// podsOverRows counts serving pods in place of status rows that can lag behind them.
+	podsOverRows bool
 }
 
 // GroupScope is which gates read a GateContext's Group.

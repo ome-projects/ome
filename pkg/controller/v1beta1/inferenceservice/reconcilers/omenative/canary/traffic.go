@@ -2,12 +2,14 @@ package canary
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
@@ -238,6 +240,8 @@ func unitSides(in ReconcileInputs, primaryTarget, primaryStable string) []member
 type stableShare struct {
 	onStable      int32
 	onTargetAlone bool
+	// The first split can owe traffic to a version that has received none.
+	firstStableShare int32
 }
 
 func stableShareOf(isvc *v1beta1.InferenceService, side memberSide) stableShare {
@@ -261,6 +265,66 @@ func stableShares(isvc *v1beta1.InferenceService, sides []memberSide) map[v1beta
 		out[side.component] = stableShareOf(isvc, side)
 	}
 	return out
+}
+
+// The status annotation lists the members already named in a warning during the first capacity wait.
+func firstWaitKey(primary v1beta1.ComponentType) string {
+	return constants.OMEAPIGroupName + "/canary-first-wait-" + string(primary)
+}
+
+func setFirstWaitWarnings(status *v1beta1.InferenceServiceStatus, key, members string) {
+	if status.Annotations == nil {
+		status.Annotations = make(map[string]string)
+	}
+	status.Annotations[key] = members
+}
+
+func beginFirstWait(in ReconcileInputs) {
+	key := firstWaitKey(in.Component)
+	if _, active := in.ISVC.Status.Annotations[key]; !active {
+		setFirstWaitWarnings(&in.ISVC.Status, key, "")
+	}
+}
+
+func rememberFirstWaitWarnings(in ReconcileInputs, moves shareMoves) {
+	key := firstWaitKey(in.Component)
+	text, active := in.ISVC.Status.Annotations[key]
+	if !active {
+		return
+	}
+	members := strings.Fields(text)
+	for _, side := range slices.Concat(moves.lost, moves.followed) {
+		members = append(members, string(side.component))
+	}
+	slices.Sort(members)
+	setFirstWaitWarnings(&in.ISVC.Status, key, strings.Join(slices.Compact(members), " "))
+}
+
+// sharesBeforeStep records the old version's expected share on the first split.
+// A route already serving only the target can come from the preceding run.
+// A capacity wait that moved that route can already have reported the loss.
+func sharesBeforeStep(in ReconcileInputs, sides []memberSide, weight int32, state rollout.CanaryState, waited bool) map[v1beta1.ComponentType]stableShare {
+	before := stableShares(in.ISVC, sides)
+	cs := rollout.CanaryStatusFor(&in.ISVC.Status, in.Component)
+	if cs == nil || cs.CurrentStep != 0 {
+		return before
+	}
+	opening := state == rollout.CanaryStateStaging && cs.ObservedTrafficWeight == 0
+	warnings, tracked := in.ISVC.Status.Annotations[firstWaitKey(in.Component)]
+	members := strings.Fields(warnings)
+	for component, share := range before {
+		firstRoute := len(in.ISVC.Status.Components[component].Traffic) == 0
+		reported := slices.Contains(members, string(component))
+		// A wait saved without the member list can already have reported a target-only route.
+		if !tracked {
+			reported = waited && share.onTargetAlone
+		}
+		if (firstRoute || opening) && !reported {
+			share.firstStableShare = 100 - weight
+			before[component] = share
+		}
+	}
+	return before
 }
 
 // namesAlone reports whether a member's traffic is one target at 100
@@ -330,15 +394,7 @@ func stepContext(in ReconcileInputs) string {
 	return "step 0"
 }
 
-// trafficWrite is one write of the unit's traffic as its reporter reads it:
-// the step the events speak of, the members with their pods, each member's
-// share as the write found it, whether the write meant to leave a share on
-// the stable side (a step below 100 percent, a held or stopped split, a
-// revert; the final step's own 100 percent write raises nothing), the
-// record's weight before the write (a split a cutover left on the target
-// alone, under a record at 100, is not read as a moved share), and whether
-// the write read the unit's stable side as one, so a member may have
-// followed another's loss and a return is the unit's.
+// trafficWrite describes the split before a traffic update and how its members share traffic.
 type trafficWrite struct {
 	context       string
 	sides         []memberSide
@@ -364,8 +420,7 @@ func takesPartInSplit(side memberSide) bool {
 	return side.target != "" && side.stable != "" && side.stable != side.target && side.readyPods != nil
 }
 
-// readShareMoves sorts the members of w by the move the write made, read
-// from each member's share before the write and its traffic after it.
+// readShareMoves finds which members lost or regained traffic on their stable revision.
 func readShareMoves(isvc *v1beta1.InferenceService, w trafficWrite) shareMoves {
 	var moves shareMoves
 	for _, side := range w.sides {
@@ -373,10 +428,11 @@ func readShareMoves(isvc *v1beta1.InferenceService, w trafficWrite) shareMoves {
 			continue
 		}
 		was, now := w.before[side.component], stableShareOf(isvc, side)
+		first := was.firstStableShare > 0 && now.onTargetAlone
 		switch {
-		case was.onStable > 0 && now.onStable == 0 && side.readyPods[side.stable] == 0:
+		case now.onStable == 0 && side.readyPods[side.stable] == 0 && (was.onStable > 0 || first):
 			moves.lost = append(moves.lost, side)
-		case was.onStable > 0 && now.onStable == 0 && now.onTargetAlone:
+		case now.onStable == 0 && now.onTargetAlone && (was.onStable > 0 || first):
 			moves.followed = append(moves.followed, side)
 		case was.onTargetAlone && now.onStable > 0 && w.recorded < 100:
 			moves.returned = append(moves.returned, side)
@@ -397,6 +453,15 @@ func unservedStables(sides []memberSide) string {
 	return strings.Join(parts, " and ")
 }
 
+// A warning names the stable share before the write or the share due at the first step.
+func owedShare(w trafficWrite, side memberSide) int32 {
+	was := w.before[side.component]
+	if was.onStable > 0 {
+		return was.onStable
+	}
+	return was.firstStableShare
+}
+
 // offStableClauses says, for each member whose share left its stable
 // revision, where the share went: a lost member's by its own loss, a
 // follower's with the unit.
@@ -405,7 +470,7 @@ func offStableClauses(isvc *v1beta1.InferenceService, w trafficWrite, moves shar
 	for _, side := range moves.lost {
 		revision, pods := carrier(isvc, side)
 		clauses = append(clauses, fmt.Sprintf("no pod serves %s stable revision %s, so its %d%% share of the traffic goes to %s revision %s (%s)",
-			side.component, side.stable, w.before[side.component].onStable, side.component, revision, podsServing(pods)))
+			side.component, side.stable, owedShare(w, side), side.component, revision, podsServing(pods)))
 	}
 	if len(moves.followed) == 0 {
 		return clauses
@@ -413,7 +478,7 @@ func offStableClauses(isvc *v1beta1.InferenceService, w trafficWrite, moves shar
 	var followed []string
 	for _, side := range moves.followed {
 		followed = append(followed, fmt.Sprintf("the %s's %d%% share on stable revision %s goes to %s revision %s (%s)",
-			side.component, w.before[side.component].onStable, side.stable, side.component, side.target, podsServing(side.readyPods[side.target])))
+			side.component, owedShare(w, side), side.stable, side.component, side.target, podsServing(side.readyPods[side.target])))
 	}
 	if len(moves.lost) > 0 {
 		return append(clauses, "the unit has one stable side, so "+strings.Join(followed, " and ")+" with it")
@@ -452,6 +517,17 @@ func splitMembers(sides []memberSide) int {
 	return n
 }
 
+// A member can carry its old share on an intermediate revision while a different member waits for pods.
+func missingStablePaths(sides []memberSide) int {
+	missing := 0
+	for _, side := range sides {
+		if !stableServes(side.readyPods, side.stable, side.stableProtocol, side.target) {
+			missing++
+		}
+	}
+	return missing
+}
+
 // reportTrafficOffStable raises the two events of a stable side with no
 // serving pod around one write. A member whose share this write took off
 // its stable revision is named in one Warning: by its own loss, while no
@@ -466,11 +542,13 @@ func reportTrafficOffStable(in ReconcileInputs, w trafficWrite) {
 	moves := readShareMoves(in.ISVC, w)
 	if clauses := offStableClauses(in.ISVC, w, moves); len(clauses) > 0 {
 		back := "the traffic returns to a stable revision when a pod of it serves again"
-		if len(moves.followed) > 0 {
+		paired := w.oneStableSide && canaryPathServes(in) && (len(moves.lost) > 1 || missingStablePaths(w.sides) > 1)
+		if len(moves.followed) > 0 || paired {
 			back = "the traffic returns to the stable side when a pod of it serves on every member again"
 		}
 		emit(in.Recorder, in.ISVC, corev1.EventTypeWarning, EventReasonCanaryTrafficOffStable,
 			"%s canary %s: %s; %s", in.Component, w.context, strings.Join(clauses, "; "), back)
+		rememberFirstWaitWarnings(in, moves)
 	}
 	if len(moves.returned) > 0 {
 		emit(in.Recorder, in.ISVC, corev1.EventTypeNormal, EventReasonCanaryTrafficBackOnStable,
@@ -528,10 +606,11 @@ func applyMemberTraffic(isvc *v1beta1.InferenceService, c v1beta1.ComponentType,
 // member's remainder rests on the revision servingStable resolves from that
 // member's serving pods, and the unit's two sides decide the share its
 // target carries; the recorded weight is the step's regardless.
-func applyGroupTraffic(in ReconcileInputs, weight int32) {
+func applyGroupTraffic(in ReconcileInputs, weight int32, state rollout.CanaryState, waited bool) {
 	sides := unitSides(in, in.CanaryRevisionHash, in.StableRevisionHash)
-	write := trafficWrite{context: stepContext(in), sides: sides, before: stableShares(in.ISVC, sides),
+	write := trafficWrite{context: stepContext(in), sides: sides, before: sharesBeforeStep(in, sides, weight, state, waited),
 		remainder: weight < 100, recorded: recordedTrafficWeight(in), oneStableSide: true}
+	delete(in.ISVC.Status.Annotations, firstWaitKey(in.Component))
 	unit := sidesServingOf(in)
 	stable, protocol := servingStable(in.StableRevisionHash, in.StablePairingProtocol, in.CanaryRevisionHash, in.PerRevisionPods)
 	writeTraffic(in.ISVC, in.Component, in.CanaryRevisionHash, stable, in.CanaryPairingProtocol, protocol,

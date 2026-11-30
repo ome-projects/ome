@@ -760,7 +760,6 @@ var outageExpectedClasses = map[string]bool{
 // class is reported and does not fail the run; a change of behaviour removes its entry
 // and the lock test that holds the picture.
 var knownOutageClasses = map[string]string{
-	"rebuilt-on-the-requests-node-after-the-kubelet-returned-then-moved-again":         "the roll's rebuild of an Instance with a pending move request lands on the node the request names once that node's kubelet is back, the least-loaded node then, and the move builds the Instance again elsewhere: two builds for one request; the rebuild of an Instance with a pending request does not keep off the request's node (held by TestMoveKubeletOutage_ARebuildAfterTheKubeletReturnsLandsOnTheNodeTheMoveNamesAndIsMovedAgain)",
 	"rolled-back-onto-the-node-after-the-move-completed":                               "a completed move leaves no exclusion for the node it left, so a later rebuild by the roll may place the Instance there again once that node is the least loaded (held by TestMoveKubeletOutage_ACompletedMoveLeavesNoExclusionForTheNodeItLeft)",
 	"move-waits-unnamed-while-the-rolls-attempt-on-its-source-waits-on-a-lost-kubelet": "a request on an Instance whose roll attempt waits on a pod a stopped kubelet never removes is deferred without a word, since the drive names only the waits no operation in flight ends, and stands Accepted with no text until its deadline closes it Failed (held by TestMoveKubeletOutage_ARequestOnASourceHeldOnALostKubeletWaitsUnnamedAndExpires)",
 }
@@ -824,19 +823,9 @@ func (w *outageWorld) podsOffTheNode(t *testing.T, s *scaleSide, id int32) {
 	}
 }
 
-// TestMoveKubeletOutage_ARebuildAfterTheKubeletReturnsLandsOnTheNodeTheMoveNamesAndIsMovedAgain
-// holds the current picture of a rebuild under a kubelet that returns: 12
-// prefill and 8 decode under RecreatePod at ten percent with the ratio
-// rule and no force-delete policy. While the roll settles, the kubelet
-// under the prefill Instance the push reaches last stops; the operator
-// asks that Instance off its node; the kubelet starts again a minute
-// later. The roll reaches the Instance, deletes its pod and rebuilds it
-// at its index on version 2, on the node the request names, since that
-// node is back and carries nothing. The move then builds it again at a
-// new index on another node: two builds for one request. A rule that
-// keeps the rebuild off the request's node flips the two checks: one
-// build since the request, and the move closes as already left.
-func TestMoveKubeletOutage_ARebuildAfterTheKubeletReturnsLandsOnTheNodeTheMoveNamesAndIsMovedAgain(t *testing.T) {
+// The kubelet returns before the rollout reaches the requested Instance.
+// Its one rebuild on version 2 must satisfy the move at the same index.
+func TestMoveKubeletOutage_ARebuildAfterTheKubeletReturnsKeepsOffTheNodeTheMoveNames(t *testing.T) {
 	recreate := workloadtypes.UpdateStrategyRecreatePod
 	cfg := moveConfig{scaleConfig: scaleConfig{shape: scaleShape{12, 8, 1}, settings: scaleSettings{prefill: recreate, decode: recreate, maintainRatio: true}}, forceDeleteOff: true}
 	w := playOneProbe(t, cfg, outageProbe{moment: whenSettling, start: stopBeforeRequest, end: backSoon, side: 0, target: outageLast})
@@ -851,11 +840,17 @@ func TestMoveKubeletOutage_ARebuildAfterTheKubeletReturnsLandsOnTheNodeTheMoveNa
 	}
 	w.podsOffTheNode(t, s, req.identity)
 	builds := w.buildsBetween(s, req.identity, req.seqAt, 0)
-	if len(builds) != 2 || builds[0].index != req.source || builds[0].node != w.node || rec.SurgeInstance == nil || builds[1].index != *rec.SurgeInstance {
-		t.Fatalf("current picture: the roll rebuilds Instance %d on %s once the kubelet is back and the move builds it again; builds %s, record %v", req.source, w.node, buildList(builds), rec)
+	if !w.back || w.node == "" || rec.FromNode != w.node {
+		t.Fatalf("the kubelet on the requested node %q should have returned, got node %q and back=%v", rec.FromNode, w.node, w.back)
 	}
-	if n := w.counts["rebuilt-on-the-requests-node-after-the-kubelet-returned-then-moved-again"]; n != 1 {
-		t.Fatalf("the model should read the two builds once; read %d; classes %v", n, sortedFindingClasses(w.findings))
+	if len(builds) != 1 || builds[0].index != req.source || builds[0].node == "" || builds[0].node == w.node || rec.SurgeInstance != nil {
+		t.Fatalf("expected one rebuild of Instance %d off %s, got builds %s and record %v", req.source, w.node, buildList(builds), rec)
+	}
+	if builds[0].tick < w.backTick || builds[0].revision != w.short(s, s.h.target.Name) {
+		t.Fatalf("expected a rebuild on the rollout version after the kubelet returned at tick %d, got %+v", w.backTick, builds[0])
+	}
+	if n := w.counts["rebuilt-off-the-node-and-the-move-closed-satisfied"]; n != 1 {
+		t.Fatalf("expected the rebuild to satisfy one request, got %d in classes %v", n, sortedFindingClasses(w.findings))
 	}
 }
 

@@ -2,6 +2,9 @@ package query
 
 import workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 
+// LeaderPodOrdinal is the first pod of a leader runner.
+const LeaderPodOrdinal = "0"
+
 // LeaderRoutingSelector narrows base to the one pod of a multi-pod Instance
 // that serves traffic: the leader runner, pinned to ordinal 0 when ordinal is
 // set. Ordinals are numbered per runner, so the runner key is what keeps the
@@ -16,7 +19,7 @@ func LeaderRoutingSelector(base map[string]string, ordinal bool) map[string]stri
 	}
 	out[LabelRunner] = workload.RunnerLeader
 	if ordinal {
-		out[LabelPodOrdinal] = "0"
+		out[LabelPodOrdinal] = LeaderPodOrdinal
 	}
 	return out
 }

@@ -24,6 +24,8 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/replay/runner"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // cluster is the fake apiserver one replay runs against: the object store,
@@ -34,6 +36,7 @@ import (
 type cluster struct {
 	scheme *runtime.Scheme
 	cli    client.Client
+	reads  fakeclient.ReplayReads
 	clock  *clocktesting.FakeClock
 
 	// quiet suppresses recording and refusals while the driver itself is
@@ -42,7 +45,8 @@ type cluster struct {
 	quiet bool
 
 	// observe receives every engine write the trace records.
-	observe func(write writeRecord)
+	observe        func(write writeRecord)
+	observePairing func(PairingPublication)
 
 	// rejections are the armed refusals still owed to matching engine
 	// writes, in arming order.
@@ -74,6 +78,9 @@ type cluster struct {
 	// created again after a deletion gets a UID of its own, as the
 	// apiserver gives it.
 	creations map[string]int
+	// podDeadlines holds the API server's deletion time on the walk's clock.
+	// A new pod with the same name has a different UID.
+	podDeadlines map[k8stypes.UID]metav1.Time
 }
 
 // statusWriteState tells a retry of one logical status write from the next
@@ -135,12 +142,18 @@ func newCluster(clock *clocktesting.FakeClock) (*cluster, error) {
 		return nil, err
 	}
 	c := &cluster{scheme: scheme, clock: clock}
-	c.cli = fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&v1beta1.InferenceService{}, &v1beta1.InferenceReplica{}).
-		WithInterceptorFuncs(c.interceptors()).
-		Build()
+	c.cli = c.clientWith()
 	return c, nil
+}
+
+func (c *cluster) clientWith(objects ...client.Object) client.Client {
+	store := fake.NewClientBuilder().
+		WithScheme(c.scheme).
+		WithObjectTracker(fakeclient.NewManagedFieldsTracker(c.scheme)).
+		WithStatusSubresource(&v1beta1.InferenceService{}, &v1beta1.InferenceReplica{}).
+		WithObjects(objects...).
+		Build()
+	return interceptor.NewClient(c.reads.ClientForScriptedPass(store), fakeclient.WithReplicaScale(c.interceptors()))
 }
 
 // staging runs a driver-side write with recording and refusals suspended;
@@ -254,13 +267,37 @@ func (c *cluster) record(kind, verb, name, detail string) {
 	c.observe(writeRecord{kind: kind, verb: verb, name: name, detail: detail})
 }
 
-// interceptors are the apiserver behaviors the fake client lacks and the
-// seams the trace and the armed refusals need: a UID on admission, a
-// generation bump on a spec write, the status-write refusals, and the
-// recording of every engine write.
+// The interceptors assign UIDs, track generations, apply staged refusals and
+// record controller writes. Pod reads and lists show the deletion deadline
+// until a successful delete clears it.
 func (c *cluster) interceptors() interceptor.Funcs {
 	return interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := cl.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if pod, ok := obj.(*corev1.Pod); ok {
+				c.showPodDeadline(pod)
+			}
+			return nil
+		},
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := cl.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			if pods, ok := list.(*corev1.PodList); ok && len(c.podDeadlines) != 0 {
+				for i := range pods.Items {
+					c.showPodDeadline(&pods.Items[i])
+				}
+			}
+			return nil
+		},
 		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if pod, ok := obj.(*corev1.Pod); ok {
+				if err := runner.AdmitReadinessProbes(pod); err != nil {
+					return err
+				}
+			}
 			if obj.GetUID() == "" {
 				obj.SetUID(c.admittedUID(obj))
 			}
@@ -277,6 +314,7 @@ func (c *cluster) interceptors() interceptor.Funcs {
 			if err := cl.Create(ctx, obj, opts...); err != nil {
 				return err
 			}
+			c.noteReplicaPublication(obj, false)
 			c.record(kindOf(obj), "create", obj.GetName(), c.createDetail(obj))
 			return nil
 		},
@@ -292,6 +330,7 @@ func (c *cluster) interceptors() interceptor.Funcs {
 			if err := cl.Update(ctx, obj, opts...); err != nil {
 				return err
 			}
+			c.noteReplicaUpdate(ctx, cl, obj)
 			c.record(kindOf(obj), "update", obj.GetName(), c.writeDetail(before, obj))
 			return nil
 		},
@@ -312,6 +351,7 @@ func (c *cluster) interceptors() interceptor.Funcs {
 					return fmt.Errorf("replay: bump generation after patch of %s: %w", obj.GetName(), err)
 				}
 			}
+			c.noteReplicaUpdate(ctx, cl, obj)
 			c.record(kindOf(obj), "patch", obj.GetName(), c.writeDetail(before, obj))
 			return nil
 		},
@@ -320,8 +360,17 @@ func (c *cluster) interceptors() interceptor.Funcs {
 				c.record(kindOf(obj), "delete-rejected", obj.GetName(), "rejection="+label)
 				return err
 			}
+			before := c.watchedReplica(ctx, cl, obj)
 			if err := cl.Delete(ctx, obj, opts...); err != nil {
 				return err
+			}
+			delete(c.podDeadlines, obj.GetUID())
+			if before != nil {
+				if live := c.watchedReplica(ctx, cl, obj); live != nil {
+					c.noteReplicaPublication(live, false)
+				} else {
+					c.noteReplicaPublication(before, true)
+				}
 			}
 			c.record(kindOf(obj), "delete", obj.GetName(), "")
 			return nil
@@ -332,9 +381,56 @@ func (c *cluster) interceptors() interceptor.Funcs {
 					return err
 				}
 			}
-			return cl.SubResource(subResource).Update(ctx, obj, opts...)
+			if err := cl.SubResource(subResource).Update(ctx, obj, opts...); err != nil {
+				return err
+			}
+			if subResource == "status" {
+				c.noteReplicaPublication(obj, false)
+			}
+			return nil
+		},
+		SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := cl.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			if sub == "status" {
+				c.noteReplicaPublication(obj, false)
+			}
+			return nil
 		},
 	}
+}
+
+// PairingPublication identifies an accepted service edit or the gate on a replica write.
+type PairingPublication struct {
+	ProtocolEdit bool
+	Component    v1beta1.ComponentType
+	Gate         v1beta1.RolloutHoldGate
+	Deleted      bool
+}
+
+func (c *cluster) watchedReplica(ctx context.Context, cl client.Reader, obj client.Object) client.Object {
+	if _, ok := obj.(*v1beta1.InferenceReplica); !ok || c.observePairing == nil {
+		return nil
+	}
+	return c.stored(ctx, cl, obj)
+}
+
+func (c *cluster) noteReplicaUpdate(ctx context.Context, cl client.Reader, obj client.Object) {
+	deleted := obj.GetDeletionTimestamp() != nil && c.watchedReplica(ctx, cl, obj) == nil
+	c.noteReplicaPublication(obj, deleted)
+}
+
+func (c *cluster) noteReplicaPublication(obj client.Object, deleted bool) {
+	ir, ok := obj.(*v1beta1.InferenceReplica)
+	if !ok || c.observePairing == nil {
+		return
+	}
+	event := PairingPublication{Component: ir.Spec.Component, Deleted: deleted}
+	if hold := ir.Status.RolloutHold; hold != nil && !deleted {
+		event.Gate = hold.Gate
+	}
+	c.observePairing(event)
 }
 
 // admittedUID is the UID the fake apiserver gives an object on admission:
@@ -538,7 +634,7 @@ func (c *cluster) snapshot(ctx context.Context) (client.Reader, error) {
 	for i := range list.Items {
 		objects = append(objects, list.Items[i].DeepCopy())
 	}
-	return fake.NewClientBuilder().WithScheme(c.scheme).WithObjects(objects...).Build(), nil
+	return c.reads.ClientForScriptedPass(fake.NewClientBuilder().WithScheme(c.scheme).WithObjects(objects...).Build()), nil
 }
 
 // prepareSnapshot takes the view a later stale pass reads: the store as

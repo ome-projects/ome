@@ -2,6 +2,8 @@ package resolution
 
 import (
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -14,6 +16,8 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	"sigs.k8s.io/ome/pkg/runtimeinheritance"
 	"sigs.k8s.io/ome/pkg/runtimerevision"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
@@ -24,6 +28,66 @@ type runtimeFixture struct {
 	runtime           *v1beta1.ClusterServingRuntime
 	extra             []client.Object
 	namespace         string
+}
+
+func TestResolveMemberRuntimeInheritanceLimit(t *testing.T) {
+	f := newRuntimeFixture()
+	parent := f.runtime.DeepCopy()
+	parent.Name, parent.UID = "parent", "parent-uid"
+	f.runtime.Annotations = map[string]string{constants.RuntimeInheritFromAnnotationKey: parent.Name}
+	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: constants.InferenceServiceConfigMapName, Namespace: f.namespace, UID: "settings",
+	}, Data: map[string]string{controllerconfig.ServingRuntimeConfigName: `{"inheritMaxDepth":1}`}}
+	f.extra = append(f.extra, parent, configMap)
+	cl := fixtureClient(t, f)
+	resolver := Resolver{Client: cl, OperatorNamespace: f.namespace}
+	_, err := resolver.Resolve(t.Context(), f.service, nil)
+	var depthError *runtimeinheritance.MaxDepthExceededError
+	if !errors.As(err, &depthError) || depthError.MaxDepth != 1 {
+		t.Fatalf("expected the member's limit of one runtime, got %v", err)
+	}
+	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(configMap), configMap); err != nil {
+		t.Fatal(err)
+	}
+	configMap.Data[controllerconfig.ServingRuntimeConfigName] = `{"inheritMaxDepth":2}`
+	if err := cl.Update(t.Context(), configMap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolver.Resolve(t.Context(), f.service, nil); err != nil {
+		t.Fatalf("two runtimes fit the member's configured depth of two: %v", err)
+	}
+}
+
+func TestMemberRuntimeNeedsItsNamespaceForInheritedSettings(t *testing.T) {
+	f := newRuntimeFixture()
+	parent := f.runtime.DeepCopy()
+	parent.Name, parent.UID = "parent", "parent-uid"
+	f.runtime.Annotations = map[string]string{constants.RuntimeInheritFromAnnotationKey: parent.Name}
+	f.service.Spec.DeploymentMode = ptr.To(constants.OMENative)
+	f.model()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: constants.InferenceServiceConfigMapName, Namespace: f.namespace, UID: "settings",
+	}, Data: map[string]string{controllerconfig.ServingRuntimeConfigName: `{"inheritMaxDepth":1}`}}
+	f.extra = append(f.extra, parent, cm)
+	cl := fixtureClient(t, f)
+	member := Resolver{Client: cl, OperatorNamespace: f.namespace}
+	var depthError *runtimeinheritance.MaxDepthExceededError
+	if _, err := member.ResolveNative(t.Context(), f.service, nil); !errors.As(err, &depthError) {
+		t.Fatalf("expected the member to refuse two runtimes at depth one, got %v", err)
+	}
+	for _, mode := range []string{"explicit", "automatic"} {
+		t.Run(mode, func(t *testing.T) {
+			service := f.service.DeepCopy()
+			if mode == "automatic" {
+				service.Spec.Runtime = nil
+			}
+			placement := Resolver{Client: cl}
+			got, err := placement.ResolveNative(t.Context(), service, nil)
+			if got != nil || err == nil || !strings.Contains(err.Error(), "member operator namespace") {
+				t.Fatalf("expected the missing namespace to prevent placement, got runtime=%t, err=%v", got != nil, err)
+			}
+		})
+	}
 }
 
 func newRuntimeFixture() runtimeFixture {

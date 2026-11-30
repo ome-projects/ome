@@ -47,58 +47,49 @@ type placementWait struct {
 	clear bool
 }
 
-// decidePlacementWait reads the pass's placement readings against the
-// start the row recorded at the start of the pass. A Failed row has no
-// attempt waiting, so none is recorded on it; the Failed write retired
-// any start it held. Nor has the row of a gang surge replacement whose
-// draining source reads Failed (drainSourceEnded): that ending is
-// written on the source alone, so a start this row still carries is
-// retired here, and none is recorded until the source opens its next
-// attempt, which waits on its own clock.
-//
-// The scheduler's wait carries its own start, the PodScheduled
-// transition, unless that time may be the pod's creation behind a queue's
-// gate. A held name carries none: the held pod's creation can be days
-// old. A wait with no start of its own starts now.
 func decidePlacementWait(ctx context.Context, in PassInput, row Row, readings []reading) (placementWait, error) {
-	if row.Excluded {
+	if row.Excluded || row.Status.Phase == types.InstancePhaseFailed {
 		return placementWait{}, nil
 	}
-	var recorded *metav1.Time
-	if row.Status.Operation != nil {
-		recorded = row.Status.Operation.PlacementWaitSince
-	}
-	if row.Status.Phase == types.InstancePhaseFailed {
-		// The attempt ended; the write that ended it retired the start.
-		return placementWait{}, nil
-	}
+	recorded := row.Status.Operation != nil && row.Status.Operation.PlacementWaitSince != nil
+	// The source and its replacement carry the same attempt on separate status rows.
 	if drainSourceEnded(in.Rows, *row.Status) {
-		return placementWait{clear: recorded != nil}, nil
+		return placementWait{clear: recorded}, nil
 	}
 	scheduler, node, tracked := placementReadings(row, readings)
 	if !tracked {
 		return placementWait{}, nil
 	}
 	if scheduler.waiting || node.waiting {
-		if recorded != nil || !(node.waiting || scheduler.startsWhenSeen) {
-			return placementWait{}, nil
-		}
-		since := metav1.NewTime(in.Input.Now())
-		if scheduler.waiting && !scheduler.waitSince.IsZero() && scheduler.waitSince.Before(&since) {
-			since = scheduler.waitSince
-		}
-		return placementWait{since: &since}, nil
+		return startForReportedPlacementWait(&in.Input, recorded, scheduler, node.waiting), nil
 	}
-	if recorded == nil {
+	if !recorded {
 		return placementWait{}, nil
 	}
-	gated, err := admissionGated(ctx, in, row)
-	if err != nil || gated {
-		return placementWait{clear: gated}, err
+	return checkPodsToClearPlacementWait(ctx, in, row, node.nodeLost)
+}
+
+// A held pod name or a refusal first timed on observation needs a start of its own.
+func startForReportedPlacementWait(input *types.ReconcileInput, recorded bool, scheduler reading, nodeHoldsName bool) placementWait {
+	if recorded || (!nodeHoldsName && !scheduler.startsWhenSeen) {
+		return placementWait{}
 	}
-	placed, err := attemptPlaced(ctx, in, row, node.nodeLost)
-	if err != nil || !placed {
-		return placementWait{}, err
+	since := metav1.NewTime(input.Now())
+	if scheduler.waiting && !scheduler.waitSince.IsZero() && scheduler.waitSince.Before(&since) {
+		since = scheduler.waitSince
+	}
+	return placementWait{since: &since}
+}
+
+// A live admission gate ends the wait immediately. Otherwise every target must be placed.
+func checkPodsToClearPlacementWait(passContext context.Context, pass PassInput, row Row, nodeLost map[string]struct{}) (placementWait, error) {
+	gated, readError := admissionGated(passContext, pass, row)
+	if readError != nil || gated {
+		return placementWait{clear: gated}, readError
+	}
+	placed, readError := attemptPlaced(passContext, pass, row, nodeLost)
+	if readError != nil || !placed {
+		return placementWait{}, readError
 	}
 	return placementWait{clear: true}, nil
 }

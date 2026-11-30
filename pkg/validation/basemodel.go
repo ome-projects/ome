@@ -16,28 +16,50 @@ import (
 //
 // Non-PVC URIs are accepted unchanged.
 func ValidatePVCStorage(spec *v1beta1.BaseModelSpec, isClusterScoped bool) error {
-	if spec == nil || spec.Storage == nil || spec.Storage.StorageUri == nil {
+	address, present := storageAddress(spec)
+	if !present || !isClaimAddress(address) {
 		return nil
 	}
-	uri := *spec.Storage.StorageUri
-	storageType, err := storage.GetStorageType(uri)
-	if err != nil || storageType != storage.StorageTypePVC {
-		return nil
+	if distributionError := refuseShardedClaim(spec.Distribution); distributionError != nil {
+		return distributionError
 	}
+	components, parseError := storage.ParsePVCStorageURI(address)
+	if parseError != nil {
+		return fmt.Errorf("invalid PVC storage URI %q: %w", address, parseError)
+	}
+	return checkClaimNamespace(address, components.Namespace, isClusterScoped)
+}
 
-	if spec.Distribution != nil && *spec.Distribution == v1beta1.DistributionSharded {
+// storageAddress distinguishes an omitted address from an explicitly empty one.
+func storageAddress(model *v1beta1.BaseModelSpec) (string, bool) {
+	if model == nil || model.Storage == nil || model.Storage.StorageUri == nil {
+		return "", false
+	}
+	return *model.Storage.StorageUri, true
+}
+
+// isClaimAddress checks the scheme even when the rest of the address is malformed.
+func isClaimAddress(address string) bool {
+	storageType, lookupError := storage.GetStorageType(address)
+	return lookupError == nil && storageType == storage.StorageTypePVC
+}
+
+// refuseShardedClaim gives the distribution error priority over an invalid address.
+func refuseShardedClaim(distribution *v1beta1.Distribution) error {
+	if distribution != nil && *distribution == v1beta1.DistributionSharded {
 		return fmt.Errorf("PVC storage URIs are not compatible with distribution=Sharded; use distribution=PerNode (or omit) for pvc:// models")
 	}
+	return nil
+}
 
-	components, err := storage.ParsePVCStorageURI(uri)
-	if err != nil {
-		return fmt.Errorf("invalid PVC storage URI %q: %w", uri, err)
+// checkClaimNamespace requires cluster models to name a namespace in the address.
+// Namespaced models supply their namespace through the model's metadata.
+func checkClaimNamespace(address, namespace string, isClusterScoped bool) error {
+	if isClusterScoped && namespace == "" {
+		return fmt.Errorf("ClusterBaseModel PVC URI must specify a namespace (format: pvc://{namespace}:{pvc-name}/{sub-path}), got %q", address)
 	}
-	if isClusterScoped && components.Namespace == "" {
-		return fmt.Errorf("ClusterBaseModel PVC URI must specify a namespace (format: pvc://{namespace}:{pvc-name}/{sub-path}), got %q", uri)
-	}
-	if !isClusterScoped && components.Namespace != "" {
-		return fmt.Errorf("namespaced BaseModel PVC URI must not specify a namespace; the BaseModel's own namespace is used, got %q", uri)
+	if !isClusterScoped && namespace != "" {
+		return fmt.Errorf("namespaced BaseModel PVC URI must not specify a namespace; the BaseModel's own namespace is used, got %q", address)
 	}
 	return nil
 }

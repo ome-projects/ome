@@ -74,7 +74,7 @@ func (r *InferenceServiceReconciler) reconcileReferencedReplicas(ctx context.Con
 	if err := ingressReconciler.(*ingress.IngressReconciler).ReconcileWithDeploymentMode(ctx, isvc, constants.OMENative); err != nil {
 		return reconcile.Result{}, errors.Wrapf(err, "fails to reconcile ingress")
 	}
-	if err := external_service.NewExternalServiceReconciler(r.Client, r.Clientset, r.Scheme, resolvedIngressConfig).Reconcile(ctx, isvc); err != nil {
+	if err := external_service.NewExternalServiceReconciler(r.Client, r.Clientset, r.Scheme, resolvedIngressConfig, isvcConfig.PodOnlyPrefixes()).Reconcile(ctx, isvc); err != nil {
 		return reconcile.Result{}, errors.Wrapf(err, "fails to reconcile external service")
 	}
 	if r.TrafficReconciler != nil {

@@ -8,6 +8,9 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/validation"
@@ -461,8 +464,8 @@ func probeConfigFromSpec(in *v1beta1.RoutingProbeSpec) ProbeConfig {
 		Method:           in.Method,
 		AcceptStatuses:   int32sToInts(in.AcceptStatuses),
 		GateStatuses:     int32sToInts(in.GateStatuses),
-		Period:           in.Period.Duration,
-		Timeout:          in.Timeout.Duration,
+		Period:           specDuration(in.Period),
+		Timeout:          specDuration(in.Timeout),
 		FailureThreshold: int(in.FailureThreshold),
 		SuccessThreshold: int(in.SuccessThreshold),
 		AllFailedPolicy:  AllFailedPolicy(in.AllFailedPolicy),
@@ -476,12 +479,21 @@ func capacityConfigFromSpec(in *v1beta1.RoutingCapacitySpec) CapacityConfig {
 		Method:  in.Method,
 		Format:  CapacityFormat(in.Format),
 		Options: maps.Clone(in.Options),
-		Period:  in.Period.Duration,
-		Timeout: in.Timeout.Duration,
+		Period:  specDuration(in.Period),
+		Timeout: specDuration(in.Timeout),
 		Samples: int(in.Samples),
 		Quorum:  int(in.Quorum),
-		MaxAge:  in.MaxAge.Duration,
+		MaxAge:  specDuration(in.MaxAge),
 	}
+}
+
+// specDuration returns a routing duration from the spec, or zero when it is
+// unset.
+func specDuration(d *metav1.Duration) time.Duration {
+	if d == nil {
+		return 0
+	}
+	return d.Duration
 }
 
 func int32sToInts(in []int32) []int {

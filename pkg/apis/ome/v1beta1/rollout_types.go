@@ -220,11 +220,9 @@ type GroupCanary struct {
 	// +optional
 	ScaleDownDelaySeconds *int32 `json:"scaleDownDelaySeconds,omitempty"`
 
-	// ReadyTimeout bounds how long a step's capacity gate may stay
-	// unsatisfied before the canary is marked Failed (stable keeps serving —
-	// no traffic has shifted). Unset falls back to the operator-configured
-	// default (the rollout block of the operator's ConfigMap); the
-	// ome.io/rollout-ready-timeout annotation still overrides both.
+	// ReadyTimeout bounds the wait for another instance to first serve the new version.
+	// The operator's rollout configuration supplies the default.
+	// The ome.io/rollout-ready-timeout annotation overrides both.
 	// +optional
 	ReadyTimeout *metav1.Duration `json:"readyTimeout,omitempty"`
 }

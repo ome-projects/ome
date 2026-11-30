@@ -3,17 +3,30 @@ package replay
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
+
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/replay/podimage"
+	types "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
-// ClockAdvance is the one event id a scenario may use that the behavior
-// tables do not declare. It moves the injected clock and touches nothing
-// else, so it belongs to the harness rather than to the machine's event
-// vocabulary.
+// ClockAdvance moves the clock between observations in a walk.
 const ClockAdvance = "clock.advance"
+
+// NodeRecovered stages a cluster observation shared by every pod on a node.
+const NodeRecovered = "node.recovered"
+
+const nodeUncordoned = "node.uncordoned"
+
+// ReplicaScale stages an outside writer's patch of the replica's /scale subresource.
+const ReplicaScale = "replica.scale"
+
+// PairingProtocolEdit stages the service's protocol as projected onto one replica.
+const PairingProtocolEdit = "spec.pairingProtocol"
 
 // DefaultRunner is the Runner name of a single-pod Instance, and the
 // value a pod reference omitting the field resolves to.
@@ -27,11 +40,9 @@ const (
 	RunnerWorker = "worker"
 )
 
-// Vocabulary is the behavior table a scenario is checked against. The
-// caller builds it from the machine definition so a scenario cannot name
-// an event, variant, arrow or cell the table does not declare. A zero
-// Vocabulary disables the corresponding check, which is what a caller
-// driving the engine outside the table wants.
+// Vocabulary lists the event ids, variants, arrows and cells that a walk may name.
+// The driver also accepts clock advances, observations that a node recovered or its cordon ended,
+// writes of a replica's scale and writes of one pod's image.
 type Vocabulary struct {
 	// Events maps an event id to its declared variants. An id present
 	// with no variants accepts only the unqualified form.
@@ -67,6 +78,8 @@ type Scenario struct {
 type Initial struct {
 	Spec   SpecState   `json:"spec"`
 	Config ConfigState `json:"config,omitempty"`
+	// Runtime supplies the scheduler before the service projects the component.
+	Runtime RuntimeState `json:"runtime,omitzero"`
 	// CurrentRevision is the revision the owner reports as fully rolled
 	// out when the run starts, as a revision name (see RowSpec). Empty
 	// reads as the revision the initial spec renders.
@@ -88,6 +101,14 @@ type Initial struct {
 	// real one. The pods a scenario seeds are the driver's own hand and
 	// are never refused.
 	Quota *QuotaSpec `json:"quota,omitempty"`
+	// Nodes supplies the cluster's starting nodes and taints. The scheduler
+	// checks new placements and leaves pods already running on their nodes.
+	Nodes []NodeSpec `json:"nodes,omitempty"`
+}
+
+// RuntimeState supplies the runtime settings the service projects onto its replica.
+type RuntimeState struct {
+	SchedulerName string `json:"schedulerName,omitempty"`
 }
 
 // QuotaSpec is the pod count a scenario's namespace quota admits.
@@ -95,10 +116,17 @@ type QuotaSpec struct {
 	Pods int32 `json:"pods"`
 }
 
+// NodeSpec names a node and the taints it carries when the walk starts.
+type NodeSpec struct {
+	Name   string         `json:"name"`
+	Taints []corev1.Taint `json:"taints,omitempty"`
+}
+
 // SpecState is the part of the owner spec a scenario edits. It is the
 // driver's mutable copy: every tick rebuilds the plan and the target
 // revision from it, so a spec event is a field write and nothing more.
 type SpecState struct {
+	Component       string `json:"component,omitempty"`
 	Replicas        int32  `json:"replicas"`
 	Strategy        string `json:"strategy,omitempty"`
 	RestartPolicy   string `json:"restartPolicy,omitempty"`
@@ -107,12 +135,17 @@ type SpecState struct {
 	// A spec.revision event rewrites it, which mints a new revision the
 	// way an ordinary template edit does.
 	Image string `json:"image,omitempty"`
+	// PairingProtocol is the token the service projected onto this replica.
+	PairingProtocol *string `json:"pairingProtocol,omitempty"`
 	// ContainerName names the single container of the rendered pod
 	// template, overriding the fixture default. The restart trigger reads
 	// restart evidence off the runner container alone, and identifies it
 	// by the name production renders it under, so a scenario driving a
 	// container restart has to render that name.
 	ContainerName string `json:"containerName,omitempty"`
+	// Ports are the runner's declared ports. The service controller publishes
+	// a routing Service for each observed revision with a serving port.
+	Ports []corev1.ContainerPort `json:"ports,omitempty"`
 	// TerminationGracePeriodSeconds is the termination grace of the rendered
 	// pod template: how long a deleted pod may take to stop before its
 	// kubelet sends SIGKILL. Unset renders none, and a deleted pod is then
@@ -123,6 +156,13 @@ type SpecState struct {
 	// image it is not an in-place-eligible diff — which is what makes an
 	// InPlaceOnly rejection reachable.
 	Env map[string]string `json:"env,omitempty"`
+	// Workers with their own image or environment keep those fields when the leader changes.
+	WorkerImage string            `json:"workerImage,omitempty"`
+	WorkerEnv   map[string]string `json:"workerEnv,omitempty"`
+	// ReadinessProbe belongs to the single runner or the gang leader.
+	ReadinessProbe *corev1.Probe `json:"readinessProbe,omitempty"`
+	// WorkerReadinessProbe is the effective probe on every worker in the gang.
+	WorkerReadinessProbe *corev1.Probe `json:"workerReadinessProbe,omitempty"`
 	// Requests are the resource requests the rendered container carries, by
 	// resource name, each an amount such as "4" or "8Gi". They are part of
 	// the pod template and therefore of the revision. A scenario that sets
@@ -225,13 +265,12 @@ type ConfigState struct {
 	// owner may hold its finalizer with pods surviving before it is
 	// released to background GC. Unset holds strictly.
 	TeardownDeadline string `json:"teardownDeadline,omitempty"`
-	// GroupMaxUnavailable stands in for a rollout group's unavailability
-	// budget, as an int-or-percent string resolved against the replica
-	// count: the update gate then denies a drain-first start while the
-	// Instances the published counters do not count as serving, plus the
-	// starts this pass opened, plus this one, exceed it, in the group
-	// gate's own words. Unset, the gate admits every start.
+	// GroupMaxUnavailable limits drain-first starts against the serving
+	// count and the number of starts the pass has already admitted.
 	GroupMaxUnavailable string `json:"groupMaxUnavailable,omitempty"`
+	// GroupMaxSurge limits extra Instances on this side of a rollout group.
+	// A start counts the published surge rows and the starts in this pass.
+	GroupMaxSurge string `json:"groupMaxSurge,omitempty"`
 }
 
 // MigrationAudit is the migration admission budget.
@@ -360,6 +399,9 @@ type PodSpec struct {
 	// Terminating seeds the pod with a deletion already issued and held
 	// open by the driver, the way pod.terminating leaves it.
 	Terminating bool `json:"terminating,omitempty"`
+	// WaitForKubelet keeps the deleted pod visible while its kubelet finishes.
+	// OME sees only finalizers that a controller put on the pod.
+	WaitForKubelet bool `json:"waitForKubelet,omitempty"`
 }
 
 // RetryBlockSpec seeds one per-revision retry block.
@@ -377,9 +419,25 @@ type RetryBlockSpec struct {
 type Tick struct {
 	Tick   int             `json:"tick"`
 	Events []TimelineEvent `json:"events,omitempty"`
+	// StartConsults lists the answers of the service's group gate in this pass, in order.
+	// An explicit empty list expects the workload to make no request.
+	StartConsults []StartConsult `json:"startConsults,omitzero"`
 	// Note is carried into the trace so a golden reads as a walk through
 	// the table rather than a list of writes.
 	Note string `json:"note,omitempty"`
+}
+
+// A StartConsult describes one request and the answer the service's group gave it.
+// SourceIndex names a row running the revision the request leaves.
+type StartConsult struct {
+	SourceIndex int32   `json:"sourceIndex"`
+	Strategy    string  `json:"strategy"`
+	Surge       int32   `json:"surge,omitempty"`
+	Unavailable int32   `json:"unavailable,omitempty"`
+	UpdateRows  []int32 `json:"updateRows,omitempty"`
+	Allow       bool    `json:"allow,omitempty"`
+	Gate        string  `json:"gate,omitempty"`
+	Reason      string  `json:"reason,omitempty"`
 }
 
 // TimelineEvent is one observation handed to the engine before a tick's
@@ -394,10 +452,22 @@ type TimelineEvent struct {
 // the subset it reads in eventArgKeys, and the parser rejects an event
 // carrying anything outside that subset.
 type EventArgs struct {
-	Pod      *PodRef `json:"pod,omitempty"`
-	Duration string  `json:"duration,omitempty"`
-	Image    string  `json:"image,omitempty"`
-	To       *int32  `json:"to,omitempty"`
+	// Pairing holds the protocol event's patch, including an explicit null.
+	Pairing  *PairingProtocolPatch `json:"-"`
+	Pod      *PodRef               `json:"pod,omitempty"`
+	Node     string                `json:"node,omitempty"`
+	Duration string                `json:"duration,omitempty"`
+	// RunningFor dates the first observed run when a startup probe passes.
+	RunningFor string `json:"runningFor,omitempty"`
+	// ObserveReadinessGates reports whether a pod with healthy containers also satisfies its readiness gates.
+	ObserveReadinessGates bool `json:"observeReadinessGates,omitempty"`
+	// PublishEmptySlice is the first endpoint list for a version that has never served.
+	PublishEmptySlice bool `json:"publishEmptySlice,omitempty"`
+	// AfterRequest completes a pod deletion that the controller has requested.
+	AfterRequest bool   `json:"afterRequest,omitempty"`
+	Image        string `json:"image,omitempty"`
+	UID          string `json:"uid,omitempty"`
+	To           *int32 `json:"to,omitempty"`
 	// Canary marks a spec.partition edit as the canary step's projected
 	// partition rather than the user's rollingUpdate.partition.
 	Canary    bool   `json:"canary,omitempty"`
@@ -410,6 +480,11 @@ type EventArgs struct {
 	// before the kubelet has written the termination, so the last
 	// termination state is left as it was.
 	Termination string `json:"termination,omitempty"`
+	// ExitMessage is the runtime's diagnostic on the last termination.
+	ExitMessage string `json:"exitMessage,omitempty"`
+	// ExitCode is the code the ended process returned, as the kubelet
+	// reported it. Empty records the default for the exit's reason.
+	ExitCode *int32 `json:"exitCode,omitempty"`
 	// Env rewrites the rendered container's environment. It is the
 	// template edit a spec.revision makes when the edit is not an image
 	// rewrite.
@@ -428,6 +503,9 @@ type EventArgs struct {
 	// reads as intent, the template edit a spec.revision makes.
 	Labels      map[string]string `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// An explicit null removes the primary runner's probe. Omission keeps it.
+	ReadinessProbe      *corev1.Probe `json:"readinessProbe,omitempty"`
+	clearReadinessProbe bool
 	// Verb and Resource scope an injected apiserver rejection; RetryAfter
 	// is the delay a shedding apiserver suggests with it.
 	Verb       string `json:"verb,omitempty"`
@@ -459,7 +537,7 @@ type EventArgs struct {
 	// UUID identifies a migration request. Empty numbers the request in
 	// the order the scenario makes them.
 	UUID string `json:"uuid,omitempty"`
-	// Reason is the requester-supplied reason on a migration request.
+	// Reason names a migration cause or the container exit observed at the start of a wait.
 	Reason string `json:"reason,omitempty"`
 	// Value is the new setting of the lifecycle knob a spec.policyTuning
 	// edit rewrites, spelled as the owner spec spells it.
@@ -517,9 +595,6 @@ func (e *TimelineEvent) UnmarshalJSON(data []byte) error {
 		e.Args.Duration = scalar
 		return nil
 	}
-	if err := json.Unmarshal(body, &e.Args); err != nil {
-		return fmt.Errorf("event %s: %w", key, err)
-	}
 	// The union is decoded strictly: an argument the event has no use for
 	// is a scenario that does not do what it reads as, so it fails to load
 	// rather than being silently dropped.
@@ -533,35 +608,53 @@ func (e *TimelineEvent) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("event %s: argument %q is not one of %s", key, name, strings.Join(allowed, ", "))
 		}
 	}
+	if id == PairingProtocolEdit {
+		if seen["protocol"] != nil {
+			if err := json.Unmarshal(body, &e.Args.Pairing); err != nil {
+				return fmt.Errorf("event %s: %w", key, err)
+			}
+		}
+		return nil
+	}
+	if err := json.Unmarshal(body, &e.Args); err != nil {
+		return fmt.Errorf("event %s: %w", key, err)
+	}
+	e.Args.clearReadinessProbe = string(seen["readinessProbe"]) == "null"
 	return nil
 }
 
 // eventArgKeys is the argument each event reads. An event absent from the
 // map takes no arguments.
 var eventArgKeys = map[string][]string{
+	podimage.Event:             {"pod", "image", "uid"},
 	ClockAdvance:               {"duration"},
+	PairingProtocolEdit:        {"protocol", "annotations"},
+	NodeRecovered:              {"node"},
+	nodeUncordoned:             {"node"},
 	"pod.scheduled":            {"pod", "message"},
-	"pod.containersReady":      {"pod"},
+	"pod.containersReady":      {"pod", "runningFor", "observeReadinessGates"},
 	"pod.containersNotReady":   {"pod"},
 	"pod.ready":                {"pod"},
 	"pod.servingOn":            {"pod"},
 	"pod.servingOff":           {"pod"},
 	"pod.terminating":          {"pod"},
 	"pod.stuckTerminating":     {"pod"},
-	"pod.deleted":              {"pod"},
+	"pod.deleted":              {"pod", "afterRequest"},
 	"pod.uidRotated":           {"pod"},
 	"pod.phaseTerminal":        {"pod"},
 	"pod.admissionRejected":    {"pod", "resource", "message"},
+	podRefusalStatus:           {"pod", "resource", "message", "uid"},
 	"pod.evicted":              {"pod", "message"},
 	"pod.nodeLost":             {"pod"},
-	"pod.waiting":              {"pod", "container", "message"},
+	"pod.waiting":              {"pod", "container", "message", "reason", "exitMessage", "exitCode"},
 	"pod.unschedulable":        {"pod"},
 	"pod.schedulingGated":      {"pod"},
 	"pod.admitted":             {"pod"},
-	"pod.containerRestart":     {"pod", "container", "message", "termination"},
+	"pod.containerRestart":     {"pod", "container", "message", "termination", "exitMessage", "exitCode"},
+	"pod.causeRemoved":         {"pod"},
 	"pod.runningNotReady":      {"pod", "slack"},
 	"endpoint.rotationIn":      {"pod"},
-	"endpoint.rotationOut":     {"pod"},
+	"endpoint.rotationOut":     {"pod", "publishEmptySlice"},
 	"api.quotaDenied":          {"verb", "resource", "count"},
 	"api.invalid":              {"verb", "resource", "count"},
 	"api.notFound":             {"verb", "resource", "count"},
@@ -570,11 +663,12 @@ var eventArgKeys = map[string][]string{
 	"api.namespaceTerminating": {"verb", "resource", "count"},
 	"api.conflict":             {"verb", "resource", "count", "write"},
 	"api.admissionUnavailable": {"verb", "resource", "count"},
-	"spec.revision":            {"image", "env", "requests", "annotations", "renderedFrom"},
+	"spec.revision":            {"image", "env", "requests", "annotations", "readinessProbe", "renderedFrom"},
 	"spec.annotationOnly":      {"labels", "annotations"},
 	"spec.strategy":            {"strategy", "maxSurge", "maxUnavailable"},
 	"spec.replicasUp":          {"to"},
 	"spec.replicasDown":        {"to"},
+	ReplicaScale:               {"to"},
 	"spec.gangWidth":           {"to"},
 	"spec.partition":           {"to", "canary"},
 	"spec.rollbackTarget":      {"image"},
@@ -616,6 +710,21 @@ func splitEventKey(key string) (id, variant string, err error) {
 	return key[:open], key[open+1 : len(key)-1], nil
 }
 
+// restartPolicies are the restart policy words the API admits. The
+// loader refuses any other word, so a typo fails at load instead of
+// reaching the engine as a policy it does not know.
+var restartPolicies = []types.RestartPolicy{
+	types.RestartPolicyNone,
+	types.RestartPolicyRecreateInstance,
+}
+
+// validRestartPolicy tells whether a scenario's restart policy word is
+// one the API admits. Empty is unset, which the engine reads as its
+// default.
+func validRestartPolicy(word string) bool {
+	return word == "" || slices.Contains(restartPolicies, types.RestartPolicy(word))
+}
+
 // Parse decodes one scenario and checks it against the table. Unknown
 // YAML fields are rejected so a mistyped key fails loudly rather than
 // silently changing nothing.
@@ -642,6 +751,9 @@ func (s *Scenario) validate(vocab Vocabulary) error {
 	}
 	if err := validRequests(s.Initial.Spec.Requests); err != nil {
 		return fmt.Errorf("replay: %s: initial.spec.requests: %w", s.Scenario, err)
+	}
+	if !validRestartPolicy(s.Initial.Spec.RestartPolicy) {
+		return fmt.Errorf("replay: %s: initial.spec.restartPolicy: policy %q is not one of %v", s.Scenario, s.Initial.Spec.RestartPolicy, restartPolicies)
 	}
 	if vocab.Arrows != nil {
 		for _, arrow := range s.Arrows {
@@ -676,6 +788,45 @@ func (s *Scenario) validate(vocab Vocabulary) error {
 }
 
 func validateEvent(scenario string, tick int, ev TimelineEvent, vocab Vocabulary) error {
+	if ev.ID == podRefusalStatus {
+		if _, err := requirePod(ev); err != nil {
+			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)
+		}
+		if _, err := refusalReason(ev); err != nil {
+			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)
+		}
+		return nil
+	}
+	if ev.ID == PairingProtocolEdit {
+		return validateProtocolEvent(ev)
+	}
+	if ev.ID == NodeRecovered || ev.ID == nodeUncordoned {
+		if ev.Variant != "" {
+			return fmt.Errorf("replay: %s tick %d: %s takes no variant", scenario, tick, ev.ID)
+		}
+		if ev.Args.Node == "" {
+			return fmt.Errorf("replay: %s tick %d: %s needs the name of the node", scenario, tick, ev.ID)
+		}
+		return nil
+	}
+	if ev.ID == ReplicaScale {
+		if ev.Variant != "" {
+			return fmt.Errorf("replay: %s tick %d: %s takes no variant", scenario, tick, ReplicaScale)
+		}
+		if ev.Args.To == nil || *ev.Args.To < 0 {
+			return fmt.Errorf("replay: %s tick %d: %s takes only a nonnegative replica count in to", scenario, tick, ReplicaScale)
+		}
+		return nil
+	}
+	if ev.ID == podimage.Event {
+		if _, err := requirePod(ev); err != nil {
+			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)
+		}
+		if err := podimage.Validate(ev.Variant, ev.Args.Image); err != nil {
+			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)
+		}
+		return nil
+	}
 	if ev.ID == ClockAdvance {
 		if ev.Variant != "" {
 			return fmt.Errorf("replay: %s tick %d: %s takes no variant", scenario, tick, ClockAdvance)
@@ -684,6 +835,11 @@ func validateEvent(scenario string, tick int, ev TimelineEvent, vocab Vocabulary
 			return fmt.Errorf("replay: %s tick %d: %s needs a duration", scenario, tick, ClockAdvance)
 		}
 		return nil
+	}
+	if ev.ID == "spec.policyTuning" {
+		if err := validatePolicyTuning(scenario, tick, ev); err != nil {
+			return err
+		}
 	}
 	if vocab.Events != nil {
 		variants, declared := vocab.Events[ev.ID]
@@ -697,6 +853,20 @@ func validateEvent(scenario string, tick int, ev TimelineEvent, vocab Vocabulary
 	}
 	if _, known := eventAppliers[ev.ID]; !known {
 		return fmt.Errorf("replay: %s tick %d: event %s is declared but the driver does not apply it", scenario, tick, ev.ID)
+	}
+	return nil
+}
+
+// A restart policy edit must supply a value before the walk can run.
+func validatePolicyTuning(scenario string, tick int, ev TimelineEvent) error {
+	if ev.Variant != "restartPolicy" {
+		return nil
+	}
+	if ev.Args.Value == "" {
+		return fmt.Errorf("replay: %s tick %d: %s needs a value field set to one of %v", scenario, tick, ev.Key(), restartPolicies)
+	}
+	if !validRestartPolicy(ev.Args.Value) {
+		return fmt.Errorf("replay: %s tick %d: spec.policyTuning[restartPolicy]: policy %q is not one of %v", scenario, tick, ev.Args.Value, restartPolicies)
 	}
 	return nil
 }

@@ -162,6 +162,28 @@ func TestAttributeUnitRejectsUnverifiedInputs(t *testing.T) {
 		{name: "missing unit", wantErr: "measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
 			*u = UnitDemand{}
 		}},
+		{name: "empty fingerprint with pods", wantErr: "measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			u.Fingerprint = ""
+		}},
+		{name: "no pods with fingerprint", wantErr: "measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			u.Pods = nil
+		}},
+		{name: "negative primary units", wantErr: "measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			u.PrimaryUnits = -1
+		}},
+		{name: "broken catalog reports before broken pod", wantErr: "catalog is empty", mutate: func(u *UnitDemand, f *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			u.Pods[0].Spec = nil
+			*f = nil
+		}},
+		{name: "missing unit reports before broken catalog", wantErr: "measured", mutate: func(u *UnitDemand, f *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			*u = UnitDemand{}
+			*f = nil
+		}},
+		{name: "first invalid pod set reports first", wantErr: `invalid measured pod set "engine/zero-a"`, mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			u.Pods = append(u.Pods, u.Pods[0])
+			u.Pods[0].Name, u.Pods[0].Count = "zero-a", 0
+			u.Pods[1].Name, u.Pods[1].Count = "zero-b", 0
+		}},
 		{name: "missing catalog", wantErr: "catalog is empty", mutate: func(_ *UnitDemand, f *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
 			*f = nil
 		}},
@@ -204,8 +226,20 @@ func TestAttributeUnitRejectsUnverifiedInputs(t *testing.T) {
 		{name: "nil template", wantErr: "invalid measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
 			u.Pods[0].Spec = nil
 		}},
+		{name: "unnamed measured pod set", wantErr: "invalid measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			u.Pods[0].Name = ""
+		}},
+		{name: "zero measured pod count", wantErr: "invalid measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			u.Pods[0].Count = 0
+		}},
 		{name: "duplicate pod set", wantErr: "invalid measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
 			u.Pods = append(u.Pods, u.Pods[0])
+		}},
+		{name: "pod set without accelerators shares a name with a later set", wantErr: `invalid measured pod set "engine/primary"`, mutate: func(unit *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
+			first := unit.Pods[0]
+			first.Spec = &corev1.PodSpec{Containers: []corev1.Container{demandContainer("helper", map[string]string{"cpu": "1"})}}
+			first.Requests = nil
+			unit.Pods = append([]PodDemand{first}, unit.Pods...)
 		}},
 		{name: "invalid component", wantErr: "invalid measured", mutate: func(u *UnitDemand, _ *[]quotacapacity.Flavor, _ *[]v1beta1.AcceleratorCapacityStatus) {
 			u.Pods[0].Component = v1beta1.RouterComponent
@@ -310,6 +344,24 @@ func TestAttributedDemandFingerprintIsStable(t *testing.T) {
 	}
 	if diff := cmp.Diff(int64(1), got.PrimaryUnits); diff != "" {
 		t.Fatalf("engine-only primary units (-want +got):\n%s", diff)
+	}
+}
+
+func TestAttributeUnitDefaultsPrimaryUnits(t *testing.T) {
+	spec := demandUnit()
+	spec.Engine[0].Spec.NodeSelector = map[string]string{"hardware": "a"}
+	unit := flavorUnit(t, spec)
+	unit.PrimaryUnits = 0
+	flavors := flavorCatalog()
+	got, err := AttributeUnit(unit, flavors, flavorReports(flavors))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(int64(1), got.PrimaryUnits); diff != "" {
+		t.Fatalf("primary units (-want +got):\n%s", diff)
+	}
+	if len(got.Pools) != 1 || got.Pools[0].Quantity.Cmp(resource.MustParse("2")) != 0 {
+		t.Fatalf("pools = %+v, want one pool of 2", got.Pools)
 	}
 }
 

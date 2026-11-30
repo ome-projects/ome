@@ -33,8 +33,8 @@ func TestProjectExplainSummarizesDeclaredRoutingWithoutRawConfiguration(t *testi
 		Probe: &ome.RoutingProbeSpec{
 			Path: "/private-probe-token", Method: "HEAD",
 			AcceptStatuses: []int32{200, 204}, GateStatuses: []int32{500, 503},
-			Period:           metav1.Duration{Duration: 30 * time.Second},
-			Timeout:          metav1.Duration{Duration: 5 * time.Second},
+			Period:           &metav1.Duration{Duration: 30 * time.Second},
+			Timeout:          &metav1.Duration{Duration: 5 * time.Second},
 			FailureThreshold: 3, SuccessThreshold: 2,
 			AllFailedPolicy: ome.RoutingAllFailedPolicyPreserveTraffic,
 		},
@@ -43,10 +43,10 @@ func TestProjectExplainSummarizesDeclaredRoutingWithoutRawConfiguration(t *testi
 			Format: "private-format", Options: map[string]string{
 				"private-option-key": "private-option-value",
 			},
-			Period:  metav1.Duration{Duration: time.Minute},
-			Timeout: metav1.Duration{Duration: 10 * time.Second},
+			Period:  &metav1.Duration{Duration: time.Minute},
+			Timeout: &metav1.Duration{Duration: 10 * time.Second},
 			Samples: 5, Quorum: 3,
-			MaxAge: metav1.Duration{Duration: 3 * time.Minute},
+			MaxAge: &metav1.Duration{Duration: 3 * time.Minute},
 		},
 		Publisher: &ome.RoutingPublisherSpec{Options: map[string]string{
 			"private-publisher-key": "private-publisher-value",
@@ -290,17 +290,17 @@ func TestProjectExplainRoutingPreservesInvalidNonzeroScalars(t *testing.T) {
 		Probe: &ome.RoutingProbeSpec{
 			Path: "/health", Method: "GET",
 			AcceptStatuses: []int32{200}, GateStatuses: []int32{500},
-			Period:           metav1.Duration{Duration: -30 * time.Second},
-			Timeout:          metav1.Duration{Duration: -5 * time.Second},
+			Period:           &metav1.Duration{Duration: -30 * time.Second},
+			Timeout:          &metav1.Duration{Duration: -5 * time.Second},
 			FailureThreshold: -3, SuccessThreshold: -2,
 			AllFailedPolicy: ome.RoutingAllFailedPolicyPreserveTraffic,
 		},
 		Capacity: &ome.RoutingCapacitySpec{
 			Path: "/capacity", Method: "GET", Format: "json",
-			Period:  metav1.Duration{Duration: -1 * time.Minute},
-			Timeout: metav1.Duration{Duration: -10 * time.Second},
+			Period:  &metav1.Duration{Duration: -1 * time.Minute},
+			Timeout: &metav1.Duration{Duration: -10 * time.Second},
 			Samples: -5, Quorum: -3,
-			MaxAge: metav1.Duration{Duration: -3 * time.Minute},
+			MaxAge: &metav1.Duration{Duration: -3 * time.Minute},
 		},
 	}
 

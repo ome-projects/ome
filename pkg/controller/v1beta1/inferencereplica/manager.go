@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -82,6 +83,11 @@ func (r *Reconciler) controllerOptions() controller.Options {
 //     enqueues the InferenceReplica it was provisioned for, so a slice
 //     turning ready releases its withheld pods and a released slice
 //     completes teardown. The leader also reports the slices by state.
+//   - Kueue Workloads: watched only when TPU slices are provisioned, a TPU
+//     slice admission check is configured and the Workload CRD is present
+//     (probed at setup). A reserved quota or a moved check state enqueues
+//     the InferenceReplica whose pods own the Workload, which answers the
+//     check from its slice's state.
 //   - ServingRuntime / ClusterServingRuntime / BaseModel / ClusterBaseModel:
 //     mapped through the reference indexes onto the replicas that render
 //     their pods from modelRef or runtimeRef (watches.go).
@@ -166,6 +172,17 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 	}
 
+	watchWorkloads := false
+	if sliceFound && r.TPUSliceProvisioning.AdmissionCheck != nil {
+		workloadFound, err := utils.IsCrdAvailable(mgr.GetConfig(), kueue.SchemeGroupVersion.String(), "Workload")
+		if err != nil {
+			return err
+		}
+		if watchWorkloads, err = r.setupSliceAdmission(context.Background(), mgr.GetFieldIndexer(), mgr.GetCache(), workloadFound); err != nil {
+			return err
+		}
+	}
+
 	b := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(r.controllerOptions()).
 		For(&v1beta1.InferenceReplica{}).
@@ -182,6 +199,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if sliceFound {
 		b = b.Watches(gke.NewObject(), r.tpuSliceEventHandler())
 	}
+	if watchWorkloads {
+		b = b.Watches(&kueue.Workload{}, handler.EnqueueRequestsFromMapFunc(r.workloadToIR), builder.WithPredicates(workloadAdmissionPredicate()))
+	}
 	if err := b.
 		Watches(
 			&corev1.Pod{},
@@ -197,11 +217,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.peerReplicasOf),
 			builder.WithPredicates(peerRevisionPredicate()),
 		).
-		// A pairing or ratio denial simulates the step against the peers'
-		// serving counters, which the watch above leaves out. A peer's
-		// counter transition enqueues only the siblings whose recorded
-		// hold waits on it, so the denial lifts with the transition
-		// instead of with the denied replica's own backoff.
+		// A peer's progress can release a hold or open a batch during a pause.
 		Watches(
 			&v1beta1.InferenceReplica{},
 			handler.EnqueueRequestsFromMapFunc(r.heldPeerReplicasOf),

@@ -537,9 +537,241 @@ var mirrorCases = []mirrorCase{
 	},
 }
 
+// A decoder written by an older manager must count as soon as a healthy engine publishes its status.
+func TestUnchangedEngineUpdatesReadyForAnOlderDecoder(t *testing.T) {
+	g := gomega.NewWithT(t)
+	service := baselineISVC("waiting-decoder", "default")
+	service.Spec.Decoder = &v1beta1.DecoderSpec{}
+	engine := liveIR(service.Name, service.Namespace, 2)
+	service.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+		v1beta1.EngineComponent: {Lifecycle: IRStatusToComponentStatus(engine, nil)},
+	}
+	routeUp(service)
+	service.Status.SetCondition(v1beta1.EngineReady, &knapis.Condition{
+		Status: corev1.ConditionTrue, Reason: "Ready", Message: "All Instances are Ready",
+	})
+	service.Status.Conditions = append(service.Status.Conditions, knapis.Condition{
+		Type: v1beta1.DecoderReady, Status: corev1.ConditionFalse, Severity: knapis.ConditionSeverityInfo,
+		Reason: "InsufficientAvailable", Message: "0/2 Instances serving, need 2",
+	})
+	store := fakeclient.New(t, fakeclient.WithObjects(service, engine),
+		fakeclient.WithStatusSubresource(service, engine))
+	ctx := context.Background()
+	g.Expect(aggregateOneComponent(ctx, store, store, service.DeepCopy(), v1beta1.EngineComponent)).To(gomega.Succeed())
+	g.Expect(store.Get(ctx, client.ObjectKeyFromObject(service), service)).To(gomega.Succeed())
+	g.Expect(service.Status.GetCondition(v1beta1.DecoderReady).Severity).To(gomega.Equal(knapis.ConditionSeverityError))
+	ready := service.Status.GetCondition(knapis.ConditionReady)
+	g.Expect(ready.Status).To(gomega.Equal(corev1.ConditionFalse))
+	g.Expect(ready.Message).To(gomega.Equal("0/2 Instances serving, need 2"))
+}
+
 // TestAggregateOneComponent runs every row of mirrorCases.
 func TestAggregateOneComponent(t *testing.T) {
 	for i, row := range mirrorCases {
 		t.Run(row.name, func(t *testing.T) { runMirrorCase(t, i, row) })
+	}
+}
+
+// A healthy router must keep the service's explanation when prefill and decode both wait.
+func TestAggregateOneComponentAnUnchangedComponentKeepsTheReadyMessage(t *testing.T) {
+	moment := time.Date(2026, time.November, 27, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		engineTime time.Time
+	}{
+		{"transition times in the same second", moment},
+		{"transition times a second apart", moment.Add(time.Second)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			name, namespace := "stable-ready", "prod"
+			ir := decoderIR(name, namespace, 2, 2)
+			ir.Name = name + "-router"
+			ir.Spec.Component = v1beta1.RouterComponent
+			ir.Status.CurrentRevision = name + "-router-0fe9d3c2"
+			ir.Status.UpdateRevision = name + "-router-0fe9d3c2"
+			ir.Status.LabelSelector = "ome.io/inferenceservice=" + name + ",component=router,ome.io/managed-by=OMENative"
+			stored := baselineISVC(name, namespace)
+			stored.Spec.Router = &v1beta1.RouterSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(2)}}
+			stored.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+				v1beta1.RouterComponent: {Lifecycle: IRStatusToComponentStatus(ir, nil)},
+			}
+			routeUp(stored)
+			stored.Status.SetCondition(v1beta1.RouterReady, &knapis.Condition{Type: v1beta1.RouterReady, Status: corev1.ConditionTrue, Reason: "Ready", Message: "All Instances are Ready"})
+			stored.Status.SetCondition(v1beta1.EngineReady, &knapis.Condition{Type: v1beta1.EngineReady, Status: corev1.ConditionFalse, Reason: "InsufficientAvailable", Message: "1/3 Instances serving, need 3"})
+			stored.Status.SetCondition(v1beta1.DecoderReady, &knapis.Condition{Type: v1beta1.DecoderReady, Status: corev1.ConditionFalse, Reason: "InsufficientAvailable", Message: "2/3 Instances serving, need 3"})
+			for i := range stored.Status.Conditions {
+				fixed := moment
+				if stored.Status.Conditions[i].Type == v1beta1.EngineReady {
+					fixed = tc.engineTime
+				}
+				stored.Status.Conditions[i].LastTransitionTime = knapis.VolatileTime{Inner: metav1.NewTime(fixed)}
+			}
+			handed := stored.DeepCopy()
+			writes := fakeclient.CountingVerb(fakeclient.StatusUpdate).OnKind(&v1beta1.InferenceService{})
+			store := fakeclient.New(t,
+				fakeclient.WithStatusSubresource(&v1beta1.InferenceService{}, &v1beta1.InferenceReplica{}),
+				fakeclient.WithObjects(stored, ir),
+				writes,
+			)
+			g.Expect(aggregateOneComponent(context.Background(), store, store, handed, v1beta1.RouterComponent)).To(gomega.Succeed())
+			g.Expect(writes.Count()).To(gomega.Equal(0), "an unchanged router writes nothing")
+			live := &v1beta1.InferenceService{}
+			g.Expect(store.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, live)).To(gomega.Succeed())
+			ready := live.Status.GetCondition(knapis.ConditionReady)
+			g.Expect(ready).NotTo(gomega.BeNil())
+			g.Expect(ready.Message).To(gomega.Equal("2/3 Instances serving, need 3"), "the live service reports the decoder")
+			workingReady := handed.Status.GetCondition(knapis.ConditionReady)
+			g.Expect(workingReady).NotTo(gomega.BeNil())
+			g.Expect(workingReady.Message).To(gomega.Equal(ready.Message), "the final write keeps the live message")
+		})
+	}
+}
+
+// An older decoder condition must count toward Ready whether or not the decoder is serving.
+func TestAggregateOneComponentAnUnadoptedConditionStillReachesReady(t *testing.T) {
+	for _, serving := range []int32{2, 3} {
+		t.Run(fmt.Sprintf("%d serving", serving), func(t *testing.T) {
+			checkDecoderReadyUpdate(t, serving, func(c *knapis.Condition) { c.Severity = knapis.ConditionSeverityInfo })
+		})
+	}
+}
+
+func TestAggregateOneComponentUpdatesEachReadyField(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*knapis.Condition)
+	}{
+		{"status", func(c *knapis.Condition) { c.Status = corev1.ConditionFalse }},
+		{"reason", func(c *knapis.Condition) { c.Reason = "Starting" }},
+		{"message", func(c *knapis.Condition) { c.Message = "Decoder is starting" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkDecoderReadyUpdate(t, 3, tc.edit) })
+	}
+}
+
+func checkDecoderReadyUpdate(t *testing.T, serving int32, edit func(*knapis.Condition)) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	service := baselineISVC("decoder-condition", "default")
+	service.Spec.Decoder = &v1beta1.DecoderSpec{}
+	ir := decoderIR(service.Name, service.Namespace, 3, serving)
+	service.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+		v1beta1.DecoderComponent: {Lifecycle: IRStatusToComponentStatus(ir, nil)},
+	}
+	routeUp(service)
+	engine := knapis.Condition{Status: corev1.ConditionFalse, Reason: "InsufficientAvailable", Message: "1/3 Instances serving, need 3"}
+	service.Status.SetCondition(v1beta1.EngineReady, &engine)
+	want := knapis.Condition{Status: corev1.ConditionTrue, Reason: "Ready", Message: "All Instances are Ready"}
+	wait := engine.Message
+	if serving < 3 {
+		want = knapis.Condition{Status: corev1.ConditionFalse, Reason: "InsufficientAvailable", Message: "2/3 Instances serving, need 3"}
+		wait = want.Message
+	}
+	service.Status.SetCondition(v1beta1.DecoderReady, &want)
+	for i := range service.Status.Conditions {
+		if service.Status.Conditions[i].Type == v1beta1.DecoderReady {
+			edit(&service.Status.Conditions[i])
+		}
+	}
+	writes := fakeclient.CountingVerb(fakeclient.StatusUpdate).OnKind(service)
+	store := fakeclient.New(t, fakeclient.WithStatusSubresource(service, ir), fakeclient.WithObjects(service, ir), writes)
+	g.Expect(aggregateOneComponent(ctx, store, store, service.DeepCopy(), v1beta1.DecoderComponent)).To(gomega.Succeed())
+	g.Expect(writes.Count()).To(gomega.Equal(1))
+	g.Expect(store.Get(ctx, client.ObjectKeyFromObject(service), service)).To(gomega.Succeed())
+	decoder := service.Status.GetCondition(v1beta1.DecoderReady)
+	g.Expect(decoder).NotTo(gomega.BeNil())
+	g.Expect(decoder.Status).To(gomega.Equal(want.Status))
+	g.Expect(decoder.Reason).To(gomega.Equal(want.Reason))
+	g.Expect(decoder.Message).To(gomega.Equal(want.Message))
+	g.Expect(decoder.Severity).To(gomega.Equal(knapis.ConditionSeverityError))
+	ready := service.Status.GetCondition(knapis.ConditionReady)
+	g.Expect(ready).NotTo(gomega.BeNil())
+	g.Expect(ready.Status).To(gomega.Equal(corev1.ConditionFalse))
+	g.Expect(ready.Message).To(gomega.Equal(wait))
+}
+
+// A healthy referenced replica reports the generation of the service that uses it.
+func TestAggregateOneComponentPublishesTheLiveServiceGeneration(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	service := baselineISVC("referenced-engine", "default")
+	service.Generation = 7
+	ir := liveIR(service.Name, service.Namespace, 2)
+	ir.Name = "engine-pool"
+	ir.Spec.ParentRef = nil
+	delete(ir.Annotations, constants.InferenceReplicaParentGenerationAnnotationKey)
+	delete(ir.Annotations, constants.InferenceReplicaControllerWriteAnnotationKey)
+	service.Spec = v1beta1.InferenceServiceSpec{ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{ir.Name}}}
+	summary := IRStatusToComponentStatus(ir, nil)
+	summary.ObservedGeneration = 6
+	service.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+		v1beta1.EngineComponent: {Lifecycle: summary},
+	}
+	routeUp(service)
+	service.Status.SetCondition(v1beta1.EngineReady, &knapis.Condition{
+		Status: corev1.ConditionTrue, Reason: "Ready", Message: "All Instances are Ready",
+	})
+	working := service.DeepCopy()
+	working.Generation = 6
+	store := fakeclient.New(t, fakeclient.WithStatusSubresource(service, ir), fakeclient.WithObjects(service, ir))
+	g.Expect(aggregateOneComponent(ctx, store, store, working, v1beta1.EngineComponent)).To(gomega.Succeed())
+	g.Expect(store.Get(ctx, client.ObjectKeyFromObject(service), service)).To(gomega.Succeed())
+	g.Expect(service.Status.Components[v1beta1.EngineComponent].Lifecycle.ObservedGeneration).To(gomega.Equal(int64(7)))
+	g.Expect(working.Status.Components[v1beta1.EngineComponent].Lifecycle.ObservedGeneration).To(gomega.Equal(int64(7)))
+}
+
+// An unchanged engine can keep the published wait only while another condition still reports it.
+func TestHealthyEngineReportsTheCurrentPeerFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*knapis.Condition)
+	}{
+		{"status", func(c *knapis.Condition) { c.Status = corev1.ConditionUnknown }},
+		{"reason", func(c *knapis.Condition) { c.Reason = "Starting" }},
+		{"message", func(c *knapis.Condition) { c.Message = "2/3 Instances serving, need 3" }},
+		{"severity", func(c *knapis.Condition) { c.Severity = knapis.ConditionSeverityInfo }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			ctx := context.Background()
+			service := baselineISVC("waiting-service", "default")
+			service.Spec.Decoder = &v1beta1.DecoderSpec{}
+			engine := liveIR(service.Name, service.Namespace, 2)
+			service.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+				v1beta1.EngineComponent: {Lifecycle: IRStatusToComponentStatus(engine, nil)},
+			}
+			service.Status.SetCondition(v1beta1.EngineReady, &knapis.Condition{
+				Status: corev1.ConditionTrue, Reason: "Ready", Message: "All Instances are Ready",
+			})
+			service.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{
+				Status: corev1.ConditionFalse, Reason: "RoutePending", Message: "The route is starting",
+			})
+			service.Status.SetCondition(v1beta1.DecoderReady, &knapis.Condition{
+				Status: corev1.ConditionFalse, Reason: "InsufficientAvailable", Message: "1/3 Instances serving, need 3",
+			})
+			for i := range service.Status.Conditions {
+				c := &service.Status.Conditions[i]
+				switch c.Type {
+				case v1beta1.DecoderReady:
+					tc.edit(c)
+					c.LastTransitionTime = knapis.VolatileTime{Inner: metav1.NewTime(time.Unix(1, 0))}
+				case v1beta1.IngressReady:
+					c.LastTransitionTime = knapis.VolatileTime{Inner: metav1.NewTime(time.Unix(2, 0))}
+				}
+			}
+			working := service.DeepCopy()
+			store := fakeclient.New(t, fakeclient.WithObjects(service, engine), fakeclient.WithStatusSubresource(service, engine))
+			g.Expect(aggregateOneComponent(ctx, store, store, working, v1beta1.EngineComponent)).To(gomega.Succeed())
+			g.Expect(store.Get(ctx, client.ObjectKeyFromObject(service), service)).To(gomega.Succeed())
+			for _, result := range []*v1beta1.InferenceService{service, working} {
+				ready := result.Status.GetCondition(knapis.ConditionReady)
+				g.Expect(ready).NotTo(gomega.BeNil())
+				g.Expect(ready.Status).To(gomega.Equal(corev1.ConditionFalse))
+				g.Expect(ready.Reason).To(gomega.Equal("RoutePending"))
+				g.Expect(ready.Message).To(gomega.Equal("The route is starting"))
+			}
+		})
 	}
 }

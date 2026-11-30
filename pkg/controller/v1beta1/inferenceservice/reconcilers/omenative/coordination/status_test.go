@@ -12,6 +12,7 @@ import (
 )
 
 func TestBuildGroupStatus_PopulatesCoreFields(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC)
 	maxSurge := intstr.FromString("25%")
 	g := ResolvedGroup{
@@ -44,6 +45,7 @@ func TestBuildGroupStatus_PopulatesCoreFields(t *testing.T) {
 }
 
 func TestBuildGroupStatus_AttachesRatioForRatioBalanced(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:   "0",
 		Policy: v1beta1.CoordinationPolicyBlueGreen,
@@ -62,6 +64,7 @@ func TestBuildGroupStatus_AttachesRatioForRatioBalanced(t *testing.T) {
 }
 
 func TestBuildGroupStatus_OmitsRatioForPerComponent(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:   "0",
 		Policy: v1beta1.CoordinationPolicyBlueGreen,
@@ -75,6 +78,7 @@ func TestBuildGroupStatus_OmitsRatioForPerComponent(t *testing.T) {
 }
 
 func TestMergeGroupStatus_PreservesLastTransitionTimeOnSamePhase(t *testing.T) {
+	t.Parallel()
 	older := time.Date(2026, 5, 24, 8, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC)
 	prev := &v1beta1.RolloutCoordinationStatus{
@@ -99,6 +103,7 @@ func TestMergeGroupStatus_PreservesLastTransitionTimeOnSamePhase(t *testing.T) {
 }
 
 func TestMergeGroupStatus_NewPhaseUpdatesTransitionTime(t *testing.T) {
+	t.Parallel()
 	older := time.Date(2026, 5, 24, 8, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC)
 	prev := &v1beta1.RolloutCoordinationStatus{
@@ -123,6 +128,7 @@ func TestMergeGroupStatus_NewPhaseUpdatesTransitionTime(t *testing.T) {
 }
 
 func TestMergeGroupStatus_AppendsNewGroup(t *testing.T) {
+	t.Parallel()
 	prev := &v1beta1.RolloutCoordinationStatus{
 		Groups: []v1beta1.RolloutCoordinationGroupStatus{
 			{Name: "0", Phase: v1beta1.CoordinationPhaseIdle},
@@ -139,6 +145,7 @@ func TestMergeGroupStatus_AppendsNewGroup(t *testing.T) {
 }
 
 func TestComputeCoordinationReady_AllIdle(t *testing.T) {
+	t.Parallel()
 	cond := ComputeCoordinationReady([]v1beta1.RolloutCoordinationGroupStatus{
 		{Name: "0", Phase: v1beta1.CoordinationPhaseIdle},
 	})
@@ -148,6 +155,7 @@ func TestComputeCoordinationReady_AllIdle(t *testing.T) {
 }
 
 func TestComputeCoordinationReady_Staged(t *testing.T) {
+	t.Parallel()
 	// A group parked at a static partition (Staged) is a terminal resting
 	// state — ready, distinct Reason from Idle.
 	cond := ComputeCoordinationReady([]v1beta1.RolloutCoordinationGroupStatus{
@@ -175,6 +183,7 @@ func TestComputeCoordinationReady_Staged(t *testing.T) {
 }
 
 func TestComputeCoordinationReady_AnyFailed(t *testing.T) {
+	t.Parallel()
 	cond := ComputeCoordinationReady([]v1beta1.RolloutCoordinationGroupStatus{
 		{Name: "0", Phase: v1beta1.CoordinationPhaseIdle},
 		{Name: "1", Phase: v1beta1.CoordinationPhaseFailed},
@@ -185,6 +194,7 @@ func TestComputeCoordinationReady_AnyFailed(t *testing.T) {
 }
 
 func TestComputeCoordinationReady_InProgress(t *testing.T) {
+	t.Parallel()
 	cond := ComputeCoordinationReady([]v1beta1.RolloutCoordinationGroupStatus{
 		{Name: "0", Phase: v1beta1.CoordinationPhaseSurging},
 	})
@@ -194,12 +204,14 @@ func TestComputeCoordinationReady_InProgress(t *testing.T) {
 }
 
 func TestComputeCoordinationReady_NoGroupsReturnsNil(t *testing.T) {
+	t.Parallel()
 	if cond := ComputeCoordinationReady(nil); cond != nil {
 		t.Errorf("no groups: got %+v want nil", cond)
 	}
 }
 
 func TestMaxSurgeBudget_DefaultsTo25Percent(t *testing.T) {
+	t.Parallel()
 	pacing := v1beta1.CoordinationPacing{}
 	if got := MaxSurgeBudget(pacing, 40); got != 10 {
 		t.Errorf("default 25%% of 40: got %d want 10", got)
@@ -207,6 +219,7 @@ func TestMaxSurgeBudget_DefaultsTo25Percent(t *testing.T) {
 }
 
 func TestMaxSurgeBudget_PercentStringRoundsUp(t *testing.T) {
+	t.Parallel()
 	val := intstr.FromString("33%")
 	pacing := v1beta1.CoordinationPacing{MaxSurge: &val}
 	if got := MaxSurgeBudget(pacing, 10); got != 4 {
@@ -215,6 +228,7 @@ func TestMaxSurgeBudget_PercentStringRoundsUp(t *testing.T) {
 }
 
 func TestMaxSurgeBudget_IntPassThrough(t *testing.T) {
+	t.Parallel()
 	val := intstr.FromInt(7)
 	pacing := v1beta1.CoordinationPacing{MaxSurge: &val}
 	if got := MaxSurgeBudget(pacing, 100); got != 7 {
@@ -223,6 +237,7 @@ func TestMaxSurgeBudget_IntPassThrough(t *testing.T) {
 }
 
 func TestMaxSurgeBudget_NegativeIntClampedToZero(t *testing.T) {
+	t.Parallel()
 	val := intstr.FromInt(-5)
 	pacing := v1beta1.CoordinationPacing{MaxSurge: &val}
 	if got := MaxSurgeBudget(pacing, 10); got != 0 {
@@ -231,6 +246,7 @@ func TestMaxSurgeBudget_NegativeIntClampedToZero(t *testing.T) {
 }
 
 func TestMaxUnavailableBudget_DefaultsToZero(t *testing.T) {
+	t.Parallel()
 	pacing := v1beta1.CoordinationPacing{}
 	if got := MaxUnavailableBudget(pacing, 10); got != 0 {
 		t.Errorf("default: got %d want 0", got)
@@ -238,6 +254,7 @@ func TestMaxUnavailableBudget_DefaultsToZero(t *testing.T) {
 }
 
 func TestMaxUnavailableBudget_PercentString(t *testing.T) {
+	t.Parallel()
 	val := intstr.FromString("50%")
 	pacing := v1beta1.CoordinationPacing{MaxUnavailable: &val}
 	if got := MaxUnavailableBudget(pacing, 10); got != 5 {
@@ -246,11 +263,13 @@ func TestMaxUnavailableBudget_PercentString(t *testing.T) {
 }
 
 func TestSetRolloutCoordinationReady_NilISVCNoop(t *testing.T) {
+	t.Parallel()
 	// Just verify it doesn't panic.
 	SetRolloutCoordinationReady(nil, []v1beta1.RolloutCoordinationGroupStatus{{Phase: v1beta1.CoordinationPhaseIdle}}, time.Now())
 }
 
 func TestSetRolloutCoordinationReady_NoGroupsNoop(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{}
 	SetRolloutCoordinationReady(isvc, nil, time.Now())
 	if len(isvc.Status.Conditions) != 0 {

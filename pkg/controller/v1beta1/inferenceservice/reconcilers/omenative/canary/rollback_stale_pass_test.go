@@ -270,7 +270,7 @@ func (s *passSim) pass(name string, stale bool) {
 	}
 	if out.Opened {
 		for _, g := range rollout.CanaryGroups(working, rollout.Policies{}) {
-			if err := BindRun(ctx, s.c, working, g, RunOpen{Adopted: out.Adopted, Closed: out.Closed}); err != nil {
+			if err := BindRun(ctx, s.c, working, g, RunOpen{Adopted: out.AdoptedGroup(g), Closed: out.Closed}); err != nil {
 				s.t.Fatalf("%s: bind run: %v", name, err)
 			}
 		}

@@ -18,6 +18,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	testingutils "sigs.k8s.io/ome/pkg/utils/testing"
 )
 
 // mockClient implements client.Client interface for testing error conditions
@@ -348,7 +349,7 @@ func TestCreateRawDeployment(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			deployment := createRawDeployment(tt.componentMeta, tt.componentExt, podSpec.DeepCopy())
+			deployment := createRawDeployment(tt.componentMeta, tt.componentExt, podSpec.DeepCopy(), nil)
 
 			// Check selector matches labels
 			assert.Equal(t, constants.GetRawServiceLabel(tt.componentMeta.Name), deployment.Spec.Selector.MatchLabels["app"])
@@ -385,7 +386,7 @@ func TestCreateRawDeploymentDoesNotShareLabels(t *testing.T) {
 		Containers: []corev1.Container{{Name: "test-container"}},
 	}
 
-	deployment := createRawDeployment(componentMeta, &v1beta1.ComponentExtensionSpec{}, podSpec)
+	deployment := createRawDeployment(componentMeta, &v1beta1.ComponentExtensionSpec{}, podSpec, nil)
 
 	// Pod template carries the stamped labels.
 	assert.Equal(t, constants.GetRawServiceLabel(componentMeta.Name), deployment.Spec.Template.Labels["app"])
@@ -412,7 +413,7 @@ func TestCreateRawDeploymentNilLabels(t *testing.T) {
 		Containers: []corev1.Container{{Name: "test-container"}},
 	}
 
-	deployment := createRawDeployment(componentMeta, &v1beta1.ComponentExtensionSpec{}, podSpec)
+	deployment := createRawDeployment(componentMeta, &v1beta1.ComponentExtensionSpec{}, podSpec, nil)
 
 	assert.Equal(t, constants.GetRawServiceLabel(componentMeta.Name), deployment.Spec.Template.Labels["app"])
 	assert.Nil(t, componentMeta.Labels)
@@ -447,7 +448,7 @@ func TestNewDeploymentReconciler(t *testing.T) {
 
 	componentExt := &v1beta1.ComponentExtensionSpec{}
 
-	reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+	reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 	// Verify the reconciler is properly initialized
 	assert.NotNil(t, reconciler)
@@ -493,7 +494,7 @@ func TestCheckDeploymentExist(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 		// Create a reconciler
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Call checkDeploymentExist
 		result, deployObj, err := reconciler.checkDeploymentExist()
@@ -506,7 +507,7 @@ func TestCheckDeploymentExist(t *testing.T) {
 	t.Run("Deployment exists but needs updates", func(t *testing.T) {
 		// Build the existing deployment from a copy so mutating it below does
 		// not also mutate the reconciler's desired spec.
-		existingDeployment := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy())
+		existingDeployment := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy(), nil)
 		// Modify it to be different
 		existingDeployment.Spec.Template.Spec.Containers[0].Image = "different-image:latest"
 
@@ -514,7 +515,7 @@ func TestCheckDeploymentExist(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingDeployment).Build()
 
 		// Create a reconciler with different specs
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Call checkDeploymentExist
 		result, deployObj, err := reconciler.checkDeploymentExist()
@@ -530,7 +531,7 @@ func TestCheckDeploymentExist(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 		// Create a reconciler
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Create the deployment first so it exists
 		err := client.Create(context.TODO(), reconciler.Deployment)
@@ -553,7 +554,7 @@ func TestCheckDeploymentExist(t *testing.T) {
 		}
 
 		// Create a reconciler
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Call checkDeploymentExist
 		result, deployObj, err := reconciler.checkDeploymentExist()
@@ -596,7 +597,7 @@ func TestReconcile(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 		// Create a reconciler
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -613,7 +614,7 @@ func TestReconcile(t *testing.T) {
 	// 2. Test case: Update an existing Deployment when changes are detected
 	t.Run("Update existing Deployment", func(t *testing.T) {
 		// Create an existing deployment with different specs
-		existingDeployment := createRawDeployment(componentMeta, componentExt, podSpec)
+		existingDeployment := createRawDeployment(componentMeta, componentExt, podSpec, nil)
 		// Modify it to be different
 		existingDeployment.Spec.Template.Spec.Containers[0].Image = "different-image:latest"
 
@@ -623,7 +624,7 @@ func TestReconcile(t *testing.T) {
 		// Create a reconciler with different specs - ensure the reconciler's deployment has the expected image
 		newPodSpec := podSpec.DeepCopy()
 		newPodSpec.Containers[0].Image = "test-image:latest"
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, newPodSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, newPodSpec, nil, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -643,7 +644,7 @@ func TestReconcile(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 		// Create a reconciler
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Create the deployment first
 		err := client.Create(context.TODO(), reconciler.Deployment)
@@ -664,7 +665,7 @@ func TestReconcile(t *testing.T) {
 		}
 
 		// Create a reconciler
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -682,7 +683,7 @@ func TestReconcile(t *testing.T) {
 		}
 
 		// Create a reconciler
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -694,7 +695,7 @@ func TestReconcile(t *testing.T) {
 	// 6. Test case: Error handling for client.Update failure
 	t.Run("Update error", func(t *testing.T) {
 		// Create an existing deployment
-		existingDeployment := createRawDeployment(componentMeta, componentExt, podSpec)
+		existingDeployment := createRawDeployment(componentMeta, componentExt, podSpec, nil)
 		existingDeployment.Spec.Template.Spec.Containers[0].Image = "different-image:latest"
 
 		// Create a fake client with the existing deployment and that will return error on Update
@@ -705,7 +706,7 @@ func TestReconcile(t *testing.T) {
 		}
 
 		// Create a reconciler
-		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil)
+		reconciler := NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -790,8 +791,7 @@ func TestReconcileReplicaOwnership(t *testing.T) {
 	t.Run("None class stamps minReplicas on create", func(t *testing.T) {
 		componentExt := &v1beta1.ComponentExtensionSpec{MinReplicas: &minReplicas}
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-		reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(),
-			&v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerNone})
+		reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerNone}, nil)
 
 		_, err := reconciler.Reconcile()
 		assert.NoError(t, err)
@@ -804,11 +804,10 @@ func TestReconcileReplicaOwnership(t *testing.T) {
 
 	t.Run("None class re-stamps a drifted replica count", func(t *testing.T) {
 		componentExt := &v1beta1.ComponentExtensionSpec{MinReplicas: &minReplicas}
-		existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy())
+		existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy(), nil)
 		existing.Spec.Replicas = ptr.Int32(5)
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
-		reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(),
-			&v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerNone})
+		reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerNone}, nil)
 
 		_, err := reconciler.Reconcile()
 		assert.NoError(t, err)
@@ -821,11 +820,10 @@ func TestReconcileReplicaOwnership(t *testing.T) {
 
 	t.Run("HPA class preserves a scaler-written replica count", func(t *testing.T) {
 		componentExt := &v1beta1.ComponentExtensionSpec{MinReplicas: &minReplicas, MaxReplicas: 5}
-		existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy())
+		existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy(), nil)
 		existing.Spec.Replicas = ptr.Int32(5)
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
-		reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(),
-			&v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerHPA})
+		reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerHPA}, nil)
 
 		_, err := reconciler.Reconcile()
 		assert.NoError(t, err)
@@ -860,7 +858,7 @@ func TestReconcile_CreateStartsAtMinReplicasForEveryClass(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			componentExt := &v1beta1.ComponentExtensionSpec{MinReplicas: &minReplicas, MaxReplicas: 8}
 			cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-			reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), as)
+			reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), as, nil)
 
 			_, err := reconciler.Reconcile()
 			assert.NoError(t, err)
@@ -885,8 +883,8 @@ func TestReconcile_CreateWithoutPositiveMinReplicasLeavesReplicasUnset(t *testin
 
 	for _, ext := range []*v1beta1.ComponentExtensionSpec{{}, {MinReplicas: &zero, MaxReplicas: 3}} {
 		cl := fake.NewClientBuilder().WithScheme(scheme).Build()
-		reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, ext, podSpec.DeepCopy(),
-			&v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerKEDA})
+		reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, ext, podSpec.DeepCopy(), &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerKEDA}, nil)
+
 		_, err := reconciler.Reconcile()
 		assert.NoError(t, err)
 		stored := &appsv1.Deployment{}
@@ -904,13 +902,13 @@ func TestReconcile_ExternalClassUpdateKeepsLiveCountBelowMinReplicas(t *testing.
 	componentMeta := metav1.ObjectMeta{Name: "test-isvc", Namespace: "default"}
 	minReplicas := 4
 	componentExt := &v1beta1.ComponentExtensionSpec{MinReplicas: &minReplicas, MaxReplicas: 8}
-	existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy())
+	existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy(), nil)
 	existing.Spec.Replicas = ptr.Int32(2)
 	existing.Spec.Template.Spec.Containers[0].Image = "old-image:latest"
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
 
-	reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(),
-		&v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerExternal})
+	reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerExternal}, nil)
+
 	_, err := reconciler.Reconcile()
 	assert.NoError(t, err)
 
@@ -943,7 +941,7 @@ func TestCreateRawDeploymentTemplateCarriesDeclaredAndOMEAnnotationsOnly(t *test
 	componentExt := &v1beta1.ComponentExtensionSpec{Annotations: map[string]string{"example.com/declared": "component"}}
 	podSpec := &corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "example.com/serving:v1"}}}
 
-	deployment := createRawDeployment(componentMeta, componentExt, podSpec)
+	deployment := createRawDeployment(componentMeta, componentExt, podSpec, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
 
 	got := deployment.Spec.Template.Annotations
 	for key, want := range map[string]string{
@@ -985,7 +983,7 @@ func TestReconcileServiceAnnotationValueWritesNoNewTemplate(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 	deploymentKey := types.NamespacedName{Name: "service-engine", Namespace: "team-a"}
 
-	_, err := NewDeploymentReconciler(cl, scheme, componentMeta("1"), componentExt, podSpec(), nil).Reconcile()
+	_, err := NewDeploymentReconciler(cl, scheme, componentMeta("1"), componentExt, podSpec(), nil, nil).Reconcile()
 	assert.NoError(t, err)
 	stored := &appsv1.Deployment{}
 	assert.NoError(t, cl.Get(context.TODO(), deploymentKey, stored))
@@ -993,7 +991,7 @@ func TestReconcileServiceAnnotationValueWritesNoNewTemplate(t *testing.T) {
 	_, carried := stored.Spec.Template.Annotations[key]
 	assert.False(t, carried, "the service annotation must stay off the pod template")
 
-	second := NewDeploymentReconciler(cl, scheme, componentMeta("2"), componentExt, podSpec(), nil)
+	second := NewDeploymentReconciler(cl, scheme, componentMeta("2"), componentExt, podSpec(), nil, nil)
 	result, _, err := second.checkDeploymentExist()
 	assert.NoError(t, err)
 	assert.Equal(t, constants.CheckResultExisted, result, "the second value must build the same Deployment spec")
@@ -1007,7 +1005,7 @@ func TestReconcileServiceAnnotationValueWritesNoNewTemplate(t *testing.T) {
 	declared := &v1beta1.ComponentExtensionSpec{Annotations: map[string]string{"example.com/declared": "1"}}
 	declaredMeta := componentMeta("2")
 	declaredMeta.Annotations["example.com/declared"] = "1"
-	_, err = NewDeploymentReconciler(cl, scheme, declaredMeta, declared, podSpec(), nil).Reconcile()
+	_, err = NewDeploymentReconciler(cl, scheme, declaredMeta, declared, podSpec(), nil, nil).Reconcile()
 	assert.NoError(t, err)
 	assert.NoError(t, cl.Get(context.TODO(), deploymentKey, stored))
 	assert.NotEqual(t, firstVersion, stored.ResourceVersion, "a declared Component annotation writes the Deployment")

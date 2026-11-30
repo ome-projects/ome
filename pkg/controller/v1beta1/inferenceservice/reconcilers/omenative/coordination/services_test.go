@@ -22,6 +22,7 @@ import (
 )
 
 func TestPerRevisionServiceName(t *testing.T) {
+	t.Parallel()
 	got := PerRevisionServiceName("llama", v1beta1.EngineComponent, "abcd1234")
 	if got != "llama-engine-rev-abcd1234" {
 		t.Errorf("got %q want llama-engine-rev-abcd1234", got)
@@ -29,6 +30,7 @@ func TestPerRevisionServiceName(t *testing.T) {
 }
 
 func TestPerRevisionHeadlessServiceName(t *testing.T) {
+	t.Parallel()
 	got := PerRevisionHeadlessServiceName("llama", v1beta1.EngineComponent, "abcd1234")
 	if got != "llama-engine-rev-abcd1234-headless" {
 		t.Errorf("got %q want llama-engine-rev-abcd1234-headless", got)
@@ -36,6 +38,7 @@ func TestPerRevisionHeadlessServiceName(t *testing.T) {
 }
 
 func TestBuildPerRevisionRoutingService_Properties(t *testing.T) {
+	t.Parallel()
 	isvc := testISVC()
 	svc, err := BuildPerRevisionRoutingService(isvc, v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{}, runnerPorts(), nil)
 	if err != nil {
@@ -64,6 +67,7 @@ func TestBuildPerRevisionRoutingService_Properties(t *testing.T) {
 // own prefix and select its labels, while the InferenceService still owns
 // them; a projected role keeps the service name.
 func TestBuildPerRevisionServices_ReferencedRole(t *testing.T) {
+	t.Parallel()
 	isvc := testISVC()
 	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}}
 
@@ -98,6 +102,7 @@ func TestBuildPerRevisionServices_ReferencedRole(t *testing.T) {
 }
 
 func TestEnsurePerRevisionServices_ReferencedRole(t *testing.T) {
+	t.Parallel()
 	c := fakeClient()
 	isvc := testISVC()
 	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}}
@@ -125,6 +130,7 @@ func TestEnsurePerRevisionServices_ReferencedRole(t *testing.T) {
 }
 
 func TestBuildPerRevisionRoutingService_LeaderAndOrdinalFilters(t *testing.T) {
+	t.Parallel()
 	isvc := testISVC()
 	svc, err := BuildPerRevisionRoutingService(isvc, v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{LeaderOnly: true, PodOrdinal: true}, runnerPorts(), nil)
 	if err != nil {
@@ -149,6 +155,7 @@ func TestBuildPerRevisionRoutingService_LeaderAndOrdinalFilters(t *testing.T) {
 }
 
 func TestBuildPerRevisionRoutingService_WithoutOrdinalMatchesLeader(t *testing.T) {
+	t.Parallel()
 	svc, err := BuildPerRevisionRoutingService(testISVC(), v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{LeaderOnly: true}, runnerPorts(), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -168,6 +175,7 @@ func TestBuildPerRevisionRoutingService_WithoutOrdinalMatchesLeader(t *testing.T
 }
 
 func TestBuildPerRevisionRoutingService_WithOrdinalMatchesLeaderOnly(t *testing.T) {
+	t.Parallel()
 	svc, err := BuildPerRevisionRoutingService(testISVC(), v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{LeaderOnly: true, PodOrdinal: true}, runnerPorts(), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -184,6 +192,7 @@ func TestBuildPerRevisionRoutingService_WithOrdinalMatchesLeaderOnly(t *testing.
 }
 
 func TestBuildPerRevisionRoutingService_SinglePodSelectorsStayBroad(t *testing.T) {
+	t.Parallel()
 	svc, err := BuildPerRevisionRoutingService(testISVC(), v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{}, runnerPorts(), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -202,6 +211,7 @@ func TestBuildPerRevisionRoutingService_SinglePodSelectorsStayBroad(t *testing.T
 }
 
 func TestBuildPerRevisionRoutingService_OrdinalWithoutLeaderStaysBroad(t *testing.T) {
+	t.Parallel()
 	svc, err := BuildPerRevisionRoutingService(testISVC(), v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{PodOrdinal: true}, runnerPorts(), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -215,6 +225,7 @@ func TestBuildPerRevisionRoutingService_OrdinalWithoutLeaderStaysBroad(t *testin
 }
 
 func TestBuildPerRevisionHeadlessService_Properties(t *testing.T) {
+	t.Parallel()
 	isvc := testISVC()
 	svc, err := BuildPerRevisionHeadlessService(isvc, v1beta1.EngineComponent, "hash1")
 	if err != nil {
@@ -243,12 +254,14 @@ func TestBuildPerRevisionHeadlessService_Properties(t *testing.T) {
 }
 
 func TestBuildPerRevisionRoutingService_RejectsNilISVC(t *testing.T) {
+	t.Parallel()
 	if _, err := BuildPerRevisionRoutingService(nil, v1beta1.EngineComponent, "hash", RevisionRoutingSelector{}, runnerPorts(), nil); err == nil {
 		t.Errorf("nil ISVC: want error")
 	}
 }
 
 func TestBuildPerRevisionRoutingService_RejectsEmptyHash(t *testing.T) {
+	t.Parallel()
 	if _, err := BuildPerRevisionRoutingService(testISVC(), v1beta1.EngineComponent, "", RevisionRoutingSelector{}, runnerPorts(), nil); err == nil {
 		t.Errorf("empty hash: want error")
 	}
@@ -258,6 +271,7 @@ func TestBuildPerRevisionRoutingService_RejectsEmptyHash(t *testing.T) {
 // a Service on any other port black-holes traffic while its EndpointSlice
 // still reports ready.
 func TestBuildPerRevisionRoutingService_PublishesRunnerServingPort(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		ports        []corev1.ContainerPort
@@ -324,6 +338,7 @@ func TestBuildPerRevisionRoutingService_PublishesRunnerServingPort(t *testing.T)
 // A runner that declares no port yields no routing Service rather than one
 // published on an invented number.
 func TestBuildPerRevisionRoutingService_NoDeclaredPort(t *testing.T) {
+	t.Parallel()
 	for _, ports := range [][]corev1.ContainerPort{nil, {}} {
 		svc, err := BuildPerRevisionRoutingService(testISVC(), v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{}, ports, nil)
 		if !errors.Is(err, ErrNoServingPort) {
@@ -336,6 +351,7 @@ func TestBuildPerRevisionRoutingService_NoDeclaredPort(t *testing.T) {
 }
 
 func TestEnsurePerRevisionServices_Idempotent(t *testing.T) {
+	t.Parallel()
 	c := fakeClient()
 	isvc := testISVC()
 	out, err := EnsurePerRevisionServices(context.Background(), c, isvc, v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{}, runnerPorts(), nil)
@@ -376,6 +392,7 @@ func TestEnsurePerRevisionServices_Idempotent(t *testing.T) {
 // address and break peer discovery for every gang; the None the builder
 // renders must reach the create, since an update cannot set it afterwards.
 func TestEnsurePerRevisionServices_CreatesTheHeadlessServiceWithoutAClusterIP(t *testing.T) {
+	t.Parallel()
 	c := fakeClient()
 	isvc := testISVC()
 	out, err := EnsurePerRevisionServices(context.Background(), c, isvc, v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{}, runnerPorts(), nil)
@@ -395,6 +412,7 @@ func TestEnsurePerRevisionServices_CreatesTheHeadlessServiceWithoutAClusterIP(t 
 }
 
 func TestEnsurePerRevisionServices_LeaderFiltersApplyOnlyToRouting(t *testing.T) {
+	t.Parallel()
 	c := fakeClient()
 	isvc := testISVC()
 	out, err := EnsurePerRevisionServices(context.Background(), c, isvc, v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{LeaderOnly: true, PodOrdinal: true}, runnerPorts(), nil)
@@ -433,6 +451,7 @@ func TestEnsurePerRevisionServices_LeaderFiltersApplyOnlyToRouting(t *testing.T)
 }
 
 func TestEnsurePerRevisionServices_UpdatesBroadSelectorWithoutClearingClusterIP(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	c := fakeClient()
 	isvc := testISVC()
@@ -473,6 +492,7 @@ func TestEnsurePerRevisionServices_UpdatesBroadSelectorWithoutClearingClusterIP(
 }
 
 func TestEnsurePerRevisionServices_WithoutOrdinalSelectsTheLeaderOnly(t *testing.T) {
+	t.Parallel()
 	c := fakeClient()
 	isvc := testISVC()
 	out, err := EnsurePerRevisionServices(
@@ -506,6 +526,7 @@ func TestEnsurePerRevisionServices_WithoutOrdinalSelectsTheLeaderOnly(t *testing
 }
 
 func TestEnsurePerRevisionServices_NilClientErrors(t *testing.T) {
+	t.Parallel()
 	_, err := EnsurePerRevisionServices(context.Background(), nil, testISVC(), v1beta1.EngineComponent, "hash", RevisionRoutingSelector{}, runnerPorts(), nil)
 	if err == nil {
 		t.Errorf("nil client: want error")
@@ -516,6 +537,7 @@ func TestEnsurePerRevisionServices_NilClientErrors(t *testing.T) {
 // port, no failed reconcile — while the headless Service (peer DNS for
 // distributed init, independent of the serving port) is still ensured.
 func TestEnsurePerRevisionServices_NoDeclaredPortSkipsRoutingKeepsHeadless(t *testing.T) {
+	t.Parallel()
 	c := fakeClient()
 	isvc := testISVC()
 	out, err := EnsurePerRevisionServices(context.Background(), c, isvc, v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{}, nil, nil)
@@ -537,6 +559,7 @@ func TestEnsurePerRevisionServices_NoDeclaredPortSkipsRoutingKeepsHeadless(t *te
 }
 
 func TestGCPerRevisionServices_DeletesBoth(t *testing.T) {
+	t.Parallel()
 	c := fakeClient()
 	isvc := testISVC()
 	out, err := EnsurePerRevisionServices(context.Background(), c, isvc, v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{}, runnerPorts(), nil)
@@ -557,6 +580,7 @@ func TestGCPerRevisionServices_DeletesBoth(t *testing.T) {
 }
 
 func TestGCPerRevisionServices_NotFoundIsNotAnError(t *testing.T) {
+	t.Parallel()
 	c := fakeClient()
 	if err := GCPerRevisionServices(context.Background(), c, "ns", "llama", v1beta1.EngineComponent, "missing"); err != nil {
 		t.Errorf("GC of missing service: %v", err)
@@ -564,6 +588,7 @@ func TestGCPerRevisionServices_NotFoundIsNotAnError(t *testing.T) {
 }
 
 func TestGCPerRevisionServices_NilClientErrors(t *testing.T) {
+	t.Parallel()
 	if err := GCPerRevisionServices(context.Background(), nil, "ns", "llama", v1beta1.EngineComponent, "hash"); err == nil {
 		t.Errorf("nil client: want error")
 	}

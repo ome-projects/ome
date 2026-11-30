@@ -726,7 +726,7 @@ func TestInferenceReplicaStatusReadInventory(t *testing.T) {
 	// fetched through irstatus.GetDecoded (see the fetch inventory). Counts
 	// are reads / writes / read-writes of the field selector.
 	approve("pkg/controller/v1beta1/inferencereplica/convert.go", "observedFromIR", read(1), decodedObjectRows, rows)
-	approve("pkg/controller/v1beta1/inferencereplica/convert.go", "buildMutateInstance", accessCounts{reads: 4, writes: 1}, decodedObjectRows, rows)
+	approve("pkg/controller/v1beta1/inferencereplica/convert.go", "writeInstanceRow", accessCounts{reads: 4, writes: 1}, decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferencereplica/convert.go", "buildApplyInstanceMutationsWithRetryBlockFromReader", accessCounts{reads: 7, writes: 1}, decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferencereplica/convert.go", "instanceMutationPostconditionsHold", read(3), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferencereplica/convert.go", "replaceInstanceStatuses", accessCounts{writes: 1}, inMemoryMirror, rows)
@@ -741,6 +741,7 @@ func TestInferenceReplicaStatusReadInventory(t *testing.T) {
 	approve("pkg/controller/v1beta1/inferencereplica/status_compare.go", "publishedStatusEqual", accessCounts{reads: 2, writes: 2}, decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferencereplica/status.go", "Reconciler.publish", read(1), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferencereplica/status.go", "Reconciler.computePublication", read(1), decodedObjectRows, rows)
+	approve("pkg/controller/v1beta1/inferencereplica/status.go", "statusPublication.statusForReadyCondition", read(1), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferencereplica/status.go", "Reconciler.publishBesideRows", read(1), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferencereplica/status.go", "Reconciler.reconcileHeldDeadlines", read(1), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferencereplica/status.go", "mirrorInstanceCounters", accessCounts{reads: 1, readWrites: 1}, inMemoryMirror, rows)
@@ -779,21 +780,26 @@ func TestInferenceReplicaStatusReadInventory(t *testing.T) {
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/pairing.go", "gangReplacementServes", accessCounts{reads: 1, readWrites: 1}, decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/pairing_drain.go", "pinnedCohort", accessCounts{reads: 1, readWrites: 1}, decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/batch_step.go", "readBatchMember", read(1), decodedObjectRows, rows)
-	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/ratio.go", "GateContext.ratioState", read(4), decodedObjectRows, rows)
-	// The serving Instance count nets a replacement gang serving beside its
-	// source out of the serving counter from the rows; the ratio rule, the
-	// unavailable budget and the group machine's observation read it.
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/batch_step.go", "StartsBeforeTargetChange", accessCounts{reads: 1, readWrites: 1}, decodedObjectRows, rows)
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/ratio.go", "GateContext.observeRatioMember", read(1), decodedObjectRows, rows)
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/ratio.go", "settledRatioPartition", read(1), decodedObjectRows, rows)
+	// The ratio rule and the group status count a serving gang and its replacement once.
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/ratio.go", "servingInstanceCount", read(1), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/ratio.go", "GateContext.CheckSurge", read(1), decodedObjectRows, rows)
-	// The unavailable budget's hold names the Instances it counts as out of
-	// rotation from the rows; the count itself is the serving Instance count.
+	// The group reads each instance's serving history to count outages and name the instances that are down.
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/ratio.go", "GateContext.CheckUnavailability", read(1), decodedObjectRows, rows)
-	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/ratio.go", "GateContext.servingInstancesDown", read(4), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/sequential_gate.go", "observeSequentialComponentsForGate", read(1), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go", "buildComponentObservation", read(2), decodedObjectRows, rows)
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go", "ComponentObservation.observeServingHold", read(1), decodedObjectRows, rows)
+	// At a partitioned close, the rollout counts the running versions on the decoded replica.
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun/observe.go", "targetPair.restingRevision", read(1), decodedObjectRows, rows)
 	// The canary dispatcher reads each member's rows through the decoded
 	// accessor to anchor a canary pod's death at its Instance's entry into Ready.
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/dispatch.go", "observeCanaryRevisions", read(1), decodedObjectRows, rows)
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun/observe.go", "memberServesCutover", read(1), decodedObjectRows, rows)
+	// The rollout observer tells a copy still being built from an Instance
+	// left behind on another version by reading the decoded replica's rows.
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun/observe.go", "stragglersOweRoll", read(1), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/placement/admission.go", "admittedReplicaCount", read(2), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/placement/admission.go", "componentHasAdmittedInstance", read(1), decodedObjectRows, rows)
 	approve("pkg/controller/v1beta1/placement/member_admission.go", "verifiedMemberAdmission", accessCounts{reads: 1, readWrites: 1}, decodedObjectRows+" (filters admission on a deep copy; never persists rows)", rows)
@@ -889,8 +895,10 @@ func TestInferenceReplicaFetchInventory(t *testing.T) {
 	approve("pkg/controller/v1beta1/inferencereplica/peer_watch.go", "Reconciler.heldPeerReplicasOf", "Get", 1, passThroughTopLevelStatus+" (RolloutHold of a sibling held on the peer's counters)")
 
 	// Replay harness pass-through reads.
-	approve("pkg/controller/v1beta1/workload/replay/driver.go", "driver.bumpGeneration", "Get", 1, passThroughSpecMetadata+" (replay owner generation bump)")
+	approve("pkg/controller/v1beta1/workload/replay/driver.go", "driver.writeOwnerSpec", "Get", 1, passThroughSpecMetadata+" (replay increments the stored generation and applies any spec edit)")
+	approve("pkg/utils/testing/fakeclient/scale.go", "ReplicaScale.apply", "Get", 1, passThroughSpecMetadata+" (the scale subresource changes the stored count)")
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/replay/members.go", "driver.replica", "Get", 1, replicaControllerStandIn+" (the live replica its publication, revisions and pods are built on)")
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/replay/update_preview.go", "driver.previewUpdates", "Get", 1, replicaControllerStandIn+" (the private copy the preview pass runs on and reads its open updates from)")
 	// The workload engine's shared test fixtures re-read the replica they
 	// seeded on the fake apiserver before every row read or write.
 	approve("pkg/controller/v1beta1/workload/testfixture/service.go", "StoredInstanceStatuses", "Get", 1, engineTestFixtureStore)
@@ -905,7 +913,7 @@ func TestInferenceReplicaFetchInventory(t *testing.T) {
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector/projector.go", "cachedCopyAtRest", "Get", 1, passThroughSpecMetadata+" (spec projection decided on the cached copy)")
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/scaling/reconcile.go", "readProjectedReplica", "Get", 1, passThroughSpecMetadata+" (anchor, follower and released-follower desired replica counts, ownership and autoscaler checks; no status rows)")
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/dispatch.go", "writeRollbackSignal", "Get", 1, passThroughTopLevelStatus+" (revision pointers and the revert target of a member the pass holds no observation of, or whose observed replica moved under the write)")
-	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun/observe.go", "observeGroupTargets", "Get", 1, passThroughTopLevelStatus+" (revision pointers and replica counters)")
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun/observe.go", "observeGroupTargets", "Get", 1, decodedObjectRows+" (revision counters and, at a partitioned close, decoded running versions)")
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/pdb/cutover.go", "OMENativeCutoverReady", "Get", 1, passThroughTopLevelStatus+" (ready and available counters)")
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler/dispatch.go", "controlledByVerifiedModeBridge", "Get", 1, passThroughSpecMetadata+" (ownership: UID, labels, parentRef)")
 	approve("pkg/controller/v1beta1/inferenceservice/replica_refs.go", "InferenceServiceReconciler.frontReferencedReplica", "Get", 1, passThroughTopLevelStatus+" (referenced replica: component, parentRef, runners, revision pointers)")

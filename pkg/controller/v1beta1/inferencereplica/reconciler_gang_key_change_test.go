@@ -2,9 +2,11 @@ package inferencereplica
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -29,11 +31,9 @@ const (
 	gangKeyAfter  = "topology.example.com/row"
 )
 
-// readyGangOnKey is a Ready one-worker gang on the revision rev, built as
-// the engine builds one: the pods carry the group label, the worker carries
-// the generated term that names its leader on key, and the group records
-// key.
-func readyGangOnKey(ir *v1beta1.InferenceReplica, rev, key string) []client.Object {
+// readyGangWithoutKey is a Ready one-worker gang on rev whose pods carry no
+// generated topology term and whose PodGroup records no topology annotation.
+func readyGangWithoutKey(ir *v1beta1.InferenceReplica, rev string) []client.Object {
 	objs := seedReadyGang(ir, rev, 1)
 	groupName := query.PodGroupName(ir.Spec.ParentRef.Name, workloadtypes.ComponentEngine, 0)
 	for _, obj := range objs {
@@ -42,6 +42,23 @@ func readyGangOnKey(ir *v1beta1.InferenceReplica, rev, key string) []client.Obje
 			continue
 		}
 		pod.Labels[query.LabelPodGroup] = groupName
+	}
+	group := ownedPodGroupForIR(ir, groupName, 0)
+	group.Spec.MinMember = 2
+	return append(objs, group)
+}
+
+// readyGangOnKey is a Ready one-worker gang on the revision rev, built as
+// the engine builds one: the pods carry the group label, the worker carries
+// the generated term that names its leader on key, and the group records
+// key.
+func readyGangOnKey(ir *v1beta1.InferenceReplica, rev, key string) []client.Object {
+	objs := readyGangWithoutKey(ir, rev)
+	for _, obj := range objs {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			continue
+		}
 		if pod.Labels[query.LabelRunner] != workloadtypes.RunnerWorker {
 			continue
 		}
@@ -57,10 +74,9 @@ func readyGangOnKey(ir *v1beta1.InferenceReplica, rev, key string) []client.Obje
 			}},
 		}}
 	}
-	group := ownedPodGroupForIR(ir, groupName, 0)
+	group := objs[len(objs)-1].(*schedulingv1alpha1.PodGroup)
 	group.Annotations = map[string]string{query.AnnotationTopologyKey: key}
-	group.Spec.MinMember = 2
-	return append(objs, group)
+	return objs
 }
 
 // gangGroupKey is the topology key the gang's PodGroup records.
@@ -210,4 +226,91 @@ func TestReconcile_GangKeyChangeRebuildsOnTheNewKeyFromOnePodList(t *testing.T) 
 		}
 	}
 	requireGangOnKey(t, base, ir, after, gangKeyAfter)
+}
+
+// Enabling topology on a live topology-free revision must not require its
+// pods to prove the new key. The old gang stays unannotated while it drains;
+// its replacement is rendered and admitted on the new key.
+func TestReconcile_GangKeyAddedToUnkeyedRevision(t *testing.T) {
+	ir := gangWidthIR("llama-engine", "prod", 1, v1beta1.UpdateStrategyRecreatePod)
+	oldRevision := revisionWithoutWidthFor(t, ir)
+	before := oldRevision.Name
+	route := routedLeaderSlice(ir, before)
+	objs := append(readyGangWithoutKey(ir, before), oldRevision, route)
+	ir.Spec.TopologyKey = ptr.To(gangKeyAfter)
+	ir.Generation++
+	after := targetRevisionNameFor(t, ir)
+	if after == before {
+		t.Fatalf("premise: adding a key must cut a new revision; both resolve to %s", before)
+	}
+	r, base := newReconciler(t, append([]client.Object{ir}, objs...)...)
+	r.GangSchedulingAvailable = true
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	ctx := context.Background()
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("start draining the routed leader: %v", err)
+	}
+	if pods := listPods(t, base, ir.Namespace); len(pods) != 2 {
+		t.Fatalf("while the Service lists the leader, want both old pods, got %d", len(pods))
+	}
+	row := instanceRow(t, base, ir)
+	if row.Operation == nil || row.Operation.Step != "Drain" || row.Operation.TargetRevision != after || row.RunningRevision != before {
+		t.Fatalf("the old gang must still be draining toward its replacement, got %+v", row)
+	}
+	if key := gangGroupKey(t, base, ir); key != "" {
+		t.Fatalf("the old pods still stand on the unkeyed revision, got group key %q", key)
+	}
+	if err := base.Delete(ctx, route); err != nil {
+		t.Fatal(err)
+	}
+	deleteOldGang(t, r, base, ir)
+
+	r.Client = base
+	for pass := 0; pass < 4 && len(listPods(t, base, ir.Namespace)) < 2; pass++ {
+		r.Expectations = workloadtypes.NewExpectations()
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatalf("rebuild pass %d: %v", pass, err)
+		}
+	}
+	requireGangOnKey(t, base, ir, after, gangKeyAfter)
+}
+
+func routedLeaderSlice(ir *v1beta1.InferenceReplica, revision string) *discoveryv1.EndpointSlice {
+	leader := podForIR(ir, 0, workloadtypes.RunnerLeader, 0, true, true)
+	leader.Labels[query.LabelRevisionHash] = query.RevisionFromName(revision).Hash()
+	slice := sliceForIRPod(ir, leader, true)
+	slice.Name += "-routed"
+	slice.Labels[discoveryv1.LabelServiceName] = query.RoutedServiceForPod(ir.NamePrefix(), workloadtypes.ComponentEngine, leader)
+	return slice
+}
+
+func TestGangWithoutRecordedTopologyWaitsForItsWorker(t *testing.T) {
+	ir := gangWidthIR("model-engine", "team-a", 1, v1beta1.UpdateStrategyRecreatePod)
+	old := revisionWithoutWidthFor(t, ir)
+	objects := readyGangOnKey(ir, old.Name, gangKeyBefore)
+	group := objects[len(objects)-1].(*schedulingv1alpha1.PodGroup)
+	delete(group.Annotations, query.AnnotationTopologyKey)
+	ir.Spec.TopologyKey = ptr.To(gangKeyAfter)
+	ir.Generation++
+	r, base := newReconciler(t, append([]client.Object{ir, old}, objects...)...)
+	r.GangSchedulingAvailable = true
+	pods := listPods(t, base, ir.Namespace)
+	if keys := workerTermKeys(pods); len(keys) != 1 || keys[0] != gangKeyBefore {
+		t.Fatalf("the live worker must start on the original key, got %v", keys)
+	}
+	for i := range pods {
+		if pods[i].Labels[query.LabelRunner] == workloadtypes.RunnerWorker {
+			if err := base.Delete(t.Context(), &pods[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)})
+	if err == nil || !strings.Contains(err.Error(), "cannot prove active topology") {
+		t.Fatalf("a leader alone cannot show which key its missing worker used, got %v", err)
+	}
+	if pods := listPods(t, base, ir.Namespace); len(pods) != 1 || pods[0].Labels[query.LabelRunner] != workloadtypes.RunnerLeader {
+		t.Fatalf("want the original leader to wait for proof of the key, got %d pods", len(pods))
+	}
 }

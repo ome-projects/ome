@@ -19,6 +19,9 @@ func RenderDecoder(ctx context.Context, p *Piece, service *v1beta1.InferenceServ
 	if p == nil || p.Client == nil || service == nil || spec == nil {
 		return Rendered{}, fmt.Errorf("decoder rendering requires render inputs with a client, a service, and a merged spec")
 	}
+	if err := validateWorkerCount(p.DeploymentMode, v1beta1.DecoderComponent, spec.Leader, spec.Worker); err != nil {
+		return Rendered{}, err
+	}
 	service, spec = service.DeepCopy(), spec.DeepCopy()
 	if err := ReconcileFineTunedWeights(p, service); err != nil {
 		return Rendered{}, err
@@ -35,7 +38,11 @@ func RenderDecoder(ctx context.Context, p *Piece, service *v1beta1.InferenceServ
 	if err != nil {
 		return Rendered{}, err
 	}
-	t := Templates{ObjectMeta: meta, Primary: primary, Worker: worker, WorkerSize: DecoderWorkerSize(spec), MultiPod: DecoderIsMultiPod(spec)}
+	t := Templates{
+		ObjectMeta: meta, Primary: primary, Worker: worker,
+		WorkerSize: DecoderWorkerSize(spec), MultiPod: DecoderIsMultiPod(spec),
+		PodOnlyAnnotationPrefixes: p.InferenceServiceConfig.PodOnlyPrefixes(),
+	}
 	return Rendered{Templates: t, ComponentExt: &spec.ComponentExtensionSpec}, nil
 }
 
@@ -83,8 +90,12 @@ func DecoderPodSpec(p *Piece, isvc *v1beta1.InferenceService, spec *v1beta1.Deco
 	}
 
 	if runnerSpec != nil {
-		UpdateEnvVariables(p, isvc, &runnerSpec.Container, objectMeta)
-		UpdateVolumeMounts(p, isvc, &runnerSpec.Container, objectMeta)
+		if err := updateRunnerEnv(p, isvc, &runnerSpec.Container, objectMeta, basePodSpec.Containers); err != nil {
+			return nil, err
+		}
+		if err := UpdateVolumeMounts(p, isvc, &runnerSpec.Container, objectMeta); err != nil {
+			return nil, err
+		}
 		MergeRoleResources(p, isvc, v1beta1.DecoderComponent, &runnerSpec.Container)
 		MergeRuntimeArgumentsOverride(p, &runnerSpec.Container)
 		if spec != nil && !AcceleratorProvidesParallelismOverride(p) {
@@ -120,8 +131,12 @@ func DecoderWorkerPodSpec(p *Piece, isvc *v1beta1.InferenceService, spec *v1beta
 	if spec.Worker != nil {
 		workerRunner = spec.Worker.Runner
 		if workerRunner != nil {
-			UpdateVolumeMounts(p, isvc, &workerRunner.Container, objectMeta)
-			UpdateEnvVariables(p, isvc, &workerRunner.Container, objectMeta)
+			if err := UpdateVolumeMounts(p, isvc, &workerRunner.Container, objectMeta); err != nil {
+				return nil, err
+			}
+			if err := updateRunnerEnv(p, isvc, &workerRunner.Container, objectMeta, spec.Worker.Containers); err != nil {
+				return nil, err
+			}
 			MergeRoleResources(p, isvc, v1beta1.DecoderComponent, &workerRunner.Container)
 			MergeRuntimeArgumentsOverride(p, &workerRunner.Container)
 			if spec != nil && !AcceleratorProvidesParallelismOverride(p) {

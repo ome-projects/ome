@@ -1,6 +1,7 @@
 package coordination
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -301,22 +302,19 @@ func Reconcile(ctx context.Context, in ReconcileInputs) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("observe per-revision endpoints: %w", err)
 	}
-	if err := updateTrafficStatus(ctx, in.Client, in.ISVC, componentsTouched, perRevisionListedPods, in.TrafficWeightDeadbandPercent); err != nil {
+	// Both the traffic and group checks can read the cached replica's instance rows.
+	cachedDecoded := irstatus.NewReader(in.Client, irstatus.DecoderOf(in.Reader))
+	if err := updateTrafficStatus(ctx, cachedDecoded, in.ISVC, componentsTouched, perRevisionListedPods, in.TrafficWeightDeadbandPercent); err != nil {
 		return nil, fmt.Errorf("update traffic status: %w", err)
 	}
 	SetTrafficEndpointsReady(in.ISVC, endpointWaits)
-
-	// The cached client carries no row decoder; the group observation reads
-	// InferenceReplicas through it paired with the decoder the live reader
-	// carries, so a ColumnarV2-stored object decodes on this path as well.
-	cachedDecoded := irstatus.NewReader(in.Client, irstatus.DecoderOf(in.Reader))
 
 	// Drive the per-group state machine.
 	for _, g := range groups {
 		if err := ValidateGroupShape(g); err != nil {
 			return nil, fmt.Errorf("invalid coordination group shape: %w", err)
 		}
-		obs, err := buildGroupObservation(ctx, cachedDecoded, in.ISVC, g, perRevisionPods)
+		obs, err := in.buildGroupObservation(ctx, cachedDecoded, g, perRevisionPods)
 		if err != nil {
 			return nil, fmt.Errorf("build observation for group %s: %w", g.Name, err)
 		}
@@ -620,9 +618,13 @@ func updateTrafficStatus(ctx context.Context, reads client.Reader, isvc *v1beta1
 		for _, n := range hashes {
 			total += n
 		}
-		latestHash, err := latestRevisionHashChecked(ctx, reads, isvc, c)
+		summary, err := irprojector.ComponentIRStatusFor(ctx, reads, isvc, c)
 		if err != nil {
 			return err
+		}
+		var latestHash string
+		if summary != nil {
+			latestHash = query.RevisionFromName(cmp.Or(summary.UpdateRevision, summary.CurrentRevision)).Hash()
 		}
 		weights := ComputeWeightsFromPods(hashes, total, latestHash)
 		prefix := prefixFor(isvc, c)
@@ -644,14 +646,14 @@ func updateTrafficStatus(ctx context.Context, reads client.Reader, isvc *v1beta1
 		if latestHash != "" && hashes[latestHash] > 0 && SetLatestReadyRevision(&cs, prefix, c, latestHash) {
 			changed = true
 		}
-		// LatestRolledoutRevision advances once the rollout is at 100% on a
-		// single revision; the pod view knows no superseded revision, so the
-		// prior value is the one demoted to PreviousRolledoutRevision.
-		if len(hashes) == 1 {
-			for hash := range hashes {
-				if RecordRolledOutRevision(&cs, prefix, c, hash, "") {
-					changed = true
-				}
+		if len(hashes) == 1 && len(traffic) == 1 && cs.LatestRolledoutRevision != traffic[0].RevisionName {
+			hash := weights[0].RevisionHash
+			all, err := allInstancesRunRevision(summary, hash, irstatus.DecoderOf(reads))
+			if err != nil {
+				return err
+			}
+			if all && RecordRolledOutRevision(&cs, prefix, c, hash, "") {
+				changed = true
 			}
 		}
 		if changed {
@@ -661,41 +663,41 @@ func updateTrafficStatus(ctx context.Context, reads client.Reader, isvc *v1beta1
 	return nil
 }
 
-// latestRevisionHashChecked returns the ControllerRevision hash this
-// Component is converging toward. Read from authoritative IR
-// status UpdateRevision; falls back to CurrentRevision. A read error
-// propagates — writing traffic with a fabricated empty latest hash
-// would flip LatestRevision flags on the HTTPRoute consumer.
-func latestRevisionHashChecked(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, c v1beta1.ComponentType) (string, error) {
-	summary, err := irprojector.ComponentIRStatusFor(ctx, reads, isvc, c)
-	if err != nil {
-		return "", err
+// A version can receive all traffic while an instance on another version is unready.
+func allInstancesRunRevision(summary *v1beta1.InferenceReplicaStatus, hash string, decoder irstatus.Decoder) (bool, error) {
+	if summary == nil || summary.Replicas <= 0 {
+		return false, nil
 	}
-	if summary == nil {
-		return "", nil
+	var wantUpdated int32
+	if hash == query.RevisionFromName(summary.UpdateRevision).Hash() {
+		wantUpdated = summary.Replicas
 	}
-	if name := summary.UpdateRevision; name != "" {
-		return query.RevisionFromName(name).Hash(), nil
+	if summary.UpdatedReplicas != wantUpdated {
+		return false, nil
 	}
-	if name := summary.CurrentRevision; name != "" {
-		return query.RevisionFromName(name).Hash(), nil
+	// The replica controller writes instance rows and their counts separately.
+	// Both must agree before the service changes its rollback target.
+	rows, _, err := irstatus.DecodeStatus(summary, decoder.MaxDecodedInstances())
+	if err != nil || len(rows) != int(summary.Replicas) {
+		return false, err
 	}
-	return "", nil
+	for i := range rows {
+		if query.RevisionFromName(rows[i].RunningRevision).Hash() != hash {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
-// buildGroupObservation builds the GroupObservation the state machine
-// consumes from observed pod counts + authoritative IR status. A read
-// error propagates instead of degrading to a zero-valued observation —
-// feeding fabricated zeros into the state machine would fake an Idle
-// group (and reset its LastTransitionTime soak anchor) during an
-// apiserver blip.
-func buildGroupObservation(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, g ResolvedGroup, perRevisionPods map[v1beta1.ComponentType]map[string]int32) (GroupObservation, error) {
+// buildGroupObservation reads each member's rollout and the versions its pods serve.
+// A failed read leaves the group status available for the next pass.
+func (in ReconcileInputs) buildGroupObservation(ctx context.Context, cached client.Reader, g ResolvedGroup, perRevisionPods map[v1beta1.ComponentType]map[string]int32) (GroupObservation, error) {
 	obs := GroupObservation{
 		Group:      g,
 		Components: make(map[v1beta1.ComponentType]ComponentObservation, len(g.Components)),
 	}
 	for _, c := range g.Components {
-		ir, _, err := irprojector.DecodedComponentIRFor(ctx, reads, isvc, c)
+		ir, err := in.groupReplica(ctx, cached, c)
 		if err != nil {
 			return GroupObservation{}, err
 		}
@@ -703,28 +705,43 @@ func buildGroupObservation(ctx context.Context, reads client.Reader, isvc *v1bet
 		if ir != nil {
 			summary = &ir.Status
 		}
-		// ResolveGroups excludes canary groups, so every Component here is
-		// coordination-owned and reads the effective partition from the
-		// projected IR spec — the merged ISVC↔runtime lifecycle the workload
-		// controller stages Instances at. A runtime-inherited partition is
-		// invisible on the raw ISVC, so reading the ISVC here would treat a
-		// legitimately staged Component as an incomplete rollout forever.
-		// Canary-owned Components never reach this loop (their hold is the
-		// projected pacing partition, driven by the canary reconciler's own
-		// EffectivePartition path).
-		partition, err := irprojector.ComponentIRPartitionFor(ctx, reads, isvc, c)
-		if err != nil {
-			return GroupObservation{}, err
-		}
-		co := buildComponentObservation(summary, c, perRevisionPods[c], partition)
+		// The replica carries the partition after OME combines the service and runtime settings.
+		co := buildComponentObservation(summary, c, perRevisionPods[c], irprojector.IRPartition(ir))
+		co.observeServingHold(in.ISVC, ir)
 		co.SpecReplicas = specReplicasOf(ir)
 		co.UpdateStrategy = replicaMechanism(ir)
 		obs.Components[c] = co
 	}
-	if paused, _ := constants.RolloutPauseState(isvc.Annotations); paused {
+	if paused, _ := constants.RolloutPauseState(in.ISVC.Annotations); paused {
 		obs.PausedGlobal = true
 	}
 	return obs, nil
+}
+
+// A cached ratio refusal can belong to an image the service has already replaced.
+func (in ReconcileInputs) groupReplica(ctx context.Context, cached client.Reader, component v1beta1.ComponentType) (*v1beta1.InferenceReplica, error) {
+	ir, _, err := irprojector.DecodedComponentIRFor(ctx, cached, in.ISVC, component)
+	if err != nil || ir == nil || in.Reader == nil {
+		return ir, err
+	}
+	if hold := ir.Status.RolloutHold; hold != nil && hold.Gate == v1beta1.RolloutHoldGateRatio {
+		ir, _, err = irprojector.DecodedComponentIRFor(ctx, in.Reader, in.ISVC, component)
+	}
+	return ir, err
+}
+
+// A refusal belongs to the templates the replica observed and the version it is still being asked to run.
+func (c *ComponentObservation) observeServingHold(isvc *v1beta1.InferenceService, ir *v1beta1.InferenceReplica) {
+	if !StatusObservedTemplates(ir) || SpecTrailsService(isvc, ir) {
+		return
+	}
+	hold := ir.Status.RolloutHold
+	if hold == nil || hold.Gate != v1beta1.RolloutHoldGateRatio || hold.Target == "" ||
+		hold.Target != ir.Status.UpdateRevision || hold.Target != rollTarget(ir) {
+		return
+	}
+	c.heldSurges = surgeInFlight(ir.Status.InstanceStatuses)
+	c.surgeHoldReason = hold.Reason
 }
 
 // specReplicasOf reads the Instance count a replica's spec asks for: nil is

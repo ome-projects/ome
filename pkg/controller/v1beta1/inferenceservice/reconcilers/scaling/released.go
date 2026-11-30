@@ -14,6 +14,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 )
 
 // A follower that stops following (the policy removed, its ratio dropped, the
@@ -47,7 +48,7 @@ type releasedFollower struct {
 // a new minReplicas for the Component or an autoscaler takes its count.
 func releasedFollowers(ctx context.Context, reader client.Reader, isvc *v1beta1.InferenceService,
 	policy *v1beta1.ScalingPolicy, components map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec,
-	modes map[v1beta1.ComponentType]constants.DeploymentModeType) (map[v1beta1.ComponentType]releasedFollower, error) {
+	modes map[v1beta1.ComponentType]constants.DeploymentModeType, defaults autoscaler.Defaults) (map[v1beta1.ComponentType]releasedFollower, error) {
 	out := map[v1beta1.ComponentType]releasedFollower{}
 	previous := isvc.Status.ScalingPolicy
 	if previous == nil {
@@ -58,7 +59,7 @@ func releasedFollowers(ctx context.Context, reader client.Reader, isvc *v1beta1.
 		if Follows(policy, component, components, modes) || componentIssue(component, components, modes) != "" {
 			continue
 		}
-		named := FollowerBounds(components[component]).Min
+		named := FollowerBounds(components[component], defaults).Min
 		kept := fixedCount(components[component])
 		if entry.Released {
 			if kept && entry.Target == named {

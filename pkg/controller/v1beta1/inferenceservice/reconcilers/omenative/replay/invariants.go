@@ -8,7 +8,9 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
@@ -16,12 +18,23 @@ import (
 	"sigs.k8s.io/ome/pkg/rollout"
 )
 
+// StablePodLoss names the pod and revision a loss took out of service.
+type StablePodLoss struct {
+	Component     v1beta1.ComponentType
+	Pod, Revision string
+	Direct        bool
+}
+
 // TickView is the read-only picture of one tick an observer receives once
 // the pass has run. The service and the replicas are copies of what the
 // apiserver holds after the pass. The pods are the ones the pass read: a
 // pass of the service creates and deletes no pod, so they are the same
 // before and after it.
 type TickView struct {
+	// ReplicaWrites records a replica pass on a private copy of these objects.
+	ReplicaWrites map[v1beta1.ComponentType]ReplicaWrites
+	// UpdatePreview holds the updates the requested replica pass opened on its private copy.
+	UpdatePreview *UpdatePreview
 	// Tick is the timeline tick the pass ran for.
 	Tick int
 	// Now is the injected clock after the tick's events.
@@ -33,8 +46,16 @@ type TickView struct {
 	// the pass: the revision pair and the rows the run layer and the
 	// executors read.
 	Replicas map[v1beta1.ComponentType]*v1beta1.InferenceReplica
+	// NextReplicaRows shows the rows one replica pass writes on a copy when ObserveReplicaUpdates is enabled.
+	NextReplicaRows map[v1beta1.ComponentType][]v1beta1.OMENativeInstanceStatus
+	// NextReplicaPodDeletes holds the pods whose deletion the copied replica pass requested.
+	NextReplicaPodDeletes map[k8stypes.UID]*corev1.Pod
 	// Pods lists each Component's pods in name order.
-	Pods map[v1beta1.ComponentType][]*corev1.Pod
+	Pods            map[v1beta1.ComponentType][]*corev1.Pod
+	StablePodLosses []StablePodLoss
+	// Services and EndpointSlices are the workload's labeled routing objects at this observation.
+	Services       []corev1.Service
+	EndpointSlices []discoveryv1.EndpointSlice
 	// Revisions lists every ControllerRevision the members minted, in name
 	// order, each carrying the pairing protocol its template was minted
 	// under.

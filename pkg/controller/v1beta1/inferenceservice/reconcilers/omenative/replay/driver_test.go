@@ -2,10 +2,20 @@ package replay
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
 
 const plainWalk = `scenario: plain
@@ -156,6 +166,310 @@ func TestStaleStatusKeepsTheLastPublication(t *testing.T) {
 	}
 }
 
+// plainRun runs the plain walk with the given options and returns its
+// trace with the views the observer saw.
+func plainRun(t *testing.T, opts Options) (string, []TickView) {
+	t.Helper()
+	s, err := Parse([]byte(plainWalk), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var views []TickView
+	inner := opts.Observer
+	opts.Observer = func(view TickView) {
+		views = append(views, view)
+		if inner != nil {
+			inner(view)
+		}
+	}
+	trace, err := Run(context.Background(), s, opts)
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, trace)
+	}
+	return trace, views
+}
+
+// Without an observer the options change nothing: no view, no consult,
+// no preview, and not even an error for a preview no replica matches.
+func TestObserveWithoutObserverIgnoresTheOptions(t *testing.T) {
+	s, err := Parse([]byte(plainWalk), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := Run(context.Background(), s, Options{})
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, plain)
+	}
+	bogus := &UpdatePreviewOptions{Component: v1beta1.DecoderComponent}
+	opts := Options{ObserveReplicaUpdates: true, UpdatePreview: bogus}
+	trace, err := Run(context.Background(), s, opts)
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, trace)
+	}
+	if trace != plain {
+		t.Fatalf("the options changed the trace\n--- plain ---\n%s--- options ---\n%s", plain, trace)
+	}
+}
+
+// The revisions list in name order, whatever order the store keeps.
+func TestObserveListsRevisionsInNameOrder(t *testing.T) {
+	_, views := plainRun(t, Options{})
+	var got []string
+	for _, r := range views[2].Revisions {
+		got = append(got, r.Name)
+	}
+	want := []string{"svc-a-engine-46e64ada", "svc-a-engine-f332566b"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("tick 3 revisions = %v, want %v", got, want)
+	}
+}
+
+// The replica flag fills the next rows of every side and writes nothing.
+func TestObserveFillsNextReplicaRows(t *testing.T) {
+	plain, _ := plainRun(t, Options{})
+	trace, views := plainRun(t, Options{ObserveReplicaUpdates: true})
+	if trace != plain {
+		t.Fatalf("the replica consult changed the trace\n--- plain ---\n%s--- consult ---\n%s", plain, trace)
+	}
+	if got := len(views[0].NextReplicaRows[v1beta1.EngineComponent]); got != 2 {
+		t.Fatalf("tick 1 next rows = %d, want 2", got)
+	}
+}
+
+// Without the flag the next rows and the preview stay empty.
+func TestObserveLeavesFillsEmptyWithoutTheFlags(t *testing.T) {
+	_, views := plainRun(t, Options{})
+	if views[0].NextReplicaRows != nil || views[0].UpdatePreview != nil {
+		t.Fatalf("tick 1 filled %+v and %+v with no option set", views[0].NextReplicaRows, views[0].UpdatePreview)
+	}
+}
+
+// The traffic lists of the tick land on the view: the labeled Services
+// and EndpointSlices.
+func TestObserveFillsTheTrafficLists(t *testing.T) {
+	_, views := plainRun(t, Options{})
+	if got := len(views[0].Services); got != 2 {
+		t.Fatalf("tick 1 services = %d, want 2", got)
+	}
+	if got := len(views[0].EndpointSlices); got != 1 {
+		t.Fatalf("tick 1 endpoint slices = %d, want 1", got)
+	}
+}
+
+// The preview fills the target and the starts and writes nothing.
+func TestObservePreviewFillsTargetAndStarts(t *testing.T) {
+	plain, _ := plainRun(t, Options{})
+	preview := &UpdatePreviewOptions{Component: v1beta1.EngineComponent}
+	trace, views := plainRun(t, Options{UpdatePreview: preview})
+	if trace != plain {
+		t.Fatalf("the preview changed the trace\n--- plain ---\n%s--- preview ---\n%s", plain, trace)
+	}
+	if got := views[0].UpdatePreview.Target; got != "svc-a-engine-f332566b" {
+		t.Fatalf("tick 1 preview target = %q, want the current revision", got)
+	}
+	if got := len(views[0].UpdatePreview.Starts); got != 0 {
+		t.Fatalf("tick 1 preview starts = %d, want 0 on a settled service", got)
+	}
+	if got := views[2].UpdatePreview.Target; got != "svc-a-engine-46e64ada" {
+		t.Fatalf("tick 3 preview target = %q, want the update revision", got)
+	}
+	starts := views[2].UpdatePreview.Starts
+	if len(starts) != 1 || starts[0].Target != "svc-a-engine-46e64ada" {
+		t.Fatalf("tick 3 preview starts = %+v, want one start on the update revision", starts)
+	}
+}
+
+// A preview whose side has no replica fails naming the tick and the
+// side, and the observer never fires.
+func TestObservePreviewWithoutReplicaNamesTickAndSide(t *testing.T) {
+	s, err := Parse([]byte(plainWalk), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := &UpdatePreviewOptions{Component: v1beta1.DecoderComponent}
+	fired := false
+	_, err = Run(context.Background(), s, Options{Observer: func(TickView) { fired = true }, UpdatePreview: preview})
+	if err == nil || err.Error() != "replay: tick 1 has no replica for decoder" {
+		t.Fatalf("run returned %v, want the tick and the side named", err)
+	}
+	if fired {
+		t.Fatal("the observer fired before the preview failed")
+	}
+}
+
+// The observer runs after every fill on every tick.
+func TestObserveRunsObserverAfterEveryFill(t *testing.T) {
+	preview := &UpdatePreviewOptions{Component: v1beta1.EngineComponent}
+	opts := Options{ObserveReplicaUpdates: true, UpdatePreview: preview}
+	opts.Observer = func(view TickView) {
+		if len(view.NextReplicaRows[v1beta1.EngineComponent]) != 2 {
+			t.Errorf("tick %d next rows are not filled when the observer runs", view.Tick)
+		}
+		if view.UpdatePreview == nil {
+			t.Errorf("tick %d preview is not filled when the observer runs", view.Tick)
+		}
+	}
+	if _, err := Run(context.Background(), mustParseWalk(t), opts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The view carries the tick, the clock, the service and the pod losses.
+func TestObserveViewCarriesClockAndService(t *testing.T) {
+	_, views := plainRun(t, Options{})
+	first := views[0]
+	if first.Tick != 1 || first.Now.IsZero() || first.Service == nil {
+		t.Fatalf("tick 1 view lacks its tick, clock or service: %+v", first)
+	}
+	if first.Service.Namespace != "ns-a" || first.Service.Name != "svc-a" {
+		t.Fatalf("tick 1 service = %s/%s, want ns-a/svc-a", first.Service.Namespace, first.Service.Name)
+	}
+	if len(first.StablePodLosses) != 0 {
+		t.Fatalf("tick 1 losses = %+v, want none on a settled service", first.StablePodLosses)
+	}
+}
+
+// A routing failure names the tick in front of the cause.
+func TestObserveRoutingFailureNamesTheTick(t *testing.T) {
+	d, svc, next := splitDecoderTraffic(t, "pair-v1")
+	svc.Labels[query.LabelPairingProtocol] = "pair-old"
+	if err := d.cluster.cli.Update(t.Context(), svc); err != nil {
+		t.Fatal(err)
+	}
+	d.cluster.armRejection("update", "services", 1, errors.New("Service update refused"), "refused repair")
+	err := d.runTick(t.Context(), next)
+	want := fmt.Sprintf("replay: tick %d: ", next.Tick)
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("tick %d returned %v, want the %q prefix", next.Tick, err, want)
+	}
+}
+
+func mustParseWalk(t *testing.T) *Scenario {
+	t.Helper()
+	s, err := Parse([]byte(plainWalk), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+type afterTrafficRead struct {
+	client.Client
+	after func()
+}
+
+func (reader afterTrafficRead) List(ctx context.Context, list client.ObjectList, options ...client.ListOption) error {
+	if err := reader.Client.List(ctx, list, options...); err != nil {
+		return err
+	}
+	if _, endpoints := list.(*discoveryv1.EndpointSliceList); endpoints && (&client.ListOptions{}).ApplyOptions(options).LabelSelector != nil {
+		reader.after()
+	}
+	return nil
+}
+
+func TestObserveUsesThePreviewSelectedAfterReadingTraffic(t *testing.T) {
+	called := false
+	options := Options{
+		Observer:      func(TickView) { called = true },
+		UpdatePreview: &UpdatePreviewOptions{Component: v1beta1.EngineComponent},
+	}
+	d, err := newDriver(t.Context(), mustParseWalk(t), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.cluster.cli = afterTrafficRead{d.cluster.cli, func() {
+		d.opts.UpdatePreview = &UpdatePreviewOptions{Component: v1beta1.DecoderComponent}
+	}}
+	err = d.observe(t.Context(), 7)
+	if err == nil || err.Error() != "replay: tick 7 has no replica for decoder" || called {
+		t.Fatalf("preview returned %v and called the observer %t", err, called)
+	}
+}
+
+func TestObserveSavesTheStartsBeforeCallingTheObserver(t *testing.T) {
+	walk := mustParseWalk(t)
+	options := Options{UpdatePreview: &UpdatePreviewOptions{Component: v1beta1.EngineComponent}}
+	d, err := newDriver(t.Context(), walk, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	d.opts.Observer = func(view TickView) {
+		calls++
+		if view.UpdatePreview == nil {
+			t.Fatalf("tick %d has no preview", view.Tick)
+		}
+		if len(d.previewStarts) != len(view.UpdatePreview.Starts) {
+			t.Fatalf("tick %d saved %d of %d starts", view.Tick, len(d.previewStarts), len(view.UpdatePreview.Starts))
+		}
+		if view.Tick == 3 && (len(d.previewStarts) != 1 || d.previewStarts[0].Target != view.UpdatePreview.Target) {
+			t.Fatalf("tick 3 saved starts %v for target %q", d.previewStarts, view.UpdatePreview.Target)
+		}
+	}
+	for _, tick := range walk.Timeline {
+		if err := d.runTick(t.Context(), tick); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != len(walk.Timeline) {
+		t.Fatalf("observer received %d of %d ticks", calls, len(walk.Timeline))
+	}
+}
+
+// The apiserver lists in no order, so the view sorts the pods and the
+// revisions by name before handing them to the observer.
+func TestObserveSortsPodsAndRevisionsByName(t *testing.T) {
+	s, err := Parse([]byte(plainWalk), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	d, err := newDriver(ctx, s, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	podNames := []string{"svc-a-engine-z", "svc-a-engine-m", "svc-a-engine-a", "svc-a-engine-q", "svc-a-engine-b",
+		"svc-a-engine-y", "svc-a-engine-c", "svc-a-engine-x", "svc-a-engine-d", "svc-a-engine-w"}
+	for _, name := range podNames {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a", Name: name, Labels: d.selectorLabels(v1beta1.EngineComponent)}}
+		if err := d.cluster.cli.Create(ctx, pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revisionNames := []string{"svc-a-engine-z9", "svc-a-engine-m9", "svc-a-engine-a9", "svc-a-engine-q9", "svc-a-engine-b9"}
+	for _, name := range revisionNames {
+		rev := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a", Name: name}}
+		if err := d.cluster.cli.Create(ctx, rev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.cluster.cli = &observerReadClient{Client: d.cluster.cli, descending: true}
+	var views []TickView
+	d.opts.Observer = func(view TickView) { views = append(views, view) }
+	if err := d.observe(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	var gotPods []string
+	for _, p := range views[0].Pods[v1beta1.EngineComponent] {
+		gotPods = append(gotPods, p.Name)
+	}
+	wantPods := append([]string{"svc-a-engine-0-default-0", "svc-a-engine-1-default-0"}, podNames...)
+	slices.Sort(wantPods)
+	if !slices.Equal(gotPods, wantPods) {
+		t.Fatalf("pods = %v, want %v", gotPods, wantPods)
+	}
+	var gotRevisions []string
+	for _, r := range views[0].Revisions {
+		gotRevisions = append(gotRevisions, r.Name)
+	}
+	wantRevisions := append([]string{"svc-a-engine-f332566b"}, revisionNames...)
+	slices.Sort(wantRevisions)
+	if !slices.Equal(gotRevisions, wantRevisions) {
+		t.Fatalf("revisions = %v, want %v", gotRevisions, wantRevisions)
+	}
+}
+
 const restartWalk = `scenario: restart
 cells: ["run/example-cell"]
 initial:
@@ -217,5 +531,47 @@ func TestAManagerRestartResumesTheRunFromStatus(t *testing.T) {
 	}
 	if recordedRuns["tick=3"] == "" || recordedRuns["tick=4"] != recordedRuns["tick=3"] || recordedRuns["tick=5"] != recordedRuns["tick=3"] {
 		t.Fatalf("the recorded run changed across the restart: %v\n%s", recordedRuns, trace)
+	}
+}
+
+func TestSurgeObserverReadsTheReplicasPresentWhenAPodStarts(t *testing.T) {
+	scenario, err := Parse([]byte(plainWalk), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &scenario.Initial.Service
+	service.Groups = nil
+	service.Components["decoder"] = ComponentState{Replicas: 1, Image: service.Components["engine"].Image}
+	index := int32(0)
+	scenario.Timeline[2].Events = []TimelineEvent{
+		{ID: "ir.missing", Args: EventArgs{Component: "decoder"}},
+		{ID: "member.surgePodCreated", Args: EventArgs{Component: "engine", Index: &index}},
+	}
+	options := Options{
+		Observer: func(view TickView) {
+			if view.Tick == 3 && view.Replicas[v1beta1.DecoderComponent] == nil {
+				t.Fatal("the service must recreate the decoder replica by the end of tick 3")
+			}
+		},
+		UpdatePreview: &UpdatePreviewOptions{Component: v1beta1.EngineComponent},
+	}
+	want, err := Run(t.Context(), scenario, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	options.BeforeSurge = func(view TickView, _ TimelineEvent) error {
+		calls++
+		if view.Replicas[v1beta1.EngineComponent] == nil || view.Replicas[v1beta1.DecoderComponent] != nil {
+			t.Fatal("only the engine replica should exist when its pod starts")
+		}
+		return nil
+	}
+	got, err := Run(t.Context(), scenario, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || got != want {
+		t.Errorf("the observer must see one engine start and preserve the trace, saw %d starts", calls)
 	}
 }

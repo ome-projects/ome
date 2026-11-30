@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -10,9 +11,8 @@ import (
 )
 
 const (
-	OverlayMountPathPrefix = "/opt/ml/model-overlays"
-	OverlayEnvVarPrefix    = "OVERLAY_"
-	OverlayEnvVarSuffix    = "_MODEL_PATH"
+	OverlayEnvVarPrefix = "OVERLAY_"
+	OverlayEnvVarSuffix = "_MODEL_PATH"
 )
 
 // ResolvedOverlay is one entry of ResolveOverlays' output. Spec is nil
@@ -69,8 +69,9 @@ func OverlayEnvVarName(modelName string) string {
 	return OverlayEnvVarPrefix + sanitizeOverlayName(modelName) + OverlayEnvVarSuffix
 }
 
-func OverlayMountPath(modelName string) string {
-	return OverlayMountPathPrefix + "/" + modelName
+// OverlayMountPath gives each overlay its own directory under the configured prefix.
+func OverlayMountPath(prefix, modelName string) string {
+	return path.Join(prefix, modelName)
 }
 
 func sanitizeOverlayName(name string) string {

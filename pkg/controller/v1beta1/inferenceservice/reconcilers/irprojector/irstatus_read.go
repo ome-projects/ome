@@ -167,9 +167,8 @@ func RetryBlockFor(status *v1beta1.InferenceReplicaStatus, revision string) (v1b
 	return v1beta1.RetryBlock{}, false
 }
 
-// HeldRetryBlock reads a replica status's retry record for revision when
-// that record is Held: the attempts at the revision are spent and no fresh
-// start opens on it until a new revision or an operator release.
+// HeldRetryBlock returns the held record for the requested revision.
+// A rollout can start a different revision while this record still exists.
 func HeldRetryBlock(status *v1beta1.InferenceReplicaStatus, revision string) (v1beta1.RetryBlock, bool) {
 	block, ok := RetryBlockFor(status, revision)
 	if !ok || block.State != v1beta1.RetryBlockHeld {

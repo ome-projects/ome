@@ -250,7 +250,7 @@ func (p *GatewayAPITrafficMapPublisher) servingClusters(owner *v1beta1.Inference
 			Weight:      entry.Weight,
 		})
 	}
-	sort.Slice(clusters, func(i, j int) bool { return clusters[i].Cluster < clusters[j].Cluster })
+	sortServingClusters(clusters)
 	return clusters, nil
 }
 
@@ -397,6 +397,9 @@ func effectiveGatewayAPIKey(globalGateway, routeNamespace string) types.Namespac
 	return types.NamespacedName{Namespace: namespace, Name: name}
 }
 
+// gatewayAPIHTTPRoutePublishes reports whether the route publishes the
+// hostname on the gateway: one of the route's hostnames is the hostname, and
+// one of its parent references names the gateway.
 func gatewayAPIHTTPRoutePublishes(
 	route *gatewayapiv1.HTTPRoute,
 	gatewayKey types.NamespacedName,
@@ -405,32 +408,45 @@ func gatewayAPIHTTPRoutePublishes(
 	if route == nil {
 		return false
 	}
-	hostMatched := false
+	return routeListsHostname(route, hostname) && routeReferencesGateway(route, gatewayKey)
+}
+
+// routeListsHostname matches hostnames exactly, including any wildcard characters.
+func routeListsHostname(route *gatewayapiv1.HTTPRoute, hostname string) bool {
 	for _, candidate := range route.Spec.Hostnames {
 		if string(candidate) == hostname {
-			hostMatched = true
-			break
-		}
-	}
-	if !hostMatched {
-		return false
-	}
-	for _, parent := range route.Spec.ParentRefs {
-		if parent.Group != nil && *parent.Group != gatewayapiv1.Group(gatewayapiv1.GroupVersion.Group) {
-			continue
-		}
-		if parent.Kind != nil && *parent.Kind != gatewayapiv1.Kind(constants.GatewayKind) {
-			continue
-		}
-		namespace := route.Namespace
-		if parent.Namespace != nil && *parent.Namespace != "" {
-			namespace = string(*parent.Namespace)
-		}
-		if (types.NamespacedName{Namespace: namespace, Name: string(parent.Name)}) == gatewayKey {
 			return true
 		}
 	}
 	return false
+}
+
+// routeReferencesGateway reports whether one of the route's parent references
+// names the gateway with the Gateway API group and the Gateway kind.
+func routeReferencesGateway(route *gatewayapiv1.HTTPRoute, gatewayKey types.NamespacedName) bool {
+	for _, parent := range route.Spec.ParentRefs {
+		if parentReferenceTargetsGateway(parent, route.Namespace, gatewayKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// parentReferenceTargetsGateway matches the gateway's name and namespace.
+// An omitted group or kind uses its Gateway API default. A supplied value
+// must match that default. An empty namespace uses the route's namespace.
+func parentReferenceTargetsGateway(parent gatewayapiv1.ParentReference, routeNamespace string, gatewayKey types.NamespacedName) bool {
+	if parent.Group != nil && *parent.Group != gatewayapiv1.Group(gatewayapiv1.GroupVersion.Group) {
+		return false
+	}
+	if parent.Kind != nil && *parent.Kind != gatewayapiv1.Kind(constants.GatewayKind) {
+		return false
+	}
+	namespace := routeNamespace
+	if parent.Namespace != nil && *parent.Namespace != "" {
+		namespace = string(*parent.Namespace)
+	}
+	return (types.NamespacedName{Namespace: namespace, Name: string(parent.Name)}) == gatewayKey
 }
 
 // Drain implements TrafficMapPublisher. Retired routes remain claimed and
@@ -464,39 +480,71 @@ func (p *GatewayAPITrafficMapPublisher) Apply(
 	ctx context.Context,
 	plan TrafficMapPublishPlan,
 ) (TrafficMapPublishResult, error) {
+	gatewayPlan, err := p.gatewayPlanWithOwner(plan)
+	if err != nil {
+		return TrafficMapPublishResult{}, err
+	}
+	if err := p.validateConfiguredRouteClaim(gatewayPlan); err != nil {
+		return TrafficMapPublishResult{}, err
+	}
+	if !gatewayPlan.publish {
+		return p.removePlannedRoute(ctx, gatewayPlan)
+	}
+	return p.publishPlannedRoute(ctx, gatewayPlan)
+}
+
+// gatewayPlanWithOwner requires a configured publisher and a Gateway API plan with a service owner.
+func (p *GatewayAPITrafficMapPublisher) gatewayPlanWithOwner(plan TrafficMapPublishPlan) (*gatewayAPITrafficMapPlan, error) {
 	if p == nil || p.publisher == nil {
-		return TrafficMapPublishResult{}, errors.New("Gateway API publisher is not configured")
+		return nil, errors.New("Gateway API publisher is not configured")
 	}
 	gatewayPlan, ok := plan.(*gatewayAPITrafficMapPlan)
 	if !ok || gatewayPlan == nil || gatewayPlan.owner == nil {
-		return TrafficMapPublishResult{}, fmt.Errorf("Gateway API publisher received plan of type %T", plan)
+		return nil, fmt.Errorf("Gateway API publisher received plan of type %T", plan)
 	}
+	return gatewayPlan, nil
+}
+
+// validateConfiguredRouteClaim requires the plan to claim exactly the route this publisher would create for its owner.
+func (p *GatewayAPITrafficMapPublisher) validateConfiguredRouteClaim(gatewayPlan *gatewayAPITrafficMapPlan) error {
 	claims, err := validateGatewayAPIHTTPRouteClaims(gatewayPlan.Claims())
 	if err != nil {
-		return TrafficMapPublishResult{}, fmt.Errorf("validate Gateway API plan claim: %w", err)
+		return fmt.Errorf("validate Gateway API plan claim: %w", err)
 	}
 	if len(claims) != 1 || claims[0] != gatewayPlan.routeKey {
-		return TrafficMapPublishResult{}, errors.New("Gateway API plan does not contain its route claim")
+		return errors.New("Gateway API plan does not contain its route claim")
 	}
-	sourceKey := client.ObjectKeyFromObject(gatewayPlan.owner)
 	expectedRouteKey := types.NamespacedName{
 		Namespace: p.publisher.routeNamespace(gatewayPlan.owner),
 		Name:      p.publisher.routeName(gatewayPlan.owner),
 	}
 	if expectedRouteKey != gatewayPlan.routeKey {
-		return TrafficMapPublishResult{}, fmt.Errorf(
+		return fmt.Errorf(
 			"Gateway API plan route %s does not match configured route %s", gatewayPlan.routeKey, expectedRouteKey)
 	}
-	if !gatewayPlan.publish {
-		if err := p.publisher.deleteClaimedHTTPRoute(ctx, gatewayPlan.routeKey, sourceKey); err != nil {
-			return TrafficMapPublishResult{}, err
-		}
-		if err := p.publisher.deleteSourceResources(ctx, gatewayPlan.routeKey.Namespace, sourceKey); err != nil {
-			return TrafficMapPublishResult{}, err
-		}
-		return TrafficMapPublishResult{Withdrawn: true}, nil
-	}
+	return nil
+}
 
+// removePlannedRoute keeps the backing resources until the API confirms the HTTPRoute is gone.
+func (p *GatewayAPITrafficMapPublisher) removePlannedRoute(
+	ctx context.Context,
+	gatewayPlan *gatewayAPITrafficMapPlan,
+) (TrafficMapPublishResult, error) {
+	sourceKey := client.ObjectKeyFromObject(gatewayPlan.owner)
+	if err := p.publisher.deleteClaimedHTTPRoute(ctx, gatewayPlan.routeKey, sourceKey); err != nil {
+		return TrafficMapPublishResult{}, err
+	}
+	if err := p.publisher.deleteSourceResources(ctx, gatewayPlan.routeKey.Namespace, sourceKey); err != nil {
+		return TrafficMapPublishResult{}, err
+	}
+	return TrafficMapPublishResult{Withdrawn: true}, nil
+}
+
+// publishPlannedRoute gives the backend its own copy of the owner and target so the plan can be applied again.
+func (p *GatewayAPITrafficMapPublisher) publishPlannedRoute(
+	ctx context.Context,
+	gatewayPlan *gatewayAPITrafficMapPlan,
+) (TrafficMapPublishResult, error) {
 	target := cloneGatewayAPITarget(gatewayPlan.target)
 	if err := p.publisher.Publish(ctx, gatewayPlan.owner.DeepCopy(), target); err != nil {
 		return TrafficMapPublishResult{}, err
@@ -516,44 +564,82 @@ func (p *GatewayAPITrafficMapPublisher) Unpublish(
 	sourceKey types.NamespacedName,
 	journal v1beta1.TrafficMapPublisherStatus,
 ) error {
+	routeKeys, err := p.validateCleanupJournal(sourceKey, journal)
+	if err != nil {
+		return err
+	}
+	if err := p.deleteClaimedRoutes(ctx, routeKeys, sourceKey); err != nil {
+		return err
+	}
+	return p.deleteSourceBackends(ctx, routeKeys, sourceKey)
+}
+
+// validateCleanupJournal checks that this publisher may clean the journal and
+// turns its claimed targets into route keys in name order.
+func (p *GatewayAPITrafficMapPublisher) validateCleanupJournal(
+	sourceKey types.NamespacedName,
+	journal v1beta1.TrafficMapPublisherStatus,
+) ([]types.NamespacedName, error) {
 	if p == nil || p.publisher == nil {
-		return errors.New("Gateway API publisher is not configured")
+		return nil, errors.New("Gateway API publisher is not configured")
 	}
 	if journal.PublisherName != "" && journal.PublisherName != p.Name() {
-		return fmt.Errorf("Gateway API publisher cannot clean journal owned by %q", journal.PublisherName)
+		return nil, fmt.Errorf("Gateway API publisher cannot clean journal owned by %q", journal.PublisherName)
 	}
 	if err := validateGatewayAPISourceKey(sourceKey); err != nil {
-		return fmt.Errorf("validate Gateway API cleanup source: %w", err)
+		return nil, fmt.Errorf("validate Gateway API cleanup source: %w", err)
 	}
 	routeKeys, err := validateGatewayAPIHTTPRouteClaims(journal.ClaimedTargets)
 	if err != nil {
-		return fmt.Errorf("validate Gateway API cleanup journal: %w", err)
+		return nil, fmt.Errorf("validate Gateway API cleanup journal: %w", err)
 	}
+	return routeKeys, nil
+}
 
-	var routeErrs []error
-	routeNamespaces := make(map[string]struct{}, len(routeKeys))
+// deleteClaimedRoutes tries every claimed route so the operator can see every failure.
+func (p *GatewayAPITrafficMapPublisher) deleteClaimedRoutes(
+	ctx context.Context,
+	routeKeys []types.NamespacedName,
+	sourceKey types.NamespacedName,
+) error {
+	var errs []error
 	for _, routeKey := range routeKeys {
-		routeNamespaces[routeKey.Namespace] = struct{}{}
 		if err := p.publisher.deleteClaimedHTTPRoute(ctx, routeKey, sourceKey); err != nil {
-			routeErrs = append(routeErrs, err)
+			errs = append(errs, err)
 		}
 	}
-	if len(routeErrs) != 0 {
-		return errors.Join(routeErrs...)
-	}
+	return errors.Join(errs...)
+}
 
+// deleteSourceBackends removes only this source's backend objects, once per route namespace.
+func (p *GatewayAPITrafficMapPublisher) deleteSourceBackends(
+	ctx context.Context,
+	routeKeys []types.NamespacedName,
+	sourceKey types.NamespacedName,
+) error {
 	var errs []error
-	namespaces := make([]string, 0, len(routeNamespaces))
-	for routeNamespace := range routeNamespaces {
-		namespaces = append(namespaces, routeNamespace)
-	}
-	sort.Strings(namespaces)
-	for _, routeNamespace := range namespaces {
+	for _, routeNamespace := range unpublishedRouteNamespaces(routeKeys) {
 		if err := p.publisher.deleteSourceResources(ctx, routeNamespace, sourceKey); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// unpublishedRouteNamespaces is the distinct namespaces of the route keys, in
+// name order.
+func unpublishedRouteNamespaces(routeKeys []types.NamespacedName) []string {
+	seen := make(map[string]struct{}, len(routeKeys))
+	namespaces := make([]string, 0, len(routeKeys))
+	for _, routeKey := range routeKeys {
+		if _, duplicate := seen[routeKey.Namespace]; duplicate {
+			continue
+		}
+		seen[routeKey.Namespace] = struct{}{}
+		namespaces = append(namespaces, routeKey.Namespace)
+	}
+	sort.Strings(namespaces)
+	return namespaces
 }
 
 func cloneGatewayAPITarget(target Target) Target {

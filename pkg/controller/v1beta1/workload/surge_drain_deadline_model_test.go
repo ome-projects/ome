@@ -544,7 +544,8 @@ func (w *surgeDrainWorld) pairPods(row workloadtypes.InstanceStatus, rows []work
 // waitKind names what the pair waits on, read off its pods: the old pods
 // terminating, the old pods out of rotation before their delete, the
 // replacement serving while the source still serves (the readiness
-// window), or a replacement not yet Ready.
+// window), the promote with no old pod left, or a replacement not yet
+// Ready.
 func surgeWaitKind(old, replacement []*corev1.Pod) string {
 	for _, pod := range old {
 		if pod.DeletionTimestamp != nil {
@@ -557,6 +558,9 @@ func surgeWaitKind(old, replacement []*corev1.Pod) string {
 		}
 	}
 	if len(replacement) > 0 && surgeAllServing(replacement) {
+		if len(old) == 0 {
+			return "promote-pending"
+		}
 		return "window"
 	}
 	return "replacement-not-ready"
@@ -822,7 +826,7 @@ func (w *surgeDrainWorld) playOut() {
 var knownSurgeDrainClasses = map[string]string{
 	"deadline-without-reason/old-pods-terminating": "a surge pair's deadline is written once at the pair's open and never moved by a step advance (by design: one InstanceReadyTimeout covers the create, the readiness and the drain); once the replacement serves the escalation leaves the pair alone (by design: a pod set that serves whole is never written Failed), and no token names the old pods' termination, so both rows show a passed deadline with nothing named while the old pods leave (held by TestSurgeDrainDeadline_ThePairShowsAPassedDeadlineWhileTheOldGangLeaves)",
 	"deadline-without-reason/old-pods-unrouted":    "the same pair between the drain claim and the delete: the old pods are out of rotation, the delete waits on the endpoint controller, and nothing on the rows names it",
-	"deadline-without-reason/window":               "the same pair while the replacement holds Ready for minReadySeconds: the source still serves, the deadline has passed, and nothing on the rows names the window (an open question: name the window as a wait on the rows, or treat the deadline as a readiness clock met at the promote bar)",
+	"deadline-without-reason/promote-pending":      "the one pass between the last old pod's removal and the promote: the delete changed the pods, not the rows, so both rows stand one pass past their deadline with nothing old left and the replacement serving, and the next pass promotes (only with no termination grace, where the pod is gone before the probe reads the pass)",
 	"deadline-passed-nothing-moves/lost-kubelet":   "a drain that waits on a kubelet that never reports again holds the pair for good with nothing named (an open question for a surge slot kept by a drain that waits on a lost kubelet: keep the slot, release it past the deadline once the node reads as lost, or write a hold naming the drain)",
 	"roll-waits-on-a-lost-kubelet":                 "the same open question read at the end of the run: without a force-delete policy the roll stands until the node returns",
 }
@@ -968,4 +972,77 @@ func TestSurgeDrainDeadline_ThePairShowsAPassedDeadlineWhileTheOldGangLeaves(t *
 		}
 	}
 	t.Logf("the pair stood %s past its deadline with nothing named while the old gang left; %d states, %d probes: %s", w.longest.Round(time.Second), len(w.seen), w.probes, w.findings[class].message)
+}
+
+// windowWaitCoverage counts the pair rows standing past their deadline
+// while the pair waits on the readiness window — the replacement serves
+// whole and the old pods still serve — and how many of them name the
+// window's token.
+func (w *surgeDrainWorld) windowWaitCoverage() (waited, named int) {
+	rows := w.h.irStatuses()
+	pods := w.allPods()
+	passAt := w.h.clk.Now().Add(-surgeDrainStep)
+	for _, s := range rows {
+		op := s.Operation
+		if op == nil || op.Deadline.IsZero() || !passAt.After(op.Deadline.Time) {
+			continue
+		}
+		old, replacement, isPair := w.pairPods(s, rows, pods)
+		if !isPair || surgeWaitKind(old, replacement) != "window" {
+			continue
+		}
+		waited++
+		if op.Waiting == workloadtypes.WaitingReasonReadinessWindow {
+			named++
+		}
+	}
+	return waited, named
+}
+
+// TestSurgeDrainDeadline_ThePairNamesTheReadinessWindowWhileItHolds names
+// the wait the window half of a surge stands behind. Three gangs of two
+// under SurgeThenDrain at a surge of one, a readiness window of 90 s, the
+// old pods owed 40 s of termination grace, InstanceReadyTimeout placed in
+// the middle of the first pair's window (for example 135 s against a
+// replacement Ready after about 90 s). From the pass the replacement set
+// serves whole until the drain claim, both rows of the pair, the old
+// gang's at Update/Surge and the new gang's at Update/GangSurgeTarget,
+// carry the window's waiting token, and the roll finishes. The test fails
+// when either row of the pair lacks that token.
+func TestSurgeDrainDeadline_ThePairNamesTheReadinessWindowWhileItHolds(t *testing.T) {
+	cfg := surgeDrainConfig{pods: 2, instances: 3, grace: 40 * time.Second, leaving: leaveTogether, window: 90, moment: momentInWindow}
+	ref := surgeReference(t, cfg)
+	w := newSurgeDrainWorld(t, cfg, surgeTimeoutFor(cfg, ref))
+	w.h.pushRevision(fixedImage)
+	target := w.h.target.Name
+	settled := 0
+	var waited, named int
+	for i := 0; i < surgeDrainTickBudget; i++ {
+		if w.settledOn(target) {
+			settled++
+			if settled >= 2 {
+				break
+			}
+		} else {
+			settled = 0
+		}
+		w.tick()
+		n, namedNow := w.windowWaitCoverage()
+		waited, named = waited+n, named+namedNow
+	}
+	if !w.settledOn(target) {
+		t.Fatalf("the roll never settled on the target: %s", w.picture())
+	}
+	for _, class := range []string{"error", "surge-budget", "old-pods-deleted-before-replacement-serves"} {
+		if w.counts[class] > 0 {
+			t.Fatalf("%s: %s", class, w.findings[class].message)
+		}
+	}
+	if waited == 0 {
+		t.Fatalf("the story never staged: no row stood past its deadline while its pair waited on the window; classes: %v", w.counts)
+	}
+	if named != waited {
+		t.Fatalf("the window wait stands unnamed: %d of %d window waits name no token; classes: %v", waited-named, waited, w.counts)
+	}
+	t.Logf("both rows named the window on %d waits past the deadline; %d states, %d probes", waited, len(w.seen), w.probes)
 }

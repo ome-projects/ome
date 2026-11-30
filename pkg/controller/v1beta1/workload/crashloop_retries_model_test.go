@@ -14,6 +14,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -90,6 +91,9 @@ func (c crashLoopConfig) String() string {
 type crashLoopWorld struct {
 	*repairWorld
 	cfg crashLoopConfig
+	// A model can list additional moves and apply whichever move the search selects.
+	moreMoves func(n *crashNode, h *recoveryHarness, all bool) []repairMove
+	playMore  func(n *crashNode, h *recoveryHarness, mv repairMove) bool
 }
 
 func newCrashLoopWorld(t *testing.T, cfg crashLoopConfig) *crashLoopWorld {
@@ -104,58 +108,70 @@ type crashNode struct {
 	mem crashMemory
 }
 
-// crashMemory is what the model remembers to compare two passes: each
-// row's set number, the sets of the crashing revision seen per Instance
-// and the attempt each was built in, the attempts that started before
-// their backoff was due, the policy's one free rebuild, and how many
-// events it has read.
+// crashMemory tracks each Instance's pod sets and the retry attempt that built them.
 type crashMemory struct {
-	setNumbers    map[int32]int64
-	targets       map[int32]string
-	setsSeen      map[int32]map[int64]bool
-	setsInWindow  map[string]int
-	earlyAttempts map[string]bool
-	freeUsed      map[int32]bool
-	eventsAt      int
-	crashRev      string
+	setNumbers     map[int32]int64
+	targets        map[int32]string
+	setsSeen       map[int32]map[int64]bool
+	setsInSchedule map[int32]int
+	setsInWindow   map[string]int
+	earlyAttempts  map[string]bool
+	freeUsed       map[int32]bool
+	attemptSets    map[int32]int32
+	openedAdmitted map[int32]int64
+	earlySeen      map[int32]bool
+	eventsAt       int
+	crashRev       string
+	lastState      workloadtypes.RetryBlockState
 }
 
 func newCrashMemory() crashMemory {
-	return crashMemory{setNumbers: map[int32]int64{}, targets: map[int32]string{}, setsSeen: map[int32]map[int64]bool{}, setsInWindow: map[string]int{}, earlyAttempts: map[string]bool{}, freeUsed: map[int32]bool{}}
+	return crashMemory{
+		setNumbers:     map[int32]int64{},
+		targets:        map[int32]string{},
+		setsSeen:       map[int32]map[int64]bool{},
+		setsInSchedule: map[int32]int{},
+		setsInWindow:   map[string]int{},
+		earlyAttempts:  map[string]bool{},
+		freeUsed:       map[int32]bool{},
+		attemptSets:    map[int32]int32{},
+		openedAdmitted: map[int32]int64{},
+		earlySeen:      map[int32]bool{},
+	}
 }
 
 func (m crashMemory) clone() crashMemory {
-	out := crashMemory{setNumbers: cloneMap(m.setNumbers), targets: cloneMap(m.targets), setsSeen: map[int32]map[int64]bool{}, setsInWindow: cloneMap(m.setsInWindow),
-		earlyAttempts: cloneMap(m.earlyAttempts), freeUsed: cloneMap(m.freeUsed), eventsAt: m.eventsAt, crashRev: m.crashRev}
+	out := m
+	out.setNumbers = cloneMap(m.setNumbers)
+	out.targets = cloneMap(m.targets)
+	out.setsSeen = map[int32]map[int64]bool{}
+	out.setsInSchedule = cloneMap(m.setsInSchedule)
+	out.setsInWindow = cloneMap(m.setsInWindow)
+	out.earlyAttempts = cloneMap(m.earlyAttempts)
+	out.freeUsed = cloneMap(m.freeUsed)
+	out.attemptSets = cloneMap(m.attemptSets)
+	out.openedAdmitted = cloneMap(m.openedAdmitted)
+	out.earlySeen = cloneMap(m.earlySeen)
 	for idx, sets := range m.setsSeen {
 		out.setsSeen[idx] = cloneMap(sets)
 	}
 	return out
 }
 
-// The classes this file adds. knownEarlyAttempt is the current reading of a
-// pass that counts one Instance's crash on the retry record, which moves
-// the record to a fresh backoff, and opens another Instance's repair on
-// the copy of the record it read before the count, which moves the live
-// record from that backoff to in progress at once. An attempt in progress
-// whose backoff is not yet due has started early: the sets it builds read
-// as built before the record came due, their deaths count nothing, and
-// the Instances are rebuilt again and again instead of the record holding
-// after its attempts
-// (TestCrashLoopRetries_ACrashCountedBesideARepairOpenedStartsTheNextAttemptEarly).
-// Every set of such an attempt is this class, before and after its due
-// time; the window count runs for every set all the same, so the class
-// only names which counted sets belong to an attempt that started early.
-// The other two known classes are pictures this model reports and does
-// not fail on.
+// An early retry fails the model even when its first set appears after the retry time.
 const (
-	classMovedWithoutEvent  = "set-number-moved-without-an-opening-event"
-	classSecondSetInAttempt = "second-set-inside-one-attempt"
-	classSetOutsideAttempt  = "set-built-outside-an-attempt"
-	classMoreSetsThanSpec   = "more-sets-than-the-schedule-allows"
-	knownEarlyAttempt       = "known-attempt-started-before-its-backoff-was-due"
-	knownFailedRowWaits     = "known-failed-row-waits-on-a-pod-the-kubelet-keeps"
-	knownRetargetNoEvent    = "known-corrected-push-retargets-an-open-recreate-without-an-event"
+	classMovedWithoutEvent       = "set-number-moved-without-an-opening-event"
+	classSecondSetInAttempt      = "second-set-inside-one-attempt"
+	classSetOutsideAttempt       = "set-built-outside-an-attempt"
+	classMoreSetsThanSpec        = "more-sets-than-the-schedule-allows"
+	classDeathNotCounted         = "death-of-an-attempts-set-moved-no-count"
+	classOverBudget              = "roll-operations-over-the-budget"
+	classEarlyAttempt            = "attempt-started-before-its-retry-time"
+	knownAdmittedBuildsInBackoff = "known-repair-the-record-admitted-builds-in-backoff"
+	knownOffTargetRebuilt        = "known-row-off-the-target-rebuilt-outside-the-schedule"
+	knownRecordReleased          = "known-record-released-while-an-attempt-ran"
+	knownFailedRowWaits          = "known-failed-row-waits-on-a-pod-the-kubelet-keeps"
+	knownRetargetNoEvent         = "known-corrected-push-retargets-an-open-recreate-without-an-event"
 )
 
 // stalePass runs one pass whose copy of the rows and retry records is
@@ -172,6 +188,7 @@ func (w *crashLoopWorld) stalePass(n *crashNode, h *recoveryHarness, rows []work
 	if h.recorder != nil {
 		deps.Recorder = h.eventSink()
 	}
+	at := h.clk.Now()
 	in := h.buildInput()
 	in.ObservedState.InstanceStatuses = cloneTestInstanceStatuses(rows)
 	in.ObservedState.RetryBlocks = append([]workloadtypes.RetryBlock(nil), blocks...)
@@ -198,7 +215,7 @@ func (w *crashLoopWorld) stalePass(n *crashNode, h *recoveryHarness, rows []work
 	}
 	h.clk.Step(advance)
 	w.observe(n.repairNode, h)
-	w.watch(n, h)
+	w.watch(n, h, at, blocks)
 }
 
 // prepare sets what this model keeps on every harness it restores: a
@@ -213,12 +230,14 @@ func (w *crashLoopWorld) prepare(h *recoveryHarness) *recoveryHarness {
 	return h
 }
 
-// fresh runs one pass on the live rows and reads the state after it.
+// fresh runs one pass on the live rows and reads the state after it,
+// against the time and the copy of the records the pass started on.
 func (w *crashLoopWorld) fresh(n *crashNode, h *recoveryHarness) {
 	w.t.Helper()
 	w.releaseLateWorkers(h)
+	at, blocks := h.clk.Now(), append([]workloadtypes.RetryBlock(nil), h.blocks...)
 	w.pass(n.repairNode, h)
-	w.watch(n, h)
+	w.watch(n, h, at, blocks)
 }
 
 // releaseLateWorkers lets a worker the scheduler refused for one pass be
@@ -239,25 +258,24 @@ func (w *crashLoopWorld) releaseLateWorkers(h *recoveryHarness) {
 // name the new number.
 var openingEvents = []workloadtypes.EventReason{workloadtypes.EventReasonRestartTriggered, workloadtypes.EventReasonRecreateUpdateStarted, workloadtypes.EventReasonRestartRetargeted}
 
-// eventOpens reports whether one of the events opens a move of Instance
-// idx to set number set.
-func eventOpens(events []string, component workloadtypes.ComponentType, idx int32, set int64) bool {
+// eventOpening returns the reason of the event that opens this Instance's pod set.
+func eventOpening(events []string, component workloadtypes.ComponentType, idx int32, set int64) workloadtypes.EventReason {
 	key, number := workloadtypes.InstanceKey(component, idx), fmt.Sprintf("incarnation=%d)", set)
 	for _, e := range events {
-		if !strings.Contains(e, key) || !strings.Contains(e, number) {
+		if !strings.Contains(e, " "+key+" ") || !strings.Contains(e, number) {
 			continue
 		}
 		for _, reason := range openingEvents {
 			if strings.Contains(e, " "+string(reason)+" ") {
-				return true
+				return reason
 			}
 		}
 	}
-	return false
+	return ""
 }
 
-// watch reads the state after a pass against this file's readings.
-func (w *crashLoopWorld) watch(n *crashNode, h *recoveryHarness) {
+// watch checks the pass's writes against the clock and retry records it read at the start.
+func (w *crashLoopWorld) watch(n *crashNode, h *recoveryHarness, at time.Time, copy []workloadtypes.RetryBlock) {
 	rows := h.irStatuses()
 	events := h.events[n.mem.eventsAt:]
 	n.mem.eventsAt = len(h.events)
@@ -268,7 +286,8 @@ func (w *crashLoopWorld) watch(n *crashNode, h *recoveryHarness) {
 		if !seen || prev < 1 || s.Incarnation <= prev {
 			continue
 		}
-		if eventOpens(events, h.component, s.Index, s.Incarnation) {
+		if reason := eventOpening(events, h.component, s.Index, s.Incarnation); reason != "" {
+			w.readOpen(n, h, s, reason, at, copy)
 			continue
 		}
 		class := classMovedWithoutEvent
@@ -280,10 +299,131 @@ func (w *crashLoopWorld) watch(n *crashNode, h *recoveryHarness) {
 		n.found = append(n.found, repairFinding{class: class,
 			message: fmt.Sprintf("Instance %d moved from set %d to set %d (%s) and no event opened the move", s.Index, prev, s.Incarnation, s.Phase)})
 	}
+	w.watchBudget(n, h, rows)
 	if n.mem.crashRev == "" {
 		return
 	}
+	w.watchRelease(n, h, rows)
+	w.watchRecord(n, h, at)
 	w.watchSets(n, h, rows)
+}
+
+// A sibling can become Ready and release the revision's record while another Instance rebuilds.
+func (w *crashLoopWorld) watchRelease(n *crashNode, h *recoveryHarness, rows []workloadtypes.InstanceStatus) {
+	live := h.findBlock(n.mem.crashRev)
+	if live != nil {
+		n.mem.lastState = live.State
+		return
+	}
+	if n.mem.lastState == workloadtypes.RetryBlockRetryInProgress && rowRebuildingOn(rows, h.replicas, n.mem.crashRev) {
+		n.found = append(n.found, repairFinding{class: knownRecordReleased, message: "a sibling became Ready and released the retry record during a rebuild"})
+		// Keep previously seen set numbers so a surviving set counts only once across retry schedules.
+		clear(n.mem.setsInSchedule)
+		for _, pod := range h.livePods() {
+			idx, indexed := query.InstanceIdxFromLabels(pod)
+			set, numbered := query.InstanceIncarnationFromLabels(pod)
+			if indexed && numbered && pod.DeletionTimestamp == nil && revisionNameOf(pod) == n.mem.crashRev && n.mem.setsSeen[idx][set] {
+				n.mem.setsInSchedule[idx] = 1
+			}
+		}
+		clear(n.mem.setsInWindow)
+		clear(n.mem.earlyAttempts)
+		clear(n.mem.freeUsed)
+		clear(n.mem.attemptSets)
+		clear(n.mem.openedAdmitted)
+		clear(n.mem.earlySeen)
+	}
+	n.mem.lastState = ""
+}
+
+// rowRebuildingOn reports whether a requested Instance is restarting on rev or building pods for it.
+func rowRebuildingOn(rows []workloadtypes.InstanceStatus, replicas int32, rev string) bool {
+	for i := range rows {
+		s := &rows[i]
+		if s.Index >= replicas || s.Operation == nil {
+			continue
+		}
+		if (s.Phase == workloadtypes.InstancePhaseRestarting && s.RunningRevision == rev) || ((s.Phase == workloadtypes.InstancePhaseUpdating || s.Phase == workloadtypes.InstancePhaseCreating) && s.TargetRevision == rev) {
+			return true
+		}
+	}
+	return false
+}
+
+// readOpen ties a repair to the retry record that admitted it. Another Instance can fail
+// in the same pass and start a new wait before that repair builds its pods.
+func (w *crashLoopWorld) readOpen(n *crashNode, h *recoveryHarness, row workloadtypes.InstanceStatus, reason workloadtypes.EventReason, at time.Time, copy []workloadtypes.RetryBlock) {
+	if n.mem.crashRev == "" {
+		return
+	}
+	idx := row.Index
+	attempt := n.mem.attemptSets[idx]
+	delete(n.mem.attemptSets, idx)
+	live := h.findBlock(n.mem.crashRev)
+	if live == nil || w.offTarget(n, h) {
+		return
+	}
+	if reason == workloadtypes.EventReasonRestartTriggered && attempt > 0 && live.State == workloadtypes.RetryBlockRetryInProgress && live.AttemptsStarted == attempt && !attemptStartedEarly(live, at) {
+		// An early start can also leave the set's death uncounted. Attribute both observations to that start.
+		class := classDeathNotCounted
+		if n.mem.earlySeen[attempt] {
+			class = classEarlyAttempt
+		}
+		n.found = append(n.found, repairFinding{class: class,
+			message: fmt.Sprintf("Instance %d is rebuilt after the death of the set attempt %d built, and the record still reads attempt %d in progress", idx, attempt, attempt)})
+	}
+	if reason != workloadtypes.EventReasonRestartTriggered || row.RunningRevision != n.mem.crashRev {
+		return
+	}
+	if live.State == workloadtypes.RetryBlockRetryInProgress {
+		n.mem.openedAdmitted[idx] = row.Incarnation
+		return
+	}
+	if live.State != workloadtypes.RetryBlockBackoff || live.NextRetryAt == nil || !at.Before(live.NextRetryAt.Time) {
+		return
+	}
+	before := workloadtypes.FindRetryBlock(copy, n.mem.crashRev)
+	if before != nil && (before.State == workloadtypes.RetryBlockHeld ||
+		(before.State == workloadtypes.RetryBlockBackoff && before.NextRetryAt != nil && at.Before(before.NextRetryAt.Time))) {
+		return
+	}
+	n.mem.openedAdmitted[idx] = row.Incarnation
+}
+
+// offTarget reports whether the operator requests a different revision from the one that crashes.
+func (w *crashLoopWorld) offTarget(n *crashNode, h *recoveryHarness) bool {
+	return n.mem.crashRev != "" && h.target.Name != n.mem.crashRev
+}
+
+// watchRecord checks the live record against the time the pass started.
+func (w *crashLoopWorld) watchRecord(n *crashNode, h *recoveryHarness, at time.Time) {
+	block := h.findBlock(n.mem.crashRev)
+	if !attemptStartedEarly(block, at) || n.mem.earlySeen[block.AttemptsStarted] {
+		return
+	}
+	n.mem.earlySeen[block.AttemptsStarted] = true
+	n.found = append(n.found, repairFinding{class: classEarlyAttempt,
+		message: fmt.Sprintf("the record reads attempt %d in progress %s before its retry time", block.AttemptsStarted, block.NextRetryAt.Sub(at).Round(time.Second))})
+}
+
+// The rollout budgets bound how many updates can run at once.
+func (w *crashLoopWorld) watchBudget(n *crashNode, h *recoveryHarness, rows []workloadtypes.InstanceStatus) {
+	strategy := h.lifecycle.UpdateStrategy
+	if strategy == nil || strategy.RollingUpdate == nil {
+		return
+	}
+	for _, budget := range []struct {
+		name        string
+		limit, used int32
+	}{
+		{"surge", escalation.PerComponentMaxSurgeBudget(strategy.RollingUpdate, h.replicas), escalation.CurrentSurgeInFlight(rows)},
+		{"unavailable", escalation.PerComponentMaxUnavailableBudget(strategy.RollingUpdate, h.replicas), escalation.CurrentUnavailableInFlight(rows)},
+	} {
+		if budget.limit != escalation.BudgetNoLimit && budget.used > budget.limit {
+			n.found = append(n.found, repairFinding{class: classOverBudget,
+				message: fmt.Sprintf("%d instances use the %s budget of %d", budget.used, budget.name, budget.limit)})
+		}
+	}
 }
 
 // watchSets reads every new set of the crashing revision against the
@@ -327,7 +467,8 @@ func (w *crashLoopWorld) watchSets(n *crashNode, h *recoveryHarness, rows []work
 			if sets[inc] {
 				continue
 			}
-			ordinal := len(sets)
+			ordinal := n.mem.setsInSchedule[idx]
+			n.mem.setsInSchedule[idx]++
 			sets[inc] = true
 			w.classifySet(n, h, idx, inc, ordinal, block, policy)
 		}
@@ -338,6 +479,11 @@ func (w *crashLoopWorld) watchSets(n *crashNode, h *recoveryHarness, rows []work
 // against the record: the roll's own first set, the policy's one free
 // rebuild, the open attempt's one rebuild, or a set no event opened.
 func (w *crashLoopWorld) classifySet(n *crashNode, h *recoveryHarness, idx int32, inc int64, ordinal int, block *workloadtypes.RetryBlock, policy bool) {
+	if ordinal >= 1 && w.offTarget(n, h) && oldSetRepair(h.instance(idx), n.mem.crashRev, inc) {
+		n.found = append(n.found, repairFinding{class: knownOffTargetRebuilt,
+			message: fmt.Sprintf("Instance %d got set number %d of the crashing revision (%d sets) while the spec's target is another revision; the schedule reads no crash of a row off the target", idx, inc, ordinal+1)})
+		return
+	}
 	allowed := 2 + int(w.cfg.repair.knobs.tries)
 	if ordinal >= allowed {
 		n.found = append(n.found, repairFinding{class: classMoreSetsThanSpec,
@@ -354,14 +500,21 @@ func (w *crashLoopWorld) classifySet(n *crashNode, h *recoveryHarness, idx int32
 			n.mem.earlyAttempts[key] = true
 		}
 		if n.mem.earlyAttempts[key] {
-			n.found = append(n.found, repairFinding{class: knownEarlyAttempt, message: earlyAttemptMessage(idx, inc, block, h.clk.Now())})
+			n.found = append(n.found, repairFinding{class: classEarlyAttempt, message: earlyAttemptMessage(idx, inc, block, h.clk.Now())})
 			return
 		}
+		n.mem.attemptSets[idx] = block.AttemptsStarted
 		if n.mem.setsInWindow[key] > 1 {
 			n.found = append(n.found, repairFinding{class: classSecondSetInAttempt,
 				message: fmt.Sprintf("Instance %d got a second set (number %d) inside attempt %d of the crashing revision's retry record", idx, inc, block.AttemptsStarted)})
 		}
 	case workloadtypes.RetryBlockBackoff:
+		if set, admitted := n.mem.openedAdmitted[idx]; admitted && set == inc {
+			delete(n.mem.openedAdmitted, idx)
+			n.found = append(n.found, repairFinding{class: knownAdmittedBuildsInBackoff,
+				message: fmt.Sprintf("Instance %d built set %d during backoff from a repair admitted before the record counted failure %d", idx, inc, block.AttemptsStarted)})
+			return
+		}
 		if policy && ordinal == 1 && !n.mem.freeUsed[idx] {
 			n.mem.freeUsed[idx] = true
 			return
@@ -439,15 +592,38 @@ func (w *crashLoopWorld) staleAt(n *crashNode, h *recoveryHarness, what string) 
 	}
 }
 
+// A repair can replace the pod set this instance still runs on the old version.
+func oldSetRepair(s *workloadtypes.InstanceStatus, rev string, inc int64) bool {
+	if s == nil || rev == "" || s.RunningRevision != rev || s.Incarnation != inc {
+		return false
+	}
+	if s.Operation == nil {
+		return s.Phase == workloadtypes.InstancePhaseReady
+	}
+	return s.Operation.Type == workloadtypes.InstanceOperationRestart &&
+		(s.Operation.TargetRevision == "" || s.Operation.TargetRevision == rev)
+}
+
 // stableKey is the state the model dedups and settles on: the rows' set
 // numbers, operations and revisions, the records, the pods by name, set
 // number, revision and deletion, and the spec. A crashing runner the
 // kubelet restarts between two passes changes none of it.
 func (w *crashLoopWorld) stableKey(h *recoveryHarness) string {
+	return w.keyOutsideRepairs(h, "")
+}
+
+// Keep every change outside the old version's own repairs visible while those repairs repeat.
+func (w *crashLoopWorld) keyOutsideRepairs(h *recoveryHarness, old string) string {
 	var b strings.Builder
+	repairing := map[int32]bool{}
 	rows := h.irStatuses()
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Index < rows[j].Index })
 	for _, s := range rows {
+		if s.Index < h.replicas && oldSetRepair(&s, old, s.Incarnation) {
+			repairing[s.Index] = true
+			fmt.Fprintf(&b, "%d:old-repair|", s.Index)
+			continue
+		}
 		fmt.Fprintf(&b, "%d:%s:%s:%d", s.Index, w.short(s.RunningRevision), w.short(s.TargetRevision), s.Incarnation)
 		if s.Operation != nil {
 			fmt.Fprintf(&b, ":%s/%s/%d", s.Operation.Type, s.Operation.Step, s.Operation.RetryCount)
@@ -466,6 +642,9 @@ func (w *crashLoopWorld) stableKey(h *recoveryHarness) string {
 	sort.Slice(pods.Items, func(i, j int) bool { return pods.Items[i].Name < pods.Items[j].Name })
 	for i := range pods.Items {
 		pod := &pods.Items[i]
+		if idx, ok := query.InstanceIdxFromLabels(pod); ok && repairing[idx] && revisionNameOf(pod) == old {
+			continue
+		}
 		fmt.Fprintf(&b, "%s:%s:%s:%t;", strings.TrimPrefix(pod.Name, recoveryOwner+"-"), w.short(revisionNameOf(pod)), pod.Labels[query.LabelInstanceIncarnation], pod.DeletionTimestamp != nil)
 	}
 	fmt.Fprintf(&b, "#target=%s replicas=%d partition=%d paused=%t late=%d", w.short(h.target.Name), h.replicas, partitionOf(h), h.desired.Paused, len(h.unplaceable))
@@ -478,15 +657,23 @@ func (w *crashLoopWorld) stableKey(h *recoveryHarness) string {
 func (w *crashLoopWorld) settle(n *crashNode, h *recoveryHarness) {
 	before := len(h.livePods())
 	seen := []string{w.stableKey(h)}
+	var elsewhere []string
 	n.quiet = false
 	for pass := 0; pass < w.settlePasses && !n.quiet; pass++ {
 		w.fresh(n, h)
 		seen = append(seen, w.stableKey(h))
+		if pass >= w.settlePasses-3 && w.offTarget(n, h) {
+			elsewhere = append(elsewhere, w.keyOutsideRepairs(h, n.mem.crashRev))
+		}
 		last := len(seen) - 1
 		n.quiet = last >= 2 && seen[last] == seen[last-1] && seen[last-1] == seen[last-2]
 	}
 	if !n.quiet {
-		n.found = append(n.found, repairFinding{class: "churn",
+		class := "churn"
+		if len(elsewhere) == 3 && elsewhere[0] == elsewhere[1] && elsewhere[1] == elsewhere[2] {
+			class = knownOffTargetRebuilt
+		}
+		n.found = append(n.found, repairFinding{class: class,
 			message: fmt.Sprintf("the state kept changing for %d passes (%d live pods before, %d after)", w.settlePasses, before, len(h.livePods()))})
 	}
 }
@@ -551,6 +738,9 @@ func (w *crashLoopWorld) moves(n *crashNode, h *recoveryHarness, all bool) []rep
 				out = append(out, mv)
 			}
 		}
+	}
+	if w.moreMoves != nil {
+		out = append(out, w.moreMoves(n, h, all)...)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].String() < out[j].String() })
 	return out
@@ -634,6 +824,9 @@ func (w *crashLoopWorld) play(n *crashNode, h *recoveryHarness, mv repairMove) {
 			}
 		}
 	default:
+		if w.playMore != nil && w.playMore(n, h, mv) {
+			return
+		}
 		w.repairWorld.play(n.repairNode, h, mv)
 	}
 }
@@ -763,9 +956,33 @@ func crashLoopConfigs(full bool) []crashLoopConfig {
 
 // The classes that fail the test: this file's, and the repair world's.
 var crashLoopFailingClasses = map[string]bool{
-	classMovedWithoutEvent: true, classSecondSetInAttempt: true, classSetOutsideAttempt: true, classMoreSetsThanSpec: true,
+	classMovedWithoutEvent: true, classSecondSetInAttempt: true, classSetOutsideAttempt: true, classMoreSetsThanSpec: true, classDeathNotCounted: true, classOverBudget: true, classEarlyAttempt: true,
 	"no-way-out": true, "rebuild-never-comes": true, "rebuild-without-record": true, "rebuilt-after-held": true, "gang-member-alone": true,
 	"churn": true, "error": true, "failed-never-starts-again": true, "repair-never-starts": true, "wait-never-ends": true, "attempt-never-ends": true, "charged-twice": true,
+}
+
+// crashHuntBounds limits the search depth, visited states, seeded runs and engine passes per configuration.
+type crashHuntBounds struct {
+	maxStates, maxDepth, runs, runDepth, passBudget int
+}
+
+// The full search explores more states and runs per configuration.
+func crashHuntBoundsFor(full bool) crashHuntBounds {
+	if full {
+		return crashHuntBounds{maxStates: 120, maxDepth: 6, runs: 6, runDepth: 28, passBudget: 16000}
+	}
+	return crashHuntBounds{maxStates: 40, maxDepth: 4, runs: 3, runDepth: 16, passBudget: 2400}
+}
+
+// keptConfigs selects configurations whose names contain the requested text.
+func keptConfigs(configs []crashLoopConfig, only string) []crashLoopConfig {
+	var out []crashLoopConfig
+	for _, c := range configs {
+		if only == "" || strings.Contains(c.String(), only) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // TestCrashLoopRetries_EveryRebuildOfACrashingVersionHasAnOpeningEvent explores
@@ -775,17 +992,12 @@ var crashLoopFailingClasses = map[string]bool{
 func TestCrashLoopRetries_EveryRebuildOfACrashingVersionHasAnOpeningEvent(t *testing.T) {
 	t.Parallel()
 	full := os.Getenv("OME_CRASHLOOP_HUNT") == "full"
-	maxStates, maxDepth, runs, runDepth, passBudget := 40, 4, 3, 16, 2400
-	if full {
-		maxStates, maxDepth, runs, runDepth, passBudget = 120, 6, 6, 28, 16000
-	}
-	only := os.Getenv("OME_CRASHLOOP_HUNT_ONLY")
-	var configs []crashLoopConfig
-	for _, c := range crashLoopConfigs(full) {
-		if only == "" || strings.Contains(c.String(), only) {
-			configs = append(configs, c)
-		}
-	}
+	runCrashLoopHunt(t, keptConfigs(crashLoopConfigs(full), os.Getenv("OME_CRASHLOOP_HUNT_ONLY")), crashHuntBoundsFor(full), newCrashLoopWorld)
+}
+
+// runCrashLoopHunt reports an example of each finding and fails if a configuration breaks a model check.
+func runCrashLoopHunt(t *testing.T, configs []crashLoopConfig, bounds crashHuntBounds, newWorld func(*testing.T, crashLoopConfig) *crashLoopWorld) {
+	t.Helper()
 	type explored struct {
 		rep    repairReport
 		passes int
@@ -796,7 +1008,7 @@ func TestCrashLoopRetries_EveryRebuildOfACrashingVersionHasAnOpeningEvent(t *tes
 		for i, cfg := range configs {
 			t.Run(fmt.Sprintf("%03d", i+1), func(t *testing.T) {
 				t.Parallel()
-				rep, passes := huntCrashLoopConfig(t, cfg, int64(i+1), maxStates, maxDepth, runs, runDepth, passBudget)
+				rep, passes := huntCrashLoopConfig(newWorld(t, cfg), int64(i+1), bounds)
 				results[i] = explored{rep: rep, passes: passes}
 			})
 		}
@@ -842,13 +1054,12 @@ func TestCrashLoopRetries_EveryRebuildOfACrashingVersionHasAnOpeningEvent(t *tes
 	}
 }
 
-// huntCrashLoopConfig explores one configuration from its root, then
-// drives its seeded random runs, and logs the classes it met.
-func huntCrashLoopConfig(t *testing.T, cfg crashLoopConfig, seed int64, maxStates, maxDepth, runs, runDepth, passBudget int) (repairReport, int) {
-	w := newCrashLoopWorld(t, cfg)
-	rep := w.explore(maxStates, maxDepth, passBudget*2/3)
-	w.randomRuns(&rep, seed, runs, runDepth, passBudget/3)
-	t.Logf("[%s]: %d states, depth %d, %d runs, %d passes: %s", cfg, rep.states, rep.depth, rep.runs, w.passes, classCounts(rep.counts))
+// huntCrashLoopConfig explores one configuration's world from its root,
+// then drives its seeded random runs, and logs the classes it met.
+func huntCrashLoopConfig(w *crashLoopWorld, seed int64, bounds crashHuntBounds) (repairReport, int) {
+	rep := w.explore(bounds.maxStates, bounds.maxDepth, bounds.passBudget*2/3)
+	w.randomRuns(&rep, seed, bounds.runs, bounds.runDepth, bounds.passBudget/3)
+	w.t.Logf("[%s]: %d states, depth %d, %d runs, %d passes: %s", w.cfg, rep.states, rep.depth, rep.runs, w.passes, classCounts(rep.counts))
 	return rep, w.passes
 }
 
@@ -878,7 +1089,7 @@ func (w *crashLoopWorld) runUntilRepairEvent(n *crashNode, h *recoveryHarness, r
 				continue
 			}
 			for _, s := range rows {
-				if strings.Contains(e, workloadtypes.InstanceKey(h.component, s.Index)) {
+				if strings.Contains(e, " "+workloadtypes.InstanceKey(h.component, s.Index)+" ") {
 					return s.Index, rows, blocks
 				}
 			}
@@ -1020,16 +1231,8 @@ func TestCrashLoopRetries_APassOneWriteBehindARollsPromoteLeavesTheRolledSet(t *
 	}
 }
 
-// TestCrashLoopRetries_ACrashCountedBesideARepairOpenedStartsTheNextAttemptEarly
-// holds the current behaviour on the shapes the policy
-// rebuilds. After a repair's promote and the pass behind it, the two
-// Instances' sets die close together: one pass counts the first crash on
-// the retry record, which moves it to a fresh backoff, and opens the
-// second Instance's repair on its copy of the record from before the
-// count, which moves the live record from that backoff to in progress
-// with its retry time still ahead. The right reading is that no attempt
-// starts before its backoff is due; the expectation flips with the behaviour.
-func TestCrashLoopRetries_ACrashCountedBesideARepairOpenedStartsTheNextAttemptEarly(t *testing.T) {
+// Counting one crash starts a new wait even when the same pass opens a second Instance's repair.
+func TestCrashLoopRetries_ACrashCountedBesideARepairOpenedLeavesTheRecordWaiting(t *testing.T) {
 	for _, cfg := range crashLoopLockConfigs() {
 		if cfg.repair.policy != v1beta1.InstanceRestartPolicyRecreateInstance {
 			continue
@@ -1041,30 +1244,23 @@ func TestCrashLoopRetries_ACrashCountedBesideARepairOpenedStartsTheNextAttemptEa
 			w.play(n, h, repairMove{kind: "push", arg: cfg.tag})
 			_, rows, blocks := w.runUntilRepairEvent(n, h, string(workloadtypes.EventReasonRestartCompleted))
 			w.stalePass(n, h, rows, blocks)
-			left, early := w.runUntilEarlyAttemptOrHeld(n, h)
-			if !early {
-				t.Fatalf("current reading: the record reads in progress before its retry time; it never did; picture:\n%s", w.picture(h))
-			}
-			t.Logf("the record reads in progress %s before its retry time", left)
+			requireHeldAfterTheSchedule(t, w, n, h, cfg.repair.knobs.tries)
 		})
 	}
 }
 
-// runUntilEarlyAttemptOrHeld runs fresh passes, moving the clock to the
-// next timer whenever nothing changes, until the crashing revision's
-// record reads in progress with its retry time still ahead (returned with
-// the time left), or reads Held, or the pass budget ends.
-func (w *crashLoopWorld) runUntilEarlyAttemptOrHeld(n *crashNode, h *recoveryHarness) (time.Duration, bool) {
+// The first early attempt or Held record ends the run. The clock advances to the next timer when the workload stays still.
+func (w *crashLoopWorld) runUntilEarlyAttemptOrHeld(n *crashNode, h *recoveryHarness) (left time.Duration, early, held bool) {
 	w.t.Helper()
 	prev := ""
 	for i := 0; i < 12*w.settlePasses; i++ {
 		w.fresh(n, h)
 		block := h.findBlock(n.mem.crashRev)
 		if attemptStartedEarly(block, h.clk.Now()) {
-			return block.NextRetryAt.Sub(h.clk.Now()).Round(time.Second), true
+			return block.NextRetryAt.Sub(h.clk.Now()).Round(time.Second), true, false
 		}
 		if block != nil && block.State == workloadtypes.RetryBlockHeld {
-			return 0, false
+			return 0, false, true
 		}
 		key := w.stableKey(h)
 		if key == prev {
@@ -1074,7 +1270,7 @@ func (w *crashLoopWorld) runUntilEarlyAttemptOrHeld(n *crashNode, h *recoveryHar
 		}
 		prev = key
 	}
-	return 0, false
+	return 0, false, false
 }
 
 // podsAboveSet counts the Instance's live pods labelled with a set number
@@ -1127,4 +1323,67 @@ func TestCrashLoopRetries_APassOneWriteBehindTheOpenKeepsTheAttempt(t *testing.T
 			noFailingClass(t, n, "the pass behind the open must leave the attempt as it is;")
 		})
 	}
+}
+
+func TestCrashLoopRetries_AChangedTargetStillChecksTheOtherInstances(t *testing.T) {
+	cfg := crashLoopLockConfigs()[3]
+	w := newCrashLoopWorld(t, cfg)
+	n := w.start()
+	h := w.prepare(w.restore(n.snap))
+	w.play(n, h, repairMove{kind: "push", arg: cfg.tag})
+	w.settle(n, h)
+	w.setPartition(h, 1)
+	w.play(n, h, repairMove{kind: "push", arg: strings.TrimPrefix(fixedImage, rollImagePrefix)})
+	var updated *workloadtypes.InstanceStatus
+	for i := 0; i < 3*w.settlePasses && updated == nil; i++ {
+		w.fresh(n, h)
+		for _, row := range h.irStatuses() {
+			if row.Phase == workloadtypes.InstancePhaseReady && row.RunningRevision == h.target.Name {
+				updated = &row
+			}
+		}
+	}
+	if updated == nil || len(h.podsOf(updated.Index)) == 0 {
+		t.Fatal("the corrected version did not reach one instance")
+	}
+	limit := 2 + int(cfg.repair.knobs.tries)
+	for i := 1; i <= limit+1; i++ {
+		extra := h.podsOf(updated.Index)[0].DeepCopy()
+		extra.Name = fmt.Sprintf("extra-%d", i)
+		extra.ResourceVersion, extra.UID = "", ""
+		extra.Labels[query.LabelRevisionHash] = query.RevisionFromName(n.mem.crashRev).Hash()
+		extra.Labels[query.LabelInstanceIncarnation] = fmt.Sprint(updated.Incarnation + int64(i))
+		if err := h.c.Create(h.ctx, extra); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(n.found)
+	w.watchSets(n, h, h.irStatuses())
+	for _, f := range n.found[before:] {
+		if f.class == classMoreSetsThanSpec {
+			return
+		}
+	}
+	t.Fatalf("the model accepted %d old-version sets at updated instance %d", limit+1, updated.Index)
+}
+
+func TestCrashLoopRetries_AStationaryOldInstanceCannotExcuseChangesElsewhere(t *testing.T) {
+	w := newCrashLoopWorld(t, crashLoopLockConfigs()[3])
+	n := w.start()
+	h := w.prepare(w.restore(n.snap))
+	n.mem.crashRev = h.target.Name
+	w.setPartition(h, 1)
+	w.play(n, h, repairMove{kind: "push", arg: strings.TrimPrefix(fixedImage, rollImagePrefix)})
+	before := len(n.found)
+	w.settlePasses = 3
+	w.settle(n, h)
+	if n.quiet {
+		t.Fatal("the model needs three changing passes on the instance being updated")
+	}
+	for _, f := range n.found[before:] {
+		if f.class == "churn" {
+			return
+		}
+	}
+	t.Fatal("the model excused three changing passes although the old instance did not rebuild")
 }

@@ -2,11 +2,13 @@ package holds
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
@@ -452,5 +454,182 @@ func TestPlacementWait_ReplacementOfFailedDrainSource_RetiresTheStart(t *testing
 	}
 	if store.writes != 1 {
 		t.Errorf("writes = %d, want 1", store.writes)
+	}
+}
+
+// placementReports gives the scheduler and node their readings in the order the pass uses.
+func placementReports(scheduler, node reading) []reading {
+	reports := make([]reading, len(table))
+	for i, hold := range table {
+		switch hold.token {
+		case types.WaitingReasonUnschedulable:
+			reports[i] = scheduler
+		case types.WaitingReasonNodeUnknown:
+			reports[i] = node
+		}
+	}
+	return reports
+}
+
+// TestPlacementWait_LeavesTheStartAlone checks when the pass can decide without reading pods.
+func TestPlacementWait_LeavesTheStartAlone(t *testing.T) {
+	since := metav1.NewTime(time.Unix(100, 0))
+	pair := endedDrainPair(types.InstanceOperation{PlacementWaitSince: &since}, nil)
+	failed, other := pair[1], pair[1]
+	failed.Phase = types.InstancePhaseFailed
+	other.Index++
+	empty := endedDrainPair(types.InstanceOperation{}, nil)[1]
+	active, saved := gangRow(), gangRowSince(since, "")
+	waiting := reading{waiting: true}
+	in := PassInput{Rows: []Row{{Status: &pair[0]}}}
+	for _, test := range []struct {
+		name            string
+		row             Row
+		scheduler, node reading
+	}{
+		{"an excluded replacement keeps its start", Row{Status: &pair[1], Excluded: true}, reading{}, waiting},
+		{"a failed replacement keeps its start", Row{Status: &failed}, reading{}, waiting},
+		{"another replacement keeps its own start", Row{Status: &other}, reading{}, waiting},
+		{"an ended source has no new wait to start or clear", Row{Status: &empty}, reading{}, waiting},
+		{"a ready row with no operation ignores a held name", Row{Status: &types.InstanceStatus{Phase: types.InstancePhaseReady}}, reading{}, waiting},
+		{"a dated refusal needs no separate start", Row{Status: &active}, reading{waiting: true, waitSince: since}, reading{}},
+		{"a scheduler refusal keeps a saved start", Row{Status: &saved}, waiting, reading{}},
+		{"a held name keeps a saved start", Row{Status: &saved}, reading{}, waiting},
+		{"an attempt with no wait has nothing to clear", Row{Status: &active}, reading{}, reading{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkPlacementWaitUnchanged(t, in, test.row, test.scheduler, test.node)
+		})
+	}
+}
+
+type placementWaitClock struct {
+	*clocktesting.FakeClock
+	reads int
+}
+
+func (clock *placementWaitClock) Now() time.Time {
+	clock.reads++
+	return clock.FakeClock.Now()
+}
+
+// checkPlacementWaitUnchanged requires the pass to keep the start without asking for pods.
+func checkPlacementWaitUnchanged(t *testing.T, in PassInput, row Row, scheduler, node reading) {
+	t.Helper()
+	clock := &placementWaitClock{FakeClock: clocktesting.NewFakeClock(time.Unix(100, 0))}
+	in.Input.Clock = clock
+	in.Pods = func(context.Context) (map[int32][]*corev1.Pod, error) {
+		t.Fatal("unexpected pod read while keeping the start")
+		return nil, nil
+	}
+	got, err := decidePlacementWait(t.Context(), in, row, placementReports(scheduler, node))
+	if got != (placementWait{}) || err != nil {
+		t.Fatalf("decision = %+v, error = %v, want to keep the start", got, err)
+	}
+	if clock.reads != 0 {
+		t.Errorf("got %d clock reads while keeping the start, want zero", clock.reads)
+	}
+}
+
+// TestPlacementWait_StartTime checks which clock supplies the start when a node holds a pod name.
+func TestPlacementWait_StartTime(t *testing.T) {
+	now := metav1.NewTime(time.Unix(100, int64(500*time.Millisecond)).UTC())
+	sameSecond := metav1.NewTime(now.Truncate(time.Second))
+	earlier := metav1.NewTime(now.Add(-time.Second))
+	later := metav1.NewTime(now.Add(time.Second))
+	sameInstant := metav1.NewTime(now.In(time.FixedZone("offset", 3600)))
+	in := PassInput{Input: types.ReconcileInput{Clock: clocktesting.NewFakeClock(now.Time)}}
+	active := gangRow()
+	for _, test := range []struct {
+		name      string
+		status    *types.InstanceStatus
+		scheduler reading
+		want      metav1.Time
+	}{
+		{"an earlier refusal supplies the start", &active, reading{waiting: true, waitSince: earlier}, earlier},
+		{"a refusal earlier in the same second supplies the start", &active, reading{waiting: true, waitSince: sameSecond}, sameSecond},
+		{"an earlier time without a refusal is ignored", &active, reading{waitSince: earlier}, now},
+		{"a refusal with no time starts now", &active, reading{waiting: true}, now},
+		{"a future refusal time starts the wait now", &active, reading{waiting: true, waitSince: later}, now},
+		{"equal times keep the pass clock's timestamp", &active, reading{waiting: true, waitSince: sameInstant}, now},
+		{"a held name starts the wait on a new row without an operation", &types.InstanceStatus{}, reading{}, now},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reports := placementReports(test.scheduler, reading{waiting: true})
+			got, err := decidePlacementWait(t.Context(), in, Row{Status: test.status}, reports)
+			if err != nil || got.clear || got.since == nil || *got.since != test.want {
+				t.Fatalf("start = %v, clear = %t, error = %v, want start %v", got.since, got.clear, err, test.want)
+			}
+		})
+	}
+}
+
+// placementPodRead is the answer to one pod read while deciding whether to clear the start.
+type placementPodRead struct {
+	pods []*corev1.Pod
+	err  error
+}
+
+// TestPlacementWait_ChecksAdmissionBeforePlacement checks when a recorded wait ends and which read supplies the answer.
+func TestPlacementWait_ChecksAdmissionBeforePlacement(t *testing.T) {
+	readError := errors.New("pod list unavailable")
+	gated := boundPod(gangWorker, "")
+	gated.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "admission"}}
+	bound := []*corev1.Pod{boundPod(gangLeader, "node-a"), boundPod(gangWorker, "node-b")}
+	for _, test := range []struct {
+		name      string
+		reads     []placementPodRead
+		wantClear bool
+		wantError error
+	}{
+		{"an admission read error keeps the start", []placementPodRead{{err: readError}}, false, readError},
+		{"a gated worker clears the start before placement", []placementPodRead{{pods: []*corev1.Pod{gated}}}, true, nil},
+		{"a placement read error keeps the start", []placementPodRead{{}, {err: readError}}, false, readError},
+		{"a worker missing at the placement read keeps the start", []placementPodRead{{pods: bound}, {pods: bound[:1]}}, false, nil},
+		{"two copies of the leader cannot place the worker", []placementPodRead{{}, {pods: []*corev1.Pod{bound[0], bound[0]}}}, false, nil},
+		{"an unbound worker keeps the start", []placementPodRead{{}, {pods: []*corev1.Pod{bound[0], boundPod(gangWorker, "")}}}, false, nil},
+		{"both pods bound at the placement read clear the start", []placementPodRead{{}, {pods: bound}}, true, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkPlacementPodReads(t, test.reads, test.wantClear, test.wantError)
+		})
+	}
+}
+
+// checkPlacementPodReads requires both the recorded wait decision and the exact sequence of pod reads.
+func checkPlacementPodReads(t *testing.T, reads []placementPodRead, wantClear bool, wantError error) {
+	t.Helper()
+	_, input := newStore(gangRowSince(metav1.NewTime(time.Unix(100, 0)), ""))
+	row := rowsFor(input, 2)[0]
+	row.Instance = &types.InstancePlan{Runners: []types.RunnerPlan{{Name: "default", Size: 2}}}
+	in := PassInput{Input: input, Plan: types.ComponentPlan{Component: types.ComponentEngine}}
+	count := 0
+	in.Pods = func(ctx context.Context) (map[int32][]*corev1.Pod, error) {
+		if count >= len(reads) || ctx != t.Context() {
+			t.Fatalf("unexpected pod read %d or context", count+1)
+		}
+		reply := reads[count]
+		count++
+		return map[int32][]*corev1.Pod{row.Status.Index: reply.pods}, reply.err
+	}
+	got, err := decidePlacementWait(t.Context(), in, row, placementReports(reading{}, reading{}))
+	if got != (placementWait{clear: wantClear}) || err != wantError || count != len(reads) {
+		t.Fatalf("decision = %+v, error = %v, reads = %d, want clear = %t, error = %v, reads = %d",
+			got, err, count, wantClear, wantError, len(reads))
+	}
+}
+
+func TestPlacementWait_FindsTheFailedSourceAfterAnotherInstance(t *testing.T) {
+	since := metav1.NewTime(time.Unix(100, 0))
+	pair := endedDrainPair(types.InstanceOperation{PlacementWaitSince: &since}, nil)
+	pair[0].Index = 1
+	first := types.InstanceStatus{Index: 0, Phase: types.InstancePhaseReady}
+	store, _ := newStore(first, pair[0], pair[1])
+	applyGang(t, store, map[int32][]*corev1.Pod{2: {boundPod("svc-a-engine-2-default-0", "node-b")}})
+	if got := store.placementWaitOf(2); got != nil {
+		t.Fatalf("replacement 2 still has a start at %v after source 1 failed", got)
+	}
+	if store.writes != 1 {
+		t.Errorf("got %d status writes, want one to clear the replacement's wait", store.writes)
 	}
 }

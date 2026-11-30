@@ -13,6 +13,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -25,7 +26,8 @@ func TestNewFineTunedAdapterInjector_ValidMissingOrBadJSON_OnlyBadJSONErrors(t *
 		{
 			name: "valid config",
 			configData: map[string]string{
-				fineTunedAdapterConfigMapKeyName: `{"image":"ome/agent:1","compartmentId":"c1","authType":"InstancePrincipal"}`,
+				controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
+				fineTunedAdapterConfigMapKeyName:      `{"image":"ome/agent:1","compartmentId":"c1","authType":"InstancePrincipal"}`,
 			},
 			expectError: false,
 		},
@@ -37,7 +39,8 @@ func TestNewFineTunedAdapterInjector_ValidMissingOrBadJSON_OnlyBadJSONErrors(t *
 		{
 			name: "malformed JSON returns error instead of panicking",
 			configData: map[string]string{
-				fineTunedAdapterConfigMapKeyName: `{"image": not-json`,
+				controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
+				fineTunedAdapterConfigMapKeyName:      `{"image": not-json`,
 			},
 			expectError: true,
 		},
@@ -69,7 +72,8 @@ func TestInjectFineTunedAdapter_MissingWeightReturnsError(t *testing.T) {
 	fakeClient := fakeclient.New(t)
 
 	injector, err := newFineTunedAdapterInjector(&v1.ConfigMap{Data: map[string]string{
-		fineTunedAdapterConfigMapKeyName: `{"image":"ome/agent:1","compartmentId":"c1","authType":"InstancePrincipal","memoryRequest":"100Mi","memoryLimit":"1Gi","cpuRequest":"100m","cpuLimit":"1"}`,
+		controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
+		fineTunedAdapterConfigMapKeyName:      `{"image":"ome/agent:1","compartmentId":"c1","authType":"InstancePrincipal","memoryRequest":"100Mi","memoryLimit":"1Gi","cpuRequest":"100m","cpuLimit":"1"}`,
 	}}, fakeClient)
 	assert.NoError(t, err)
 
@@ -102,7 +106,8 @@ func TestInjectFineTunedAdapter_MissingStorageURIReturnsError(t *testing.T) {
 	fakeClient := fakeclient.New(t, fakeclient.WithObjects(ftw))
 
 	injector, err := newFineTunedAdapterInjector(&v1.ConfigMap{Data: map[string]string{
-		fineTunedAdapterConfigMapKeyName: `{"image":"ome/agent:1","compartmentId":"c1","authType":"InstancePrincipal","memoryRequest":"100Mi","memoryLimit":"1Gi","cpuRequest":"100m","cpuLimit":"1"}`,
+		controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
+		fineTunedAdapterConfigMapKeyName:      `{"image":"ome/agent:1","compartmentId":"c1","authType":"InstancePrincipal","memoryRequest":"100Mi","memoryLimit":"1Gi","cpuRequest":"100m","cpuLimit":"1"}`,
 	}}, fakeClient)
 	assert.NoError(t, err)
 
@@ -130,7 +135,16 @@ func TestInjectFineTunedAdapter_MissingStorageURIReturnsError(t *testing.T) {
 // client for FineTunedWeight lookups.
 func newTestFineTunedAdapterInjector(t *testing.T, cl client.Client, authType string) *FineTunedAdapterInjector {
 	t.Helper()
-	injector, err := newFineTunedAdapterInjector(&v1.ConfigMap{Data: map[string]string{
+	cm := fineTunedAdapterTestConfig(t, authType)
+	injector, err := newFineTunedAdapterInjector(cm, cl)
+	require.NoError(t, err)
+	return injector
+}
+
+func fineTunedAdapterTestConfig(t *testing.T, authType string) *v1.ConfigMap {
+	t.Helper()
+	return &v1.ConfigMap{Data: map[string]string{
+		controllerconfig.ModelPathsConfigName: shippedConfigMap(t).Data[controllerconfig.ModelPathsConfigName],
 		fineTunedAdapterConfigMapKeyName: `{
   "image": "ghcr.io/test/fine-tuned-adapter:test",
   "compartmentId": "compartment-1",
@@ -141,9 +155,7 @@ func newTestFineTunedAdapterInjector(t *testing.T, cl client.Client, authType st
   "cpuRequest": "100m",
   "cpuLimit": "1"
 }`,
-	}}, cl)
-	require.NoError(t, err)
-	return injector
+	}}
 }
 
 // fakeClientWithWeight returns a client pre-loaded with one
@@ -213,16 +225,16 @@ func TestInjectFineTunedAdapter_HappyPath(t *testing.T) {
 	assert.Equal(t, "example-bucket", env[constants.AgentModelBucketNameEnvVarKey])
 	assert.Equal(t, "example-ns", env[constants.AgentModelNamespaceEnvVarKey])
 	assert.Equal(t, "adapters/test-adapter", env[constants.AgentModelObjectName])
-	assert.Equal(t, constants.ModelDefaultMountPath, env[constants.AgentUnzippedFineTunedWeightDirectory])
-	assert.Equal(t, constants.FineTunedWeightDownloadMountPath, env[constants.AgentZippedFineTunedWeightDirectory])
+	assert.Equal(t, "/opt/ml/model", env[constants.AgentUnzippedFineTunedWeightDirectory])
+	assert.Equal(t, "/mnt/finetuned/download", env[constants.AgentZippedFineTunedWeightDirectory])
 
 	// Mount order: zipped download dir first, then the unzipped weight
 	// destination on the shared model emptyDir with no subpath by default.
 	require.Len(t, ic.VolumeMounts, 2)
 	assert.Equal(t, constants.ModelEmptyDirVolumeName, ic.VolumeMounts[0].Name)
-	assert.Equal(t, constants.FineTunedWeightDownloadMountPath, ic.VolumeMounts[0].MountPath)
+	assert.Equal(t, "/mnt/finetuned/download", ic.VolumeMounts[0].MountPath)
 	assert.Equal(t, constants.ModelEmptyDirVolumeName, ic.VolumeMounts[1].Name)
-	assert.Equal(t, constants.ModelDefaultMountPath, ic.VolumeMounts[1].MountPath)
+	assert.Equal(t, "/opt/ml/model", ic.VolumeMounts[1].MountPath)
 	assert.Empty(t, ic.VolumeMounts[1].SubPath)
 
 	// Security context is inherited from the main container as a deep copy.
@@ -286,7 +298,7 @@ func TestInjectFineTunedAdapter_TensorRTSubPath(t *testing.T) {
 	mounts := pod.Spec.InitContainers[0].VolumeMounts
 	require.Len(t, mounts, 2)
 	assert.Equal(t, constants.TensorRTModelVolumeMountSubPath, mounts[1].SubPath)
-	assert.Equal(t, constants.ModelDefaultMountPath, mounts[1].MountPath)
+	assert.Equal(t, "/opt/ml/model", mounts[1].MountPath)
 }
 
 // TestInjectFineTunedAdapter_CohereTFew pins the TFew stacked-serving
@@ -305,14 +317,14 @@ func TestInjectFineTunedAdapter_CohereTFew(t *testing.T) {
 	ic := pod.Spec.InitContainers[0]
 
 	require.Len(t, ic.VolumeMounts, 2)
-	assert.Equal(t, constants.CohereTFewFineTunedWeightVolumeMountPath, ic.VolumeMounts[1].MountPath)
+	assert.Equal(t, "/opt/ml/tfew", ic.VolumeMounts[1].MountPath)
 	assert.Equal(t, constants.FineTunedWeightVolumeMountSubPath, ic.VolumeMounts[1].SubPath)
 
 	env := map[string]string{}
 	for _, e := range ic.Env {
 		env[e.Name] = e.Value
 	}
-	assert.Equal(t, constants.CohereTFewFineTunedWeightVolumeMountPath,
+	assert.Equal(t, "/opt/ml/tfew",
 		env[constants.AgentUnzippedFineTunedWeightDirectory])
 }
 
@@ -450,6 +462,7 @@ func newErrPathFineTunedAdapterInjector(t *testing.T, objects ...*v1beta1.FineTu
 		CompartmentId: "ocid1.compartment.oc1..test",
 		AuthType:      "InstancePrincipal",
 		client:        fakeclient.New(t, fakeclient.WithObjects(weights...)),
+		paths:         shippedModelPaths(t),
 	}
 }
 
@@ -484,6 +497,59 @@ func TestInjectFineTunedAdapter_EmptyBucketOrObjectPathIsRefused(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), uri)
 			assert.Empty(t, pod.Spec.InitContainers)
+		})
+	}
+}
+
+func TestFineTunedAdapterPathsComeFromTheModelPathsBlock(t *testing.T) {
+	cl := fakeClientWithWeight(t, "weight", "oci://n/example-ns/b/example-bucket/o/weight")
+	cm := fineTunedAdapterTestConfig(t, "InstancePrincipal")
+	cm.Data[controllerconfig.ModelPathsConfigName] = `{"modelMountPath":"/models","tfewWeightMountPath":"/adapters","fineTunedWeightDownloadPath":"/archives"}`
+	injector, err := newFineTunedAdapterInjector(cm, cl)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		path        string
+		annotations map[string]string
+	}{
+		{"/models", nil},
+		{"/adapters", map[string]string{constants.BaseModelVendorAnnotationKey: string(constants.Cohere), constants.FineTunedWeightFTStrategyKey: string(constants.TFewTrainingStrategy)}},
+	} {
+		pod := adapterTestPod("weight", tc.annotations)
+		require.NoError(t, injector.InjectFineTunedAdapter(pod))
+		require.Len(t, pod.Spec.InitContainers, 1)
+		ic := pod.Spec.InitContainers[0]
+		require.Len(t, ic.VolumeMounts, 2)
+		require.Equal(t, "/archives", ic.VolumeMounts[0].MountPath)
+		require.Equal(t, tc.path, ic.VolumeMounts[1].MountPath)
+		require.Contains(t, ic.Env, v1.EnvVar{Name: constants.AgentZippedFineTunedWeightDirectory, Value: "/archives"})
+		require.Contains(t, ic.Env, v1.EnvVar{Name: constants.AgentUnzippedFineTunedWeightDirectory, Value: tc.path})
+	}
+	cm.Data[controllerconfig.ModelPathsConfigName] = `{"fineTunedWeightDownloadPath":"/archives"}`
+	bare, err := newFineTunedAdapterInjector(cm, cl)
+	require.NoError(t, err)
+	pod := adapterTestPod("weight", nil)
+	require.ErrorContains(t, bare.InjectFineTunedAdapter(pod), "modelPaths.modelMountPath")
+	require.Empty(t, pod.Spec.InitContainers)
+}
+
+func TestFineTunedAdapterNamesMissingDownloadAndTFewPaths(t *testing.T) {
+	cl := fakeClientWithWeight(t, "weight", "oci://n/example-ns/b/example-bucket/o/weight")
+	for _, tc := range []struct {
+		name, block string
+	}{
+		{"fineTunedWeightDownloadPath", `{"tfewWeightMountPath":"/adapters"}`},
+		{"tfewWeightMountPath", `{"fineTunedWeightDownloadPath":"/archives"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := fineTunedAdapterTestConfig(t, "InstancePrincipal")
+			cm.Data[controllerconfig.ModelPathsConfigName] = tc.block
+			injector, err := newFineTunedAdapterInjector(cm, cl)
+			require.NoError(t, err)
+			pod := adapterTestPod("weight", map[string]string{
+				constants.BaseModelVendorAnnotationKey: string(constants.Cohere), constants.FineTunedWeightFTStrategyKey: string(constants.TFewTrainingStrategy),
+			})
+			require.ErrorContains(t, injector.InjectFineTunedAdapter(pod), "modelPaths."+tc.name)
+			require.Empty(t, pod.Spec.InitContainers)
 		})
 	}
 }

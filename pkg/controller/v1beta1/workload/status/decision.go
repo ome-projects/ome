@@ -1,6 +1,7 @@
 package status
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -453,19 +454,17 @@ func StampUpdatingInPlace(ctx context.Context, input types.ReconcileInput, idx i
 		read = &types.InstanceStatus{Index: idx}
 	}
 	decidedOn := Capture(read)
-	var openSince *metav1.Time
+	var opened metav1.Time
 	var entry InPlaceEntry
-	err := input.MutateInstance(ctx, idx, func(s *types.InstanceStatus) bool {
-		openSince, entry = nil, InPlaceEntry{Open: true}
+	err := mutateUpdateEntry(ctx, input, idx, func(s *types.InstanceStatus) bool {
+		opened, entry = now, InPlaceEntry{Open: true, ActiveOrdinal: s.ActiveOrdinal}
 		inFlight := types.Owner(s) == types.OwnerUpdate && s.Operation.Type == types.InstanceOperationUpdate
 		if inFlight && s.Operation.Step == types.UpdateStepInPlace && s.TargetRevision == targetRev {
-			started := s.Operation.StartedAt
-			openSince = &started
+			opened = s.Operation.StartedAt
 			return false
 		}
 		if inFlight && s.Operation.TargetRevision == targetRev && s.TargetRevision == targetRev {
-			started := s.Operation.StartedAt
-			openSince = &started
+			opened = s.Operation.StartedAt
 			op := *s.Operation
 			op.Step = types.UpdateStepInPlace
 			op.LastProgressAt = now
@@ -497,12 +496,14 @@ func StampUpdatingInPlace(ctx context.Context, input types.ReconcileInput, idx i
 	if !entry.Open {
 		return entry, nil
 	}
-	return entry, entryStampAttemptStarted(ctx, input, targetRev, openSince)
+	return entry, entryStampAttemptStarted(ctx, input, targetRev, opened.Time)
 }
 
 // InPlaceEntry is what the write that opens an in-place attempt found on
 // the live row.
 type InPlaceEntry struct {
+	// ActiveOrdinal identifies the pod to keep when a failed surge left a second pod.
+	ActiveOrdinal int32
 	// Open reports that the row carries the attempt toward the target, so
 	// the pass may go on to the pods.
 	Open bool
@@ -549,17 +550,16 @@ func ResumeRecreating(ctx context.Context, input types.ReconcileInput, idx int32
 // row.
 func recreateEntry(ctx context.Context, input types.ReconcileInput, idx int32, targetRev, reason string, strategy types.UpdateStrategyType, timeout time.Duration, runningNeverServed, resumed bool) (int64, bool, error) {
 	var observedIncarnation int64
-	var openSince *metav1.Time
+	var opened metav1.Time
 	open := true
-	err := input.MutateInstance(ctx, idx, func(s *types.InstanceStatus) bool {
-		openSince, open = nil, true
+	err := mutateUpdateEntry(ctx, input, idx, func(s *types.InstanceStatus) bool {
+		open = true
 		observedIncarnation = s.Incarnation
 		carries := s.Phase == types.InstancePhaseUpdating &&
 			s.Operation != nil && s.Operation.Type == types.InstanceOperationUpdate &&
 			s.Operation.Step == types.UpdateStepDrain
 		if carries && s.TargetRevision == targetRev && s.Incarnation > 0 {
-			started := s.Operation.StartedAt
-			openSince = &started
+			opened = s.Operation.StartedAt
 			return false
 		}
 		if resumed && !carries {
@@ -577,6 +577,7 @@ func recreateEntry(ctx context.Context, input types.ReconcileInput, idx int32, t
 			s.RunningRevision = ""
 		}
 		now := metav1.NewTime(input.Now())
+		opened = now
 		s.Operation = &types.InstanceOperation{
 			ID:             fmt.Sprintf("update-%d-%d", idx, now.Unix()),
 			Type:           types.InstanceOperationUpdate,
@@ -593,7 +594,20 @@ func recreateEntry(ctx context.Context, input types.ReconcileInput, idx int32, t
 	if err != nil || !open {
 		return observedIncarnation, open, err
 	}
-	return observedIncarnation, true, entryStampAttemptStarted(ctx, input, targetRev, openSince)
+	return observedIncarnation, true, entryStampAttemptStarted(ctx, input, targetRev, opened.Time)
+}
+
+// The write that opens an update also checks its budget. Each retry counts the
+// Instances on the same copy of the replica that it writes.
+func mutateUpdateEntry(ctx context.Context, input types.ReconcileInput, idx int32, mutate func(*types.InstanceStatus) bool) error {
+	if input.UpdateStartPrecondition == nil {
+		return input.MutateInstance(ctx, idx, mutate)
+	}
+	mutations := []types.InstanceMutation{{Index: idx, Mutate: mutate, BatchPrecondition: input.UpdateStartPrecondition}}
+	if input.ApplyInstanceMutations != nil {
+		return input.ApplyInstanceMutations(ctx, mutations)
+	}
+	return Apply(ctx, input, mutations)
 }
 
 // StampRestarting idempotently stamps Phase=Restarting + Restart/Drain
@@ -617,10 +631,22 @@ func recreateEntry(ctx context.Context, input types.ReconcileInput, idx int32, t
 // a reader anchored on the time must see. A stored record that differs
 // in nothing is left as it is.
 func StampRestarting(ctx context.Context, input types.ReconcileInput, idx int32, reason string, timeout time.Duration, failure *types.InstanceTermination) (int64, error) {
+	return StartRepairForRevision(ctx, input, idx, reason, timeout, failure, "")
+}
+
+// StartRepairForRevision opens or resumes the repair. Its stored start time identifies the retry it can claim.
+func StartRepairForRevision(ctx context.Context, input types.ReconcileInput, idx int32, reason string, timeout time.Duration, failure *types.InstanceTermination, retryRevision string) (int64, error) {
+	return StartRepairFromPods(ctx, input, idx, reason, timeout, failure, retryRevision, nil)
+}
+
+// StartRepairFromPods can identify the version to rebuild from the pods the repair will replace.
+func StartRepairFromPods(ctx context.Context, input types.ReconcileInput, idx int32, reason string, timeout time.Duration, failure *types.InstanceTermination, retryRevision string, lostRevision func(int64) string) (int64, error) {
+	var opened metav1.Time
 	var observedIncarnation int64
-	err := input.MutateInstance(ctx, idx, func(s *types.InstanceStatus) bool {
+	err := mutateRepairRow(ctx, input, idx, func(s *types.InstanceStatus, currentRevision string) bool {
 		if s.Phase == types.InstancePhaseRestarting &&
 			s.Operation != nil && s.Operation.Type == types.InstanceOperationRestart {
+			opened = s.Operation.StartedAt
 			observedIncarnation = s.Incarnation
 			return false
 		}
@@ -628,11 +654,11 @@ func StampRestarting(ctx context.Context, input types.ReconcileInput, idx int32,
 			captured := *failure
 			s.LastFailure = &captured
 		}
-		pinned := ""
+		operationRevision := ""
 		retries := int32(0)
 		if s.Operation != nil {
 			if s.RunningRevision == "" && s.TargetRevision == "" {
-				pinned = s.Operation.TargetRevision
+				operationRevision = s.Operation.TargetRevision
 			}
 			if s.Phase == types.InstancePhaseFailed && s.Operation.Type == types.InstanceOperationRestart {
 				retries = s.Operation.RetryCount + 1
@@ -645,20 +671,39 @@ func StampRestarting(ctx context.Context, input types.ReconcileInput, idx int32,
 		observedIncarnation = s.Incarnation
 		s.Phase = types.InstancePhaseRestarting
 		now := metav1.NewTime(input.Now())
+		revision := recordRepairRevisionForHold(input, s, currentRevision, operationRevision, lostRevision)
+		opened = now
 		s.Operation = &types.InstanceOperation{
 			ID:             fmt.Sprintf("restart-%d-%d", idx, now.Unix()),
 			Type:           types.InstanceOperationRestart,
 			Step:           types.RestartStepDrain,
 			Reason:         reason,
-			StartedAt:      now,
+			StartedAt:      cmp.Or(input.NewRetryHolds[revision], now),
 			LastProgressAt: now,
 			Deadline:       types.DeadlineAt(now, timeout),
 			RetryCount:     retries,
-			TargetRevision: pinned,
+			TargetRevision: operationRevision,
 		}
 		return true
 	})
+	if err == nil && retryRevision != "" {
+		err = entryStampAttemptStarted(ctx, input, retryRevision, opened.Time)
+	}
 	return observedIncarnation, err
+}
+
+// Save the version and its start time together when a hold depends on which pods the repair will rebuild.
+func recordRepairRevisionForHold(input types.ReconcileInput, row *types.InstanceStatus, currentRevision, operationRevision string, lostRevision func(int64) string) string {
+	revision := cmp.Or(row.RunningRevision, row.TargetRevision, operationRevision)
+	if len(input.NewRetryHolds) == 0 || lostRevision == nil ||
+		(row.RunningRevision != "" && row.RunningRevision == currentRevision) {
+		return revision
+	}
+	if fromPods := lostRevision(row.Incarnation); fromPods != "" && fromPods != revision {
+		row.RunningRevision = fromPods
+		return fromPods
+	}
+	return revision
 }
 
 // ResumeRestarting reads whether the live row still carries the open
@@ -715,13 +760,34 @@ func RestartReplacesItsRebuiltSet(ctx context.Context, input types.ReconcileInpu
 // Any other row is left alone: the repair ended, or another pass owns the
 // row.
 func StampRestartRevision(ctx context.Context, input types.ReconcileInput, idx int32, rev string) error {
-	return input.MutateInstance(ctx, idx, func(s *types.InstanceStatus) bool {
+	return saveRestartRevision(ctx, input, idx, rev, false)
+}
+
+// RecordLostPodRevision keeps the component's current version when the live repair already names it.
+func RecordLostPodRevision(ctx context.Context, input types.ReconcileInput, idx int32, rev string) error {
+	return saveRestartRevision(ctx, input, idx, rev, true)
+}
+
+func saveRestartRevision(ctx context.Context, input types.ReconcileInput, idx int32, rev string, keepCurrent bool) error {
+	return mutateRepairRow(ctx, input, idx, func(s *types.InstanceStatus, currentRevision string) bool {
 		if s.Phase != types.InstancePhaseRestarting || s.Operation == nil ||
 			s.Operation.Type != types.InstanceOperationRestart || s.RunningRevision == rev {
 			return false
 		}
+		if keepCurrent && currentRevision != "" && s.RunningRevision == currentRevision {
+			return false
+		}
 		s.RunningRevision = rev
 		return true
+	})
+}
+
+func mutateRepairRow(ctx context.Context, input types.ReconcileInput, idx int32, change func(*types.InstanceStatus, string) bool) error {
+	if input.MutateInstanceWithCurrentRevision != nil {
+		return input.MutateInstanceWithCurrentRevision(ctx, idx, change)
+	}
+	return input.MutateInstance(ctx, idx, func(row *types.InstanceStatus) bool {
+		return change(row, input.ObservedState.CurrentRevision)
 	})
 }
 
@@ -774,9 +840,9 @@ func StampRecreateFromInPlace(ctx context.Context, input types.ReconcileInput, i
 // but a different Step namespace).
 func StampSurging(ctx context.Context, input types.ReconcileInput, idx int32, targetRev string, strategy types.UpdateStrategyType, timeout time.Duration) error {
 	now := metav1.NewTime(input.Now())
-	var openSince *metav1.Time
+	var opened metav1.Time
 	err := input.MutateInstance(ctx, idx, func(s *types.InstanceStatus) bool {
-		openSince = nil
+		opened = now
 		// Already surging toward this target — no-op, whether the row is
 		// still Updating or the escalator has since failed it. A Failed
 		// row is not resurrected toward the same target; only a new
@@ -785,8 +851,7 @@ func StampSurging(ctx context.Context, input types.ReconcileInput, idx int32, ta
 			SurgeUpdateStep(s.Operation.Step) &&
 			s.TargetRevision == targetRev &&
 			(s.Phase == types.InstancePhaseUpdating || s.Phase == types.InstancePhaseFailed) {
-			started := s.Operation.StartedAt
-			openSince = &started
+			opened = s.Operation.StartedAt
 			return false
 		}
 		s.Phase = types.InstancePhaseUpdating
@@ -806,7 +871,7 @@ func StampSurging(ctx context.Context, input types.ReconcileInput, idx int32, ta
 	if err != nil {
 		return err
 	}
-	return entryStampAttemptStarted(ctx, input, targetRev, openSince)
+	return entryStampAttemptStarted(ctx, input, targetRev, opened.Time)
 }
 
 // StampSurgeDrainStep moves the surge operation from Step=Surge to
@@ -845,6 +910,21 @@ func StampReadyOnRevision(ctx context.Context, input types.ReconcileInput, idx i
 		return err
 	}
 	return RetryBlockPruneOnPromote(ctx, input, rev)
+}
+
+// FinishServingRebuild records the revision the pod serves. A pass with
+// an older copy of the row must leave the current attempt alone.
+func FinishServingRebuild(ctx context.Context, input types.ReconcileInput, row *types.InstanceStatus) (bool, error) {
+	before := Capture(row)
+	rev := row.TargetRevision
+	ready := ReadyOnRevisionMutation(row.Index, rev, input.Now())
+	changed, err := ApplyStamp(ctx, input, row.Index, func(live *types.InstanceStatus) bool {
+		return before.Matches(*live) && ready.Mutate(live)
+	})
+	if err != nil || !changed {
+		return false, err
+	}
+	return true, RetryBlockPruneOnPromote(ctx, input, rev)
 }
 
 // ReadyOnRevisionMutation is the promote terminator as a mutation, for
@@ -989,25 +1069,13 @@ func StampStep(
 	return write.commit(ctx, input, []types.InstanceMutation{mutation}, "", nil)
 }
 
-// RetryBlockAttemptStarted marks an existing due-Backoff RetryBlock
-// RetryInProgress once a fresh attempt actually starts — i.e. after
-// every dispatcher budget and coordination gate admitted it. Flipping at
-// detect time would strand RetryInProgress when a budget denies the
-// start. No block, or any non-Backoff state, records nothing: a fresh
-// start with no prior failure needs no block. Idempotent across passes.
+// RetryBlockAttemptStarted marks a retry in progress after admission if the live record is due.
 func RetryBlockAttemptStarted(ctx context.Context, input types.ReconcileInput, targetRev string) error {
-	if input.MutateRetryBlock == nil {
-		return nil
-	}
-	if err := input.MutateRetryBlock(ctx, targetRev, RetryBlockStartAttempt); err != nil {
-		return fmt.Errorf("mark retry in progress (rev=%s): %w", targetRev, err)
-	}
-	return nil
+	return entryStampAttemptStarted(ctx, input, targetRev, input.Now())
 }
 
-// RetryBlockStartAttempt is the RetryBlock half of an attempt
-// start: a due block moves to RetryInProgress, anything else is left
-// alone.
+// RetryBlockStartAttempt marks a waiting retry in progress. A gang rebuilding a lost replacement
+// uses it directly because that loss already counted and the replacement can start immediately.
 func RetryBlockStartAttempt(rb *types.RetryBlock) types.RetryBlockDisposition {
 	if rb.State != types.RetryBlockBackoff {
 		return types.RetryBlockUnchanged
@@ -1016,28 +1084,23 @@ func RetryBlockStartAttempt(rb *types.RetryBlock) types.RetryBlockDisposition {
 	return types.RetryBlockPersist
 }
 
-// entryStampAttemptStarted is the RetryBlock half of an update entry
-// stamp, which runs again on every pass of its attempt. openSince is nil
-// on the pass that opened the attempt, and otherwise the time it opened.
-// An attempt open since before the block was due belongs to the wave the
-// block already counts and starts nothing on the ladder; one opened once
-// it was due is the attempt the ladder admitted, so a later pass lands
-// the flip an earlier one did not.
-func entryStampAttemptStarted(ctx context.Context, input types.ReconcileInput, targetRev string, openSince *metav1.Time) error {
-	if openSince == nil {
-		return RetryBlockAttemptStarted(ctx, input, targetRev)
-	}
-	if input.MutateRetryBlock == nil {
-		return nil
-	}
-	since := *openSince
-	err := input.MutateRetryBlock(ctx, targetRev, func(rb *types.RetryBlock) types.RetryBlockDisposition {
-		if rb.NextRetryAt != nil && since.Before(rb.NextRetryAt) {
+// RetryBlockStartAttemptAt checks the live record against the attempt's start time.
+// Another Instance can fail in the same pass and set a new retry time.
+func RetryBlockStartAttemptAt(at time.Time) func(*types.RetryBlock) types.RetryBlockDisposition {
+	return func(rb *types.RetryBlock) types.RetryBlockDisposition {
+		if rb.State == types.RetryBlockBackoff && rb.NextRetryAt != nil && at.Before(rb.NextRetryAt.Time) {
 			return types.RetryBlockUnchanged
 		}
 		return RetryBlockStartAttempt(rb)
-	})
-	if err != nil {
+	}
+}
+
+// An operation can span several passes. Its original start time determines which retry it belongs to.
+func entryStampAttemptStarted(ctx context.Context, input types.ReconcileInput, targetRev string, at time.Time) error {
+	if input.MutateRetryBlock == nil {
+		return nil
+	}
+	if err := input.MutateRetryBlock(ctx, targetRev, RetryBlockStartAttemptAt(at)); err != nil {
 		return fmt.Errorf("mark retry in progress (rev=%s): %w", targetRev, err)
 	}
 	return nil
@@ -1055,16 +1118,9 @@ func RowRemembersCrashOn(rows []types.InstanceStatus, rev string) bool {
 	return false
 }
 
-// RetryBlockPruneOnPromote removes the RetryBlock for rev once the
-// subject converges there: a converged subject leaves no active block.
-// A subject has not converged while a row Ready on rev remembers a crash
-// of its promoted pod set (RowRemembersCrashOn): the block counts that
-// crash and paces its rebuild, and the prune of a block its rows outlived
-// clears it once they do. A Held block is never pruned here: one row
-// converging on a revision whose ladder holds, on an attempt admitted
-// before the hold, does not make the revision sound, and the hold lasts
-// until a different target revision arrives or an operator releases it.
-// No-op when the adapter did not wire MutateRetryBlock, or rev is empty.
+// RetryBlockPruneOnPromote clears the revision's retry record unless it is Held
+// or a Ready Instance on the revision still records a crash. One Instance can
+// reach the revision while another still needs to retry.
 func RetryBlockPruneOnPromote(ctx context.Context, input types.ReconcileInput, rev string) error {
 	if input.MutateRetryBlock == nil || rev == "" || RowRemembersCrashOn(input.ObservedState.InstanceStatuses, rev) {
 		return nil

@@ -35,6 +35,9 @@ func completeSettings() *viper.Viper {
 	v.Set("model.object_name", "weights/adapter.zip")
 	v.Set("unzipped_fine_tuned_weight_directory", "/mnt/unzipped-ft-models")
 	v.Set("zipped_fine_tuned_weight_directory", "/mnt/zipped-ft-models")
+	v.Set("fine_tuned_adapter.download_chunk_size_mb", 128)
+	v.Set("fine_tuned_adapter.download_threads", 12)
+	v.Set("fine_tuned_adapter.big_file_threshold_mb", 200)
 	return v
 }
 

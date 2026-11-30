@@ -2,6 +2,7 @@ package workload_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -24,6 +25,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1304,11 +1307,13 @@ const (
 // kubelet + fake clock + in-memory RetryBlock store + IR-backed
 // InstanceStatus round-trip.
 type recoveryHarness struct {
-	t    *testing.T
-	ctx  context.Context
-	c    client.Client
-	isvc *v1beta1.InferenceService
-	clk  *clocktesting.FakeClock
+	// lastPlan lists the instances the most recent reconcile was asked to keep.
+	lastPlan *workloadtypes.ComponentPlan
+	t        *testing.T
+	ctx      context.Context
+	c        client.Client
+	isvc     *v1beta1.InferenceService
+	clk      *clocktesting.FakeClock
 
 	multiPod bool
 	// workers is the worker count of a multi-pod Instance; zero reads as
@@ -1383,7 +1388,7 @@ type recoveryHarness struct {
 	events   []string
 	// gate, when set, is the coordination UpdateGate the passes consult
 	// before a fresh start opens.
-	gate func(_ string, strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (bool, workloadtypes.RolloutHoldGate, string)
+	gate func(_ int32, _ string, strategy workloadtypes.UpdateStrategyType, inFlight workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string)
 	// drainGate, when set, is the coordination DrainGate a surge asks
 	// before its old pod leaves rotation.
 	drainGate func(sourcePods []string) (bool, workloadtypes.RolloutHoldGate, string)
@@ -1901,12 +1906,17 @@ func (h *recoveryHarness) kubelet() {
 				h.lateTerminations[wedgeKey(pod)] = termination
 				termination = nil
 			}
+			// A container restart increments the count the kubelet last reported for this pod.
+			restarts := int32(1)
+			if prior := priorContainerStatus(pod); prior != nil {
+				restarts = prior.RestartCount + 1
+			}
 			pod.Status.Phase = corev1.PodRunning
 			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
 				Name:                 pod.Spec.Containers[0].Name,
 				Image:                image,
 				Ready:                false,
-				RestartCount:         1,
+				RestartCount:         restarts,
 				State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(h.clk.Now())}},
 				LastTerminationState: corev1.ContainerState{Terminated: termination},
 			}}
@@ -2570,11 +2580,7 @@ func (h *recoveryHarness) eventCount(reason workloadtypes.EventReason) int {
 	return n
 }
 
-// interceptDelete is the kubelet termination model's apiserver half: with
-// podGrace set, a pod's first delete pins it as Terminating (through the
-// harness finalizer) and records when the grace its delete names elapses
-// on the fake clock; the pod's own grace applies to a delete that names
-// none. Without podGrace the delete goes straight to the fake client.
+// A finalizer keeps each deleted pod in the fake API until its simulated kubelet finishes.
 func (h *recoveryHarness) interceptDelete(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 	pod, ok := obj.(*corev1.Pod)
 	if !ok || h.podGrace <= 0 {
@@ -2584,39 +2590,259 @@ func (h *recoveryHarness) interceptDelete(ctx context.Context, cl client.WithWat
 	if err := cl.Get(ctx, client.ObjectKeyFromObject(pod), stored); err != nil {
 		return err
 	}
-	options := &client.DeleteOptions{}
-	for _, opt := range opts {
-		opt.ApplyToDelete(options)
+	options := (&client.DeleteOptions{}).ApplyOptions(opts)
+	if err := checkPodDeletePreconditions(stored, options.Preconditions); err != nil {
+		return err
 	}
 	if options.GracePeriodSeconds != nil && *options.GracePeriodSeconds == 0 {
-		// A grace-0 delete removes the object without its kubelet's say,
-		// so the termination model's stand-in finalizer comes off first.
-		// On a pod already Terminating that write is itself what takes
-		// the object out of the fake apiserver, and the delete behind it
-		// then finds nothing; the request succeeded either way, as a
-		// grace-0 delete does on a cluster.
-		stored.Finalizers = removeString(stored.Finalizers, terminationFinalizer)
-		if err := cl.Update(ctx, stored); err != nil {
-			return err
+		if err := cl.Delete(ctx, stored, options); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if slices.Contains(stored.Finalizers, terminationFinalizer) {
+			if err := releasePodFinalizer(ctx, cl, stored, true); err != nil {
+				return err
+			}
 		}
 		delete(h.terminatingUntil, pod.Name)
-		if err := cl.Delete(ctx, stored, opts...); err != nil && !apierrors.IsNotFound(err) {
-			return err
-		}
 		return nil
 	}
-	if stored.DeletionTimestamp == nil {
-		grace := h.podGrace
-		if options.GracePeriodSeconds != nil {
-			grace = time.Duration(*options.GracePeriodSeconds) * time.Second
-		}
-		h.terminatingUntil[pod.Name] = h.clk.Now().Add(grace)
-		stored.Finalizers = append(stored.Finalizers, terminationFinalizer)
-		if err := cl.Update(ctx, stored); err != nil {
+	if stored.DeletionTimestamp != nil {
+		return cl.Delete(ctx, stored, options)
+	}
+	return h.beginPodTermination(ctx, cl, stored, options)
+}
+
+func checkPodDeletePreconditions(pod *corev1.Pod, pre *metav1.Preconditions) error {
+	if pre == nil {
+		return nil
+	}
+	if pre.UID != nil && *pre.UID != pod.UID {
+		return apierrors.NewConflict(corev1.Resource("pods"), pod.Name,
+			fmt.Errorf("delete requested pod UID %q, stored UID is %q", *pre.UID, pod.UID))
+	}
+	if pre.ResourceVersion != nil && *pre.ResourceVersion != pod.ResourceVersion {
+		return apierrors.NewConflict(corev1.Resource("pods"), pod.Name,
+			fmt.Errorf("delete requested pod version %q, stored version is %q", *pre.ResourceVersion, pod.ResourceVersion))
+	}
+	return nil
+}
+
+func (h *recoveryHarness) beginPodTermination(ctx context.Context, cl client.WithWatch, pod *corev1.Pod, options *client.DeleteOptions) error {
+	addFinalizer := !slices.Contains(pod.Finalizers, terminationFinalizer)
+	if addFinalizer {
+		pod.Finalizers = append(pod.Finalizers, terminationFinalizer)
+		if err := cl.Update(ctx, pod); err != nil {
 			return err
 		}
+		// Update returns the version that added the finalizer. Any later edit needs a new delete decision.
+		if pre := options.Preconditions; pre != nil && pre.ResourceVersion != nil {
+			options.Preconditions = &metav1.Preconditions{UID: pre.UID, ResourceVersion: &pod.ResourceVersion}
+		}
 	}
-	return cl.Delete(ctx, stored, opts...)
+	if err := cl.Delete(ctx, pod, options); err != nil {
+		if addFinalizer {
+			return errors.Join(err, releasePodFinalizer(ctx, cl, pod, false))
+		}
+		return err
+	}
+	grace := h.podGrace
+	if options.GracePeriodSeconds != nil {
+		grace = time.Duration(*options.GracePeriodSeconds) * time.Second
+	}
+	h.terminatingUntil[pod.Name] = h.clk.Now().Add(grace)
+	return nil
+}
+
+// The grace period belongs to one pod. A replacement can take its name as soon as the finalizer comes off.
+func releasePodFinalizer(ctx context.Context, cl client.WithWatch, pod *corev1.Pod, terminating bool) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &corev1.Pod{}
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(pod), current); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if current.UID != pod.UID || (current.DeletionTimestamp != nil) != terminating ||
+			!slices.Contains(current.Finalizers, terminationFinalizer) {
+			return nil
+		}
+		current.Finalizers = removeString(current.Finalizers, terminationFinalizer)
+		return client.IgnoreNotFound(cl.Update(ctx, current))
+	})
+}
+
+// A matching version lets deletion start. A stale request leaves the pod live with its grace period untouched.
+func TestInterceptDelete_VersionPreconditionSurvivesTheHarnessFinalizerWrite(t *testing.T) {
+	h := newRecoveryHarness(t, false)
+	h.podGrace = 30 * time.Second
+	mkpod := func(name string) *corev1.Pod {
+		t.Helper()
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: recoveryNS},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: goodImage}}}}
+		if err := h.c.Create(h.ctx, pod); err != nil {
+			t.Fatalf("create pod %s: %v", name, err)
+		}
+		got := &corev1.Pod{}
+		if err := h.c.Get(h.ctx, client.ObjectKey{Namespace: recoveryNS, Name: name}, got); err != nil {
+			t.Fatalf("get pod %s: %v", name, err)
+		}
+		return got
+	}
+	current := func(name string) *corev1.Pod {
+		t.Helper()
+		got := &corev1.Pod{}
+		if err := h.c.Get(h.ctx, client.ObjectKey{Namespace: recoveryNS, Name: name}, got); err != nil {
+			t.Fatalf("get pod %s: %v", name, err)
+		}
+		return got
+	}
+
+	fresh := mkpod("precondition-fresh")
+	if err := h.c.Delete(h.ctx, fresh, client.Preconditions{UID: &fresh.UID, ResourceVersion: &fresh.ResourceVersion}); err != nil {
+		t.Fatalf("delete with the version as read: %v", err)
+	}
+	if got := current(fresh.Name); got.DeletionTimestamp == nil {
+		t.Fatalf("pod %s is not Terminating after its versioned delete", fresh.Name)
+	}
+	if _, ok := h.terminatingUntil[fresh.Name]; !ok {
+		t.Fatalf("pod %s has no recorded deletion deadline after its versioned delete", fresh.Name)
+	}
+
+	stale := mkpod("precondition-stale")
+	read := current(stale.Name)
+	read.Annotations = map[string]string{"model.example.com/touch": "1"}
+	if err := h.c.Update(h.ctx, read); err != nil {
+		t.Fatalf("move the record past the read version: %v", err)
+	}
+	if err := h.c.Delete(h.ctx, stale, client.Preconditions{UID: &stale.UID, ResourceVersion: &stale.ResourceVersion}); !apierrors.IsConflict(err) {
+		t.Fatalf("delete with a stale version = %v, want a conflict", err)
+	}
+	if got := current(stale.Name); got.DeletionTimestamp != nil {
+		t.Fatalf("pod %s went Terminating on a refused delete", stale.Name)
+	}
+	if _, ok := h.terminatingUntil[stale.Name]; ok {
+		t.Fatalf("pod %s recorded a deletion deadline on a refused delete", stale.Name)
+	}
+	live := current(stale.Name)
+	if err := h.c.Delete(h.ctx, live, client.Preconditions{UID: &live.UID, ResourceVersion: &live.ResourceVersion}); err != nil {
+		t.Fatalf("delete with the version re-read: %v", err)
+	}
+	if got := current(stale.Name); got.DeletionTimestamp == nil {
+		t.Fatalf("pod %s is not Terminating after its re-read delete", stale.Name)
+	}
+
+	instant := mkpod("precondition-instant")
+	zero := int64(0)
+	if err := h.c.Delete(h.ctx, instant, client.GracePeriodSeconds(zero), client.Preconditions{UID: &instant.UID, ResourceVersion: &instant.ResourceVersion}); err != nil {
+		t.Fatalf("grace-0 delete with the version as read: %v", err)
+	}
+	if err := h.c.Get(h.ctx, client.ObjectKey{Namespace: recoveryNS, Name: instant.Name}, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("get after grace-0 versioned delete = %v, want NotFound", err)
+	}
+}
+
+func TestInterceptDeleteKeepsAPodEditedAfterTheFinalizerWrite(t *testing.T) {
+	h := newRecoveryHarness(t, false)
+	h.podGrace = time.Minute
+	base := fake.NewClientBuilder().WithScheme(h.c.Scheme()).Build()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "runner", Namespace: recoveryNS, UID: "first"}}
+	if err := base.Create(h.ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	writer := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, next client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if err := next.Update(ctx, obj, opts...); err != nil {
+				return err
+			}
+			if !slices.Contains(obj.GetFinalizers(), terminationFinalizer) {
+				return nil
+			}
+			changed := obj.(*corev1.Pod).DeepCopy()
+			changed.Labels = map[string]string{"version": "two"}
+			return next.Update(ctx, changed)
+		},
+	})
+	err := h.interceptDelete(h.ctx, writer, pod, client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion})
+	if !apierrors.IsConflict(err) {
+		t.Errorf("delete after a second writer changed the pod = %v, want a conflict", err)
+	}
+	got := &corev1.Pod{}
+	if err := base.Get(h.ctx, client.ObjectKeyFromObject(pod), got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Labels["version"] != "two" || got.DeletionTimestamp != nil || len(got.Finalizers) != 0 {
+		t.Errorf("pod version %s has labels %v, deletion time %v and finalizers %v",
+			got.ResourceVersion, got.Labels, got.DeletionTimestamp, got.Finalizers)
+	}
+	if _, ok := h.terminatingUntil[pod.Name]; ok {
+		t.Error("the refused delete recorded a deadline")
+	}
+}
+
+func TestInterceptDeleteKeepsTheNextPodWithTheSameName(t *testing.T) {
+	h := newRecoveryHarness(t, false)
+	h.podGrace = time.Minute
+	base := fake.NewClientBuilder().WithScheme(h.c.Scheme()).Build()
+	first := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "runner", Namespace: recoveryNS, UID: "first", Finalizers: []string{terminationFinalizer},
+	}}
+	if err := base.Create(h.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Delete(h.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKeyFromObject(first)
+	if err := base.Get(h.ctx, key, first); err != nil {
+		t.Fatal(err)
+	}
+	second := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, UID: "second"}}
+	writer := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, next client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if err := next.Update(ctx, obj, opts...); err != nil {
+				return err
+			}
+			return next.Create(ctx, second)
+		},
+	})
+	pre := client.Preconditions{UID: &first.UID, ResourceVersion: &first.ResourceVersion}
+	if err := h.interceptDelete(h.ctx, writer, first, client.GracePeriodSeconds(0), pre); err != nil {
+		t.Fatalf("finish deleting the first pod: %v", err)
+	}
+	got := &corev1.Pod{}
+	if err := base.Get(h.ctx, key, got); err != nil {
+		t.Fatalf("read the second pod after deleting the first: %v", err)
+	}
+	if got.UID != second.UID || got.DeletionTimestamp != nil {
+		t.Fatalf("got pod %q with deletion time %v, want the live second pod", got.UID, got.DeletionTimestamp)
+	}
+}
+
+func TestInterceptDeleteChecksThePodUIDBeforeChangingIt(t *testing.T) {
+	for _, grace := range []client.GracePeriodSeconds{0, 30} {
+		t.Run(fmt.Sprintf("%d seconds", grace), func(t *testing.T) {
+			h := newRecoveryHarness(t, false)
+			h.podGrace = time.Minute
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "runner", Namespace: recoveryNS}}
+			if err := h.c.Create(h.ctx, pod); err != nil {
+				t.Fatal(err)
+			}
+			other := types.UID("another-pod")
+			pre := client.Preconditions{UID: &other, ResourceVersion: &pod.ResourceVersion}
+			if err := h.c.Delete(h.ctx, pod, grace, pre); !apierrors.IsConflict(err) {
+				t.Errorf("delete with a different pod UID = %v, want a conflict", err)
+			}
+			got := &corev1.Pod{}
+			if err := h.c.Get(h.ctx, client.ObjectKeyFromObject(pod), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.UID != pod.UID || got.ResourceVersion != pod.ResourceVersion || got.DeletionTimestamp != nil {
+				t.Errorf("refused delete changed pod %q at version %q to %q at %q, deletion time %v",
+					pod.UID, pod.ResourceVersion, got.UID, got.ResourceVersion, got.DeletionTimestamp)
+			}
+			if _, ok := h.terminatingUntil[pod.Name]; ok {
+				t.Error("the refused delete recorded a deadline")
+			}
+		})
+	}
 }
 
 // kubeletStopped reports whether the kubelet under pod has stopped: its
@@ -2982,45 +3208,11 @@ func (h *recoveryHarness) leastLoadedLiveNode(pod *corev1.Pod, pods []corev1.Pod
 	return chosen
 }
 
-// nodeAffinityAdmits is the scheduler model's required node-affinity
-// filter over the hostname label: the node is admitted when the pod
-// requires nothing, or when one of its required terms holds, a term
-// holding when every hostname expression in it does. Expressions on other
-// labels are not modelled and hold trivially.
-func nodeAffinityAdmits(pod *corev1.Pod, node string) bool {
-	if pod.Spec.Affinity == nil || pod.Spec.Affinity.NodeAffinity == nil ||
-		pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
-		return true
-	}
-	terms := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
-	if len(terms) == 0 {
-		return true
-	}
-	for _, term := range terms {
-		holds := true
-		for _, expr := range term.MatchExpressions {
-			if expr.Key != corev1.LabelHostname {
-				continue
-			}
-			named := false
-			for _, value := range expr.Values {
-				if value == node {
-					named = true
-					break
-				}
-			}
-			switch expr.Operator {
-			case corev1.NodeSelectorOpIn:
-				holds = holds && named
-			case corev1.NodeSelectorOpNotIn:
-				holds = holds && !named
-			}
-		}
-		if holds {
-			return true
-		}
-	}
-	return false
+// The model gives each node its name and hostname for the scheduler's required placement checks.
+func nodeAffinityAdmits(pod *corev1.Pod, name string) bool {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{corev1.LabelHostname: name}}}
+	match, err := nodeaffinity.GetRequiredNodeAffinity(pod).Match(node)
+	return err == nil && match
 }
 
 // failNode stops the kubelet under name. The node model freezes every
@@ -3416,6 +3608,7 @@ func (h *recoveryHarness) pass() (ctrl.Result, error) {
 	if err != nil {
 		h.t.Fatalf("BuildPlan: %v", err)
 	}
+	h.lastPlan = &plan
 	res, err := workload.Reconcile(h.ctx, deps, in, plan, h.target)
 	h.c = live
 	h.drainEvents()
@@ -6916,12 +7109,50 @@ func (h *recoveryHarness) trackPodsOnImage(image string, seen map[types.UID]stru
 	}
 }
 
-// namesTheCrash reports whether a recorded reason tells the operator the
-// container crashed: the kubelet's waiting reason on a disposed single-pod
-// attempt, or the crashed container's exit on a retired gang replacement,
-// whose LastFailure the gang abandon carries into the block.
-func namesTheCrash(reason string) bool {
-	return reason == "CrashLoopBackOff" || strings.Contains(reason, "failed (Error, exit 1)")
+type startCrash struct {
+	pod, container string
+	finishedAt     time.Time
+}
+
+// The replacement can be gone by the time OME reports its failure.
+func (h *recoveryHarness) trackStartCrashes(seen map[types.UID]struct{}, messages map[startCrash]string) {
+	for _, pod := range h.livePods() {
+		if pod.Spec.Containers[0].Image != crashStartImage {
+			continue
+		}
+		seen[pod.UID] = struct{}{}
+		for _, cs := range pod.Status.ContainerStatuses {
+			exit := cs.LastTerminationState.Terminated
+			if exit != nil && exit.Reason == "Error" && exit.ExitCode == 1 {
+				messages[startCrash{pod.Name, cs.Name, exit.FinishedAt.UTC()}] = exit.Message
+			}
+		}
+	}
+}
+
+func (h *recoveryHarness) checkHeldStartCrash(revision, reason string, messages map[startCrash]string) {
+	h.t.Helper()
+	attempts := h.retryPolicy.MaxAttempts
+	b := h.findBlock(revision)
+	if b.AttemptsStarted != attempts || b.Reason != reason {
+		h.t.Fatalf("held revision %s after %d attempts with reason %q, want %d and %q", revision, b.AttemptsStarted, b.Reason, attempts, reason)
+	}
+	wantWarning := fmt.Sprintf("%s attempts=%d %s", revision, attempts, reason)
+	if len(h.heldWarnings) != 1 || h.heldWarnings[0] != wantWarning {
+		h.t.Fatalf("retry warnings = %q, want one warning %q", h.heldWarnings, wantWarning)
+	}
+	row := h.instance(0)
+	if row == nil || row.LastFailure == nil {
+		h.t.Fatal("instance 0 has no saved crash")
+	}
+	f := row.LastFailure
+	if f.Reason != "Error" || f.ExitCode == nil || *f.ExitCode != 1 {
+		h.t.Fatalf("instance 0 saved %+v, want Error with exit code 1", f)
+	}
+	message, ok := messages[startCrash{f.PodName, f.ContainerName, f.Time.UTC()}]
+	if !ok || f.Message != message {
+		h.t.Fatalf("instance 0 saved %+v, want a container exit reported by a replacement pod: %v", f, messages)
+	}
 }
 
 // attemptOpen reports whether the row carries an attempt in flight: an
@@ -6945,31 +7176,27 @@ func (h *recoveryHarness) useStrategy(strategy workloadtypes.UpdateStrategyType)
 // crashBoundCase is one (shape, strategy) path of a new revision that
 // crashes at start under the retry ladder.
 type crashBoundCase struct {
-	name     string
-	multiPod bool
-	strategy workloadtypes.UpdateStrategyType
+	name         string
+	multiPod     bool
+	strategy     workloadtypes.UpdateStrategyType
+	noticeReason string
 	// keepsServing is true where the strategy leaves the source serving
 	// while the replacement is retried (surge shapes).
 	keepsServing bool
 }
 
 var crashBoundCases = []crashBoundCase{
-	{name: "single-pod SurgeThenDrain", strategy: workloadtypes.UpdateStrategySurgeThenDrain, keepsServing: true},
-	{name: "single-pod RecreatePod", strategy: workloadtypes.UpdateStrategyRecreatePod},
-	{name: "single-pod InPlaceIfPossible", strategy: workloadtypes.UpdateStrategyInPlaceIfPossible},
-	{name: "single-pod InPlaceOnly", strategy: workloadtypes.UpdateStrategyInPlaceOnly},
-	{name: "gang SurgeThenDrain", multiPod: true, strategy: workloadtypes.UpdateStrategySurgeThenDrain, keepsServing: true},
-	{name: "gang RecreatePod", multiPod: true, strategy: workloadtypes.UpdateStrategyRecreatePod},
-	{name: "gang InPlaceIfPossible", multiPod: true, strategy: workloadtypes.UpdateStrategyInPlaceIfPossible},
+	{name: "single-pod SurgeThenDrain", strategy: workloadtypes.UpdateStrategySurgeThenDrain, keepsServing: true, noticeReason: "CrashLoopBackOff"},
+	{name: "single-pod RecreatePod", strategy: workloadtypes.UpdateStrategyRecreatePod, noticeReason: "CrashLoopBackOff"},
+	{name: "single-pod InPlaceIfPossible", strategy: workloadtypes.UpdateStrategyInPlaceIfPossible, noticeReason: "CrashLoopBackOff"},
+	{name: "single-pod InPlaceOnly", strategy: workloadtypes.UpdateStrategyInPlaceOnly, noticeReason: "CrashLoopBackOff"},
+	{name: "gang SurgeThenDrain", multiPod: true, strategy: workloadtypes.UpdateStrategySurgeThenDrain, keepsServing: true, noticeReason: "Error"},
+	{name: "gang RecreatePod", multiPod: true, strategy: workloadtypes.UpdateStrategyRecreatePod, noticeReason: "CrashLoopBackOff"},
+	{name: "gang InPlaceIfPossible", multiPod: true, strategy: workloadtypes.UpdateStrategyInPlaceIfPossible, noticeReason: "CrashLoopBackOff"},
 }
 
-// TestCrashLoopBound_NewRevisionCrashesAtStart pins the rule for a
-// revision whose container dies on every start: each attempt the
-// disposition ends without a relocation directive counts toward
-// updateRetry.maxAttempts like any failed attempt, the revision is Held
-// at the bound with one RetryHeld warning naming the crash loop, no
-// further attempt materializes while it is Held, and a corrected
-// revision releases it.
+// OME stops retrying a crashing revision at the attempt limit until a corrected revision arrives.
+// The retry notice gives the short reason and the instance keeps the container's exit details.
 func TestCrashLoopBound_NewRevisionCrashesAtStart(t *testing.T) {
 	for _, tc := range crashBoundCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -6978,9 +7205,17 @@ func TestCrashLoopBound_NewRevisionCrashesAtStart(t *testing.T) {
 			h.driveToReadyOnV1()
 
 			seen := map[types.UID]struct{}{}
+			messages := map[startCrash]string{}
 			revCrash := h.crashRevision(crashStartImage)
+			sawBackoff := false
 			held := h.runWithInvariant(120, func() bool { return h.heldOn(revCrash.Name) }, func() {
-				h.trackPodsOnImage(crashStartImage, seen)()
+				h.trackStartCrashes(seen, messages)
+				if b := h.findBlock(revCrash.Name); b != nil && b.State == workloadtypes.RetryBlockBackoff {
+					sawBackoff = true
+					if b.Reason != tc.noticeReason {
+						t.Fatalf("retry reason = %q, want %q", b.Reason, tc.noticeReason)
+					}
+				}
 				if tc.keepsServing && len(h.servingPods()) == 0 {
 					t.Fatalf("the source left rotation while the crashing replacement was retried")
 				}
@@ -6989,13 +7224,10 @@ func TestCrashLoopBound_NewRevisionCrashesAtStart(t *testing.T) {
 				h.dumpState("crash loop never held")
 				t.Fatalf("the crashing revision was never Held: attempts at it are unbounded")
 			}
-			b := h.findBlock(revCrash.Name)
-			if b.AttemptsStarted != h.retryPolicy.MaxAttempts || !namesTheCrash(b.Reason) {
-				t.Fatalf("held block: got (attempts=%d, reason=%q) want (%d, a reason naming the crash)", b.AttemptsStarted, b.Reason, h.retryPolicy.MaxAttempts)
+			if !sawBackoff {
+				t.Fatal("the revision never reported the wait before its next attempt")
 			}
-			if len(h.heldWarnings) != 1 || !strings.HasPrefix(h.heldWarnings[0], revCrash.Name) {
-				t.Fatalf("WarnRetryHeld: got %v, want exactly one warning for %s", h.heldWarnings, revCrash.Name)
-			}
+			h.checkHeldStartCrash(revCrash.Name, tc.noticeReason, messages)
 			attemptsAtHeld := len(seen)
 			h.settle(2)
 			h.runWithInvariant(8, func() bool { return false }, func() {
@@ -7579,24 +7811,42 @@ func TestCrashOnceAfterPromotion_RollResumesWhenTheInstanceServesAgain(t *testin
 }
 
 // holdNamesInstance reports whether hold's not-serving clause names idx:
-// the indices between "Instance"/"Instances" and " on revision".
+// the indices between "Instance"/"Instances" and " on revision", in any
+// part of the clause.
 func holdNamesInstance(hold *workloadtypes.RolloutHold, idx int32) bool {
 	if hold == nil {
 		return false
 	}
-	reason := hold.Reason
-	start := strings.LastIndex(reason, "; Instance")
-	end := strings.LastIndex(reason, " on revision ")
-	if start < 0 || end < 0 || end <= start {
-		return false
-	}
-	clause := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(reason[start+len("; "):end], "Instances"), "Instance"))
-	for _, field := range strings.Split(clause, ",") {
-		if strings.TrimSpace(field) == strconv.Itoa(int(idx)) {
-			return true
+	want := strconv.Itoa(int(idx))
+	for _, part := range strings.Split(hold.Reason, ";") {
+		rev := strings.Index(strings.TrimSpace(part), " on revision ")
+		if rev < 0 {
+			continue
+		}
+		names := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(part)[:rev], "Instances"), "Instance"))
+		for _, field := range strings.Split(names, ",") {
+			if strings.TrimSpace(field) == want {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func TestHoldNamesInstanceReadsBothPartsOfAMixedHold(t *testing.T) {
+	indices := []int32{1, 10}
+	for _, serving := range indices {
+		reason := workloadtypes.InstancesNotServingClause(indices, "revision-b", map[int32]string{serving: "waiting for the pod to stay Ready"})
+		hold := &workloadtypes.RolloutHold{Reason: "budget exhausted" + reason}
+		for _, index := range indices {
+			if !holdNamesInstance(hold, index) {
+				t.Errorf("Instance %d is missing from the reader's result for %q", index, hold.Reason)
+			}
+		}
+		if holdNamesInstance(hold, 0) {
+			t.Errorf("the reader included Instance 0 for %q", hold.Reason)
+		}
+	}
 }
 
 // rebuiltAfterFailure returns, by Instance index, the live pods of the
@@ -9707,6 +9957,98 @@ func TestScaleWhilePushFailed_ScaleUpStaysUnderTheCeiling(t *testing.T) {
 	}
 }
 
+// Three prefill Instances keep serving while the decoder holds the group.
+// A fourth waits for release without spending a prefill retry.
+func TestScaleUpWhileTheRollIsHeld_TheNewInstanceWaitsAsAnEmptySlot(t *testing.T) {
+	h := newFailedPushHarness(t)
+	const decoderHeld = "The decoder stopped after 3 failed image pulls."
+	rollHeld := true
+	h.gate = func(int32, string, workloadtypes.UpdateStrategyType, workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
+		if rollHeld {
+			return false, workloadtypes.RolloutHoldGateHeld, decoderHeld
+		}
+		return true, "", ""
+	}
+	block := h.findBlock(h.revBad.Name)
+	if block == nil {
+		t.Fatal("the failed prefill attempt has no retry record")
+	}
+	attemptsBefore := block.AttemptsStarted
+	h.replicas = 4
+	h.setTarget(h.revBad, badImage)
+	emptySlot := func() {
+		t.Helper()
+		if pods := h.podsOf(3); len(pods) > 0 {
+			h.dumpState("new instance started under the hold")
+			t.Fatalf("Instance 3 has %d pods while the roll is held", len(pods))
+		}
+		if h.instance(3) != nil {
+			t.Fatal("Instance 3 has a status row while the roll is held")
+		}
+		if got := h.instancesServingOn(goodImage); got != 3 {
+			h.dumpState("serving lost")
+			t.Fatalf("serving pods = %d, want the three v1 pods throughout the hold", got)
+		}
+	}
+	h.runWithInvariant(20, func() bool { return false }, emptySlot)
+	hold := h.hold
+	if hold == nil || hold.Gate != workloadtypes.RolloutHoldGateHeld || hold.Target != h.revBad.Name {
+		t.Fatalf("hold = %+v, want the Held hold of the roll", hold)
+	}
+	const slotClause = " Instance 3 waits as an empty slot until the roll resumes."
+	if hold.Reason != decoderHeld+slotClause {
+		t.Fatalf("hold reason = %q, want the roll's hold naming the waiting scale-up:\n%s", hold.Reason, decoderHeld+slotClause)
+	}
+	if b := h.findBlock(h.revBad.Name); b == nil || b.AttemptsStarted != attemptsBefore {
+		t.Fatalf("the prefill retry record is %+v, want %d attempts while Instance 3 waits", b, attemptsBefore)
+	}
+	rollHeld = false
+	if !h.run(20, func() bool { return len(h.podsOf(3)) > 0 }) {
+		h.dumpState("after the release")
+		t.Fatalf("the scale-up never created instance 3 once the roll's hold was released")
+	}
+	for _, pod := range h.podsOf(3) {
+		if pod.Spec.Containers[0].Image != badImage {
+			t.Fatalf("instance 3 was rendered from %s, want the pushed revision", pod.Spec.Containers[0].Image)
+		}
+	}
+}
+
+func TestScaleUpWhileTheRollIsHeld_OneGroupCheckNamesBothWaitingInstances(t *testing.T) {
+	h := newRecoveryHarnessFor(t, false, constants.MainContainerName)
+	h.replicas = 3
+	h.useRollingBudget(workloadtypes.UpdateStrategySurgeThenDrain)
+	if !h.run(60, func() bool { return h.settledOn(h.revV1, 3) }) {
+		t.Fatal("three Instances never served version 1")
+	}
+
+	const reason = "The decoder exhausted its retries."
+	checks := 0
+	h.gate = func(_ int32, from string, strategy workloadtypes.UpdateStrategyType, inFlight workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
+		if from == "" {
+			checks++
+			if strategy != workloadtypes.UpdateStrategySurgeThenDrain || inFlight.Surge != 0 || inFlight.Unavailable != 0 {
+				t.Fatalf("adding two Instances asked for strategy %s, surge %d and unavailable %d", strategy, inFlight.Surge, inFlight.Unavailable)
+			}
+		}
+		return false, workloadtypes.RolloutHoldGateHeld, reason
+	}
+	h.replicas = 5
+	h.setTarget(h.revBad, badImage)
+	h.step()
+	if checks != 1 {
+		t.Fatalf("the two additions asked the group %d times in one pass, want 1", checks)
+	}
+	if h.hold == nil || h.hold.Target != h.revBad.Name || h.hold.Reason != reason+" Instances 3, 4 wait as empty slots until the roll resumes." {
+		t.Fatalf("the hold for the two additions reads %+v", h.hold)
+	}
+	for _, index := range []int32{3, 4} {
+		if h.instance(index) != nil || len(h.podsOf(index)) != 0 {
+			t.Fatalf("Instance %d acquired a row or a pod while the decoder held the rollout", index)
+		}
+	}
+}
+
 // A scale-down lands on a gang Component whose SurgeThenDrain push has
 // failed: the first gang's replacement parked in ImagePullBackOff, the
 // escalation left the gang's row at Failed with its surge operation and
@@ -10367,8 +10709,8 @@ func TestMoveRequestedAsAGangPushLands_FollowsTheInstanceAndCompletes(t *testing
 			if story.grouped {
 				// A rolling group lets one surge of its Components be in
 				// flight at a time.
-				h.gate = func(_ string, _ workloadtypes.UpdateStrategyType, inFlightSurge, _ int32) (bool, workloadtypes.RolloutHoldGate, string) {
-					if inFlightSurge > 0 {
+				h.gate = func(_ int32, _ string, _ workloadtypes.UpdateStrategyType, inFlight workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
+					if inFlight.Surge > 0 {
 						return false, workloadtypes.RolloutHoldGateBudget, "group surge budget 1 exhausted"
 					}
 					return true, "", ""
@@ -16586,22 +16928,15 @@ func TestSurgeRetry_EveryAttemptBuildsItsOwnReplacementAndCountsOnce(t *testing.
 	}
 }
 
-// TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldARebuildThatAddsNoPod
-// shows one side of a prefill/decode roll whose other side is held. Three
-// single-pod Instances roll one surge at a time with no Instance allowed
-// offline. The first replacement fails on its image and counts one failed
-// attempt; from then on the coordination gate refuses every surge start,
-// as it does while the other side of the pair reads Held. A scale-up adds
-// a fourth Instance, built on the same image and failing the same way. Its rebuild
-// replaces its own pod and adds none, so the surge slot the first
-// Instance's failed replacement holds is no reason to refuse it: the
-// rebuild runs each time the schedule comes due, the record counts it,
-// and the Component ends Held with that hold reported, instead of a
-// Budget hold naming the extra pod that nothing can release.
-func TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldARebuildThatAddsNoPod(t *testing.T) {
+func decoderRetriesExhausted(int32, string, workloadtypes.UpdateStrategyType, workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
+	return false, workloadtypes.RolloutHoldGateHeld, "The decoder exhausted its retries."
+}
+
+func failedFourthPrefill(t *testing.T, attempts int32) *recoveryHarness {
+	t.Helper()
 	h := newRecoveryHarnessFor(t, false, constants.MainContainerName)
 	h.replicas = 3
-	h.retryPolicy = &workloadtypes.RetryPolicy{MaxAttempts: 3, InitialDelay: 20 * time.Second, MaxDelay: time.Minute, Multiplier: 2}
+	h.retryPolicy = &workloadtypes.RetryPolicy{MaxAttempts: attempts, InitialDelay: 20 * time.Second, MaxDelay: time.Minute, Multiplier: 2}
 	h.useRollingBudget(workloadtypes.UpdateStrategySurgeThenDrain)
 	if !h.run(60, func() bool { return h.settledOn(h.revV1, 3) }) {
 		h.dumpState("initial create")
@@ -16617,11 +16952,10 @@ func TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldARebuildThatAdds
 		h.dumpState("first attempt")
 		t.Fatalf("the first surge never failed on the image")
 	}
-	// The other side of the pair is held, so every surge start is refused
-	// from here on; a rebuild that adds no pod is not a surge start.
-	h.gate = func(_ string, strategy workloadtypes.UpdateStrategyType, _, _ int32) (bool, workloadtypes.RolloutHoldGate, string) {
+	// A batch wait allows the fourth Instance to start while holding new surges.
+	h.gate = func(_ int32, _ string, strategy workloadtypes.UpdateStrategyType, _ workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
 		if strategy == workloadtypes.UpdateStrategySurgeThenDrain {
-			return false, workloadtypes.RolloutHoldGateHeld, "engine batch 2 waits for decoder batch 2 to serve first, and the decoder is held"
+			return false, workloadtypes.RolloutHoldGateRatio, "engine batch 2 waits for decoder batch 2 to serve (0 of 1 serving)"
 		}
 		return true, "", ""
 	}
@@ -16635,6 +16969,55 @@ func TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldARebuildThatAdds
 		h.dumpState("fourth Instance")
 		t.Fatalf("the fourth Instance was never built and failed on the image")
 	}
+	return h
+}
+
+func checkRebuildDuringDecoderWaits(t *testing.T, attempts int32, check func(*testing.T, *recoveryHarness)) {
+	t.Helper()
+	t.Run("decoder batch is starting", func(t *testing.T) {
+		check(t, failedFourthPrefill(t, attempts))
+	})
+	t.Run("decoder exhausted its retries", func(t *testing.T) {
+		h := failedFourthPrefill(t, attempts)
+		h.gate = decoderRetriesExhausted
+		check(t, h)
+	})
+}
+
+func TestScaleUpWhileTheRollIsHeld_LostPodRetriesWhileNewInstanceWaits(t *testing.T) {
+	h := failedFourthPrefill(t, 4)
+	first := h.podAtSlot(3, 0)
+	h.loseRunner(3, first.Labels[query.LabelRunner])
+	h.gate = decoderRetriesExhausted
+	h.replicas = 5
+	h.setTarget(h.revBad, badImage)
+
+	replaced := func() bool {
+		pod := h.podAtSlot(3, 0)
+		return pod != nil && pod.UID != first.UID && pod.Spec.Containers[0].Image == badImage
+	}
+	fifthWaits := func() {
+		if h.instance(4) != nil || len(h.podsOf(4)) != 0 {
+			t.Fatal("the fifth prefill started while the decoder held its version")
+		}
+	}
+	if !h.runWithInvariant(40, replaced, fifthWaits) {
+		t.Fatalf("the fourth prefill has no replacement after its retry became due. Its hold reads %+v", h.hold)
+	}
+	if h.hold == nil || h.hold.Gate != workloadtypes.RolloutHoldGateHeld || h.hold.Target != h.revBad.Name ||
+		h.hold.Reason != "The decoder exhausted its retries. Instance 4 waits as an empty slot until the roll resumes." {
+		t.Fatalf("the hold should name the fifth prefill. It reads %+v", h.hold)
+	}
+}
+
+// A fourth Instance can start while the decoder brings its batch into
+// service. Each retry replaces its own failed pod and costs no extra slot.
+func TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldARebuildThatAddsNoPod(t *testing.T) {
+	checkRebuildDuringDecoderWaits(t, 3, checkFourthPrefillRebuild)
+}
+
+func checkFourthPrefillRebuild(t *testing.T, h *recoveryHarness) {
+	t.Helper()
 	first := h.podAtSlot(3, 0).UID
 	mark := len(h.holds)
 	lastHold := func() *workloadtypes.RolloutHold {
@@ -16682,42 +17065,11 @@ func TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldARebuildThatAdds
 // the rebuild before it. The schedule then runs out and the revision
 // reads Held.
 func TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldTheNextRebuildEither(t *testing.T) {
-	h := newRecoveryHarnessFor(t, false, constants.MainContainerName)
-	h.replicas = 3
-	h.retryPolicy = &workloadtypes.RetryPolicy{MaxAttempts: 4, InitialDelay: 20 * time.Second, MaxDelay: time.Minute, Multiplier: 2}
-	h.useRollingBudget(workloadtypes.UpdateStrategySurgeThenDrain)
-	if !h.run(60, func() bool { return h.settledOn(h.revV1, 3) }) {
-		h.dumpState("initial create")
-		t.Fatalf("initial create never settled on v1 for 3 Instances")
-	}
+	checkRebuildDuringDecoderWaits(t, 4, checkFourthPrefillRebuildsTwice)
+}
 
-	h.setTarget(h.revBad, badImage)
-	firstFailed := func() bool {
-		b, s := h.findBlock(h.revBad.Name), h.instance(0)
-		return b != nil && b.AttemptsStarted == 1 && s != nil && s.Phase == workloadtypes.InstancePhaseFailed
-	}
-	if !h.run(30, firstFailed) {
-		h.dumpState("first attempt")
-		t.Fatalf("the first surge never failed on the image")
-	}
-	// The other side of the pair is held, so every surge start is refused
-	// from here on; a rebuild that adds no pod is not a surge start.
-	h.gate = func(_ string, strategy workloadtypes.UpdateStrategyType, _, _ int32) (bool, workloadtypes.RolloutHoldGate, string) {
-		if strategy == workloadtypes.UpdateStrategySurgeThenDrain {
-			return false, workloadtypes.RolloutHoldGateHeld, "engine batch 2 waits for decoder batch 2 to serve first, and the decoder is held"
-		}
-		return true, "", ""
-	}
-	h.replicas = 4
-	h.setTarget(h.revBad, badImage)
-	fourthFailed := func() bool {
-		s := h.instance(3)
-		return s != nil && s.Phase == workloadtypes.InstancePhaseFailed && h.podAtSlot(3, 0) != nil
-	}
-	if !h.run(60, fourthFailed) {
-		h.dumpState("fourth Instance")
-		t.Fatalf("the fourth Instance was never built and failed on the image")
-	}
+func checkFourthPrefillRebuildsTwice(t *testing.T, h *recoveryHarness) {
+	t.Helper()
 	first := h.podAtSlot(3, 0).UID
 	mark := len(h.holds)
 	lastHold := func() *workloadtypes.RolloutHold {
@@ -16859,5 +17211,35 @@ func TestSurgeScaleDown_KeepsTheSourceWhoseReplacementIsComingUp(t *testing.T) {
 	if len(promoted) != 1 || promoted[0].UID != replacement.UID {
 		h.dumpState("roll after the scale-down")
 		t.Fatalf("Instance 0 must be served by the replacement it had already created, got %d pod(s)", len(promoted))
+	}
+}
+
+func TestScaleUpWhileTheRollIsHeld_AnAcceptedCreateFinishesOnItsAcceptedRevision(t *testing.T) {
+	h := newRecoveryHarnessFor(t, false, constants.MainContainerName)
+	h.replicas = 3
+	h.useRollingBudget(workloadtypes.UpdateStrategySurgeThenDrain)
+	if !h.run(60, func() bool { return h.settledOn(h.revV1, 3) }) {
+		t.Fatal("three Instances did not serve version 1")
+	}
+	h.replicas = 4
+	h.setTarget(h.revV1, goodImage)
+	h.step()
+	newPod := h.podAtSlot(3, 0)
+	row := h.instance(3)
+	if newPod == nil || row == nil || row.Operation == nil || row.Operation.TargetRevision != h.revV1.Name {
+		t.Fatalf("the fourth Instance did not start on version 1: %+v", row)
+	}
+	h.readinessFails[newPod.UID] = true
+	h.gate = func(int32, string, workloadtypes.UpdateStrategyType, workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
+		return false, workloadtypes.RolloutHoldGateHeld, "The decoder exhausted its retries."
+	}
+	h.setTarget(h.revBad, badImage)
+	h.step()
+	if got := h.instance(3); got == nil || got.Operation == nil || got.Operation.ID != row.Operation.ID || got.Operation.TargetRevision != h.revV1.Name {
+		t.Fatalf("the decoder stopped version 2 while the fourth prefill was starting on version 1: %+v", got)
+	}
+	delete(h.readinessFails, newPod.UID)
+	if !h.run(20, func() bool { return h.instancesServingOn(goodImage) == 4 }) || h.podAtSlot(3, 0).UID != newPod.UID {
+		t.Fatal("the accepted version 1 pod did not finish while the decoder held version 2")
 	}
 }

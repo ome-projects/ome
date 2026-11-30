@@ -151,13 +151,10 @@ var pairingComponents = []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1
 //     sides, one start is admitted (deadEndMover): the one that gives the
 //     new cohort's unpartnered Instances a partner at the smallest cost.
 //
-// Fails closed (deny, retryable reason) when the target revision is unknown
-// or IR status or a serving instance's ControllerRevision cannot be read —
-// approving a cohort-draining step on unreadable protocol data is how the
-// last pair dies silently. The same holds when the pods of a row that
-// counts them late cannot be listed.
+// A start waits if the gate cannot read its target, replica status, a serving
+// revision, or the pods it needs to confirm which protocols are serving.
 func (ctx GateContext) CheckPairing(fromRevision string, strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (allowed bool, reason string) {
-	v := ctx.pairingVerdict(fromRevision, strategy, inFlightSurge, inFlightUnavail)
+	v := ctx.pairingStartAnswer(fromRevision, strategy, inFlightSurge, inFlightUnavail)
 	return v.allowed, v.reason
 }
 
@@ -173,6 +170,22 @@ type pairingVerdict struct {
 	// holds. A peer with an Instance that serves nothing is coming up on
 	// its own and is not one.
 	peerHeldStill bool
+	// rowsTrailPods means a serving pod may have a different protocol or count from its row.
+	rowsTrailPods bool
+}
+
+// A start must keep enough partners according to both status and the serving pods.
+// Only rows whose count or revision can lag behind their pods need the second check.
+func (ctx GateContext) pairingStartAnswer(fromRevision string, strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) pairingVerdict {
+	byRows := ctx.pairingVerdict(fromRevision, strategy, inFlightSurge, inFlightUnavail)
+	if !byRows.allowed || !byRows.rowsTrailPods {
+		return byRows
+	}
+	ctx.podsOverRows = true
+	if byPods := ctx.pairingVerdict(fromRevision, strategy, inFlightSurge, inFlightUnavail); !byPods.allowed {
+		return byPods
+	}
+	return byRows
 }
 
 func (ctx GateContext) pairingVerdict(fromRevision string, strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) pairingVerdict {
@@ -224,6 +237,7 @@ func (ctx GateContext) pairingVerdict(fromRevision string, strategy workloadtype
 	}
 	transition := false
 	late := lateRows{}
+	trailing := lateRows{}
 	// bothPods reports a surge whose replacement is in rotation beside its
 	// old pods, the state in which the drain-time gate is asked about either.
 	bothPods := false
@@ -241,6 +255,12 @@ func (ctx GateContext) pairingVerdict(fromRevision string, strategy workloadtype
 		for i := range ir.Status.InstanceStatuses {
 			inst := &ir.Status.InstanceStatuses[i]
 			key := strconv.Itoa(int(inst.Index))
+			if rowTrailsItsPods(inst) {
+				trailing.add(comp, key, false)
+				if ctx.podsOverRows {
+					continue
+				}
+			}
 			if rowComingUp(inst) {
 				late.add(comp, key, inst.RunningRevision != "" && inst.RunningRevision != ctx.TargetRevision.Name)
 				continue
@@ -265,9 +285,16 @@ func (ctx GateContext) pairingVerdict(fromRevision string, strategy workloadtype
 			}
 		}
 	}
-	// A row counts its pods one status write late, which only makes this gate
-	// refuse more. Two places need the pods: before it finds no pair to
-	// protect, and when it asks the drain-time gate's rule (drainHeld).
+	if ctx.podsOverRows {
+		pods, reason := ctx.podsOfLateRows(trailing, target)
+		if reason != "" {
+			return pairingVerdict{reason: reason}
+		}
+		pods.addTo(serving, instances)
+		transition = transition || pods.transition
+	}
+	// A pod can serve before its row counts it. The status check still needs
+	// those pods to find the last pair and to decide which surge pods can drain.
 	var behind latePods
 	noPair := !pairableServingPairExists(serving)
 	if late.any() && (transition || (noPair && late.offTarget)) && (noPair || bothPods) {
@@ -281,10 +308,10 @@ func (ctx GateContext) pairingVerdict(fromRevision string, strategy workloadtype
 		}
 	}
 	if !transition {
-		return pairingVerdict{allowed: true, reason: "no pairing protocol transition in flight"}
+		return pairingVerdict{allowed: true, reason: "no pairing protocol transition in flight", rowsTrailPods: trailing.any()}
 	}
 	if !pairableServingPairExists(serving) {
-		return pairingVerdict{allowed: true, reason: fmt.Sprintf("no serving engine+decoder pair exists to protect; allowing progress toward cohort %q", target)}
+		return pairingVerdict{allowed: true, reason: fmt.Sprintf("no serving engine+decoder pair exists to protect; allowing progress toward cohort %q", target), rowsTrailPods: trailing.any()}
 	}
 
 	// This start moves as the caller says; the peer's starts move as its
@@ -333,7 +360,7 @@ func (ctx GateContext) pairingVerdict(fromRevision string, strategy workloadtype
 		fromProto, fromKnown = p, ok
 	}
 	allow := func(reason string) pairingVerdict {
-		return pairingVerdict{allowed: true, reason: reason, peerHeldStill: picture.heldStill(peer, replicas[peer])}
+		return pairingVerdict{allowed: true, reason: reason, peerHeldStill: picture.heldStill(peer, replicas[peer]), rowsTrailPods: trailing.any()}
 	}
 	// In-flight fresh starts from this wake-up haven't reached IR status yet;
 	// charge them against the cohort under simulation (worst case they all
@@ -376,8 +403,7 @@ func (ctx GateContext) pairingVerdict(fromRevision string, strategy workloadtype
 	return allow("")
 }
 
-// lateRows are the Instance rows whose pods may take requests before the
-// row counts them (rowComingUp), per side and Instance.
+// lateRows identifies the instances whose pods the pairing check needs to read.
 type lateRows struct {
 	rows map[v1beta1.ComponentType]map[string]bool
 	// offTarget reports one that runs another revision than the roll target.
@@ -407,7 +433,7 @@ type latePods struct {
 	transition bool
 }
 
-// podsOfLateRows reads the pods of the late rows that take requests. It
+// podsOfLateRows reads the pods of the given rows that take requests. It
 // returns a reason when a list fails, and the gate then fails closed.
 func (ctx GateContext) podsOfLateRows(late lateRows, target string) (latePods, string) {
 	out := latePods{serving: map[v1beta1.ComponentType]map[string]int32{}, instances: map[v1beta1.ComponentType]map[string][]string{}}
@@ -753,6 +779,30 @@ func rowComingUp(row *v1beta1.OMENativeInstanceStatus) bool {
 		return false
 	}
 	return v1beta1convert.InstanceStatusToWorkload(*row).Phase != workloadtypes.InstancePhaseFailed
+}
+
+// A pod can start serving before its row counts it. During a rebuild,
+// repair or in-place update, it can also serve a new protocol while the
+// row names the old revision. Surge steps record which versions serve.
+func rowTrailsItsPods(row *v1beta1.OMENativeInstanceStatus) bool {
+	if row.ServingPodCount <= 0 {
+		return true
+	}
+	return row.Operation != nil && !surgeOperation(row.Operation)
+}
+
+// surgeOperation reports an update that brings its replacement up beside
+// the pods it replaces, on the source's row or on a gang's row of its own.
+func surgeOperation(op *v1beta1.InstanceOperation) bool {
+	if op.Type != v1beta1.InstanceOperationUpdate {
+		return false
+	}
+	switch op.Step {
+	case workloadtypes.UpdateStepSurge, workloadtypes.UpdateStepSurgeDrain, workloadtypes.UpdateStepSurgeDrainSettle,
+		workloadtypes.UpdateStepGangSurgeTarget, workloadtypes.UpdateStepGangSurgeTargetCleanup:
+		return true
+	}
+	return false
 }
 
 // handOverHeld reports a surge whose replacement serves beside its old

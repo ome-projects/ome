@@ -44,7 +44,53 @@ type TPUSliceProvisioningConfig struct {
 
 	// Slice is the metadata and readiness contract of a slice object.
 	Slice TPUSliceObject `json:"slice"`
+
+	// AdmissionCheck, when set, makes the controller answer the Kueue
+	// AdmissionChecks it names. Absent, the controller answers none.
+	AdmissionCheck *TPUSliceAdmissionCheck `json:"admissionCheck,omitempty"`
 }
+
+// +kubebuilder:object:generate=false
+// TPUSliceAdmissionCheck names the Kueue AdmissionChecks the controller
+// answers for slice provisioning.
+type TPUSliceAdmissionCheck struct {
+	// ControllerName is the spec.controllerName of those AdmissionChecks.
+	ControllerName string `json:"controllerName"`
+
+	// ProvisionTimeout, when set, is how long after Kueue reserves a
+	// workload's quota its slice may take to be ready. Past it the
+	// controller answers Retry, so Kueue hands the quota back and queues the
+	// workload again. Unset never times a reservation out.
+	ProvisionTimeout string `json:"provisionTimeout,omitempty"`
+
+	// RetryDelay, when set, is how long Kueue waits after a Retry before it
+	// queues the workload again. Unset has Kueue queue it at once.
+	RetryDelay string `json:"retryDelay,omitempty"`
+}
+
+// ProvisionTimeoutDuration is ProvisionTimeout as a duration, zero when
+// unset or a is nil. Validate rejects a value that does not parse.
+func (a *TPUSliceAdmissionCheck) ProvisionTimeoutDuration() time.Duration {
+	if a == nil {
+		return 0
+	}
+	d, _ := time.ParseDuration(a.ProvisionTimeout)
+	return d
+}
+
+// RetryDelayDuration is RetryDelay as a duration, zero when unset or a is
+// nil. Validate rejects a value that does not parse.
+func (a *TPUSliceAdmissionCheck) RetryDelayDuration() time.Duration {
+	if a == nil {
+		return 0
+	}
+	d, _ := time.ParseDuration(a.RetryDelay)
+	return d
+}
+
+// admissionCheckControllerNameMaxLength is the longest controllerName an
+// AdmissionCheck accepts.
+const admissionCheckControllerNameMaxLength = 253
 
 // +kubebuilder:object:generate=false
 // TPUSliceNodeLabels are node label keys. They must be distinct from each
@@ -246,6 +292,26 @@ func (c *TPUSliceProvisioningConfig) Validate() error {
 	if c.Slice.ReadyTimeout != "" {
 		if d, err := time.ParseDuration(c.Slice.ReadyTimeout); err != nil || d <= 0 {
 			errs = append(errs, fmt.Errorf("slice.readyTimeout: %q must be a positive duration", c.Slice.ReadyTimeout))
+		}
+	}
+	if c.AdmissionCheck != nil {
+		switch name := c.AdmissionCheck.ControllerName; {
+		case name == "":
+			errs = append(errs, errors.New("admissionCheck.controllerName: required"))
+		case len(name) > admissionCheckControllerNameMaxLength:
+			errs = append(errs, fmt.Errorf("admissionCheck.controllerName: must be at most %d characters, got %d",
+				admissionCheckControllerNameMaxLength, len(name)))
+		}
+		for _, f := range []struct{ key, raw string }{
+			{"provisionTimeout", c.AdmissionCheck.ProvisionTimeout},
+			{"retryDelay", c.AdmissionCheck.RetryDelay},
+		} {
+			if f.raw == "" {
+				continue
+			}
+			if d, err := time.ParseDuration(f.raw); err != nil || d <= 0 {
+				errs = append(errs, fmt.Errorf("admissionCheck.%s: %q must be a positive duration", f.key, f.raw))
+			}
 		}
 	}
 	return errors.Join(errs...)

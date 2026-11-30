@@ -33,11 +33,12 @@ import (
 // cluster changes while a denial stands and no watch event is coming.
 // When a Create follows in the action list the pass materializes the
 // surge-free indices itself before ending, so a stalled repair does not
-// starve a scale-up.
-func executeRestartPass(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan types.ComponentPlan, target *appsv1.ControllerRevision, snapshot *ObservedSnapshot, restarts []RestartSelection, createFollows bool) (res ctrl.Result, stop bool, err error) {
+// starve a scale-up. The result counts the target pods this pass drained
+// for each Instance the hold can name.
+func executeRestartPass(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan types.ComponentPlan, target *appsv1.ControllerRevision, snapshot *ObservedSnapshot, restarts []RestartSelection, createFollows bool) (res ctrl.Result, stop bool, drains []workloadops.RestartDrain, err error) {
 	admission, err := newRepairAdmission(ctx, input, plan, snapshot)
 	if err != nil {
-		return ctrl.Result{}, false, err
+		return ctrl.Result{}, false, nil, err
 	}
 	outcome := &restartPassOutcome{}
 	// Fresh crash-loop repairs opened this pass, against the repair batch.
@@ -81,13 +82,15 @@ func executeRestartPass(ctx context.Context, deps types.Deps, input types.Reconc
 	}
 	// A held repair, or one left for the next pass, consumes the pass
 	// exactly as an in-flight one does.
+	drains = restartBatch.PodDrains()
 	if outcome.consumesThePass() {
-		return outcome.endHeld(ctx, deps, input, plan, target, restarts, createFollows, restartBatch.PolicyBoundaryIn(input.Now()))
+		res, stop, err = outcome.endHeld(ctx, deps, input, plan, target, restarts, createFollows, restartBatch.PolicyBoundaryIn(input.Now()))
+		return res, stop, drains, err
 	}
 	if len(outcome.errs) > 0 {
-		return ctrl.Result{}, false, errors.Join(outcome.errs...)
+		return ctrl.Result{}, false, drains, errors.Join(outcome.errs...)
 	}
-	return ctrl.Result{}, false, nil
+	return ctrl.Result{}, false, drains, nil
 }
 
 // restartPassOutcome is what the selections of one restart pass left
@@ -268,6 +271,15 @@ func newRepairAdmission(ctx context.Context, input types.ReconcileInput, plan ty
 	for _, inst := range plan.Instances {
 		row := input.ObservedState.Instance(inst.Index)
 		down, wait, why := workloadops.InstanceServingUnproven(row, pods[inst.Index], window, input.Now())
+		if !down {
+			down, err = snapshot.surgeOutage(ctx, row, pods, input.ObservedState.UpdateRevision)
+			if err != nil {
+				return nil, err
+			}
+			if down {
+				why = surgeOutageReason
+			}
+		}
 		if !down {
 			continue
 		}

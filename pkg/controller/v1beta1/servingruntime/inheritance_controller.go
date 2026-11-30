@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/runtimeinheritance"
 )
 
@@ -30,8 +29,9 @@ import (
 // ServingRuntime in that namespace.
 type InheritanceReconciler struct {
 	client.Client
-	Log      logr.Logger
-	Recorder record.EventRecorder
+	Log             logr.Logger
+	Recorder        record.EventRecorder
+	InheritMaxDepth int
 }
 
 func (r *InheritanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -58,7 +58,7 @@ func (r *InheritanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // starts, how it reads parents and how the runtime is named in the log.
 func (r *InheritanceReconciler) reconcileRuntime(ctx context.Context, obj client.Object, status *v1beta1.ServingRuntimeStatus,
 	start *runtimeinheritance.RuntimeRef, parents runtimeinheritance.Fetcher, logKeys ...any) (ctrl.Result, error) {
-	_, chain, err := runtimeinheritance.Resolve(ctx, start, parents, constants.RuntimeInheritMaxDepth)
+	_, chain, err := runtimeinheritance.Resolve(ctx, start, parents, r.InheritMaxDepth)
 	if err != nil {
 		r.Log.WithValues(logKeys...).Info("inheritance resolution failed",
 			"reason", classifyResolveError(err), "error", err.Error())

@@ -81,11 +81,11 @@ func (d *driver) createPeerRevisionServices(ctx context.Context, isvc *v1beta1.I
 	if err != nil {
 		return "", 0, 0, err
 	}
-	image, err := d.publishedRollTargetImage(ctx, pm, ir)
+	version, err := d.publishedRollTargetVersion(ctx, pm, ir)
 	if err != nil {
 		return "", 0, 0, err
 	}
-	name, err := d.revisionName(ctx, pm, image)
+	name, err := d.revisionName(ctx, pm, version)
 	if err != nil {
 		return "", 0, 0, err
 	}
@@ -106,16 +106,14 @@ func (d *driver) createPeerRevisionServices(ctx context.Context, isvc *v1beta1.I
 	return hash, after - before, before, nil
 }
 
-// publishedRollTargetImage is the image of the revision a member's next
-// publication names as its roll target: the pushed image once the
-// projection carries it, else the member's target, with the retained
-// rollback target winning as the replica controller rolls.
-func (d *driver) publishedRollTargetImage(ctx context.Context, m *member, ir *v1beta1.InferenceReplica) (string, error) {
+// A member publishes a pending template once its replica spec carries it.
+// A retained rollback revision takes precedence over that target.
+func (d *driver) publishedRollTargetVersion(ctx context.Context, m *member, ir *v1beta1.InferenceReplica) (*memberVersion, error) {
 	target := m.target
-	if m.pendingTarget != "" && projectedImage(ir) == m.pendingTarget {
+	if m.pendingTarget.projectedOn(ir) {
 		target = m.pendingTarget
 	}
-	return d.rollTargetImageFrom(ctx, m, ir, target)
+	return d.rollTargetVersionFrom(ctx, m, ir, target)
 }
 
 // servicesPresent counts how many of a revision's two Services exist.

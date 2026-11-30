@@ -2,12 +2,14 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -111,20 +113,65 @@ func TestReconcile_PlacedPublishesAndFinalizes(t *testing.T) {
 	assert.True(t, controllerutil.ContainsFinalizer(got, EndpointFinalizer))
 }
 
-func TestReconcile_GatewayBackendSchedulesAddressRefresh(t *testing.T) {
+func TestReconcile_GatewayWithAZonedAddress_PublishesBothFamilies(t *testing.T) {
+	const cluster, host = "cluster-a", "svc.example"
+	owner := placedISVC(cluster, host)
+	route := &gatewayapiv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: owner.Name, Namespace: owner.Namespace},
+		Spec: gatewayapiv1.HTTPRouteSpec{
+			CommonRouteSpec: gatewayapiv1.CommonRouteSpec{ParentRefs: []gatewayapiv1.ParentReference{{Name: "gw"}}},
+			Hostnames:       []gatewayapiv1.Hostname{host},
+		},
+	}
+	ipType := gatewayapiv1.IPAddressType
+	gateway := &gatewayapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: owner.Namespace},
+		Status: gatewayapiv1.GatewayStatus{Addresses: []gatewayapiv1.GatewayStatusAddress{
+			{Type: &ipType, Value: "2001:db8:1::1%net1"},
+			{Type: &ipType, Value: "192.0.2.21"},
+			{Type: &ipType, Value: "2001:db8::20"},
+		}},
+	}
 	cfg := gatewayBackendConfig()
-	cfg.GatewayBackend.EndpointSlices.AddressRefreshInterval = 45 * time.Second
-	c := fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithStatusSubresource(&v1beta1.InferenceService{}), fakeclient.WithObjects(placedISVC("cluster-a", "svc.prod.cloud-a.example")))
-	publisher := NewGatewayAPIPublisher(c, cfg, WithBackendAddressResolver(staticBackendAddressResolver{
-		"cluster-a": {{Address: "192.0.2.10", Type: "IPv4"}},
-	}))
-	r := &Reconciler{Client: c, APIReader: c, Log: log.Log, Publisher: publisher, Config: cfg}
+	r, c := newReconciler(t, cfg, owner)
+	resolver := NewGatewayAddressResolver(fakeRemoteClusterClients{cluster: remoteClient(t, route, gateway)})
+	publisher := NewGatewayAPIPublisher(c, cfg, WithBackendAddressResolver(resolver))
+	r.Publisher = publisher
+	reconcile(t, r)
 
-	result, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "svc", Namespace: "prod"},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 45*time.Second, result.RequeueAfter)
+	list := &discoveryv1.EndpointSliceList{}
+	require.NoError(t, c.List(context.Background(), list, client.InNamespace(owner.Namespace),
+		client.MatchingLabels{discoveryv1.LabelServiceName: publisher.serviceName(owner, cluster)}))
+	require.Len(t, list.Items, 2)
+	got := map[discoveryv1.AddressType][]string{}
+	for _, slice := range list.Items {
+		require.Len(t, slice.Endpoints, 1)
+		got[slice.AddressType] = slice.Endpoints[0].Addresses
+	}
+	assert.Equal(t, map[discoveryv1.AddressType][]string{
+		discoveryv1.AddressTypeIPv4: {"192.0.2.21"},
+		discoveryv1.AddressTypeIPv6: {"2001:db8::20"},
+	}, got)
+}
+
+func TestReconcile_GatewayBackendSchedulesAddressRefresh(t *testing.T) {
+	for _, delay := range []time.Duration{45 * time.Second, time.Nanosecond} {
+		t.Run(delay.String(), func(t *testing.T) {
+			cfg := gatewayBackendConfig()
+			cfg.GatewayBackend.EndpointSlices.AddressRefreshInterval = delay
+			c := fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithStatusSubresource(&v1beta1.InferenceService{}), fakeclient.WithObjects(placedISVC("cluster-a", "svc.prod.cloud-a.example")))
+			publisher := NewGatewayAPIPublisher(c, cfg, WithBackendAddressResolver(staticBackendAddressResolver{
+				"cluster-a": {{Address: "192.0.2.10", Type: "IPv4"}},
+			}))
+			r := &Reconciler{Client: c, APIReader: c, Log: log.Log, Publisher: publisher, Config: cfg}
+
+			result, err := r.Reconcile(context.Background(), ctrl.Request{
+				NamespacedName: types.NamespacedName{Name: "svc", Namespace: "prod"},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, ctrl.Result{RequeueAfter: delay}, result)
+		})
+	}
 }
 
 func TestReconcile_RepointsOnReplacement(t *testing.T) {
@@ -451,6 +498,25 @@ func TestReconcile_PlacedButNoEndpointYet(t *testing.T) {
 	assert.True(t, apierrors.IsNotFound(err))
 }
 
+func TestReconcileReturnsRouteWriteConflict(t *testing.T) {
+	service := placedISVC("cluster-a", "backend.example.com")
+	settings := baseConfig()
+	reconciler, store := newReconciler(t, settings, service)
+	reconcile(t, reconciler)
+
+	conflict := apierrors.NewConflict(schema.GroupResource{
+		Group: gatewayapiv1.GroupVersion.Group, Resource: "httproutes",
+	}, service.Name+"-global", errors.New("route changed"))
+	failingWriter := fakeclient.Wrap(t, store,
+		fakeclient.FailingVerb(fakeclient.Update, fakeclient.EveryCall, conflict).OnKind(&gatewayapiv1.HTTPRoute{}))
+	reconciler.Publisher = NewGatewayAPIPublisher(failingWriter, settings)
+	reconciler.Config.GlobalHostTemplate = "new.example.com"
+	result, publishError := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(service)})
+
+	require.ErrorIs(t, publishError, conflict)
+	require.Equal(t, ctrl.Result{}, result)
+}
+
 func TestReconcile_DeletionTearsDown(t *testing.T) {
 	r, c := newReconciler(t, baseConfig(), placedISVC("cluster-a", "svc.prod.cloud-a.example"))
 	reconcile(t, r) // publish + finalizer
@@ -467,6 +533,45 @@ func TestReconcile_DeletionTearsDown(t *testing.T) {
 	// Finalizer removed -> the fake client now actually deletes the ISVC.
 	err = c.Get(context.Background(), types.NamespacedName{Name: "svc", Namespace: "prod"}, &v1beta1.InferenceService{})
 	assert.True(t, apierrors.IsNotFound(err), "ISVC removed after finalizer dropped")
+}
+
+func TestReconcileReturnsServiceErrors(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		verb    fakeclient.Verb
+		release bool
+	}{
+		{name: "read service", verb: fakeclient.Get},
+		{name: "add finalizer", verb: fakeclient.Update},
+		{name: "remove finalizer", verb: fakeclient.Update, release: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service := placedISVC("cluster-a", "backend.example.com")
+			settings := baseConfig()
+			if row.release {
+				service.Finalizers = []string{EndpointFinalizer}
+				settings.GlobalGateway = ""
+			}
+			reconciler, store := newReconciler(t, settings, service)
+			publisher := &recordingEndpointPublisher{}
+			reconciler.Publisher = publisher
+			refused := errors.New("service request refused")
+			reconciler.Client = fakeclient.Wrap(t, store,
+				fakeclient.FailingVerb(row.verb, fakeclient.EveryCall, refused).OnKind(service))
+			result, returned := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(service)})
+
+			require.Same(t, refused, returned)
+			require.Equal(t, ctrl.Result{}, result)
+			require.Empty(t, publisher.published)
+			if row.release {
+				require.Equal(t, 1, publisher.unpublished)
+				require.NoError(t, store.Get(t.Context(), client.ObjectKeyFromObject(service), service))
+				require.Contains(t, service.Finalizers, EndpointFinalizer)
+			} else {
+				require.Zero(t, publisher.unpublished)
+			}
+		})
+	}
 }
 
 func TestReconcile_BackendDisabledIsNoOp(t *testing.T) {
@@ -513,6 +618,25 @@ func TestReconcile_BackendDisabledReleasesDeletedISVC(t *testing.T) {
 	assert.True(t, apierrors.IsNotFound(err), "an ISVC deleted while the backend is disabled is still released")
 	err = c.Get(context.Background(), types.NamespacedName{Name: "svc-global-cluster-a", Namespace: "prod"}, &corev1.Service{})
 	assert.True(t, apierrors.IsNotFound(err), "its published Service is torn down first")
+}
+
+func TestReconcileKeepsPublishedRouteForInvalidHostTemplate(t *testing.T) {
+	service := placedISVC("cluster-a", "backend.example.com")
+	reconciler, store := newReconciler(t, baseConfig(), service)
+	reconcile(t, reconciler)
+	key := client.ObjectKey{Namespace: service.Namespace, Name: service.Name + "-global"}
+	before := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, store.Get(t.Context(), key, before))
+
+	reconciler.Config.GlobalHostTemplate = "{{.Missing"
+	result, reconcileError := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(service)})
+	require.NoError(t, reconcileError)
+	require.Equal(t, ctrl.Result{}, result)
+	after := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, store.Get(t.Context(), key, after))
+	require.Equal(t, before, after)
+	require.NoError(t, store.Get(t.Context(), client.ObjectKeyFromObject(service), service))
+	require.Contains(t, service.Finalizers, EndpointFinalizer)
 }
 
 func TestReconcile_NoGlobalHostNeverPublishes(t *testing.T) {
@@ -938,4 +1062,346 @@ func TestTrafficMapPublishChange_MapUpdates_PassPublicationChangesDropChurn(t *t
 func TestSetupWithManager_NoAPIReader_ReturnsError(t *testing.T) {
 	err := (&Reconciler{}).SetupWithManager(nil)
 	require.ErrorContains(t, err, "API reader is not configured")
+}
+
+type scriptedEndpointPublisher struct {
+	publishError   error
+	unpublishError error
+	published      int
+	unpublished    int
+}
+
+func (publisher *scriptedEndpointPublisher) Publish(_ context.Context, _ *v1beta1.InferenceService, _ Target) error {
+	publisher.published++
+	return publisher.publishError
+}
+
+func (publisher *scriptedEndpointPublisher) Unpublish(context.Context, *v1beta1.InferenceService) error {
+	publisher.unpublished++
+	return publisher.unpublishError
+}
+
+func (*scriptedEndpointPublisher) Name() string { return "scripted" }
+
+func isvcWriteConflict() error {
+	return apierrors.NewConflict(schema.GroupResource{
+		Group: v1beta1.SchemeGroupVersion.Group, Resource: "inferenceservices",
+	}, "svc", errors.New("injected service write conflict"))
+}
+
+// Each row checks the return values, backend calls, and the service finalizer after one pass.
+type lockReconcileRow struct {
+	name              string
+	isvc              func() *v1beta1.InferenceService
+	deleting          bool
+	trafficMaps       []client.Object
+	missingMapReader  bool
+	serviceReadError  error
+	failingMapRead    int
+	mapReadError      error
+	serviceWriteError error
+	config            func(*Config)
+	publishError      error
+	unpublishError    error
+
+	wantResult      ctrl.Result
+	wantError       string
+	wantPublished   int
+	wantUnpublished int
+	wantService     string
+}
+
+func lockPlacedISVC() *v1beta1.InferenceService {
+	return placedISVC("cluster-a", "svc.prod.cloud-a.example")
+}
+
+func lockHeldPlacedISVC() *v1beta1.InferenceService {
+	isvc := lockPlacedISVC()
+	isvc.Finalizers = []string{EndpointFinalizer}
+	return isvc
+}
+
+func lockPendingISVC() *v1beta1.InferenceService {
+	return &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "prod", UID: "uid-1"},
+		Status: v1beta1.InferenceServiceStatus{Placement: &v1beta1.PlacementStatus{
+			Phase: v1beta1.PlacementPhasePending,
+		}},
+	}
+}
+
+func lockPlacedNoEndpointISVC() *v1beta1.InferenceService {
+	return &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "prod", UID: "uid-1"},
+		Status: v1beta1.InferenceServiceStatus{Placement: &v1beta1.PlacementStatus{
+			Phase: v1beta1.PlacementPhasePlaced, Cluster: "cluster-a",
+		}},
+	}
+}
+
+func lockBlockingMap() *v1beta1.TrafficMap {
+	return &v1beta1.TrafficMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "svc", Namespace: "prod", Finalizers: []string{TrafficMapPublisherFinalizer},
+	}}
+}
+
+func lockReadRows() []lockReconcileRow {
+	return []lockReconcileRow{
+		{
+			name:       "missing service ends the pass quietly",
+			isvc:       nil,
+			wantResult: ctrl.Result{}, wantService: "gone",
+		},
+		{
+			name:             "service read failure fails the pass",
+			isvc:             lockPlacedISVC,
+			serviceReadError: errors.New("service read failed"),
+			wantResult:       ctrl.Result{}, wantError: "service read failed", wantService: "free",
+		},
+		{
+			name:             "missing API reader fails the pass",
+			isvc:             lockPlacedISVC,
+			missingMapReader: true,
+			wantResult:       ctrl.Result{}, wantError: "endpoint publisher API reader is not configured", wantService: "free",
+		},
+		{
+			name:         "publisher state read failure stops the pass before any effect",
+			isvc:         lockPlacedISVC,
+			mapReadError: errors.New("map read failed"),
+			wantResult:   ctrl.Result{}, wantError: "map read failed", wantService: "free",
+		},
+		{
+			name:        "owned TrafficMap stops the pass before any effect",
+			isvc:        lockPlacedISVC,
+			trafficMaps: []client.Object{lockBlockingMap()},
+			wantResult:  ctrl.Result{}, wantService: "free",
+		},
+	}
+}
+
+func lockReleaseRows() []lockReconcileRow {
+	return []lockReconcileRow{
+		{
+			name:       "disabled backend releases a service it never published",
+			isvc:       lockPlacedISVC,
+			config:     func(settings *Config) { settings.GlobalGateway = "" },
+			wantResult: ctrl.Result{}, wantService: "free",
+		},
+		{
+			name:       "bad host template ends the pass without holding the service",
+			isvc:       lockPlacedISVC,
+			config:     func(settings *Config) { settings.GlobalHostTemplate = "{{.Nope" },
+			wantResult: ctrl.Result{}, wantService: "free",
+		},
+		{
+			name:       "service without a host releases without effects",
+			isvc:       lockPlacedISVC,
+			config:     func(settings *Config) { settings.GlobalHostTemplate = "" },
+			wantResult: ctrl.Result{}, wantService: "free",
+		},
+		{
+			name:       "unplaced service releases without effects",
+			isvc:       lockPendingISVC,
+			wantResult: ctrl.Result{}, wantService: "free",
+		},
+		{
+			name:       "placed service without an endpoint releases without effects",
+			isvc:       lockPlacedNoEndpointISVC,
+			wantResult: ctrl.Result{}, wantService: "free",
+		},
+	}
+}
+
+func lockHoldRows() []lockReconcileRow {
+	return []lockReconcileRow{
+		{
+			name:              "finalizer write conflict requeues the pass",
+			isvc:              lockPlacedISVC,
+			serviceWriteError: isvcWriteConflict(),
+			wantResult:        ctrl.Result{Requeue: true}, wantService: "free",
+		},
+		{
+			name:              "finalizer write failure fails the pass",
+			isvc:              lockPlacedISVC,
+			serviceWriteError: errors.New("service write failed"),
+			wantResult:        ctrl.Result{}, wantError: "service write failed", wantService: "free",
+		},
+		{
+			name:           "publisher state read failure at the second check fails the pass",
+			isvc:           lockHeldPlacedISVC,
+			failingMapRead: 2, mapReadError: errors.New("map read failed"),
+			wantResult: ctrl.Result{}, wantError: "map read failed", wantService: "held",
+		},
+		{
+			name:           "owned TrafficMap at the second check stops the pass after holding the service",
+			isvc:           lockPlacedISVC,
+			trafficMaps:    []client.Object{lockBlockingMap()},
+			failingMapRead: 1, mapReadError: trafficMapUnseen(),
+			wantResult: ctrl.Result{}, wantService: "held",
+		},
+	}
+}
+
+func lockPublishRows() []lockReconcileRow {
+	return []lockReconcileRow{
+		{
+			name:         "publish failure fails the pass and keeps the hold",
+			isvc:         lockPlacedISVC,
+			publishError: errors.New("backend write failed"),
+			wantResult:   ctrl.Result{}, wantError: "backend write failed",
+			wantPublished: 1, wantService: "held",
+		},
+		{
+			name:       "publish without refresh ends the pass idle",
+			isvc:       lockPlacedISVC,
+			wantResult: ctrl.Result{}, wantPublished: 1, wantService: "held",
+		},
+		{
+			name: "publish with refresh asks for the next pass after the delay",
+			isvc: lockPlacedISVC,
+			config: func(settings *Config) {
+				settings.GatewayBackend.EndpointSlices.Enabled = true
+				settings.GatewayBackend.EndpointSlices.AddressRefreshInterval = 45 * time.Second
+			},
+			wantResult: ctrl.Result{RequeueAfter: 45 * time.Second}, wantPublished: 1, wantService: "held",
+		},
+		{
+			name: "publish with refresh enabled but no delay ends idle",
+			isvc: lockPlacedISVC,
+			config: func(settings *Config) {
+				settings.GatewayBackend.EndpointSlices.Enabled = true
+			},
+			wantResult: ctrl.Result{}, wantPublished: 1, wantService: "held",
+		},
+		{
+			name: "publish with a delay set but refresh disabled ends idle",
+			isvc: lockPlacedISVC,
+			config: func(settings *Config) {
+				settings.GatewayBackend.EndpointSlices.AddressRefreshInterval = 45 * time.Second
+			},
+			wantResult: ctrl.Result{}, wantPublished: 1, wantService: "held",
+		},
+	}
+}
+
+func lockTeardownRows() []lockReconcileRow {
+	return []lockReconcileRow{
+		{
+			name:       "deleting service unpublishes and drops its hold",
+			isvc:       lockHeldPlacedISVC,
+			deleting:   true,
+			wantResult: ctrl.Result{}, wantUnpublished: 1, wantService: "gone",
+		},
+		{
+			name:           "deleting service stays held while the publisher owns the map",
+			isvc:           lockHeldPlacedISVC,
+			deleting:       true,
+			trafficMaps:    []client.Object{lockBlockingMap()},
+			failingMapRead: 1, mapReadError: trafficMapUnseen(),
+			wantResult: ctrl.Result{}, wantService: "held",
+		},
+		{
+			name:           "deleting service with publisher state read failure fails the pass",
+			isvc:           lockHeldPlacedISVC,
+			deleting:       true,
+			failingMapRead: 2, mapReadError: errors.New("map read failed"),
+			wantResult: ctrl.Result{}, wantError: "map read failed", wantService: "held",
+		},
+		{
+			name:           "unpublish failure fails the pass and keeps the hold",
+			isvc:           lockHeldPlacedISVC,
+			deleting:       true,
+			unpublishError: errors.New("backend teardown failed"),
+			wantResult:     ctrl.Result{}, wantError: "backend teardown failed",
+			wantUnpublished: 1, wantService: "held",
+		},
+		{
+			name:              "release write conflict requeues the pass",
+			isvc:              lockHeldPlacedISVC,
+			deleting:          true,
+			serviceWriteError: isvcWriteConflict(),
+			wantResult:        ctrl.Result{Requeue: true}, wantUnpublished: 1, wantService: "held",
+		},
+	}
+}
+
+func runLockReconcileRow(t *testing.T, row lockReconcileRow) {
+	t.Helper()
+	var objects []client.Object
+	if row.isvc != nil {
+		objects = append(objects, row.isvc())
+	}
+	objects = append(objects, row.trafficMaps...)
+	store := gatewayClient(t,
+		fakeclient.WithStatusSubresource(&v1beta1.InferenceService{}),
+		fakeclient.WithObjects(objects...))
+	requestContext := context.Background()
+	key := types.NamespacedName{Name: "svc", Namespace: "prod"}
+	if row.deleting {
+		live := &v1beta1.InferenceService{}
+		require.NoError(t, store.Get(requestContext, key, live))
+		require.NoError(t, store.Delete(requestContext, live))
+	}
+	mainClient := store
+	if row.serviceReadError != nil {
+		mainClient = fakeclient.Wrap(t, mainClient,
+			fakeclient.FailingVerb(fakeclient.Get, fakeclient.EveryCall, row.serviceReadError).
+				OnKind(&v1beta1.InferenceService{}))
+	}
+	if row.serviceWriteError != nil {
+		mainClient = fakeclient.Wrap(t, mainClient,
+			fakeclient.FailingVerb(fakeclient.Update, fakeclient.EveryCall, row.serviceWriteError).
+				OnKind(&v1beta1.InferenceService{}))
+	}
+	var reader client.Reader = store
+	if row.missingMapReader {
+		reader = nil
+	} else if row.mapReadError != nil {
+		reader = fakeclient.Wrap(t, store,
+			fakeclient.FailingVerb(fakeclient.Get, row.failingMapRead, row.mapReadError).
+				OnKind(&v1beta1.TrafficMap{}))
+	}
+	settings := baseConfig()
+	if row.config != nil {
+		row.config(&settings)
+	}
+	publisher := &scriptedEndpointPublisher{publishError: row.publishError, unpublishError: row.unpublishError}
+	reconciler := &Reconciler{Client: mainClient, APIReader: reader, Log: log.Log, Publisher: publisher, Config: settings}
+
+	result, reconcileError := reconciler.Reconcile(requestContext, ctrl.Request{NamespacedName: key})
+	if row.wantError == "" {
+		require.NoError(t, reconcileError)
+	} else {
+		require.ErrorContains(t, reconcileError, row.wantError)
+	}
+	assert.Equal(t, row.wantResult, result)
+	assert.Equal(t, row.wantPublished, publisher.published, "publish calls")
+	assert.Equal(t, row.wantUnpublished, publisher.unpublished, "unpublish calls")
+	switch row.wantService {
+	case "held":
+		got := &v1beta1.InferenceService{}
+		require.NoError(t, store.Get(requestContext, key, got))
+		assert.True(t, controllerutil.ContainsFinalizer(got, EndpointFinalizer))
+	case "free":
+		got := &v1beta1.InferenceService{}
+		require.NoError(t, store.Get(requestContext, key, got))
+		assert.False(t, controllerutil.ContainsFinalizer(got, EndpointFinalizer))
+	case "gone":
+		assert.True(t, apierrors.IsNotFound(store.Get(requestContext, key, &v1beta1.InferenceService{})))
+	default:
+		t.Fatalf("unknown expected service state %q", row.wantService)
+	}
+}
+
+func TestReconcile_Lock_EachExitReturnsItsResult(t *testing.T) {
+	rows := lockReadRows()
+	rows = append(rows, lockReleaseRows()...)
+	rows = append(rows, lockHoldRows()...)
+	rows = append(rows, lockPublishRows()...)
+	rows = append(rows, lockTeardownRows()...)
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			runLockReconcileRow(t, row)
+		})
+	}
 }

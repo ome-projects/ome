@@ -1,16 +1,16 @@
 {
   "recordedOn": {
-    "date": "2026-11-11",
-    "machine": "linux/amd64, 192 cores, go1.26.7"
+    "date": "2026-11-27",
+    "machine": "linux/amd64, 384 cores, go1.26.7"
   },
-  "reason": "One write pass at rest over each per-revision Service of a revision, stored as the apiserver holds it after the create, and over the pair through EnsurePerRevisionServices, which reads the revision's ControllerRevision as well. The cache stand-in hands out a copy on every Get, as the manager's cache does; the pass renders the desired Service and compares its five owned fields with the copy field by field, so nothing is copied or walked by reflection. A pass at rest writes nothing.",
+  "reason": "One write pass at rest over each per-revision Service of a revision, stored as the apiserver holds it after the create, and over the pair through EnsurePerRevisionServices, which reads the revision's ControllerRevision as well. The cache stand-in hands out a copy on every Get, as the manager's cache does; the pass reads the stored copy against the five owned fields the inputs call for and renders only for one it writes, so an unchanged Service costs the read alone. Routing 35 to 17 allocations and 4,256 to 2,240 bytes, headless 27 to 15 and 3,376 to 2,128, the pair 89 to 59 and 9,136 to 5,872. A pass at rest writes nothing.",
   "tolerancePercent": 10,
   "budgets": {
-    "headless/at-rest/allocations": 27,
-    "headless/at-rest/bytes": 3376,
-    "pair/at-rest/allocations": 89,
-    "pair/at-rest/bytes": 9136,
-    "routing/at-rest/allocations": 35,
-    "routing/at-rest/bytes": 4256
+    "headless/at-rest/allocations": 15,
+    "headless/at-rest/bytes": 2128,
+    "pair/at-rest/allocations": 59,
+    "pair/at-rest/bytes": 5872,
+    "routing/at-rest/allocations": 17,
+    "routing/at-rest/bytes": 2240
   }
 }

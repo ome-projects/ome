@@ -19,6 +19,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	testingutils "sigs.k8s.io/ome/pkg/utils/testing"
 )
 
 func TestSetDefaultPodSpec(t *testing.T) {
@@ -147,7 +148,7 @@ func TestNewLWSReconciler(t *testing.T) {
 		MinReplicas: &minReplicas,
 	}
 
-	reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+	reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 	// Verify the reconciler is properly initialized
 	assert.NotNil(t, reconciler)
@@ -200,7 +201,7 @@ func TestReconcile(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 		// Create a reconciler
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -217,7 +218,7 @@ func TestReconcile(t *testing.T) {
 	// 2. Test case: Update an existing LWS when changes are detected
 	t.Run("Update existing LWS", func(t *testing.T) {
 		// Create an existing LWS with different specs
-		existingLWS := createLWS(headPod, workerPod, 2, componentExt, componentMeta)
+		existingLWS := createLWS(headPod, workerPod, 2, componentExt, componentMeta, nil)
 		// Modify it to be different from what we'll create
 		existingLWS.Spec.LeaderWorkerTemplate.Size = ptr.Int32(3) // Different from what we'll create
 
@@ -225,7 +226,7 @@ func TestReconcile(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingLWS).Build()
 
 		// Create a reconciler with different specs
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -242,13 +243,13 @@ func TestReconcile(t *testing.T) {
 	// 3. Test case: No changes needed when LWS already exists and matches
 	t.Run("No changes needed", func(t *testing.T) {
 		// Create an existing LWS with identical specs
-		existingLWS := createLWS(headPod, workerPod, 3, componentExt, componentMeta)
+		existingLWS := createLWS(headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Create a fake client with the existing LWS
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingLWS).Build()
 
 		// Create a reconciler with the same specs
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -266,7 +267,7 @@ func TestReconcile(t *testing.T) {
 		}
 
 		// Create a reconciler
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -284,7 +285,7 @@ func TestReconcile(t *testing.T) {
 		}
 
 		// Create a reconciler
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call Reconcile
 		result, err := reconciler.Reconcile()
@@ -361,7 +362,7 @@ func TestCheckLeaderWorkerSetExist(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 		// Create a reconciler
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call checkLeaderWorkerSetExist
 		result, lwsObj, err := reconciler.checkLeaderWorkerSetExist()
@@ -373,7 +374,7 @@ func TestCheckLeaderWorkerSetExist(t *testing.T) {
 	// 2. Test case: LWS exists but needs updates (should return CheckResultUpdate)
 	t.Run("LWS exists but needs updates", func(t *testing.T) {
 		// Create an existing LWS with different specs
-		existingLWS := createLWS(headPod, workerPod, 2, componentExt, componentMeta)
+		existingLWS := createLWS(headPod, workerPod, 2, componentExt, componentMeta, nil)
 		// Modify it to be different from what we'll create
 		existingLWS.Spec.LeaderWorkerTemplate.Size = ptr.Int32(3) // Different from what we'll create
 
@@ -381,7 +382,7 @@ func TestCheckLeaderWorkerSetExist(t *testing.T) {
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingLWS).Build()
 
 		// Create a reconciler with different specs
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call checkLeaderWorkerSetExist
 		result, lwsObj, err := reconciler.checkLeaderWorkerSetExist()
@@ -394,13 +395,13 @@ func TestCheckLeaderWorkerSetExist(t *testing.T) {
 	// 3. Test case: LWS exists and matches desired state (should return CheckResultExisted)
 	t.Run("LWS exists and matches", func(t *testing.T) {
 		// Create an existing LWS with identical specs
-		existingLWS := createLWS(headPod, workerPod, 3, componentExt, componentMeta)
+		existingLWS := createLWS(headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Create a fake client with the existing LWS
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingLWS).Build()
 
 		// Create a reconciler with the same specs
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call checkLeaderWorkerSetExist
 		result, lwsObj, err := reconciler.checkLeaderWorkerSetExist()
@@ -419,7 +420,7 @@ func TestCheckLeaderWorkerSetExist(t *testing.T) {
 		}
 
 		// Create a reconciler
-		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta)
+		reconciler := NewLWSReconciler(client, scheme, headPod, workerPod, 3, componentExt, componentMeta, nil)
 
 		// Call checkLeaderWorkerSetExist
 		result, lwsObj, err := reconciler.checkLeaderWorkerSetExist()
@@ -784,7 +785,7 @@ func TestCreateLWS(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := createLWS(tt.args.headPod, tt.args.workerPod, tt.args.workerSize, tt.args.componentExt, tt.args.componentMeta)
+			got := createLWS(tt.args.headPod, tt.args.workerPod, tt.args.workerSize, tt.args.componentExt, tt.args.componentMeta, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
 			if diff := cmp.Diff(tt.expected, got); diff != "" {
 				t.Errorf("Test %q unexpected LWS (-want +got): %v", tt.name, diff)
 			}
@@ -814,7 +815,7 @@ func TestCreateLWSTemplatesCarryDeclaredAndOMEAnnotationsOnly(t *testing.T) {
 		return &corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "example.com/serving:v1"}}}
 	}
 
-	set := createLWS(podSpec(), podSpec(), 2, componentExt, componentMeta)
+	set := createLWS(podSpec(), podSpec(), 2, componentExt, componentMeta, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
 
 	for name, got := range map[string]map[string]string{
 		"leader": set.Spec.LeaderWorkerTemplate.LeaderTemplate.Annotations,

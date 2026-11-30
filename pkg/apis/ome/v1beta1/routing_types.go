@@ -81,13 +81,16 @@ type RoutingProbeSpec struct {
 	// +optional
 	GateStatuses []int32 `json:"gateStatuses,omitempty"`
 
+	// Period and Timeout are pointers: a struct value is always written, as 0s
+	// when unset, and the validation rules read a written 0s as set.
+
 	// Period is how often each serving home is probed.
 	// +optional
-	Period metav1.Duration `json:"period,omitempty"`
+	Period *metav1.Duration `json:"period,omitempty"`
 
 	// Timeout bounds one probe request and must be shorter than Period.
 	// +optional
-	Timeout metav1.Duration `json:"timeout,omitempty"`
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
 	// FailureThreshold is the number of consecutive failures required to gate a
 	// serving home.
@@ -124,7 +127,7 @@ const (
 )
 
 // RoutingCapacityMode selects how endpoint capacity participates in routing.
-// +kubebuilder:validation:Enum=Ceiling;Reported
+// +kubebuilder:validation:Enum=Ceiling;Reported;StaticWeights
 type RoutingCapacityMode string
 
 const (
@@ -133,24 +136,36 @@ const (
 	// RoutingCapacityModeReported uses a home's report as its capacity, and its
 	// replica count when it has no usable report.
 	RoutingCapacityModeReported RoutingCapacityMode = "Reported"
+	// RoutingCapacityModeStaticWeights weighs each cluster by the replicas it
+	// is guaranteed, the sum of its engine and decoder shares of maxReplicas,
+	// times its capacity factor. Live replica counts never move a cluster's weight,
+	// so a cluster that autoscales up or down does not pull traffic from the
+	// others. A cluster still weighs zero while it has no ready replica or
+	// fails its probe. It polls no endpoint.
+	RoutingCapacityModeStaticWeights RoutingCapacityMode = "StaticWeights"
 )
 
 // RoutingCapacitySpec configures polling each serving home for its current
-// servable capacity.
+// servable capacity, or selects StaticWeights, which polls nothing.
 // +kubebuilder:validation:XValidation:rule="!(has(self.disabled) && self.disabled) || (!has(self.path) && !has(self.method) && !has(self.format) && !has(self.mode) && !has(self.options) && !has(self.period) && !has(self.timeout) && !has(self.samples) && !has(self.quorum) && !has(self.maxAge))",message="disabled must not be combined with capacity configuration fields"
-// +kubebuilder:validation:XValidation:rule="(has(self.disabled) && self.disabled) || (has(self.path) && has(self.method) && has(self.format) && has(self.period) && has(self.timeout) && has(self.samples) && has(self.quorum) && has(self.maxAge))",message="an enabled capacity poll must specify path, method, format, period, timeout, samples, quorum, and maxAge"
+// +kubebuilder:validation:XValidation:rule="(has(self.disabled) && self.disabled) || (has(self.mode) && self.mode == 'StaticWeights') || (has(self.path) && has(self.method) && has(self.format) && has(self.period) && has(self.timeout) && has(self.samples) && has(self.quorum) && has(self.maxAge))",message="an enabled capacity poll must specify path, method, format, period, timeout, samples, quorum, and maxAge"
+// +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode != 'StaticWeights' || (!has(self.path) && !has(self.method) && !has(self.format) && !has(self.options) && !has(self.period) && !has(self.timeout) && !has(self.samples) && !has(self.quorum) && !has(self.maxAge))",message="StaticWeights polls no endpoint and must not be combined with capacity poll fields"
 // +kubebuilder:validation:XValidation:rule="!has(self.period) || duration(self.period) > duration('0s')",message="period must be positive"
 // +kubebuilder:validation:XValidation:rule="!has(self.timeout) || duration(self.timeout) > duration('0s')",message="timeout must be positive"
 // +kubebuilder:validation:XValidation:rule="!has(self.period) || !has(self.timeout) || duration(self.timeout) < duration(self.period)",message="timeout must be shorter than period"
 // +kubebuilder:validation:XValidation:rule="!has(self.period) || !has(self.maxAge) || duration(self.maxAge) >= duration(self.period)",message="maxAge must be at least period"
 // +kubebuilder:validation:XValidation:rule="!has(self.samples) || !has(self.quorum) || self.quorum <= self.samples",message="quorum must not exceed samples"
 type RoutingCapacitySpec struct {
-	// Mode selects a replica ceiling or an authoritative reported weight.
+	// Mode selects a replica ceiling, an authoritative reported weight, or a
+	// static weight from each cluster's guaranteed replicas.
 	// Unset preserves Ceiling. In Reported mode a home's accepted report is its
 	// capacity in replicas, neither capped by its replica count nor scaled by
 	// its capacity factor. A positive report applies only while placement
 	// status shows a ready replica in that cluster. A home without an applied
-	// report keeps its replica-based weight.
+	// report keeps its replica-based weight. In StaticWeights mode a cluster
+	// weighs its guaranteed replicas, the sum of its engine and decoder shares
+	// of maxReplicas, times its capacity factor while placement status shows a
+	// ready replica there. StaticWeights sets no poll fields.
 	// +optional
 	Mode RoutingCapacityMode `json:"mode,omitempty"`
 
@@ -180,13 +195,16 @@ type RoutingCapacitySpec struct {
 	// +optional
 	Options map[string]string `json:"options,omitempty"`
 
+	// Period, Timeout and MaxAge are pointers: a struct value is always written,
+	// as 0s when unset, and the validation rules read a written 0s as set.
+
 	// Period is how often each serving home is polled.
 	// +optional
-	Period metav1.Duration `json:"period,omitempty"`
+	Period *metav1.Duration `json:"period,omitempty"`
 
 	// Timeout bounds one capacity request and must be shorter than Period.
 	// +optional
-	Timeout metav1.Duration `json:"timeout,omitempty"`
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
 	// Samples is the number of recent readings in the capacity window.
 	// +kubebuilder:validation:Minimum=1
@@ -206,7 +224,7 @@ type RoutingCapacitySpec struct {
 	// Reported mode each further period keeps a home on its reports through one
 	// more failed poll.
 	// +optional
-	MaxAge metav1.Duration `json:"maxAge,omitempty"`
+	MaxAge *metav1.Duration `json:"maxAge,omitempty"`
 }
 
 // RoutingPublisherSpec provides per-InferenceService behavior options to the

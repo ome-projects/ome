@@ -73,6 +73,10 @@ type DispatchParams struct {
 	// ScaledObject.
 	MinReplicas int32
 	MaxReplicas int32
+
+	// CPUUtilizationPercent is the CPU target of an HPA whose block names
+	// no metric. With a nil target Kubernetes supplies its default metric.
+	CPUUtilizationPercent *int32
 }
 
 // DispatchAutoscaler reconciles one Component autoscaler from the resolved
@@ -245,13 +249,19 @@ func newHPAReconciler(p DispatchParams) *hpa.HPAReconciler {
 	if p.Autoscaler != nil {
 		hpaSpec = p.Autoscaler.HPA
 	}
+	// Record when Kubernetes supplies the metrics so removing an OME target clears it once.
+	var annotations map[string]string
+	if p.CPUUtilizationPercent == nil && (hpaSpec == nil || len(hpaSpec.Metrics) == 0) {
+		annotations = map[string]string{constants.AutoscalerAPIDefaultMetrics: "true"}
+	}
 	return hpa.NewHPAReconcilerForTarget(
 		p.Client,
-		buildComponentMeta(p, nil),
+		buildComponentMeta(p, annotations),
 		p.ScaleTargetRef,
 		hpaSpec,
 		p.MinReplicas,
 		p.MaxReplicas,
+		p.CPUUtilizationPercent,
 	)
 }
 
@@ -298,6 +308,7 @@ func ensureScaledObject(ctx context.Context, p DispatchParams, plan scaledObject
 // Component's own so OME removes them once they are no longer required.
 func buildComponentMeta(p DispatchParams, extraAnnotations map[string]string) metav1.ObjectMeta {
 	annotations := cloneMetadataMap(p.Annotations)
+	delete(annotations, constants.AutoscalerAPIDefaultMetrics)
 	if _, present := annotations[constants.AutoscalerClass]; present {
 		switch autoscalerClass(p.Autoscaler) {
 		case v1beta1.AutoscalerHPA:

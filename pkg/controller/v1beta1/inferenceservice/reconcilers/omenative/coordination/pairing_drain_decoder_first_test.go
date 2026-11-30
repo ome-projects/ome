@@ -28,6 +28,7 @@ import (
 // 6 decode surging three at a time, and 12 prefill rebuilt three at a time
 // beside 8 decode surging two at a time with none allowed out.
 func TestEvaluatePairingDrain_TheOldDecodePodStaysUntilAPrefillOfTheNewProtocolServes(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge, recreate := v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyRecreatePod
 	decoderFirst := GroupDefaults{PrefillDecode: PrefillDecodeRules{FirstSide: dec}}

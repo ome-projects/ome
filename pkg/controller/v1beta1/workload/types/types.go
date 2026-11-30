@@ -272,6 +272,9 @@ type InstanceOperation struct {
 	HintTargetNodes []string
 }
 
+// InPlacePodWriteRefused records which in-place pod request Kubernetes refused.
+const InPlacePodWriteRefused = "InPlacePodWriteRefused"
+
 // InstanceStatus is the per-Instance status. Mirrors the CRD
 // OMENativeInstanceStatus field-for-field; adapters round-trip between
 // this type and the CRD type.

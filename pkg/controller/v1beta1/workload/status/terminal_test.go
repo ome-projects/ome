@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,14 +18,17 @@ func TestFinalizeAndRemoveInstance_StrongOrderingAndGuards(t *testing.T) {
 	const namespace, owner = "prod", "model"
 	index := int32(3)
 	expected := fixture.UpdatingRowAtSurge(index)
+	readFailure := errors.New("read failed")
+	writeFailure := errors.New("row write failed")
+	finalizeFailure := errors.New("podgroup delete failed")
 	tests := []struct {
 		name              string
 		prepare           func(*terminalMutationStore, *types.InstanceStatus)
-		afterFinalize     func(*terminalMutationStore)
+		afterFinalize     func(*terminalMutationStore, metav1.Object)
 		finalizeErr       error
 		finalizePending   bool
 		wantComplete      bool
-		wantErr           bool
+		wantErr           error
 		wantStatusPresent bool
 		wantFinalizes     int
 		wantWrites        int
@@ -40,10 +44,26 @@ func TestFinalizeAndRemoveInstance_StrongOrderingAndGuards(t *testing.T) {
 		},
 		{
 			name:              "resource finalization failure retains row",
-			finalizeErr:       errors.New("podgroup delete failed"),
-			wantErr:           true,
+			finalizePending:   true,
+			finalizeErr:       finalizeFailure,
+			wantErr:           finalizeFailure,
 			wantStatusPresent: true,
 			wantFinalizes:     1,
+		},
+		{
+			name:              "a finalizer reporting completion with an error retains the row",
+			finalizeErr:       finalizeFailure,
+			wantErr:           finalizeFailure,
+			wantStatusPresent: true,
+			wantFinalizes:     1,
+		},
+		{
+			name: "a status read error stops resource cleanup",
+			prepare: func(store *terminalMutationStore, _ *types.InstanceStatus) {
+				store.readErr = readFailure
+			},
+			wantErr:           readFailure,
+			wantStatusPresent: true,
 		},
 		{
 			name:              "resource deletion in progress retains row",
@@ -53,7 +73,7 @@ func TestFinalizeAndRemoveInstance_StrongOrderingAndGuards(t *testing.T) {
 		},
 		{
 			name: "lifecycle drift during finalization aborts removal",
-			afterFinalize: func(store *terminalMutationStore) {
+			afterFinalize: func(store *terminalMutationStore, _ metav1.Object) {
 				row := store.statuses[index]
 				row.Operation.ID = "new-owner"
 				store.statuses[index] = row
@@ -63,15 +83,24 @@ func TestFinalizeAndRemoveInstance_StrongOrderingAndGuards(t *testing.T) {
 		},
 		{
 			name: "owner replacement during finalization aborts removal",
-			afterFinalize: func(store *terminalMutationStore) {
+			afterFinalize: func(store *terminalMutationStore, _ metav1.Object) {
 				store.ownerUID = "owner-b"
 			},
 			wantStatusPresent: true,
 			wantFinalizes:     1,
 		},
 		{
+			name: "a finalizer that sees the new owner cannot remove its row",
+			afterFinalize: func(store *terminalMutationStore, owner metav1.Object) {
+				store.ownerUID = "owner-b"
+				owner.SetUID(store.ownerUID)
+			},
+			wantStatusPresent: true,
+			wantFinalizes:     1,
+		},
+		{
 			name: "concurrent row removal is idempotent",
-			afterFinalize: func(store *terminalMutationStore) {
+			afterFinalize: func(store *terminalMutationStore, _ metav1.Object) {
 				delete(store.statuses, index)
 			},
 			wantComplete:      true,
@@ -91,9 +120,9 @@ func TestFinalizeAndRemoveInstance_StrongOrderingAndGuards(t *testing.T) {
 		{
 			name: "row write failure retains row and expectations",
 			prepare: func(store *terminalMutationStore, _ *types.InstanceStatus) {
-				store.applyErr = errors.New("row write failed")
+				store.applyErr = writeFailure
 			},
-			wantErr:           true,
+			wantErr:           writeFailure,
 			wantStatusPresent: true,
 			wantFinalizes:     1,
 		},
@@ -123,16 +152,20 @@ func TestFinalizeAndRemoveInstance_StrongOrderingAndGuards(t *testing.T) {
 			expectations := types.NewExpectations()
 			expectations.ExpectDeletes(namespace, owner, types.ComponentEngine, index, 1)
 			finalizes := 0
+			ownerObject := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "owner-a"}}
 			input := types.ReconcileInput{
-				OwnerObject: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "owner-a"}},
+				OwnerObject: ownerObject,
 				Key:         types.Key{Namespace: namespace, OwnerName: owner, Component: types.ComponentEngine},
-				FinalizeInstanceResources: func(context.Context, int32) (bool, error) {
+				FinalizeInstanceResources: func(callContext context.Context, selected int32) (bool, error) {
+					if callContext != t.Context() || selected != index {
+						t.Fatal("finalizer received a different context or Instance index")
+					}
 					finalizes++
 					log = append(log, "finalize")
 					if test.afterFinalize != nil {
-						test.afterFinalize(store)
+						test.afterFinalize(store, ownerObject)
 					}
-					return test.finalizeErr == nil && !test.finalizePending, test.finalizeErr
+					return !test.finalizePending, test.finalizeErr
 				},
 				ApplyInstanceMutationsWithRetryBlock: store.apply,
 			}
@@ -140,8 +173,8 @@ func TestFinalizeAndRemoveInstance_StrongOrderingAndGuards(t *testing.T) {
 				test.prepare(store, &expected)
 			}
 
-			complete, err := FinalizeAndRemove(context.Background(), types.Deps{Expectations: expectations}, input, index, &expected)
-			if (err != nil) != test.wantErr || complete != test.wantComplete {
+			complete, err := FinalizeAndRemove(t.Context(), types.Deps{Expectations: expectations}, input, index, &expected)
+			if err != test.wantErr || complete != test.wantComplete {
 				t.Fatalf("result: complete=%v err=%v", complete, err)
 			}
 			_, present := store.statuses[index]
@@ -230,12 +263,14 @@ func TestFinalizeAndRemoveInstance_AbsentIdentityGuardsResidualFinalization(t *t
 	tests := []struct {
 		name          string
 		prepare       func(*terminalMutationStore)
+		duringCleanup func(*terminalMutationStore)
 		finalizeErr   error
 		wantComplete  bool
 		wantErr       bool
 		wantFinalizes int
 		wantApply     int
 		wantForgotten bool
+		wantRow       bool
 	}{
 		{
 			name:          "authoritative absence finalizes residual resources",
@@ -250,6 +285,16 @@ func TestFinalizeAndRemoveInstance_AbsentIdentityGuardsResidualFinalization(t *t
 				store.statuses[index] = fixture.UpdatingRowAtSurge(index)
 			},
 			wantApply: 1,
+			wantRow:   true,
+		},
+		{
+			name: "a new Instance created during cleanup keeps its row",
+			duringCleanup: func(store *terminalMutationStore) {
+				store.statuses[index] = fixture.UpdatingRowAtSurge(index)
+			},
+			wantFinalizes: 1,
+			wantApply:     2,
+			wantRow:       true,
 		},
 		{
 			name: "owner recreation blocks finalization",
@@ -286,6 +331,9 @@ func TestFinalizeAndRemoveInstance_AbsentIdentityGuardsResidualFinalization(t *t
 				FinalizeInstanceResources: func(context.Context, int32) (bool, error) {
 					finalizes++
 					log = append(log, "finalize")
+					if test.duringCleanup != nil {
+						test.duringCleanup(store)
+					}
 					return test.finalizeErr == nil, test.finalizeErr
 				},
 				ApplyInstanceMutationsWithRetryBlock: store.apply,
@@ -303,6 +351,9 @@ func TestFinalizeAndRemoveInstance_AbsentIdentityGuardsResidualFinalization(t *t
 			}
 			if finalizes != test.wantFinalizes || store.applyCall != test.wantApply || store.writes != 0 {
 				t.Fatalf("effects: finalizes=%d applyCalls=%d writes=%d log=%v", finalizes, store.applyCall, store.writes, log)
+			}
+			if _, present := store.statuses[index]; present != test.wantRow {
+				t.Fatalf("row present=%v want %v", present, test.wantRow)
 			}
 			forgotten := expectations.Satisfied(namespace, owner, types.ComponentEngine, index)
 			if forgotten != test.wantForgotten {
@@ -352,6 +403,14 @@ func TestFinalizeAndRemoveInstance_LegacyRemovalWithoutPerInstanceResources(t *t
 			wantCalls: 1,
 		},
 		{
+			name:      "a direct removal reporting success with an error keeps expectations",
+			removed:   true,
+			removeErr: errors.New("removal failed"),
+			configure: true,
+			wantErr:   true,
+			wantCalls: 1,
+		},
+		{
 			name:    "missing removal adapter fails",
 			wantErr: true,
 		},
@@ -360,19 +419,23 @@ func TestFinalizeAndRemoveInstance_LegacyRemovalWithoutPerInstanceResources(t *t
 		t.Run(test.name, func(t *testing.T) {
 			expectations := types.NewExpectations()
 			expectations.ExpectDeletes(namespace, owner, types.ComponentEngine, index, 1)
+			expectations.ExpectDeletes(namespace, owner, types.ComponentEngine, index+1, 1)
 			calls := 0
 			input := types.ReconcileInput{
 				Key: types.Key{Namespace: namespace, OwnerName: owner, Component: types.ComponentEngine},
 			}
 			if test.configure {
-				input.RemoveInstance = func(context.Context, int32) (bool, error) {
+				input.RemoveInstance = func(callContext context.Context, selected int32) (bool, error) {
+					if callContext != t.Context() || selected != index || expectations.Satisfied(namespace, owner, types.ComponentEngine, index) {
+						t.Fatal("direct removal needs the selected Instance and its outstanding expectations")
+					}
 					calls++
 					return test.removed, test.removeErr
 				}
 			}
 
 			complete, err := FinalizeAndRemove(
-				context.Background(),
+				t.Context(),
 				types.Deps{Expectations: expectations},
 				input,
 				index,
@@ -380,6 +443,15 @@ func TestFinalizeAndRemoveInstance_LegacyRemovalWithoutPerInstanceResources(t *t
 			)
 			if complete != test.wantComplete || (err != nil) != test.wantErr {
 				t.Fatalf("result: complete=%v err=%v", complete, err)
+			}
+			if test.configure && err != test.removeErr {
+				t.Fatalf("direct removal returned %v, want %v", err, test.removeErr)
+			}
+			if !test.configure && err.Error() != "terminal lifecycle requires a status removal adapter" {
+				t.Fatalf("missing removal adapter returned %v", err)
+			}
+			if expectations.Satisfied(namespace, owner, types.ComponentEngine, index+1) {
+				t.Fatal("direct removal cleared the next Instance's expectations")
 			}
 			if calls != test.wantCalls {
 				t.Fatalf("RemoveInstance calls=%d want %d", calls, test.wantCalls)
@@ -389,6 +461,192 @@ func TestFinalizeAndRemoveInstance_LegacyRemovalWithoutPerInstanceResources(t *t
 				t.Fatalf("expectations forgotten=%v want %v", forgotten, test.wantForgotten)
 			}
 		})
+	}
+}
+
+// A wrong index takes precedence over both ways of removing an Instance.
+func TestFinalizeAndRemoveRejectsAnotherIndex(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		selected     int32
+		hasFinalizer bool
+	}{
+		{name: "index mismatch precedes direct removal", selected: 4},
+		{name: "a smaller index is refused before direct removal", selected: 2},
+		{name: "index mismatch precedes owner validation", selected: 4, hasFinalizer: true},
+		{name: "a smaller index is refused before owner validation", selected: 2, hasFinalizer: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			expected := types.InstanceStatus{Index: test.selected}
+			unexpected := func(context.Context, int32) (bool, error) {
+				t.Fatal("called an adapter for another index")
+				return false, nil
+			}
+			input := types.ReconcileInput{RemoveInstance: unexpected}
+			if test.hasFinalizer {
+				input.FinalizeInstanceResources = unexpected
+			}
+			expectations := types.NewExpectations()
+			expectations.ExpectDeletes("", "", "", 3, 1)
+			complete, err := FinalizeAndRemove(t.Context(), types.Deps{Expectations: expectations}, input, 3, &expected)
+			wantError := fmt.Sprintf("terminal finalization identity index %d does not match target 3", test.selected)
+			if complete || err == nil || err.Error() != wantError {
+				t.Fatalf("wrong index returned complete=%v error=%v", complete, err)
+			}
+			if expectations.Satisfied("", "", "", 3) {
+				t.Fatal("index mismatch cleared expectations")
+			}
+		})
+	}
+}
+
+type removalWriteCase struct {
+	name              string
+	uncheckedRead     bool
+	present           bool
+	retryAfterAbsence bool
+	commit            bool
+	expectMorePods    bool
+	writeError        error
+	wantComplete      bool
+}
+
+// The writer can confirm absence or commit a removal. Either decision belongs to its latest read.
+func TestFinalizeAndRemoveWaitsForTheWriterToConfirmRemoval(t *testing.T) {
+	for _, test := range []removalWriteCase{
+		{name: "an unchecked read cannot authorize resource cleanup", uncheckedRead: true},
+		{name: "an uncommitted matching row stays incomplete", present: true},
+		{name: "a returning row cancels an earlier confirmation of absence", retryAfterAbsence: true, present: true},
+		{name: "committing a matching row clears expectations inside the write", present: true, commit: true, wantComplete: true},
+		{name: "pod expectations registered after commit survive the return", present: true, commit: true, expectMorePods: true, wantComplete: true},
+		{name: "confirming absence clears expectations after the write", wantComplete: true},
+		{name: "a write error after confirming absence keeps expectations", writeError: errors.New("read interrupted")},
+	} {
+		t.Run(test.name, test.check)
+	}
+}
+
+// Each outcome needs one writer call, and only a completed removal may clear the selected expectations.
+func (test removalWriteCase) check(t *testing.T) {
+	expected := fixture.UpdatingRowAtSurge(3)
+	store := &terminalMutationStore{ownerUID: "owner-a"}
+	input := gangSurgeRecoveryInput(store.ownerUID, "model", "team-a", store)
+	expectations := types.NewExpectations()
+	key := input.Key
+	expectations.ExpectDeletes(key.Namespace, key.OwnerName, key.Component, expected.Index, 1)
+	expectations.ExpectDeletes(key.Namespace, key.OwnerName, key.Component, expected.Index+1, 1)
+	forgotten := func() bool {
+		return expectations.Satisfied(key.Namespace, key.OwnerName, key.Component, expected.Index)
+	}
+	calls := 0
+	input.ApplyInstanceMutationsWithRetryBlock = func(callContext context.Context, mutations []types.InstanceMutation, revision string, change func(*types.RetryBlock) types.RetryBlockDisposition) error {
+		calls++
+		if callContext != t.Context() || len(mutations) != 1 || mutations[0].Index != expected.Index || revision != "" || change != nil {
+			t.Fatal("expected one status mutation for the selected Instance and no revision change")
+		}
+		err := test.apply(t, mutations[0], types.InstanceMutationSnapshot{OwnerUID: store.ownerUID}, expected, forgotten)
+		if test.expectMorePods {
+			expectations.ExpectCreates(key.Namespace, key.OwnerName, key.Component, expected.Index, 1)
+		}
+		return err
+	}
+	if test.uncheckedRead {
+		input.FinalizeInstanceResources = func(context.Context, int32) (bool, error) {
+			t.Fatal("an unchecked row reached the finalizer")
+			return false, nil
+		}
+	}
+	complete, err := FinalizeAndRemove(t.Context(), types.Deps{Expectations: expectations}, input, expected.Index, &expected)
+	wantForgotten := test.wantComplete && !test.expectMorePods
+	if calls != 1 || complete != test.wantComplete || err != test.writeError || forgotten() != wantForgotten {
+		t.Fatalf("writer calls=%d complete=%v error=%v forgotten=%v", calls, complete, err, forgotten())
+	}
+	if expectations.Satisfied(key.Namespace, key.OwnerName, key.Component, expected.Index+1) {
+		t.Fatal("cleared the next Instance's expectations")
+	}
+}
+
+// A confirmed absence takes effect on return. A committed removal takes effect inside the callback.
+func (test removalWriteCase) apply(t *testing.T, mutation types.InstanceMutation, rows types.InstanceMutationSnapshot, expected types.InstanceStatus, forgotten func() bool) error {
+	t.Helper()
+	if test.uncheckedRead {
+		if mutation.Remove {
+			t.Fatal("unchecked read tried to remove the row")
+		}
+		return nil
+	}
+	if !mutation.Remove || mutation.BatchPrecondition == nil || mutation.OnCommit == nil {
+		t.Fatal("expected a guarded removal with a commit callback")
+	}
+	if mutation.UnchangedOnCopy || mutation.Mutate != nil || mutation.Precondition != nil || mutation.Postcondition != nil {
+		t.Fatal("the removal must carry only its guard and its commit callback")
+	}
+	if test.retryAfterAbsence && !mutation.BatchPrecondition(rows) {
+		t.Fatal("the first read rejected an absent row")
+	}
+	if test.present {
+		rows.Instances = map[int32]types.InstanceStatus{expected.Index: expected}
+	}
+	if !mutation.BatchPrecondition(rows) || forgotten() {
+		t.Fatal("the last read must accept the row and keep expectations until the write finishes")
+	}
+	if test.commit {
+		mutation.OnCommit(&expected, nil)
+	}
+	if forgotten() != test.commit {
+		t.Fatalf("expectations cleared before writer return=%v, committed=%v", forgotten(), test.commit)
+	}
+	return test.writeError
+}
+
+type componentRemovalCase struct {
+	name       string
+	live       bool
+	hasCleanup bool
+	direct     bool
+}
+
+// The engine and the decoder of one model can each have an Instance 3. Removing the decoder's
+// Instance clears the decoder's expectations on every path and leaves the engine's alone.
+func TestFinalizeAndRemoveClearsOnlyTheSelectedComponent(t *testing.T) {
+	for _, test := range []componentRemovalCase{
+		{name: "direct removal", direct: true},
+		{name: "a selected row already gone before cleanup", hasCleanup: true},
+		{name: "a committed removal", live: true},
+		{name: "a row found gone at the removal"},
+	} {
+		t.Run(test.name, test.check)
+	}
+}
+
+func (test componentRemovalCase) check(t *testing.T) {
+	row := fixture.UpdatingRowAtSurge(3)
+	store := &terminalMutationStore{ownerUID: "owner-a", statuses: map[int32]types.InstanceStatus{}}
+	if test.live {
+		store.statuses[row.Index] = cloneTerminalStatus(row)
+	}
+	input := gangSurgeRecoveryInput(store.ownerUID, "model", "team-a", store)
+	input.Key.Component = types.ComponentDecoder
+	if test.hasCleanup {
+		input.FinalizeInstanceResources = func(context.Context, int32) (bool, error) { return true, nil }
+	}
+	if test.direct {
+		input.ApplyInstanceMutationsWithRetryBlock = nil
+		input.RemoveInstance = func(context.Context, int32) (bool, error) { return true, nil }
+	}
+	expectations := types.NewExpectations()
+	expectations.ExpectDeletes("team-a", "model", types.ComponentDecoder, row.Index, 2)
+	expectations.ExpectDeletes("team-a", "model", types.ComponentEngine, row.Index, 1)
+
+	complete, err := FinalizeAndRemove(t.Context(), types.Deps{Expectations: expectations}, input, row.Index, &row)
+	if !complete || err != nil {
+		t.Fatalf("removal returned complete=%v error=%v", complete, err)
+	}
+	if !expectations.Satisfied("team-a", "model", types.ComponentDecoder, row.Index) {
+		t.Error("the decoder still waits for pods of its removed Instance")
+	}
+	if expectations.Satisfied("team-a", "model", types.ComponentEngine, row.Index) {
+		t.Error("removing the decoder's Instance cleared the engine's expectations at the same index")
 	}
 }
 
@@ -428,8 +686,9 @@ func TestTerminalLifecycle_FailsClosedWithoutStrongOwnerIdentity(t *testing.T) {
 			if test.input.FinalizeInstanceResources == nil {
 				test.input.FinalizeInstanceResources = func(context.Context, int32) (bool, error) { return true, nil }
 			}
-			if _, err := FinalizeAndRemove(context.Background(), types.Deps{}, test.input, 3, &expected); err == nil {
-				t.Fatal("terminal finalization accepted an unverifiable owner or adapter")
+			complete, err := FinalizeAndRemove(context.Background(), types.Deps{}, test.input, 3, &expected)
+			if complete || err == nil || err.Error() != RequireOwner(test.input).Error() {
+				t.Fatalf("terminal finalization returned complete=%v error=%v for an unverifiable owner or adapter", complete, err)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ package escalation_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -98,12 +99,8 @@ func TestPruneSupersededRetryBlocks_MultiStaleBatch(t *testing.T) {
 	}
 }
 
-// TestPruneRetryBlocks_HeldBlockOfTheCurrentRevisionSurvivesACrashLoop
-// pins that neither end-of-pass prune removes a Held block whose revision
-// the status now names as current while its rows remember a crash of
-// their promoted set: the supersede-prune keeps every revision still in
-// play and the outlived-prune never touches a Held ladder, which only a
-// corrective revision or an operator release ends.
+// A crash on the current revision keeps its held record while the pods
+// still fail the serving check.
 func TestPruneRetryBlocks_HeldBlockOfTheCurrentRevisionSurvivesACrashLoop(t *testing.T) {
 	const rev = "own-engine-current1"
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -111,6 +108,7 @@ func TestPruneRetryBlocks_HeldBlockOfTheCurrentRevisionSurvivesACrashLoop(t *tes
 	crashed := metav1.NewTime(now.Add(-time.Minute))
 	input := minimalInput(t)
 	input.Clock = clocktesting.NewFakeClock(now)
+	input.StuckPodGrace = time.Minute
 	removed := recordRetryBlockRemovals(&input)
 	input.ObservedState.CurrentRevision = rev
 	input.ObservedState.UpdateRevision = rev
@@ -155,7 +153,7 @@ func TestPruneSupersededRetryBlocks_NoSeamNoOp(t *testing.T) {
 func TestReconcile_PrunesSupersededRetryBlock(t *testing.T) {
 	scheme := makeScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
-	deps := types.Deps{Client: c}
+	deps := types.Deps{Client: c, Expectations: types.NewExpectations()}
 
 	in := minimalInput(t)
 	removed := recordRetryBlockRemovals(&in)
@@ -166,7 +164,7 @@ func TestReconcile_PrunesSupersededRetryBlock(t *testing.T) {
 	}
 	plan := minimalPlan()
 
-	if _, err := workload.Reconcile(context.Background(), deps, in, plan, nil); err != nil {
+	if _, err := workload.Reconcile(context.Background(), deps, in, plan, updateTarget()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	if len(*removed) != 1 || (*removed)[0] != "own-engine-stale001" {
@@ -263,9 +261,12 @@ func TestPruneOutlivedRetryBlocks_HealedInPlaceSetIsOutlivedAtTheWindow(t *testi
 		name   string
 		at     time.Duration
 		grace  time.Duration
+		wait   time.Duration
+		short  bool
 		pruned bool
 	}{
-		{name: "inside the window the block is kept", at: 45 * time.Second, grace: time.Minute},
+		{name: "inside the window the block is kept", at: 45 * time.Second, grace: time.Minute, wait: 15 * time.Second},
+		{name: "a missing worker needs a pod event", at: 45 * time.Second, grace: time.Minute, short: true},
 		{name: "at the window the block is pruned", at: 60 * time.Second, grace: time.Minute, pruned: true},
 		// Neither readiness knob is configured: no span proves the set, so
 		// the block is kept however long the set serves, and the next
@@ -276,6 +277,7 @@ func TestPruneOutlivedRetryBlocks_HealedInPlaceSetIsOutlivedAtTheWindow(t *testi
 			input := minimalInput(t)
 			input.Clock = clocktesting.NewFakeClock(readyAgain.Add(tc.at))
 			input.StuckPodGrace = tc.grace
+			input.PassWake = &types.PassWake{}
 			removed := recordRetryBlockRemovals(&input)
 			input.ObservedState.CurrentRevision = rev
 			input.ObservedState.UpdateRevision = rev
@@ -289,11 +291,103 @@ func TestPruneOutlivedRetryBlocks_HealedInPlaceSetIsOutlivedAtTheWindow(t *testi
 				return map[int32][]*corev1.Pod{0: {healedPod()}}, nil
 			}
 
-			if err := escalation.PruneOutlivedRetryBlocks(context.Background(), input, minimalPlan(), target, pods); err != nil {
+			plan := minimalPlan()
+			if tc.short {
+				plan.Instances[0].Runners[0].Size++
+			}
+			if err := escalation.PruneOutlivedRetryBlocks(context.Background(), input, plan, target, pods); err != nil {
 				t.Fatalf("outlived prune: %v", err)
+			}
+			if got := input.PassWake.Pending(); got != tc.wait || input.PassWake.Bare() {
+				t.Errorf("next check in %s, bare=%t, want %s", got, input.PassWake.Bare(), tc.wait)
 			}
 			if got := len(*removed) == 1 && (*removed)[0] == rev; got != tc.pruned {
 				t.Fatalf("pruned=%v want %v (removed %v)", got, tc.pruned, *removed)
+			}
+		})
+	}
+}
+
+func TestPruneOutlivedRetryBlocks_WaitsForTheLastServingInstance(t *testing.T) {
+	const rev = "engine-version1"
+	start := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+	rows, pods, plan := heldPrunePicture([]heldPruneRow{
+		{idx: 0, rev: rev, readySince: start.Add(-15 * time.Second)},
+		{idx: 1, rev: rev, readySince: start.Add(-5 * time.Second)},
+		{idx: 2, rev: rev, readySince: start.Add(-10 * time.Second)},
+	})
+	plan.MinReadySeconds = 30
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: rev}}
+	for _, tc := range []struct {
+		name    string
+		at      time.Duration
+		state   types.RetryBlockState
+		wait    time.Duration
+		removed []string
+	}{
+		{"all three servers still need time", 0, types.RetryBlockRetryInProgress, 25 * time.Second, nil},
+		{"one second before the interval ends", 24 * time.Second, types.RetryBlockBackoff, time.Second, nil},
+		{"the last server has served for thirty seconds", 25 * time.Second, types.RetryBlockRetryInProgress, 0, []string{rev}},
+		{"a held record waits for an event", 0, types.RetryBlockHeld, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := minimalInput(t)
+			input.Clock = clocktesting.NewFakeClock(start.Add(tc.at))
+			input.PassWake = &types.PassWake{}
+			input.ObservedState.InstanceStatuses = rows
+			input.ObservedState.RetryBlocks = []types.RetryBlock{{TargetRevision: rev, State: tc.state}}
+			removed := recordRetryBlockRemovals(&input)
+			list := func(context.Context) (map[int32][]*corev1.Pod, error) { return pods, nil }
+			if err := escalation.PruneOutlivedRetryBlocks(context.Background(), input, plan, target, list); err != nil {
+				t.Fatal(err)
+			}
+			if got := input.PassWake.Pending(); got != tc.wait || input.PassWake.Bare() {
+				t.Errorf("next check in %s, bare=%t, want %s", got, input.PassWake.Bare(), tc.wait)
+			}
+			if !slices.Equal(*removed, tc.removed) {
+				t.Errorf("removed revisions %v, want %v", *removed, tc.removed)
+			}
+		})
+	}
+}
+
+func TestReconcile_OnlyKeptRetryRecordsRequestARecoveryCheck(t *testing.T) {
+	const v1, v2, v3 = "engine-version1", "engine-version2", "engine-version3"
+	now := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, current, requested, target string
+		removed                          []string
+		wait                             time.Duration
+	}{
+		{"version 3 replaces version 2", v1, v3, v3, []string{v2}, 0},
+		{"version 2 is current", v2, v3, v3, nil, 55 * time.Second},
+		{"version 2 is requested during a rollback", v1, v2, v1, nil, 55 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, pods, plan := heldPrunePicture([]heldPruneRow{
+				{idx: 0, rev: tc.current, readySince: now.Add(-time.Hour)},
+				{idx: 1, rev: v2, readySince: now.Add(-5 * time.Second)},
+			})
+			input := minimalInput(t)
+			input.Clock = clocktesting.NewFakeClock(now)
+			input.StuckPodGrace = time.Minute
+			input.DesiredSpec.Replicas = plan.Replicas
+			input.DesiredSpec.Pacing = &types.WorkloadPacing{Partition: &plan.Replicas}
+			input.ObservedState.CurrentRevision = tc.current
+			input.ObservedState.UpdateRevision = tc.requested
+			input.ObservedState.InstanceStatuses = rows
+			input.ObservedState.RetryBlocks = []types.RetryBlock{{TargetRevision: v2, State: types.RetryBlockRetryInProgress, AttemptsStarted: 1}}
+			removed := recordRetryBlockRemovals(&input)
+			c := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(pods[0][0], pods[1][0]).Build()
+			deps := types.Deps{Client: c, APIReader: c, Expectations: types.NewExpectations()}
+			target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: tc.target}}
+
+			result, err := workload.Reconcile(context.Background(), deps, input, plan, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(*removed, tc.removed) || result.RequeueAfter != tc.wait {
+				t.Errorf("removed %v, next check %s, want %v, %s", *removed, result.RequeueAfter, tc.removed, tc.wait)
 			}
 		})
 	}
@@ -364,6 +458,47 @@ func TestPruneOutlivedRetryBlocks_RollTargetKeptWhileARowStillHasToRollOntoIt(t 
 			}
 			if got := len(*removed) == 1 && (*removed)[0] == target; got != tc.pruned {
 				t.Fatalf("pruned=%v want %v (removed %v)", got, tc.pruned, *removed)
+			}
+		})
+	}
+}
+
+func TestReconcile_RecoveryCheckKeepsTheRolloutRetry(t *testing.T) {
+	const current = "engine-version1"
+	now := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		gate, want time.Duration
+	}{
+		{"the controller supplies the retry", 0, 0},
+		{"the rollout retries first", 5 * time.Second, 5 * time.Second},
+		{"the recovery check is due first", time.Minute, 55 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, pods, plan := heldPrunePicture([]heldPruneRow{{idx: 0, rev: current, readySince: now.Add(-5 * time.Second)}})
+			plan.UpdateStrategy.Type = types.UpdateStrategySurgeThenDrain
+			input := minimalInput(t)
+			input.Clock = clocktesting.NewFakeClock(now)
+			input.StuckPodGrace = time.Minute
+			input.Requeue = types.RequeueIntervals{Gate: tc.gate}
+			target := updateTarget()
+			input.ObservedState.CurrentRevision = current
+			input.ObservedState.UpdateRevision = target.Name
+			input.ObservedState.InstanceStatuses = rows
+			input.ObservedState.RetryBlocks = []types.RetryBlock{{TargetRevision: current, State: types.RetryBlockRetryInProgress, AttemptsStarted: 1}}
+			removed := recordRetryBlockRemovals(&input)
+			calls := 0
+			input.UpdateGate = func(int32, string, types.UpdateStrategyType, types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+				calls++
+				return false, types.RolloutHoldGateBudget, "decoder has no free starts"
+			}
+			c := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(pods[0][0]).Build()
+			result, err := workload.Reconcile(context.Background(), types.Deps{Client: c, APIReader: c}, input, plan, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls == 0 || len(*removed) != 0 || result != types.PassRequeue(tc.want) {
+				t.Errorf("refused starts %d, removed %v, next check %+v, want %+v", calls, *removed, result, types.PassRequeue(tc.want))
 			}
 		})
 	}

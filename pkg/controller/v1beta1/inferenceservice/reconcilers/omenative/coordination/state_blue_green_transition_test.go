@@ -238,6 +238,7 @@ var blueGreenRows = []blueGreenRow{
 }
 
 func TestBlueGreenTransition(t *testing.T) {
+	t.Parallel()
 	for _, row := range blueGreenRows {
 		t.Run(row.name, func(t *testing.T) {
 			var got GroupTransition

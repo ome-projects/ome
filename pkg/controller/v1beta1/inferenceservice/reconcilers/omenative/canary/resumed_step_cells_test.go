@@ -8,6 +8,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/rollout"
+	"sigs.k8s.io/ome/pkg/validation"
 )
 
 // The fixtures, events and readers of the cases about where a resumed
@@ -179,5 +180,47 @@ func TestResumeRowsStartFromAStopAtTheirStep(t *testing.T) {
 			splitOnBothMembers(c.weight)(t, isvc)
 			recordedWeight(c.weight)(t, isvc)
 		})
+	}
+}
+
+// Four engines and three decoders still serve the rejected version after a partial rollback.
+// At 50 percent the decoders do not fit. At three instances the engines do not fit.
+func TestResumeChoosesOneStepThatFitsBothChangedMembers(t *testing.T) {
+	isvc := canaryISVC([]v1beta1.RolloutGroupStep{
+		{Capacity: intstr.FromString("50%"), Traffic: 10},
+		{Capacity: intstr.FromInt32(3), Traffic: 30},
+		{Capacity: intstr.FromString("50%"), Traffic: 60},
+		{Capacity: intstr.FromString("100%"), Traffic: 100},
+	}, nil)
+	group := &isvc.Spec.Rollout.Groups[0]
+	group.Components = []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent}
+	if err := validation.ValidateCanaryPlan("canary", group.Canary); err != nil {
+		t.Fatal(err)
+	}
+	runWithTargets(isvc,
+		v1beta1.RolloutRunTarget{Component: v1beta1.RouterComponent, Revision: "router", StableRevision: "router"},
+		v1beta1.RolloutRunTarget{Component: v1beta1.EngineComponent, Revision: "engine-new", StableRevision: "engine-old"},
+		v1beta1.RolloutRunTarget{Component: v1beta1.DecoderComponent, Revision: "decoder-new", StableRevision: "decoder-old"},
+	)
+	in := baseInputs(isvc, map[string]int32{"router": 2})
+	in.Group = group
+	in.TargetID = activeCanaryTargetID(isvc, group)
+	in.Component = v1beta1.RouterComponent
+	in.CanaryRevisionHash, in.StableRevisionHash = "router", "router"
+	in.DesiredReplicas = 2
+	in.Secondaries = map[v1beta1.ComponentType]MemberRevisions{
+		v1beta1.EngineComponent:  {CanaryRevisionHash: "engine-new", StableRevisionHash: "engine-old", DesiredReplicas: 8, ReadyCanaryCapacity: 4},
+		v1beta1.DecoderComponent: {CanaryRevisionHash: "decoder-new", StableRevisionHash: "decoder-old", DesiredReplicas: 4, ReadyCanaryCapacity: 3},
+	}
+	cs := &v1beta1.CanaryStatus{
+		TargetID: in.TargetID, CurrentStep: 1,
+		CanaryRevisionHash: "router", StableRevisionHash: "router", RolledBackRevisionHash: "router",
+	}
+	rollout.SetCanaryStatusFor(&isvc.Status, in.Component, cs)
+	parkFailed(in, cs, v1beta1.CanaryFailureStableRevisionMissing)
+	annotate(isvc, constants.RolloutResumeAnnotation, "router")
+	mustReconcile(t, isvc, in)
+	if got := rollout.CanaryStatusFor(&isvc.Status, in.Component).CurrentStep; got != 3 {
+		t.Fatalf("four new engines and three new decoders first fit together at step 3, got step %d", got)
 	}
 }

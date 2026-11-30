@@ -78,7 +78,7 @@ func forbidMutations(t *testing.T, input *types.ReconcileInput) {
 		t.Errorf("Plan must not call MutateRetryBlock (%s)", rev)
 		return nil
 	}
-	input.UpdateGate = func(_ string, _ types.UpdateStrategyType, _, _ int32) (bool, types.RolloutHoldGate, string) {
+	input.UpdateGate = func(_ int32, _ string, _ types.UpdateStrategyType, _ types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 		t.Error("Plan must not consult UpdateGate (Execute owns the consult)")
 		return true, "", ""
 	}
@@ -1230,86 +1230,64 @@ func TestPlan_Update_StartingFresh_FailedByOperationType(t *testing.T) {
 	}
 }
 
-// TestPlan_Update_CoordGateExempt_FailedZeroServing asserts the
-// coordination-gate exemption selection on a non-surge strategy: a
-// Failed Instance with zero serving pods starts fresh but skips the
-// gate consult (its outage is already inside the gate's serving-based
-// unavailability count), while a Failed Instance still contributing
-// serving pods keeps the consult (its recreate takes real capacity
-// offline).
+// A failed repair and a Failed instance with no operation can both start a new update.
+// The group still decides whether instances that serve traffic may start.
 func TestPlan_Update_CoordGateExempt_FailedZeroServing(t *testing.T) {
-	target := updateTarget()
-	in := minimalInput(t)
-	forbidMutations(t, &in)
-	in.ObservedState.InstanceStatuses = []types.InstanceStatus{
-		{Index: 0, Incarnation: 1, Phase: types.InstancePhaseFailed, RunningRevision: "prior-rev",
-			Operation: &types.InstanceOperation{Type: types.InstanceOperationRestart, Step: "Drain"}},
-		{Index: 1, Incarnation: 1, Phase: types.InstancePhaseFailed, RunningRevision: "prior-rev",
-			PodCount: 1, ServingPodCount: 1},
-		{Index: 2, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "prior-rev",
-			PodCount: 1, ServingPodCount: 1},
-	}
-	plan := types.ComponentPlan{
-		Component: types.ComponentEngine,
-		Replicas:  3,
-		Instances: []types.InstancePlan{
-			{Index: 0, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
-			{Index: 1, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
-			{Index: 2, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
-		},
-		UpdateStrategy: types.UpdateStrategy{Type: types.UpdateStrategyRecreatePod},
-	}
+	for _, strategy := range []types.UpdateStrategyType{types.UpdateStrategyRecreatePod, types.UpdateStrategySurgeThenDrain} {
+		t.Run(string(strategy), func(t *testing.T) {
+			target := updateTarget()
+			in := minimalInput(t)
+			forbidMutations(t, &in)
+			in.ObservedState.InstanceStatuses = []types.InstanceStatus{
+				{Index: 0, Incarnation: 1, Phase: types.InstancePhaseFailed, RunningRevision: "prior-rev",
+					Operation: &types.InstanceOperation{Type: types.InstanceOperationRestart, Step: "Drain"}},
+				{Index: 1, Incarnation: 1, Phase: types.InstancePhaseFailed, RunningRevision: "prior-rev",
+					PodCount: 1, ServingPodCount: 1},
+				{Index: 2, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "prior-rev",
+					PodCount: 1, ServingPodCount: 1},
+				{Index: 3, Incarnation: 1, Phase: types.InstancePhaseFailed, RunningRevision: "prior-rev"},
+				{Index: 4, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "prior-rev",
+					PodCount: 1},
+			}
+			plan := types.ComponentPlan{
+				Component: types.ComponentEngine,
+				Replicas:  5,
+				Instances: []types.InstancePlan{
+					{Index: 0, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
+					{Index: 1, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
+					{Index: 2, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
+					{Index: 3, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
+					{Index: 4, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
+				},
+				UpdateStrategy: types.UpdateStrategy{Type: strategy},
+			}
 
-	// The healthy Instance has its serving pod; a Ready row with no pod
-	// left is one the serving count already leaves out.
-	d := planTargetOrFail(t, in, plan, target, planSnapshot(in, map[int32][]*corev1.Pod{2: {servingEnginePod(2)}}))
-	ua := findAction(d, workload.ActionUpdate)
-	if ua == nil {
-		t.Fatalf("expected an Update action, got %v", actionKinds(d))
-	}
-	items := ua.Update.Items
-	if len(items) != 3 {
-		t.Fatalf("update items = %+v, want 3", items)
-	}
-	if !items[0].StartingFresh || !items[0].CoordGateExempt {
-		t.Errorf("item 0 (Failed+Restart, zero serving) = %+v, want fresh + gate-exempt", items[0])
-	}
-	if !items[1].StartingFresh || items[1].CoordGateExempt {
-		t.Errorf("item 1 (Failed but serving) = %+v, want fresh + gate-consulted", items[1])
-	}
-	if !items[2].StartingFresh || items[2].CoordGateExempt {
-		t.Errorf("item 2 (healthy) = %+v, want fresh + gate-consulted", items[2])
-	}
-}
-
-// TestPlan_UpdateCoordGateExemptSurgeKeepsConsult asserts the
-// exemption never applies under SurgeThenDrain: the surge-side gates
-// count surge pods, not serving loss, and a Failed Instance's
-// recreate-via-surge genuinely adds one.
-func TestPlan_UpdateCoordGateExemptSurgeKeepsConsult(t *testing.T) {
-	target := updateTarget()
-	in := minimalInput(t)
-	forbidMutations(t, &in)
-	in.ObservedState.InstanceStatuses = []types.InstanceStatus{
-		{Index: 0, Incarnation: 1, Phase: types.InstancePhaseFailed, RunningRevision: "prior-rev",
-			Operation: &types.InstanceOperation{Type: types.InstanceOperationRestart, Step: "Drain"}},
-	}
-	plan := types.ComponentPlan{
-		Component: types.ComponentEngine,
-		Replicas:  1,
-		Instances: []types.InstancePlan{
-			{Index: 0, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
-		},
-		UpdateStrategy: types.UpdateStrategy{Type: types.UpdateStrategySurgeThenDrain},
-	}
-
-	d := planTargetOrFail(t, in, plan, target, planSnapshot(in, nil))
-	ua := findAction(d, workload.ActionUpdate)
-	if ua == nil {
-		t.Fatalf("expected an Update action, got %v", actionKinds(d))
-	}
-	if len(ua.Update.Items) != 1 || ua.Update.Items[0].CoordGateExempt {
-		t.Errorf("update items = %+v, want one gate-consulted item", ua.Update.Items)
+			// Instance 4 already serves. Its published count is one pass behind its pod.
+			d := planTargetOrFail(t, in, plan, target, planSnapshot(in, map[int32][]*corev1.Pod{2: {servingEnginePod(2)}, 4: {servingEnginePod(4)}}))
+			ua := findAction(d, workload.ActionUpdate)
+			if ua == nil {
+				t.Fatalf("expected an Update action, got %v", actionKinds(d))
+			}
+			items := ua.Update.Items
+			want := map[int32]bool{0: true, 1: false, 2: false, 3: true, 4: false}
+			if len(items) == 0 || items[0].Instance.Index != 0 {
+				t.Fatalf("want the failed repair on instance 0 first, got %+v", items)
+			}
+			for _, item := range items {
+				idx := item.Instance.Index
+				exempt, present := want[idx]
+				if !present {
+					t.Fatalf("instance %d is unexpected or appears twice", idx)
+				}
+				delete(want, idx)
+				if !item.StartingFresh || item.CoordGateExempt != exempt {
+					t.Errorf("instance %d under %s = %+v, want a fresh start with CoordGateExempt %v", idx, strategy, item, exempt)
+				}
+			}
+			if len(want) != 0 {
+				t.Errorf("plan omitted instances %v", want)
+			}
+		})
 	}
 }
 
@@ -2182,6 +2160,48 @@ func TestPlan_Paused_AdvancesInFlightAttemptsOnly(t *testing.T) {
 	})
 }
 
+// The planner lists fresh starts for the executor to check against the pause.
+func TestPlan_Paused_ListsAFreshStartForThePauseGate(t *testing.T) {
+	in := minimalInput(t)
+	forbidMutations(t, &in)
+	in.ObservedState.InstanceStatuses = []types.InstanceStatus{
+		{Index: 0, Incarnation: 2, Phase: types.InstancePhaseUpdating, RunningRevision: "prior-rev",
+			Operation: &types.InstanceOperation{
+				ID: "update-0", Type: types.InstanceOperationUpdate, Step: "Drain",
+				TargetRevision: updateTarget().Name,
+			}},
+		{Index: 1, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "prior-rev"},
+	}
+	asked := 0
+	in.PauseGate = func() bool {
+		asked++
+		return false
+	}
+	plan := minimalPlan()
+	plan.Replicas = 2
+	plan.Paused = true
+	plan.Instances = append(plan.Instances, types.InstancePlan{Index: 1, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}})
+
+	d := planTargetOrFail(t, in, plan, updateTarget(), planSnapshot(in, map[int32][]*corev1.Pod{1: {servingEnginePod(1)}}))
+
+	ua := findAction(d, workload.ActionUpdate)
+	if ua == nil || len(ua.Update.Items) != 2 {
+		t.Fatalf("paused update selection = %+v, want the open attempt and the fresh start", ua)
+	}
+	if ua.Update.Items[0].Instance.Index != 0 || ua.Update.Items[0].StartingFresh {
+		t.Errorf("item 0 = %+v, want the open attempt on index 0", ua.Update.Items[0])
+	}
+	if ua.Update.Items[1].Instance.Index != 1 || !ua.Update.Items[1].StartingFresh {
+		t.Errorf("item 1 = %+v, want the fresh start on index 1 listed for the pause gate", ua.Update.Items[1])
+	}
+	if ua.Update.StandingHold != nil || d.StandingHold != nil {
+		t.Errorf("a paused selection reports no standing hold, got %+v / %+v", ua.Update.StandingHold, d.StandingHold)
+	}
+	if asked != 0 {
+		t.Errorf("the plan asked the pause gate %d times; the update pass asks it, per start", asked)
+	}
+}
+
 // TestPlan_Paused_ReDrivesAFailedUpdateContinuation: a paused Component
 // whose only Update row is Failed with the operation preserved — the
 // deadline backstop's stamp on a multi-pod roll — is still selected, and
@@ -2648,13 +2668,8 @@ func servingEnginePod(idx int32) *corev1.Pod {
 	return pod
 }
 
-// TestPlan_Update_CoordGateExempt_ReadyRowServingNothing: a fresh update
-// start on a Ready row whose pod set is provably out of service takes
-// nothing further offline, so it skips the coordination gate consult
-// under every strategy, exactly as a dark Failed row does under a
-// drain-first one; a surge replaces a set that serves nothing already. A
-// row that still serves, or whose pod is merely not yet Ready, keeps the
-// consult.
+// A Ready instance qualifies when its pods show that it serves nothing under any strategy.
+// A pod that is still starting keeps the group capacity check.
 func TestPlan_Update_CoordGateExempt_ReadyRowServingNothing(t *testing.T) {
 	target := updateTarget()
 	notReady := enginePod("llama-70b", "prod", 0)
@@ -2942,6 +2957,16 @@ func TestPlan_Update_CoordGateExempt_GangShortOfMember(t *testing.T) {
 		exempt   bool
 		dark     bool
 	}{
+		{name: "only a worker from another revision remains", strategy: types.UpdateStrategyRecreatePod,
+			pods: []*corev1.Pod{
+				podOnRevision(member(servingEnginePod(0), "leader"), crashLoopRepairRevision),
+				podOnRevision(bootingWorker(), target.Name),
+			}, serving: 1, exempt: true},
+		{name: "one new leader without its worker", strategy: types.UpdateStrategyRecreatePod,
+			pods: []*corev1.Pod{podOnRevision(member(servingEnginePod(0), "leader"), target.Name)}, serving: 1, exempt: true},
+		{name: "a full gang serves on the new version", strategy: types.UpdateStrategyRecreatePod,
+			pods: []*corev1.Pod{podOnRevision(member(servingEnginePod(0), "leader"), target.Name),
+				podOnRevision(member(servingEnginePod(0), "worker"), target.Name)}, serving: 2},
 		{name: "worker gone beside a serving leader, recreate", strategy: types.UpdateStrategyRecreatePod,
 			pods: []*corev1.Pod{member(servingEnginePod(0), "leader")}, serving: 1, exempt: true},
 		{name: "worker gone beside a serving leader, in-place", strategy: types.UpdateStrategyInPlaceIfPossible,
@@ -3942,12 +3967,7 @@ func fleetPods(rows, pods int) map[int32][]*corev1.Pod {
 	return byIdx
 }
 
-// TestPlan_Update_ListsTheInstancesDownOutsideTheRoll: the update selection
-// lists, in plan order, every planned Instance that serves short of its
-// set and that the roll has not moved or is not moving: the Instance a
-// scale-up has not created yet, the one it is still creating, and the one
-// a canary step holds on a pod that cannot start; a serving Instance, an
-// attempt in flight and an Instance already on the target are not listed.
+// The plan names instances that stopped serving during a failure or repair.
 func TestPlan_Update_ListsTheInstancesDownOutsideTheRoll(t *testing.T) {
 	target := updateTarget()
 	in := minimalInput(t)
@@ -3989,7 +4009,7 @@ func TestPlan_Update_ListsTheInstancesDownOutsideTheRoll(t *testing.T) {
 	if ua == nil {
 		t.Fatalf("want an update action; actions = %v", actionKinds(d))
 	}
-	if got, want := ua.Update.NotServingOutsideRoll, []int32{0, 4, 5}; !reflect.DeepEqual(got, want) {
+	if got, want := ua.Update.NotServingOutsideRoll, []int32{0}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("NotServingOutsideRoll = %v, want %v", got, want)
 	}
 	for _, idx := range ua.Update.NotServingOutsideRoll {
@@ -3999,6 +4019,49 @@ func TestPlan_Update_ListsTheInstancesDownOutsideTheRoll(t *testing.T) {
 	}
 	if got, want := ua.Update.RolledNotServing, []int32{3}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("RolledNotServing = %v, want %v", got, want)
+	}
+}
+
+// TestPlan_Update_StoppedRebuildThatNeverServedHoldsNoSlot: 3 engines under
+// RecreatePod with 1 Instance allowed down are scaled to 4, and the fourth
+// lost its second attempt before it served: Failed with its update stopped
+// and no pods. The fourth takes no outage slot, so the roll lists no
+// Instance down outside it while the fourth waits for its rebuild.
+func TestPlan_Update_StoppedRebuildThatNeverServedHoldsNoSlot(t *testing.T) {
+	target := updateTarget()
+	in := minimalInput(t)
+	forbidMutations(t, &in)
+	in.DesiredSpec.Replicas = 4
+	in.ObservedState.InstanceStatuses = []types.InstanceStatus{
+		{Index: 0, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: crashLoopRepairRevision, PodCount: 1, ServingPodCount: 1},
+		{Index: 1, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: crashLoopRepairRevision, PodCount: 1, ServingPodCount: 1},
+		{Index: 2, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: crashLoopRepairRevision, PodCount: 1, ServingPodCount: 1},
+		{Index: 3, Incarnation: 2, Phase: types.InstancePhaseFailed,
+			Operation: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepParked, TargetRevision: target.Name}},
+	}
+	plan := types.ComponentPlan{
+		Component: types.ComponentEngine,
+		Replicas:  4,
+		UpdateStrategy: types.UpdateStrategy{
+			Type:          types.UpdateStrategyRecreatePod,
+			RollingUpdate: &types.RollingUpdate{MaxSurge: intOrStringInt(0), MaxUnavailable: intOrStringInt(1)},
+		},
+	}
+	for idx := int32(0); idx < 4; idx++ {
+		plan.Instances = append(plan.Instances, types.InstancePlan{Index: idx, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}})
+	}
+	pods := map[int32][]*corev1.Pod{
+		0: {servingEnginePod(0)},
+		1: {servingEnginePod(1)},
+		2: {servingEnginePod(2)},
+	}
+	d := planTargetOrFail(t, in, plan, target, planSnapshot(in, pods))
+	ua := findAction(d, workload.ActionUpdate)
+	if ua == nil {
+		t.Fatalf("want an update action; actions = %v", actionKinds(d))
+	}
+	if len(ua.Update.NotServingOutsideRoll) != 0 {
+		t.Fatalf("NotServingOutsideRoll = %v, want none: the fourth Instance never served, so it holds no outage slot", ua.Update.NotServingOutsideRoll)
 	}
 }
 
@@ -4175,6 +4238,50 @@ func TestPlan_Update_CoordGateExempt_ReadyRowUpOnlyInsideTheWindow(t *testing.T)
 			}
 			if got := ua.Update.Items[0].CoordGateExempt; got != tc.exempt {
 				t.Fatalf("CoordGateExempt = %v, want %v", got, tc.exempt)
+			}
+		})
+	}
+}
+
+// A version change can resize a gang. Two live pods may complete the new gang
+// or leave it one worker short, while the replica still reports the old version.
+func TestPlanCountsTheMembersOnTheirOwnVersion(t *testing.T) {
+	const running = "svc-engine-first"
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "svc-engine-second", Namespace: "ns"}}
+	for _, tc := range []struct {
+		name                   string
+		oldWorkers, newWorkers int32
+		liveVersion            string
+		wantExempt             bool
+	}{
+		{"complete smaller replacement", 2, 1, target.Name, false},
+		{"larger replacement missing a worker", 1, 2, target.Name, true},
+		{"old gang missing a worker", 2, 1, running, true},
+		{"complete old gang", 1, 2, running, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fleetInput(1, 1, int(tc.oldWorkers)+1, running)
+			input.DesiredSpec.Runners[1].Size = tc.newWorkers
+			input.ObservedState.WorkerSizeByRevision = map[string]int32{running: tc.oldWorkers, target.Name: tc.newWorkers}
+			plan, err := workload.BuildPlan(types.ComponentEngine, input.DesiredSpec, input.ObservedState)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pods := fleetPods(1, 2)
+			for i, runner := range []string{types.RunnerLeader, types.RunnerWorker} {
+				pod := pods[0][i]
+				pod.Status.Phase = corev1.PodRunning
+				pod.Labels = map[string]string{query.LabelRunner: runner}
+				podOnRevision(pod, tc.liveVersion)
+			}
+			d := planTargetOrFail(t, input, plan, target, planSnapshot(input, pods))
+			update := findAction(d, workload.ActionUpdate)
+			if update == nil || len(update.Update.Items) != 1 || !update.Update.Items[0].StartingFresh {
+				t.Fatalf("expected one new update, got actions %v", actionKinds(d))
+			}
+			if got := update.Update.Items[0].CoordGateExempt; got != tc.wantExempt {
+				t.Errorf("two live pods, old gang size %d, new gang size %d: skips group admission = %t, want %t",
+					tc.oldWorkers+1, tc.newWorkers+1, got, tc.wantExempt)
 			}
 		})
 	}

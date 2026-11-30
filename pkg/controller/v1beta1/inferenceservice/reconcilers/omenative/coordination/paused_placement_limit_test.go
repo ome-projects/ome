@@ -36,6 +36,7 @@ func withPlacementLimit(ir *v1beta1.InferenceReplica, requested, limit int32, pa
 // is 2. Growth that is not paused, or a limit above the request, leaves the
 // request as the count.
 func TestReadBatchMember_CountsThePausedPlacementLimit(t *testing.T) {
+	t.Parallel()
 	dec := v1beta1.DecoderComponent
 	pacing := v1beta1.CoordinationPacing{MaxUnavailable: ptr.To(intstr.FromString("25%")), MaxSurge: ptr.To(intstr.FromString("25%"))}
 	cases := []struct {
@@ -58,7 +59,7 @@ func TestReadBatchMember_CountsThePausedPlacementLimit(t *testing.T) {
 	for _, tc := range cases {
 		for _, k := range kinds {
 			ir := withPlacementLimit(batchReplica(dec, batchMemberFixture{desired: tc.requested, step: "10%", surge: "10%", strategy: k.strategy}), tc.requested, tc.limit, tc.pause)
-			if m := readBatchMember(ir, dec, "", pacing, k.kind); m.desired != tc.desired || m.step != tc.step {
+			if m := readBatchMember(ir, dec, "", pacing, k.kind, nil); m.desired != tc.desired || m.step != tc.step {
 				t.Errorf("%s, %s: desired %d step %d, want desired %d step %d", tc.name, k.strategy, m.desired, m.step, tc.desired, tc.step)
 			}
 		}
@@ -70,6 +71,7 @@ func TestReadBatchMember_CountsThePausedPlacementLimit(t *testing.T) {
 // surging and a drain-first pair, under each prefill/decode rule set.
 // Without the pause the decoder grows to 22, and the prefill side waits.
 func TestEvaluateUpdateGate_BatchStepCountsThePausedPlacementLimit(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	strategies := []struct {
 		strategy  v1beta1.UpdateStrategyType
@@ -116,6 +118,7 @@ func TestEvaluateUpdateGate_BatchStepCountsThePausedPlacementLimit(t *testing.T)
 // keep a partner and must stay while fewer would. Without the pause the
 // decoder grows to 22, and 19 must keep a partner.
 func TestEvaluatePairingDrain_PausedDecoderKeepsTheLimitLessItsBudgetPaired(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	fleet := func(v1Decoders int, pause bool) []client.Object {
 		decoder := replicaWith(isvc, v1beta1.DecoderComponent, v1beta1.UpdateStrategyRecreatePod)

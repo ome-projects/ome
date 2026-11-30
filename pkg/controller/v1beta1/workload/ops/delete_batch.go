@@ -29,6 +29,58 @@ func deleteDrainKey(idx int32) string {
 	return strconv.Itoa(int(idx))
 }
 
+// ServesWithRunningPods checks every member the running revision needs. A pod
+// from another revision, group attempt or worker slot cannot fill its place.
+func ServesWithRunningPods(key workload.Key, plan workload.ComponentPlan, row *workload.InstanceStatus, pods []*corev1.Pod) bool {
+	inst := workload.InstancePlan{Index: row.Index, Runners: plan.RunnersFor(workload.InstancePlan{}, row.RunningRevision)}
+	if inst.TotalPods() <= 0 || len(pods) < int(inst.TotalPods()) {
+		return false
+	}
+	set := podSetNames{owner: key.OwnerName, component: plan.Component, inst: inst, ordinal: row.ActiveOrdinal}
+	byName := query.IndexPodsByName(pods)
+	running := query.RevisionFromName(row.RunningRevision)
+	for runner, ordinal := range set.each {
+		pod := byName[set.target(runner, ordinal).Name]
+		if !servingMemberMatches(pod, runner.Name, ordinal, running, row.Incarnation) {
+			return false
+		}
+	}
+	return true
+}
+
+func servingMemberMatches(pod *corev1.Pod, runner string, ordinal int32, running query.RevisionID, rowAttempt int64) bool {
+	return podLiveAndServing(pod) &&
+		runnerMatches(pod, runner) &&
+		ordinalMatches(pod, ordinal) &&
+		attemptMatches(pod, rowAttempt) &&
+		revisionMatches(pod, running)
+}
+
+func podLiveAndServing(pod *corev1.Pod) bool {
+	return pod != nil && pod.DeletionTimestamp == nil && podreadiness.ReadyAndServing(pod)
+}
+
+func runnerMatches(pod *corev1.Pod, runner string) bool {
+	role := pod.Labels[query.LabelRunner]
+	return role == "" || role == runner
+}
+
+// A missing slot label means slot zero. An unreadable label leaves the slot unknown.
+func ordinalMatches(pod *corev1.Pod, ordinal int32) bool {
+	slot, ok := query.PodOrdinalFromLabels(pod)
+	return !ok || slot == ordinal
+}
+
+// A positive attempt on the row excludes pods labeled with a different attempt.
+func attemptMatches(pod *corev1.Pod, rowAttempt int64) bool {
+	podAttempt, ok := query.InstanceIncarnationFromLabels(pod)
+	return !ok || rowAttempt <= 0 || podAttempt == rowAttempt
+}
+
+func revisionMatches(pod *corev1.Pod, running query.RevisionID) bool {
+	return running.IsZero() || running.Same(query.RevisionFromPod(pod))
+}
+
 // DeleteBatchResult describes whether the scale-down action still owns the
 // pipeline and whether a fresh status commit requires an immediate replan.
 type DeleteBatchResult struct {
@@ -345,8 +397,8 @@ func takeWithinBudget(pool []deleteBatchCandidate, budget *int32) (taken []delet
 func admitDeleteBatch(ctx context.Context, input workload.ReconcileInput, plan workload.ComponentPlan, candidates []deleteBatchCandidate) (bool, error) {
 	failure := retiredAttemptFailure(input.ObservedState, candidates)
 	committed, heldAttempts, err := status.StampDeletingBatch(ctx, input, plan.InstanceReadyTimeout, candidateStatuses(candidates), failure)
-	if committed && heldAttempts > 0 && input.WarnRetryHeld != nil {
-		input.WarnRetryHeld(failure.TargetRevision, heldAttempts, failure.Reason)
+	if committed && failure != nil {
+		input.RetryHoldCommitted(failure.TargetRevision, heldAttempts, failure.Reason)
 	}
 	return committed, err
 }
@@ -848,56 +900,61 @@ type retirementWait struct {
 	kept    int32
 }
 
-// splitRetirementWait splits the fresh extras into the ones the wave
-// takes now and the ones that wait. A serving extra waits while an
-// Instance the plan keeps serves nothing yet because the roll is
-// rebuilding it: its recreate or in-place patch is coming up on a sound
-// revision (RebuildComingUp). Retiring the extra now takes serving
-// capacity away that the kept Instance cannot give back yet, and the
-// roll would then drain the Component's last serving Instance at once.
-// It is taken once the kept Instance serves, or once its rebuild fails
-// on its revision. An extra that serves nothing, or that the delete verb
-// already owns, waits for nobody. A kept Instance that lost its pods
-// outside the roll holds nobody either: the repair owns it, and the plan
-// ranks a repair in flight below a serving row, so a wait on it would
-// change which Instance leaves on the next pass. The kept Instance waited
-// on is the lowest such index.
+// A serving extra preserves capacity during a planned rebuild. If the rebuild fails on
+// its revision, or the kept instance already has a serving pod, the extra can leave.
 func splitRetirementWait(input workload.ReconcileInput, plan workload.ComponentPlan, extras []int32, podsByInstance map[int32][]*corev1.Pod) retirementWait {
 	wait := retirementWait{taken: extras, kept: -1}
 	if len(extras) == 0 {
 		return wait
 	}
-	extraSet := make(map[int32]struct{}, len(extras))
-	for _, index := range extras {
-		extraSet[index] = struct{}{}
-	}
-	for _, inst := range plan.Instances {
-		if _, extra := extraSet[inst.Index]; extra {
-			continue
-		}
-		row := input.ObservedState.Instance(inst.Index)
-		if row == nil || anyPodServing(podsByInstance[inst.Index]) {
-			continue
-		}
-		if !workload.RebuildComingUp(row) || workload.RowOnFailingRevision(row, input.ObservedState.RetryBlocks) {
-			continue
-		}
-		wait.kept = inst.Index
-		break
-	}
+	wait.kept = keptRebuildIndex(plan, input.ObservedState, extras, podsByInstance)
 	if wait.kept < 0 {
 		return wait
 	}
+	wait.splitWaitingExtras(input.ObservedState, extras, podsByInstance)
+	return wait
+}
+
+// The first eligible instance in plan order supplies the index in the scale-down event.
+func keptRebuildIndex(plan workload.ComponentPlan, observed workload.WorkloadObservedState, extras []int32, podsByInstance map[int32][]*corev1.Pod) int32 {
+	leaving := make(map[int32]struct{}, len(extras))
+	for _, index := range extras {
+		leaving[index] = struct{}{}
+	}
+	for _, instance := range plan.Instances {
+		if _, ok := leaving[instance.Index]; ok {
+			continue
+		}
+		if shouldWaitForKeptRebuild(observed.Instance(instance.Index), podsByInstance[instance.Index], observed.RetryBlocks) {
+			return instance.Index
+		}
+	}
+	return -1
+}
+
+// A repair ranks behind a serving instance on the next pass. Waiting for it here
+// would change which instance the next plan retires.
+func shouldWaitForKeptRebuild(row *workload.InstanceStatus, pods []*corev1.Pod, blocks []workload.RetryBlock) bool {
+	if row == nil || anyPodServing(pods) {
+		return false
+	}
+	return workload.RebuildComingUp(row) && !workload.RowOnFailingRevision(row, blocks)
+}
+
+// OME records each wait in input order and stops at the first failed write.
+func (wait *retirementWait) splitWaitingExtras(observed workload.WorkloadObservedState, extras []int32, podsByInstance map[int32][]*corev1.Pod) {
 	wait.taken = make([]int32, 0, len(extras))
 	for _, index := range extras {
-		row := input.ObservedState.Instance(index)
-		if row != nil && !deleteOwned(*row) && anyPodServing(podsByInstance[index]) {
+		if extraWaitsForRebuild(observed.Instance(index), podsByInstance[index]) {
 			wait.waiting = append(wait.waiting, index)
 			continue
 		}
 		wait.taken = append(wait.taken, index)
 	}
-	return wait
+}
+
+func extraWaitsForRebuild(row *workload.InstanceStatus, pods []*corev1.Pod) bool {
+	return row != nil && !deleteOwned(*row) && anyPodServing(pods)
 }
 
 // keptRevision is the revision the kept Instance's rebuild serves: its

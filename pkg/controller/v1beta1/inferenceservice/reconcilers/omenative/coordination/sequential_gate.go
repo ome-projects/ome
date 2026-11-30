@@ -42,9 +42,8 @@ const conditionReady = "Ready"
 // Returns allowed=false when:
 //   - A different Component in the Order is currently rolling (the
 //     active selector picks that one; this Component must wait).
-//   - The Component IS the active one but the operator-configured wait
-//     between the previous Component's completion and this one's
-//     start is still in effect.
+//   - The active Component has a configured wait after the previous one.
+//     It waits for readiness, a finish time, and the end of that interval.
 //
 // An Instance already mid-update is not gated: detectUpdateTrigger admits
 // it so in-flight updates are not stranded. The dispatcher consults this
@@ -94,16 +93,9 @@ func (ctx GateContext) CheckSequential() (allowed bool, reason string) {
 	return true, "Sequential active Component"
 }
 
-// sequentialWaitAfterPrevious holds the active Component while the group's
-// wait after the previous Component's finish is still running, or while
-// that Component is not Ready. The wait is measured from the finish the
-// group's status records, else from the previous Component's Ready
-// transition; with neither, nothing is measured and the Component goes.
-// The state machine holds the group's phase over the same window, so both
-// sides read one clock that a later loss of readiness, or a recreated
-// replica, neither cuts short nor restarts. Both reasons carry stable
-// facts only (the Components and the configured duration): a live
-// countdown would change every pass and defeat the hold's Since.
+// Measure the wait from the recorded finish or, before the group records it,
+// from the previous member's Ready transition. Without either time, a start
+// would skip the entire wait. A stable reason preserves the hold's start time.
 func sequentialWaitAfterPrevious(isvc *v1beta1.InferenceService, group ResolvedGroup, observations map[v1beta1.ComponentType]ComponentObservation, component v1beta1.ComponentType) (bool, string) {
 	if group.Soak <= 0 {
 		return false, ""
@@ -112,15 +104,15 @@ func sequentialWaitAfterPrevious(isvc *v1beta1.InferenceService, group ResolvedG
 	if prev == "" {
 		return false, ""
 	}
+	if observations[prev].NotReady {
+		return true, fmt.Sprintf("Sequential.Soak: %s held while %s is not Ready; it starts once %s is Ready and the %s soak after %s has elapsed", component, prev, prev, group.Soak, prev)
+	}
 	completed := recordedMemberFinishAt(isvc, group.Name, prev)
 	if completed.IsZero() {
 		completed = observations[prev].ReadyAt
 	}
 	if completed.IsZero() {
-		return false, ""
-	}
-	if observations[prev].NotReady {
-		return true, fmt.Sprintf("Sequential.Soak: %s held while %s is not Ready; it starts once %s is Ready and the %s soak after %s has elapsed", component, prev, prev, group.Soak, prev)
+		return true, fmt.Sprintf("Sequential.Soak: %s waits for the group to record that %s finished; it starts once %s is Ready and the %s soak after %s has elapsed", component, prev, prev, group.Soak, prev)
 	}
 	if time.Since(completed) < group.Soak {
 		return true, fmt.Sprintf("Sequential.Soak: %s waiting out the %s soak after %s", component, group.Soak, prev)

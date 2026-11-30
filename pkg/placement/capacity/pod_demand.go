@@ -73,48 +73,109 @@ type UnitDemand struct {
 // initialization peaks, and overhead using Kubernetes scheduler arithmetic.
 // It does not establish flavor compatibility or member application.
 func MeasureUnit(unit ReplicaUnit, acceleratorResources []string) (UnitDemand, error) {
-	if unit.InputFingerprint == "" || len(unit.Engine)+len(unit.Decoder) == 0 {
-		return UnitDemand{}, fmt.Errorf("resolved rendering inputs and component pod sets are required")
+	if err := validateUnitInputs(unit); err != nil {
+		return UnitDemand{}, err
 	}
 	resources, wanted, err := configuredAccelerators(acceleratorResources)
 	if err != nil {
 		return UnitDemand{}, err
 	}
-	var out UnitDemand
+	measured, err := measureComponents(unit, wanted)
+	if err != nil {
+		return UnitDemand{}, err
+	}
+	if err := requirePositiveDemand(measured.pods); err != nil {
+		return UnitDemand{}, err
+	}
+	fingerprint, err := demandFingerprint(unit.InputFingerprint, resources, measured.pods)
+	if err != nil {
+		return UnitDemand{}, err
+	}
+	return UnitDemand{Fingerprint: fingerprint, Pods: measured.pods, PrimaryUnits: measured.primaryUnits}, nil
+}
+
+// A rendering identity and at least one pod set identify the work to measure.
+func validateUnitInputs(unit ReplicaUnit) error {
+	if unit.InputFingerprint == "" || len(unit.Engine)+len(unit.Decoder) == 0 {
+		return fmt.Errorf("resolved rendering inputs and component pod sets are required")
+	}
+	return nil
+}
+
+// measuredComponents is one unit's measured pod sets with the replica count
+// of its first declared component with pod sets.
+type measuredComponents struct {
+	pods         []PodDemand
+	primaryUnits int64
+}
+
+// measureComponents measures the declared components in order, each scaled
+// by its replica count within the unit.
+func measureComponents(unit ReplicaUnit, wanted map[corev1.ResourceName]bool) (measuredComponents, error) {
+	var out measuredComponents
 	for _, component := range unit.components() {
-		replicas, err := unitReplicas(unit.Units, component.Component)
-		if err != nil {
-			return UnitDemand{}, err
+		if err := out.addComponent(unit.Units, component, wanted); err != nil {
+			return measuredComponents{}, err
 		}
-		if len(component.Pods) == 0 {
-			continue
-		}
-		// The first declared component is the placement unit and must be present.
-		if out.PrimaryUnits == 0 {
-			if replicas == 0 {
-				return UnitDemand{}, fmt.Errorf("%s replica unit multiplicity must be positive", component.Component)
-			}
-			out.PrimaryUnits = replicas
-		}
-		if replicas == 0 {
-			continue
-		}
-		pods, err := measureComponent(component, replicas, wanted)
-		if err != nil {
-			return UnitDemand{}, err
-		}
-		out.Pods = append(out.Pods, pods...)
 	}
-	if !slices.ContainsFunc(out.Pods, func(pod PodDemand) bool { return len(pod.Requests) > 0 }) {
-		return UnitDemand{}, fmt.Errorf("replica unit has no positive accelerator demand")
+	return out, nil
+}
+
+// addComponent measures one declared component's pod sets. A component
+// without pod sets stays out, as does a later component with no replicas.
+func (m *measuredComponents) addComponent(units map[v1beta1.ComponentType]int64, component componentPodSets, wanted map[corev1.ResourceName]bool) error {
+	replicas, err := unitReplicas(units, component.Component)
+	if err != nil {
+		return err
 	}
-	out.Fingerprint, err = fingerprint(struct {
+	if len(component.Pods) == 0 {
+		return nil
+	}
+	if err := m.recordPrimaryUnit(component, replicas); err != nil {
+		return err
+	}
+	if replicas == 0 {
+		return nil
+	}
+	pods, err := measureComponent(component, replicas, wanted)
+	if err != nil {
+		return err
+	}
+	m.pods = append(m.pods, pods...)
+	return nil
+}
+
+// Placement counts replicas of the first component with pods.
+// A zero count there would leave no primary replica to place.
+func (m *measuredComponents) recordPrimaryUnit(component componentPodSets, replicas int64) error {
+	if m.primaryUnits != 0 {
+		return nil
+	}
+	if replicas == 0 {
+		return fmt.Errorf("%s replica unit multiplicity must be positive", component.Component)
+	}
+	m.primaryUnits = replicas
+	return nil
+}
+
+// Placement needs a positive accelerator quantity to divide member capacity into replica units.
+func requirePositiveDemand(pods []PodDemand) error {
+	if !slices.ContainsFunc(pods, func(pod PodDemand) bool { return len(pod.Requests) > 0 }) {
+		return fmt.Errorf("replica unit has no positive accelerator demand")
+	}
+	return nil
+}
+
+// demandFingerprint identifies the measured demand by its rendering inputs,
+// configured resources and measured pods.
+func demandFingerprint(inputs string, resources []string, pods []PodDemand) (string, error) {
+	out, err := fingerprint(struct {
 		Inputs    string
 		Resources []string
 		Pods      []PodDemand
-	}{unit.InputFingerprint, resources, out.Pods})
+	}{inputs, resources, pods})
 	if err != nil {
-		return UnitDemand{}, fmt.Errorf("fingerprint replica demand: %w", err)
+		return "", fmt.Errorf("fingerprint replica demand: %w", err)
 	}
 	return out, nil
 }

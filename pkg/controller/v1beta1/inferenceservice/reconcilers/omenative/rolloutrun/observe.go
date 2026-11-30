@@ -2,6 +2,7 @@ package rolloutrun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/rollout"
 	"sigs.k8s.io/ome/pkg/rolloutpolicy"
@@ -27,11 +30,63 @@ import (
 // revert produces (target back to v1 while instances sit on v2) — and the
 // partition its spec keeps on the prior revision.
 type targetPair struct {
-	current   string
-	target    string
-	replicas  int32
-	updated   int32
-	partition int32
+	resourceVersion string
+	replica         *v1beta1.InferenceReplica
+	current         string
+	target          string
+	replicas        int32
+	updated         int32
+	partition       int32
+	priorStarts     *int32
+	// oweRoll records whether the replica needs a rollout while its two versions agree.
+	oweRoll bool
+}
+
+// recordPriorStarts keeps the previous batch count for groups whose targets stay the same.
+// A group with a new target counts only the starts it makes after the change.
+func recordPriorStarts(reads client.Reader, active *v1beta1.RolloutRun, targets map[v1beta1.ComponentType]targetPair) error {
+	for _, old := range active.TargetRevisions {
+		t, ok := targets[old.Component]
+		if !ok {
+			continue
+		}
+		t.priorStarts = old.StartsBeforeRun
+		targets[old.Component] = t
+	}
+	for i := range active.Plan.Groups {
+		group := &active.Plan.Groups[i].Group
+		if !pairTargetsChanged(group, active.TargetRevisions, targets) {
+			continue
+		}
+		for _, comp := range group.Components {
+			t, ok := targets[comp]
+			if !ok {
+				continue
+			}
+			count := t.updated
+			if t.replica != nil {
+				if _, err := irstatus.DecoderOf(reads).Decode(t.replica); err != nil {
+					return err
+				}
+				count = coordination.StartsBeforeTargetChange(t.replica, t.target == pinnedRevision(active.TargetRevisions, comp))
+			}
+			t.priorStarts = &count
+			targets[comp] = t
+		}
+	}
+	return nil
+}
+
+func pairTargetsChanged(group *v1beta1.RolloutGroup, previous []v1beta1.RolloutRunTarget, targets map[v1beta1.ComponentType]targetPair) bool {
+	if !groupHasComponent(group, v1beta1.EngineComponent) || !groupHasComponent(group, v1beta1.DecoderComponent) {
+		return false
+	}
+	for _, comp := range group.Components {
+		if targets[comp].target != pinnedRevision(previous, comp) {
+			return true
+		}
+	}
+	return false
 }
 
 // straggling reports Instances still off the target revision. Paired with an
@@ -53,16 +108,76 @@ func (t targetPair) stagedByPartition() bool {
 	return t.partition > 0 && held >= 1 && held <= t.partition
 }
 
-// observeGroupTargets reads the IR revision pair for every Component named in
-// any spec rollout group, and for every Component the open run recorded (a
-// run whose groups left the spec is still judged by the members it recorded),
-// via the live reader (the run decision must not act on a cache-lagged
-// target). fresh is false while any observed IR's status lags its
-// generation — revision names from an older IR generation describe a
-// different desired workload, so the caller waits for one consistent
-// snapshot rather than opening a run against it. A recorded member in left
-// has left the OMENative mode: its replica, if one is still being deleted,
-// is not read and never holds the pass.
+func (t targetPair) converged(recorded string) bool {
+	return t.current == recorded && t.target == recorded && !t.straggling()
+}
+
+// A move can publish an extra Instance before it promotes the copy.
+// Keep the run closed only when the requested Instances are on target and
+// each remaining row belongs to a same-version move or its cleanup.
+func stragglersOweRoll(reads client.Reader, ir *v1beta1.InferenceReplica) (bool, error) {
+	if _, err := irstatus.DecoderOf(reads).Decode(ir); err != nil {
+		return false, err
+	}
+	if ir.Spec.Replicas == nil || ir.Status.UpdatedReplicas < *ir.Spec.Replicas {
+		return true, nil
+	}
+	target := ir.Status.UpdateRevision
+	if target == "" {
+		target = ir.Status.CurrentRevision
+	}
+	var onTarget int32
+	failedCopies := failedMoveCopies(ir.Status.Migrations)
+	for _, row := range ir.Status.InstanceStatuses {
+		if rowNeedsRollout(row, target, failedCopies) {
+			return true, nil
+		}
+		if row.RunningRevision == target {
+			onTarget++
+		}
+	}
+	return onTarget < *ir.Spec.Replicas, nil
+}
+
+// The replica clears both move operations at expiry, then deletes the empty copy.
+func failedMoveCopies(records []v1beta1.MigrationStatus) map[int32]bool {
+	var copies map[int32]bool
+	for _, record := range records {
+		if record.Phase != v1beta1.MigrationPhaseFailed || record.SurgeInstance == nil {
+			continue
+		}
+		if copies == nil {
+			copies = make(map[int32]bool)
+		}
+		copies[*record.SurgeInstance] = true
+	}
+	return copies
+}
+
+func rowNeedsRollout(row v1beta1.OMENativeInstanceStatus, target string, failedCopies map[int32]bool) bool {
+	op := row.Operation
+	if op != nil && (op.Type == v1beta1.InstanceOperationUpdate || op.Type == v1beta1.InstanceOperationMigrate) &&
+		op.TargetRevision != "" && op.TargetRevision != target {
+		return true
+	}
+	if row.RunningRevision != "" {
+		return row.RunningRevision != target
+	}
+	if op == nil {
+		return !failedCopies[row.Index] || (row.Phase != v1beta1.OMENativeInstanceCreating && row.Phase != v1beta1.OMENativeInstanceFailed)
+	}
+	switch op.Type {
+	case v1beta1.InstanceOperationMigrate:
+		return row.TargetRevision != "" || op.RequestUUID == "" || op.SurgeIndex == nil || *op.SurgeIndex == row.Index
+	case v1beta1.InstanceOperationDelete:
+		return !failedCopies[row.Index] || row.Phase != v1beta1.OMENativeInstanceDeleting
+	default:
+		return true
+	}
+}
+
+// observeGroupTargets reads the live revisions of each grouped or recorded member still in OMENative mode.
+// A run waits until each replica reflects the service spec and reports revisions for its current pod templates.
 func observeGroupTargets(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, left map[v1beta1.ComponentType]bool) (map[v1beta1.ComponentType]targetPair, bool, error) {
 	out := map[v1beta1.ComponentType]targetPair{}
 	fresh := true
@@ -79,7 +194,7 @@ func observeGroupTargets(ctx context.Context, reads client.Reader, isvc *v1beta1
 			}
 			return err
 		}
-		if ir.Status.ObservedGeneration != ir.Generation || projectionTrails(isvc, ir) {
+		if !coordination.StatusObservedTemplates(ir) || projectionTrails(isvc, ir) {
 			fresh = false
 		}
 		current := query.RevisionFromName(ir.Status.CurrentRevision).Hash()
@@ -87,13 +202,23 @@ func observeGroupTargets(ctx context.Context, reads client.Reader, isvc *v1beta1
 		if target == "" {
 			target = current
 		}
-		out[comp] = targetPair{
-			current:   current,
-			target:    target,
-			replicas:  ir.Status.Replicas,
-			updated:   ir.Status.UpdatedReplicas,
-			partition: irprojector.IRPartition(ir),
+		pair := targetPair{
+			resourceVersion: ir.ResourceVersion,
+			replica:         ir,
+			current:         current,
+			target:          target,
+			replicas:        ir.Status.Replicas,
+			updated:         ir.Status.UpdatedReplicas,
+			partition:       irprojector.IRPartition(ir),
 		}
+		if pair.straggling() && target != "" && target == current {
+			owed, err := stragglersOweRoll(reads, ir)
+			if err != nil {
+				return err
+			}
+			pair.oweRoll = owed
+		}
+		out[comp] = pair
 		return nil
 	}
 	if isvc.Spec.Rollout != nil {
@@ -118,6 +243,31 @@ func observeGroupTargets(ctx context.Context, reads client.Reader, isvc *v1beta1
 	return out, fresh, nil
 }
 
+// restingRevision counts each Instance's running revision on the same replica that authorized the close.
+// The target wins a tie for first place. Other ties go to the lowest hash.
+func (t targetPair) restingRevision(decoder irstatus.Decoder) (string, error) {
+	if _, err := decoder.Decode(t.replica); err != nil {
+		return "", err
+	}
+	counts := make(map[string]int)
+	for _, row := range t.replica.Status.InstanceStatuses {
+		hash := query.RevisionFromName(row.RunningRevision).Hash()
+		if hash != "" {
+			counts[hash]++
+		}
+	}
+	leading := t.target
+	for hash, count := range counts {
+		if count > counts[leading] || (count == counts[leading] && leading != t.target && hash < leading) {
+			leading = hash
+		}
+	}
+	if len(counts) == 0 {
+		return "", nil
+	}
+	return leading, nil
+}
+
 // groupKind is the progression kind a spec group declares, ref included.
 // projectionTrails reports whether ir was last projected from an older
 // generation of the service than the one it carries now: the projector
@@ -139,24 +289,6 @@ func projectionTrails(isvc *v1beta1.InferenceService, ir *v1beta1.InferenceRepli
 
 func groupKind(g *v1beta1.RolloutGroup) v1beta1.RolloutProgressionKind {
 	return g.DeclaredProgression()
-}
-
-// primaryCanaryComponent is the externally routed member whose scalar canary
-// status mirrors the per-Component rollout record.
-func primaryCanaryComponent(isvc *v1beta1.InferenceService) v1beta1.ComponentType {
-	if isvc == nil || isvc.Spec.Rollout == nil {
-		return ""
-	}
-	for gi := range isvc.Spec.Rollout.Groups {
-		g := &isvc.Spec.Rollout.Groups[gi]
-		if groupKind(g) != v1beta1.RolloutProgressionCanary {
-			continue
-		}
-		if p := primaryOfGroup(g); p != "" {
-			return p
-		}
-	}
-	return ""
 }
 
 // primaryOfGroup is the Component a group's step machine and traffic weight run
@@ -192,22 +324,18 @@ func stickyRejectHashes(isvc *v1beta1.InferenceService, targets map[v1beta1.Comp
 		if cs == nil || cs.RolledBackRevisionHash == "" {
 			continue
 		}
-		addGroupReject(isvc, g, primary, cs.RolledBackRevisionHash, targets, rejected)
+		addGroupReject(isvc, g, primary, cs, targets, rejected)
 	}
 	return rejected
 }
 
-// addGroupReject records the rejected revision for every member of one
-// rolled-back canary group. A run whose pinned primary revision IS the
-// rejected one supplies the exact member set; failing that (status predating
-// the run model, or a later run that has since overwritten the record) only
-// the primary's hash is known, and the members are reconstructed from their
-// observed targets while those still point at the rejected roll.
+// A matching run identifies the rejected version of each member. Without that
+// run, the group can use the observed versions while they match its saved target.
 func addGroupReject(
 	isvc *v1beta1.InferenceService,
 	g *v1beta1.RolloutGroup,
 	primary v1beta1.ComponentType,
-	hash string,
+	cs *v1beta1.CanaryStatus,
 	targets map[v1beta1.ComponentType]targetPair,
 	out map[v1beta1.ComponentType]string,
 ) {
@@ -220,7 +348,9 @@ func addGroupReject(
 			records = append(records, last.TargetRevisions)
 		}
 		for _, pinned := range records {
-			if pinnedRevision(pinned, primary) != hash {
+			if !matchesRejectedGroup(g, primary, cs, func(c v1beta1.ComponentType) string {
+				return pinnedRevision(pinned, c)
+			}) {
 				continue
 			}
 			// Members only: the same run pins other groups' Components, and
@@ -233,8 +363,8 @@ func addGroupReject(
 			return
 		}
 	}
-	out[primary] = hash
-	if targets[primary].target != hash {
+	out[primary] = cs.RolledBackRevisionHash
+	if !observedGroupStillRejected(g, primary, cs, targets) {
 		return
 	}
 	for _, comp := range g.Components {
@@ -242,6 +372,25 @@ func addGroupReject(
 			out[comp] = target
 		}
 	}
+}
+
+// A decoder can change while its engine stays on the same version.
+// Older canary records identify the rejected target only by the primary.
+func matchesRejectedGroup(g *v1beta1.RolloutGroup, primary v1beta1.ComponentType, cs *v1beta1.CanaryStatus, revisionOf func(v1beta1.ComponentType) string) bool {
+	if revisionOf(primary) != cs.RolledBackRevisionHash {
+		return false
+	}
+	return cs.TargetID == "" || rollout.CanaryTargetID(g.Components, revisionOf) == cs.TargetID
+}
+
+// A missing replica leaves the group's versions uncertain. Keep the rollback
+// until a different primary or the complete group shows a new target.
+func observedGroupStillRejected(g *v1beta1.RolloutGroup, primary v1beta1.ComponentType, cs *v1beta1.CanaryStatus, targets map[v1beta1.ComponentType]targetPair) bool {
+	revision := targets[primary].target
+	if cs.TargetID == "" {
+		return revision == cs.RolledBackRevisionHash
+	}
+	return (revision == "" || revision == cs.RolledBackRevisionHash) && recordTargetsStand(g, primary, cs, targets)
 }
 
 // pinnedRevision is the revision a run pinned for one Component, "" when the
@@ -264,22 +413,8 @@ func groupHasComponent(g *v1beta1.RolloutGroup, comp v1beta1.ComponentType) bool
 	return false
 }
 
-// divergedMember reports whether any grouped Component needs a roll: its
-// target differs from its current revision (excluding the canary sticky
-// reject), or stragglers remain — instances not on the target even though
-// the revision pair agrees, the state a mid-roll revert leaves behind.
-// Without the straggler clause a revert-to-current would open no run, and
-// the plan gate would then hold the straggler updates forever. A member of
-// a non-canary group whose rows rest at the shape its partition asks for is
-// exempt from both clauses: a lifecycle partition holds its Instances off
-// the target by design, so neither its unpromoted pair nor its held
-// Instances are a roll to do. The rest is read on the rows' revisions, so a
-// run that closed Completed on it stays closed through a pod losing
-// readiness or a pause, and opens again only on a spec change: the
-// partition cleared or lowered below the held count, or a new target. A
-// canary-governed member is not read this way: its projected partition is
-// the step's hold, the run layer's own device, never a shape the operator
-// asked for.
+// A group needs a run when a member must change version. A finished
+// partition and a rejected canary both keep their requested hold.
 func divergedMember(isvc *v1beta1.InferenceService, targets map[v1beta1.ComponentType]targetPair) bool {
 	rejected := stickyRejectHashes(isvc, targets)
 	if isvc.Spec.Rollout == nil {
@@ -299,6 +434,9 @@ func divergedMember(isvc *v1beta1.InferenceService, targets map[v1beta1.Componen
 				continue
 			}
 			if t.straggling() {
+				if t.target != "" && t.target == t.current && !t.oweRoll {
+					continue
+				}
 				return true
 			}
 			if t.target == "" || t.target == t.current {
@@ -310,54 +448,25 @@ func divergedMember(isvc *v1beta1.InferenceService, targets map[v1beta1.Componen
 	return false
 }
 
-// canaryMidFlight reports whether the canary step machine holds in-progress
-// state that a run must wrap (the adopt-in-place trigger: an upgrade or a
-// status-loss recovery can find the engine mid-ladder with no pinned run,
-// even when the IRs have fully converged — the traffic ladder outlives pod
-// convergence). A revert still draining counts: the rejected target opens
-// no run of its own, and the plan gate admits the roll back to stable only
-// under a pinned run. A settled rolled-back hold is terminal, not
-// in-progress. A record written for targets the members no longer have is
-// not in progress either: its roll was taken back, and the executor ends
-// the record once every member rests on the target it has now (a member
-// still trailing is a divergence, which opens a run of its own). A record
-// past its last step counts while its cutover is still to land, with the
-// pre-canary stable identity still on record and the primary not yet
-// reading Stable: the last held Instance is rolling and the executor lands
-// the cutover on a later pass, and the run that presented the revision is
-// the one whose close records it. The done sentinel is read against the effective body. A group whose
-// reference does not resolve has none, so the unit's phase answers instead:
-// a unit that reads Stable finished its cutover and keeps its record as the
-// done mark, so nothing is in flight; any other phase is a canary short of
-// its last step, whose open is then held on the reference. The step is read
-// the way the canary executor reads it, so a negative step written onto a
-// unit that reads Stable is past the last step, not a step still to run.
+// A missing run can still have a group waiting for traffic, promotion or rollback
+// after every pod reaches its target. Each group owns its saved progress.
 func canaryMidFlight(isvc *v1beta1.InferenceService, policies rollout.Policies, targets map[v1beta1.ComponentType]targetPair) bool {
 	if isvc == nil || isvc.Spec.Rollout == nil {
 		return false
 	}
-	primary := primaryCanaryComponent(isvc)
-	if primary == "" {
-		return false
-	}
-	cs := rollout.CanaryStatusFor(&isvc.Status, primary)
-	if cs == nil {
-		return false
-	}
-	g := rollout.CanaryGroupFor(isvc, policies, primary)
-	if cs.RolledBackRevisionHash != "" {
-		if g == nil {
-			g = declaredCanaryGroup(isvc)
+	for gi := range isvc.Spec.Rollout.Groups {
+		g := &isvc.Spec.Rollout.Groups[gi]
+		if groupKind(g) != v1beta1.RolloutProgressionCanary {
+			continue
 		}
-		return revertInFlight(isvc, g)
+		if effective := rollout.CanaryGroupFor(isvc, policies, primaryOfGroup(g)); effective != nil {
+			g = effective
+		}
+		if unitMidFlight(isvc, g, targets) {
+			return true
+		}
 	}
-	if !recordTargetsStand(declaredCanaryGroup(isvc), primary, cs, targets) {
-		return false
-	}
-	if g != nil {
-		return stepShortOfEnd(isvc, primary, cs, g.Canary.Steps) || cutoverPending(isvc, primary, cs)
-	}
-	return isvc.Status.Components[primary].RolloutPhase != v1beta1.RolloutPhaseStable
+	return false
 }
 
 // recordTargetsStand reports whether the targets a canary record was written
@@ -383,6 +492,28 @@ func cutoverPending(isvc *v1beta1.InferenceService, primary v1beta1.ComponentTyp
 	return cs.StableRevisionHash != "" && isvc.Status.Components[primary].RolloutPhase != v1beta1.RolloutPhaseStable
 }
 
+// A group can resume its saved step while its members still have the targets that step belongs to.
+func unitMidFlight(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, targets map[v1beta1.ComponentType]targetPair) bool {
+	primary := primaryOfGroup(g)
+	if primary == "" {
+		return false
+	}
+	cs := rollout.CanaryStatusFor(&isvc.Status, primary)
+	if cs == nil || !recordTargetsStand(g, primary, cs, targets) {
+		return false
+	}
+	if cs.RolledBackRevisionHash != "" {
+		return (targets[primary].target == "" || targets[primary].target == cs.RolledBackRevisionHash) && revertInFlight(isvc, g)
+	}
+	if !liveRecord(cs) {
+		return false
+	}
+	if g.Canary == nil {
+		return isvc.Status.Components[primary].RolloutPhase != v1beta1.RolloutPhaseStable
+	}
+	return stepShortOfEnd(isvc, primary, cs, g.Canary.Steps) || cutoverPending(isvc, primary, cs)
+}
+
 // stepShortOfEnd reports whether a unit's recorded step is below its plan's
 // last step, reading the step as the canary executor does: a negative step
 // is an external write, read back from the phase and the recorded weight.
@@ -390,14 +521,10 @@ func stepShortOfEnd(isvc *v1beta1.InferenceService, primary v1beta1.ComponentTyp
 	return int(rollout.StepOf(cs, isvc.Status.Components[primary].RolloutPhase, steps)) < len(steps)
 }
 
-// declaredCanaryGroup is the first spec group declaring canary, by any form.
-func declaredCanaryGroup(isvc *v1beta1.InferenceService) *v1beta1.RolloutGroup {
-	for gi := range isvc.Spec.Rollout.Groups {
-		if g := &isvc.Spec.Rollout.Groups[gi]; groupKind(g) == v1beta1.RolloutProgressionCanary {
-			return g
-		}
-	}
-	return nil
+// A group can record either its full target or its primary's revision.
+// The previous stable version alone identifies no rollout to resume.
+func liveRecord(cs *v1beta1.CanaryStatus) bool {
+	return cs.TargetID != "" || cs.CanaryRevisionHash != ""
 }
 
 // revertInFlight reports whether a canary group's unit is still rolling
@@ -415,25 +542,6 @@ func revertInFlight(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup) boo
 		steps = len(g.Canary.Steps)
 	}
 	return rollout.StateOf(cs, isvc.Status.Components[primary].RolloutPhase, steps) == rollout.CanaryStateRollingBack
-}
-
-// unitLadderInFlight reports whether a canary group's own ladder is one a
-// run adopts: its primary carries a canary record short of the ladder's end
-// or past its last step with the cutover still to land (the pre-canary
-// stable identity still on record), or a revert still draining. A group whose unit is idle, or finished, has nothing in flight
-// whatever another group's ladder is doing.
-func unitLadderInFlight(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup) bool {
-	if g == nil || g.Canary == nil {
-		return false
-	}
-	cs := rollout.CanaryStatusFor(&isvc.Status, primaryOfGroup(g))
-	if cs == nil {
-		return false
-	}
-	if cs.RolledBackRevisionHash != "" {
-		return revertInFlight(isvc, g)
-	}
-	return stepShortOfEnd(isvc, primaryOfGroup(g), cs, g.Canary.Steps) || cutoverPending(isvc, primaryOfGroup(g), cs)
 }
 
 // derivedProvenance parses the derive-time plan-source annotation
@@ -565,4 +673,71 @@ func closedRunID(isvc *v1beta1.InferenceService) string {
 		return ""
 	}
 	return isvc.Status.Rollout.LastRun.RunID
+}
+
+type cutoverState int
+
+const (
+	cutoverIncomplete cutoverState = iota
+	cutoverWaitingForStatus
+	cutoverComplete
+)
+
+// A Stable group recorded its cutover. A group still promoting must show all its serving capacity.
+func confirmsCanaryCutover(ctx context.Context, in Inputs, run *v1beta1.RolloutRun, targets map[v1beta1.ComponentType]targetPair) (cutoverState, error) {
+	if !finishedCanaryRoll(in.ISVC, run, targets) {
+		return cutoverIncomplete, nil
+	}
+	for i := range run.Plan.Groups {
+		g := &run.Plan.Groups[i].Group
+		if g.Canary == nil || !v1beta1.RolloutRunRetargets(in.ISVC, g.Components) || in.ISVC.Status.Components[primaryOfGroup(g)].RolloutPhase == v1beta1.RolloutPhaseStable {
+			continue
+		}
+		_, ready, _, _, err := coordination.ObservePerRevisionPods(ctx, in.Reader, in.ISVC, g.Components, false)
+		if err != nil {
+			return cutoverIncomplete, err
+		}
+		for _, member := range g.Components {
+			hash := pinnedRevision(run.TargetRevisions, member)
+			state, err := memberServesCutover(ctx, in, member, hash, targets[member].resourceVersion, ready[member])
+			if err != nil || state != cutoverComplete {
+				return state, err
+			}
+		}
+	}
+	return cutoverComplete, nil
+}
+
+func memberServesCutover(ctx context.Context, in Inputs, member v1beta1.ComponentType, hash, resourceVersion string, ready map[string]int32) (cutoverState, error) {
+	ir, _, err := irprojector.DecodedComponentIRFor(ctx, in.Reader, in.ISVC, member)
+	if err != nil || (ir == nil && resourceVersion == "") {
+		return cutoverIncomplete, err
+	}
+	// The revision and its serving count must come from the same replica update.
+	if ir == nil || ir.ResourceVersion != resourceVersion {
+		key := irprojector.RoleReplicaKey(in.ISVC, member)
+		return cutoverIncomplete, apierrors.NewConflict(v1beta1.Resource("inferencereplicas"), key.Name,
+			errors.New("the replica changed while checking its serving capacity"))
+	}
+	view := v1beta1.SpecOf(&in.ISVC.Spec, member)
+	if view == nil || projectionTrails(in.ISVC, ir) || query.RevisionFromName(ir.Status.CurrentRevision).Hash() != hash {
+		return cutoverIncomplete, nil
+	}
+	// A replica can report the requested templates before it counts serving instances under the new settings.
+	if ir.Status.ObservedGeneration != ir.Generation {
+		return cutoverWaitingForStatus, nil
+	}
+	revision, shape := query.RevisionFromHash(hash), coordination.CanaryInstanceShape(ir.Spec.Runners)
+	var serving int32
+	rows := ir.Status.InstanceStatuses
+	for i := range rows {
+		if coordination.RowServesRevision(&rows[i], revision, shape, ir.Spec.MinReadySeconds) {
+			serving++
+		}
+	}
+	desired := coordination.DesiredCanaryReplicas(ir.Spec.Replicas, view.Extension)
+	if coordination.AllServeRevision(serving, desired, ready, hash) {
+		return cutoverComplete, nil
+	}
+	return cutoverIncomplete, nil
 }

@@ -34,12 +34,11 @@ func TestCheckDeploymentExist_ExternalMarkerPreservesLiveReplicas(t *testing.T) 
 	minReplicas := 1
 	componentExt := &v1beta1.ComponentExtensionSpec{MinReplicas: &minReplicas}
 
-	existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy())
+	existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy(), nil)
 	existing.Spec.Replicas = ptr.Int32(8)
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
 
-	reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(),
-		&v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerExternal})
+	reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerExternal}, nil)
 
 	result, _, err := reconciler.checkDeploymentExist()
 	assert.NoError(t, err)
@@ -73,7 +72,7 @@ func TestCheckDeploymentExist_CarriesLastRenderedAnnotationThroughDrift(t *testi
 	componentExt := &v1beta1.ComponentExtensionSpec{}
 
 	const lkgRecord = `{"class":"keda","keda":{"triggers":[{"type":"prometheus"}]}}`
-	existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy())
+	existing := createRawDeployment(componentMeta, componentExt, podSpec.DeepCopy(), nil)
 	if existing.Annotations == nil {
 		existing.Annotations = map[string]string{}
 	}
@@ -82,7 +81,7 @@ func TestCheckDeploymentExist_CarriesLastRenderedAnnotationThroughDrift(t *testi
 	existing.Spec.Template.Spec.Containers[0].Image = "different-image:latest"
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
 
-	reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), nil)
+	reconciler := NewDeploymentReconciler(cl, scheme, componentMeta, componentExt, podSpec.DeepCopy(), nil, nil)
 
 	result, _, err := reconciler.checkDeploymentExist()
 	assert.NoError(t, err)

@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/drain"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/holds"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
@@ -22,7 +23,7 @@ import (
 func exclusionCoversPod(exclusions []workload.NodeExclusion, pod *corev1.Pod) bool {
 	podRev := query.RevisionFromPod(pod)
 	for _, exclusion := range exclusions {
-		if exclusion.Node == pod.Spec.NodeName && query.RevisionFromName(exclusion.Revision).Same(podRev) {
+		if !exclusion.EveryRevision && exclusion.Node == pod.Spec.NodeName && query.RevisionFromName(exclusion.Revision).Same(podRev) {
 			return true
 		}
 	}
@@ -39,11 +40,8 @@ func surgeDrainKey(idx int32, newOrdinal int32) string {
 
 const createContainerErrorReason = "CreateContainerError"
 
-// recycleFailedCreateContainerTarget deletes a failed, non-serving
-// replacement once the deadline decision has recorded its node as excluded
-// for the attempt's revision, so the next attempt builds it elsewhere. The
-// source is not touched. handled=true holds the roll on this Instance until
-// the failed pod is gone or a retry is admitted; false lets the roll go on.
+// A recorded relocation permits removal of a failed replacement while its source still serves.
+// The rollout waits for the deletion and for permission to retry.
 func recycleFailedCreateContainerTarget(
 	ctx context.Context,
 	deps workload.Deps,
@@ -138,14 +136,8 @@ func failedReplacementOf(ctx context.Context, deps workload.Deps, row *workload.
 	return pod, true, nil
 }
 
-// removeFailedReplacement deletes the failed replacement once the node
-// exclusions the deadline decision persisted name the pod's node for the
-// pod's own revision (the decision asked for a rebuild elsewhere) and the
-// Instance's earlier deletes are seen. The delete goes under the pod's UID
-// and is recorded on the expectations first, and the operator is told.
-// Until the exclusion is recorded, and once the exclusion budget is spent
-// so no new node is recorded, the Instance waits here instead of churning
-// pods.
+// A move can guide a new pod's placement. Only a recorded relocation permits deleting the failed pod.
+// The UID limits the delete to the failed pod even if its name is reused.
 func removeFailedReplacement(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, inst workload.InstancePlan, pod *corev1.Pod) (bool, error) {
 	if pod.Spec.NodeName == "" || !exclusionCoversPod(inst.ExcludedNodes, pod) {
 		return true, nil
@@ -284,6 +276,9 @@ func surgeUpdate(ctx context.Context, deps workload.Deps, input workload.Reconci
 	if err != nil {
 		return false, err
 	}
+	if err := roll.clearWindowForUnreadyReplacement(ctx); err != nil {
+		return false, err
+	}
 	phases := []func(context.Context) (bool, error){
 		roll.refusePodsAtNeitherSlot,
 		roll.removeFailedReplacementOnExcludedNode,
@@ -381,6 +376,22 @@ func newSinglePodSurge(deps workload.Deps, input workload.ReconcileInput, plan w
 	return roll, nil
 }
 
+// Losing the replacement interrupts its readiness window even when OME must first rebuild the pod.
+func (s *singlePodSurge) clearWindowForUnreadyReplacement(ctx context.Context) error {
+	if s.row == nil || !workload.OperationReadinessWindow(s.row.Operation) {
+		return nil
+	}
+	if len(s.sourcePods) == 0 || !query.AllPodsRuntimeReady(s.replacementPods) {
+		return s.releaseReadinessWindow(ctx)
+	}
+	for _, pod := range s.replacementPods {
+		if !podreadiness.IsPodReady(pod) {
+			return s.releaseReadinessWindow(ctx)
+		}
+	}
+	return nil
+}
+
 // refusePodsAtNeitherSlot stops the roll while a pod of the Instance sits
 // at neither pod-name slot: the roll cannot tell which pod serves, so it
 // warns for each such pod and does nothing.
@@ -431,6 +442,9 @@ func (s *singlePodSurge) redirectWhenTargetMoved(ctx context.Context) (bool, err
 	if reason, kept := replacementKeptForPairing(s.input, s.replacementPods); kept {
 		s.keptForPairing = reason
 		return false, nil
+	}
+	if err := s.releaseReadinessWindow(ctx); err != nil {
+		return false, err
 	}
 	if len(s.replacementPods) > 0 {
 		return true, s.removeReplacementOfMovedTarget(ctx)
@@ -665,16 +679,14 @@ func (s *singlePodSurge) waitForReplacement(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// drainSource takes the source out of rotation once the replacement has
-// held Ready for the availability window and its routed Service lists it
-// for new traffic, and the step may move, then stops the pass until the
-// source has left its routed Service. The step
-// moves from Surge to SurgeDrain once. At the Surge step the source keeps
-// serving while the Component is paused or the drain gate holds, the one
-// place in the roll where a hold costs the Instance nothing. Past that
-// step the window no longer applies: a replacement that flaps Ready must
-// not keep a draining source out of service for another window.
+// drainSource keeps the old pod serving until the replacement stays Ready and its Service lists it.
+// A pause or pairing rule can still delay the drain. OME deletes the old pod after its endpoint leaves.
 func (s *singlePodSurge) drainSource(ctx context.Context) (bool, error) {
+	if check := s.input.SurgeReplacementRouted; check != nil && surgeWindowApplies(s.row) {
+		if ready, err := check(ctx, s.replacementPods); err != nil || !ready {
+			return true, err
+		}
+	}
 	if len(s.sourcePods) == 0 {
 		return false, nil
 	}
@@ -684,7 +696,13 @@ func (s *singlePodSurge) drainSource(ctx context.Context) (bool, error) {
 	}
 	if promotable, wait := query.PodSetPromotable(s.replacementPods, window, s.input.Now()); !promotable {
 		s.input.PromoteWindow.Observe(wait)
-		return true, nil
+		if wait <= 0 {
+			return true, s.releaseReadinessWindow(ctx)
+		}
+		return true, s.recordReadinessWindow(ctx)
+	}
+	if err := s.releaseReadinessWindow(ctx); err != nil {
+		return false, err
 	}
 	listed, err := s.replacementListedForTraffic(ctx)
 	if err != nil {
@@ -717,6 +735,16 @@ func (s *singlePodSurge) drainSource(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return !drained, nil
+}
+
+// recordReadinessWindow updates the instance record when the wait begins.
+func (s *singlePodSurge) recordReadinessWindow(ctx context.Context) error {
+	return holds.RecordReadinessWindow(ctx, s.input, s.plan, s.inst.Index)
+}
+
+// releaseReadinessWindow updates the instance record when the wait ends.
+func (s *singlePodSurge) releaseReadinessWindow(ctx context.Context) error {
+	return holds.ReleaseReadinessWindow(ctx, s.input, s.inst.Index)
 }
 
 // replacementListedForTraffic reports whether the routed Service of the

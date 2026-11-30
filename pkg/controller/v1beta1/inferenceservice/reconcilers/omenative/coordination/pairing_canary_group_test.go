@@ -51,6 +51,7 @@ func pairingGateWith(t *testing.T, isvc *v1beta1.InferenceService, component v1b
 // decoder keeps the pair the way a blueGreen group does: the last
 // old-protocol engine is not drained while no new-protocol decoder serves.
 func TestCheckPairing_CanaryGroupHoldsTheLastOldEngineUntilATargetDecoderServes(t *testing.T) {
+	t.Parallel()
 	isvc := canaryPairingISVC("proto-b")
 	objs := []client.Object{
 		pairingIR("prod", "llama", v1beta1.EngineComponent, servingInstances("llama", v1beta1.EngineComponent, "ea", "eb")),
@@ -73,6 +74,7 @@ func TestCheckPairing_CanaryGroupHoldsTheLastOldEngineUntilATargetDecoderServes(
 // stays in rotation while its replacement serves proto-b and no decoder
 // does, and leaves once one serves.
 func TestEvaluatePairingDrain_CanaryGroupKeepsTheOldEnginePodUntilATargetDecoderServes(t *testing.T) {
+	t.Parallel()
 	isvc := canaryPairingISVC("proto-b")
 	oldEngine := drainPod("llama", v1beta1.EngineComponent, "llama-engine-0-default-0", "default", "proto-a", true)
 	newEngine := drainPod("llama", v1beta1.EngineComponent, "llama-engine-0-default-1", "default", "proto-b", true)
@@ -97,6 +99,7 @@ func TestEvaluatePairingDrain_CanaryGroupKeepsTheOldEnginePodUntilATargetDecoder
 // Instances go admits the decoder's rebuild, one that may let none go holds
 // it.
 func TestCheckPairing_CanaryGroupPairableMinimumIsTheComponentsOwnBudget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		maxUnavailable int32
@@ -135,6 +138,7 @@ func TestCheckPairing_CanaryGroupPairableMinimumIsTheComponentsOwnBudget(t *test
 // side named the gate orders a pair down to one Instance each itself: the
 // decoder's rebuild waits while the engine's surge keeps the pair.
 func TestCheckPairing_CanaryGroupReadsTheFirstSideLikeABlueGreenGroup(t *testing.T) {
+	t.Parallel()
 	objs := []client.Object{
 		withLifecycle(pairingIR("prod", "llama", v1beta1.EngineComponent, servingInstances("llama", v1beta1.EngineComponent, "ea")), 1, v1beta1.UpdateStrategySurgeThenDrain, 0),
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),

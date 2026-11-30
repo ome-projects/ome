@@ -560,7 +560,7 @@ func TestReconcileDesiredTopologyWithLivePods_MissingGroupAmbiguousAffinityFails
 
 	err := reconcileDesiredTopologyWithLivePods(
 		desired, &schedulingv1alpha1.PodGroup{}, false,
-		"llama", workload.ComponentEngine, 0, pods)
+		"llama", workload.ComponentEngine, 0, pods, false)
 	if err == nil {
 		t.Fatal("ambiguous live topology with nonempty desired key must fail closed")
 	}
@@ -587,12 +587,80 @@ func TestReconcileDesiredTopologyWithLivePods_DoesNotPromoteUserAffinity(t *test
 
 	err := reconcileDesiredTopologyWithLivePods(
 		desired, &schedulingv1alpha1.PodGroup{}, false,
-		"llama", workload.ComponentEngine, 0, pods)
+		"llama", workload.ComponentEngine, 0, pods, false)
 	if err == nil {
 		t.Fatal("unrelated user affinity must not prove the gang topology")
 	}
 	if got := desired.Annotations[query.AnnotationTopologyKey]; got != "topology.example.com/desired" {
 		t.Fatalf("user affinity replaced desired topology with %q", got)
+	}
+}
+
+func TestRunningGangReadsOnlyItsOwnPlacementRecords(t *testing.T) {
+	const rack = "topology.example.com/rack"
+	leader := proofPod(workload.RunnerLeader, 0)
+	leader.Annotations = map[string]string{query.AnnotationGangPlacementKey: ""}
+	worker := leader.DeepCopy()
+	worker.Labels[query.LabelRunner] = workload.RunnerWorker
+	worker.Annotations[query.AnnotationGangPlacementKey] = rack
+	pods := []*corev1.Pod{leader, worker}
+	if _, err := EffectiveTopologyKeyForPods(rack, proofOwner, proofComponent, 0, pods); err == nil {
+		t.Fatal("two members recorded different placements and the controller accepted them")
+	}
+	withTerms(worker, leaderTerm("0", rack))
+	if _, err := EffectiveTopologyKeyForPods(rack, proofOwner, proofComponent, 0, pods); err == nil {
+		t.Fatal("a worker rule hid two different placement records")
+	}
+	worker.Spec.Affinity = nil
+	for label, value := range map[string]string{
+		query.LabelInstanceIdx: "1", constants.InferenceServicePodLabelKey: "other",
+		constants.OMEComponentLabel: "other", query.LabelManagedBy: "other",
+	} {
+		other := worker.DeepCopy()
+		other.Labels[label] = value
+		key, err := EffectiveTopologyKeyForPods(rack, proofOwner, proofComponent, 0, []*corev1.Pod{leader, other})
+		if err != nil || key != "" {
+			t.Fatalf("pod with %s=%q changed the placement to %q, error %v", label, value, key, err)
+		}
+	}
+}
+
+func TestWorkerRuleForAnotherPodKeepsTheGangsPlacement(t *testing.T) {
+	cases := map[string]func(*corev1.PodAffinityTerm){
+		"another namespace": func(term *corev1.PodAffinityTerm) {
+			term.Namespaces = []string{"team-b"}
+		},
+		"namespace selector": func(term *corev1.PodAffinityTerm) {
+			term.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"team": "b"}}
+		},
+		"extra pod label": func(term *corev1.PodAffinityTerm) {
+			term.LabelSelector.MatchLabels["app"] = "other"
+		},
+		"label expression": func(term *corev1.PodAffinityTerm) {
+			term.LabelSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "app", Operator: metav1.LabelSelectorOpExists}}
+		},
+		"matching pod label": func(term *corev1.PodAffinityTerm) {
+			term.MatchLabelKeys = []string{"app"}
+		},
+		"different pod label": func(term *corev1.PodAffinityTerm) {
+			term.MismatchLabelKeys = []string{"app"}
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			term := leaderTerm("0", proofKey)
+			change(&term)
+			worker := withTerms(proofPod(workload.RunnerWorker, 0), term)
+			pods := []*corev1.Pod{worker}
+			if key, ok, err := GeneratedTopologyKeyFromPods(proofOwner, proofComponent, pods); err != nil || ok || key != "" {
+				t.Errorf("worker rule identified gang placement %q, proven %t, error %v", key, ok, err)
+			}
+			worker.Annotations = map[string]string{query.AnnotationGangPlacementKey: ""}
+			key, err := EffectiveTopologyKeyForPods(proofKey, proofOwner, proofComponent, 0, pods)
+			if key != "" || err != nil {
+				t.Fatalf("worker recorded an empty placement key, got %q, error %v", key, err)
+			}
+		})
 	}
 }
 

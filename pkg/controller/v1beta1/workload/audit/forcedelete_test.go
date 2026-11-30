@@ -25,7 +25,7 @@ func forceDeleteEntry(podUID, component string, idx int32, node, startedAt strin
 // never feed the node-exclusion overlay, never anchor the disposition
 // replay guard, and never read as an in-flight migration.
 func TestForceDeleteEntries_InertForAutoRecoverReaders(t *testing.T) {
-	ledger := &Ledger{Entries: []Entry{
+	record := &Ledger{Entries: []Entry{
 		forceDeleteEntry("uid-1", "engine", 0, "node-a", "2026-07-23T00:00:00Z"),
 		forceDeleteEntry("uid-2", "engine", 0, "node-b", "2026-07-23T00:01:00Z"),
 		{RequestUUID: "uid-3", Component: "engine", SourceInstance: 0,
@@ -34,19 +34,19 @@ func TestForceDeleteEntries_InertForAutoRecoverReaders(t *testing.T) {
 			StartedAt: "2026-07-23T00:02:00Z", CompletedAt: "2026-07-23T00:02:00Z"},
 	}}
 
-	if n := CountAutoRecoverAttempts(ledger, "engine", 0); n != 0 {
+	if n := CountAutoRecoverAttempts(record, "engine", 0); n != 0 {
 		t.Errorf("CountAutoRecoverAttempts: got %d want 0 (force-deletes must not burn relocation budget)", n)
 	}
-	if exclusions := RecentAutoRecoverExclusions(ledger, "engine", 0, 5); len(exclusions) != 0 {
+	if exclusions := RecentAutoRecoverExclusions(record, "engine", 0, 5); len(exclusions) != 0 {
 		t.Errorf("RecentAutoRecoverExclusions: got %v want none (force-deletes must not steer placement)", exclusions)
 	}
-	if e := NewestAutoRecoverEntry(ledger, "engine", 0); e != nil {
+	if e := NewestAutoRecoverEntry(record, "engine", 0); e != nil {
 		t.Errorf("NewestAutoRecoverEntry: got %+v want nil", e)
 	}
-	if RemoveAutoRecoverEntries(ledger, "engine", 0) {
+	if RemoveAutoRecoverEntries(record, "engine", 0) {
 		t.Errorf("RemoveAutoRecoverEntries: force-delete records must not be pruned as directives")
 	}
-	if HasInFlightMigrationForInstance(ledger, "engine", 0) {
+	if HasInFlightMigrationForInstance(record, "engine", 0) {
 		t.Errorf("HasInFlightMigrationForInstance: terminal force-delete rows are not in-flight migrations")
 	}
 }
@@ -55,26 +55,19 @@ func TestForceDeleteEntries_InertForAutoRecoverReaders(t *testing.T) {
 // as migrations; a migration request reusing a force-deleted pod's UID
 // must not be swallowed as already-terminal.
 func TestHasCompletedOrFailedRequest_IgnoresForceDeleteRows(t *testing.T) {
-	ledger := &Ledger{Entries: []Entry{
+	record := &Ledger{Entries: []Entry{
 		forceDeleteEntry("uid-x", "engine", 0, "node-a", "2026-07-23T00:00:00Z"),
 	}}
-	if ledger.HasCompletedOrFailedRequest("uid-x") {
+	if record.HasCompletedOrFailedRequest("uid-x") {
 		t.Errorf("ForceDelete row must not satisfy HasCompletedOrFailedRequest")
 	}
 	// A genuine terminal migration row for the same UUID (Reason is the
 	// requester's free-form string, often empty) still matches.
-	ledger.Entries = append(ledger.Entries, Entry{
+	record.Entries = append(record.Entries, Entry{
 		RequestUUID: "uid-x", Component: "engine", Phase: PhaseCompleted,
 		StartedAt: "2026-07-23T00:01:00Z", CompletedAt: "2026-07-23T00:01:00Z",
 	})
-	if !ledger.HasCompletedOrFailedRequest("uid-x") {
+	if !record.HasCompletedOrFailedRequest("uid-x") {
 		t.Errorf("terminal migration row must still satisfy HasCompletedOrFailedRequest")
 	}
 }
-
-// Capacity note: ValidateCapacity now reads status.migrations records,
-// which force-delete ledger rows can never enter (the accept pass never
-// creates one and the upgrade import filters Reason=ForceDelete), so
-// the old ledger-level ValidateCapacity force-delete exclusion test is
-// structurally obsolete. The HasCompletedOrFailedRequest exclusion
-// above still matters — the ledger remains the dedup history.

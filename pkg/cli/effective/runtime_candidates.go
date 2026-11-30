@@ -257,7 +257,7 @@ func NewBoundedRuntimeResolver(client ctrlclient.Client, limits paging.Limits) (
 		servingRuntimeCache:        map[string]*v1beta1.ServingRuntimeList{},
 		clusterServingRuntimeCache: map[string]*v1beta1.ClusterServingRuntimeList{},
 	}
-	return newRuntimeResolver(bounded, runtimeselector.New(bounded)), nil
+	return newRuntimeResolver(bounded, newRuntimeSelector(bounded)), nil
 }
 
 func validateRuntimeCandidateLimits(limits paging.Limits) error {

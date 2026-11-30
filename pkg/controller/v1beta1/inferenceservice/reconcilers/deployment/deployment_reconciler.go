@@ -41,9 +41,10 @@ func NewDeploymentReconciler(client kclient.Client,
 	componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
 	podSpec *corev1.PodSpec,
-	resolvedAutoscaler *v1beta1.ComponentAutoscaler) *DeploymentReconciler {
+	resolvedAutoscaler *v1beta1.ComponentAutoscaler,
+	podOnlyAnnotationPrefixes []string) *DeploymentReconciler {
 	ownedReplicas := controllerOwnedReplicas(resolvedAutoscaler, componentExt)
-	deployment := createRawDeployment(componentMeta, componentExt, podSpec)
+	deployment := createRawDeployment(componentMeta, componentExt, podSpec, podOnlyAnnotationPrefixes)
 	// A new Deployment starts at the declared minReplicas whatever the class: no
 	// scaler has written a count yet. The update path decides ownership.
 	deployment.Spec.Replicas = initialReplicas(componentExt)
@@ -84,7 +85,8 @@ func initialReplicas(componentExt *v1beta1.ComponentExtensionSpec) *int32 {
 
 func createRawDeployment(componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
-	podSpec *corev1.PodSpec) *appsv1.Deployment {
+	podSpec *corev1.PodSpec,
+	podOnlyAnnotationPrefixes []string) *appsv1.Deployment {
 
 	// Deep-copy the metadata so pod-template label stamping cannot leak into
 	// the caller's maps or the Deployment's own object-level metadata.
@@ -99,7 +101,7 @@ func createRawDeployment(componentMeta metav1.ObjectMeta,
 	// template takes only the annotations that belong on a pod, so a rewrite
 	// of a service annotation leaves the template, and the ReplicaSet behind
 	// it, alone.
-	podMetadata.Annotations = render.PodTemplateAnnotations(podMetadata.Annotations, componentExt.Annotations)
+	podMetadata.Annotations = render.PodTemplateAnnotations(podMetadata.Annotations, componentExt.Annotations, podOnlyAnnotationPrefixes)
 	setDefaultPodSpec(podSpec)
 
 	deployment := &appsv1.Deployment{

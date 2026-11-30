@@ -71,6 +71,7 @@ func checkAppProtocol(t *testing.T, what string, got, want *string) {
 // stable Service from the same ports and declarations and checks that the
 // two Services agree on the port they share.
 func TestBuildPerRevisionRoutingService_AppProtocolFollowsThePublishedPortName(t *testing.T) {
+	t.Parallel()
 	otherName := []corev1.ContainerPort{namedPort("serve", 30000), namedPort("bootstrap", 8998)}
 	cases := []struct {
 		name      string
@@ -110,7 +111,7 @@ func TestBuildPerRevisionRoutingService_AppProtocolFollowsThePublishedPortName(t
 
 			ext := &v1beta1.ComponentExtensionSpec{ServicePortAppProtocols: tc.declared}
 			podSpec := &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Ports: tc.ports}}}
-			stable := service.NewServiceReconciler(nil, nil, metav1.ObjectMeta{Name: "llama-70b-" + string(tc.component), Namespace: "prod"}, ext, podSpec, nil).Service
+			stable := service.NewServiceReconciler(nil, nil, metav1.ObjectMeta{Name: "llama-70b-" + string(tc.component), Namespace: "prod"}, ext, podSpec, nil, nil).Service
 			for _, stablePort := range stable.Spec.Ports {
 				if stablePort.Name != port.Name {
 					continue
@@ -134,6 +135,7 @@ func TestBuildPerRevisionRoutingService_AppProtocolFollowsThePublishedPortName(t
 // declaration it is given and leaves an existing Service as found; the next
 // ensure writes the declaration onto it.
 func TestPerRevisionRoutingService_AppProtocolWritePaths(t *testing.T) {
+	t.Parallel()
 	type writer struct {
 		name  string
 		write func(context.Context, client.Client, *v1beta1.InferenceService, map[string]string) error
@@ -220,6 +222,7 @@ func checkRoutingServiceKept(t *testing.T, got, before *corev1.Service) {
 // it declared for engine1, not its `http` value. The decoder serves on `http`
 // and declares nothing, so it gets nothing although the router declares `http`.
 func TestReconcile_RevisionServicesCarryDeclaredAppProtocol(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Router = &v1beta1.RouterSpec{}
 	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}

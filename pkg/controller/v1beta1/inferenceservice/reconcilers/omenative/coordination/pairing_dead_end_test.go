@@ -81,6 +81,7 @@ func deadEndPicture() []client.Object {
 // four decoders) and both decoder steps stay held with the floor's own
 // words, and the whole stack lets the admitted step through.
 func TestCheckPairing_FloorDeadEndAdmitsTheStepThatRestoresAPartner(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("pair-v3")
 	objs := deadEndPicture()
 
@@ -129,6 +130,7 @@ func TestCheckPairing_FloorDeadEndAdmitsTheStepThatRestoresAPartner(t *testing.T
 // leave both v2 engines without a partner, 1 of 3 under the engine's floor
 // of 2).
 func TestCheckPairing_FloorHoldsWhileAnotherStepIsFree(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("pair-v3")
 	objs := append(threeCohortCRs("pair-v3"),
 		rolledPairingIR(v1beta1.EngineComponent, v1beta1.UpdateStrategyRecreatePod, 3, 1, "v1", "v2", "v2"),
@@ -166,6 +168,7 @@ func TestCheckPairing_FloorHoldsWhileAnotherStepIsFree(t *testing.T) {
 // the last-hop escape once an engine serves the target, and the last old
 // engine beside it stays held until the decoder flips.
 func TestCheckPairing_EscapesKeepTheirAnswersBesideTheFloor(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("pair-v2")
 	wall := append(threeCohortCRs("pair-v2"),
 		rolledPairingIR(v1beta1.EngineComponent, v1beta1.UpdateStrategyRecreatePod, 1, 1, "v1"),
@@ -202,6 +205,7 @@ func TestCheckPairing_EscapesKeepTheirAnswersBesideTheFloor(t *testing.T) {
 // Once an engine serves pair-v3 the v1 decoder moves, and a decoder with a
 // budget of two never waited.
 func TestCheckPairing_FirstMoverWaitsUntilThePeerCanAnswer(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("pair-v3")
 	atTheChange := append(threeCohortCRs("pair-v3"),
 		rolledPairingIR(v1beta1.EngineComponent, v1beta1.UpdateStrategyRecreatePod, 2, 1, "v1", "v2"),
@@ -268,6 +272,7 @@ func TestCheckPairing_FirstMoverWaitsUntilThePeerCanAnswer(t *testing.T) {
 // around, 6 engines beside 2 decoders, frees the engine. A peer with an
 // attempt open is moving, so the batch wait stands.
 func TestEvaluateUpdateGate_BatchStepYieldsToAPeerThePairFloorHoldsStill(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("pair-v2")
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
@@ -320,6 +325,7 @@ func TestEvaluateUpdateGate_BatchStepYieldsToAPeerThePairFloorHoldsStill(t *test
 // third drain waits on the routers' batch while it has not served and goes
 // once it has, whichever order the group lists its members in.
 func TestEvaluateUpdateGate_BatchStepWaivesOnlyThePairingPeer(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	for _, order := range [][]v1beta1.ComponentType{{eng, dec, rtr}, {rtr, eng, dec}} {
@@ -359,7 +365,7 @@ func walkReplica(component v1beta1.ComponentType, replicas, maxUnavailable int, 
 	target := "llama-" + string(component) + "-target"
 	serving := int32(0)
 	for i, r := range rows {
-		row := v1beta1.OMENativeInstanceStatus{Index: int32(i), Phase: v1beta1.OMENativeInstanceReady, RunningRevision: "llama-" + string(component) + "-" + r.hash, ServingPodCount: 1}
+		row := v1beta1.OMENativeInstanceStatus{Index: int32(i), Phase: v1beta1.OMENativeInstanceReady, RunningRevision: "llama-" + string(component) + "-" + r.hash, PodCount: 1, ServingPodCount: 1}
 		if r.pending > 0 {
 			row.Phase, row.ServingPodCount, row.TargetRevision = v1beta1.OMENativeInstanceUpdating, 0, target
 			row.Operation = &v1beta1.InstanceOperation{Type: v1beta1.InstanceOperationUpdate, Step: workloadtypes.UpdateStepDrain, TargetRevision: target}
@@ -461,6 +467,7 @@ func walkRoll(t *testing.T, isvc *v1beta1.InferenceService, crs []client.Object,
 // side's replacements are slow and whichever side the controller asks
 // first.
 func TestEvaluateUpdateGate_ProtocolChangeKeepsOneMoverAndTheFloor(t *testing.T) {
+	t.Parallel()
 	two, six := [2]int{2, 1}, [2]int{6, 1}
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pictures := []struct {
@@ -564,6 +571,7 @@ func (p keptSurgePicture) objects() []client.Object {
 // budget of one is spent on the kept surge. Nothing moves again. The
 // answers below are the ones the gates give in this state.
 func TestCheckPairing_AKeptSurgeAndThePairableMinimumHoldEachOther(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	for _, pic := range []keptSurgePicture{
 		{

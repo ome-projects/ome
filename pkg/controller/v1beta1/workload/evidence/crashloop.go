@@ -280,8 +280,47 @@ func PodSetUnavailableOnParkedMember(pods []*corev1.Pod, desired int32, now time
 // count. A missing pod has no wait that resolves on its own, so no grace
 // applies; a set with no live pod left is read by PodSetLost.
 func PodSetShortOfMember(pods []*corev1.Pod, desired int32) bool {
-	live := int32(countPresent(pods))
-	return live > 0 && live < desired
+	return PodSetShortOfMemberOnRevision(pods, desired, "")
+}
+
+// A replacement gang can serve before the replica reports its version.
+// Each pod records the size OME gave that gang when it created it.
+func PodSetShortOfMemberOnRevision(pods []*corev1.Pod, desired int32, revision string) bool {
+	return PodSetShortOfMemberAtRevisionWidths(pods, desired, revision, func(_ query.RevisionID, members []*corev1.Pod) (int32, bool) {
+		return query.RenderedWidthOfGang(members)
+	})
+}
+
+// When the last member of the recorded version disappears, each other version
+// must supply its own members. A version with no recorded size uses the given size.
+func PodSetShortOfMemberAtRevisionWidths(pods []*corev1.Pod, desired int32, revision string, widthOf func(query.RevisionID, []*corev1.Pod) (int32, bool)) bool {
+	running := query.RevisionFromName(revision)
+	var onRevision int32
+	for _, pod := range pods {
+		if podPresent(pod) && podOnRevision(pod, running) {
+			onRevision++
+		}
+	}
+	if onRevision > 0 {
+		return onRevision < desired
+	}
+	replacements := make(map[query.RevisionID][]*corev1.Pod)
+	for _, pod := range pods {
+		if podPresent(pod) {
+			rev := query.RevisionFromPod(pod)
+			replacements[rev] = append(replacements[rev], pod)
+		}
+	}
+	for rev, members := range replacements {
+		width, known := widthOf(rev, members)
+		if !known {
+			width = desired
+		}
+		if int32(len(members)) >= width {
+			return false
+		}
+	}
+	return len(replacements) > 0
 }
 
 // podOnRevision reports whether a pod belongs to rev. An unknown hash on

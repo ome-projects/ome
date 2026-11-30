@@ -114,6 +114,7 @@ func (p pushedReplica) build() *v1beta1.InferenceReplica {
 // repeats the previous hash predates the push even with its generation
 // observed.
 func TestEvaluateUpdateGate_BatchStepWaitsForAPeerWhoseStatusPredatesThePush(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	const firstBatchWait = "engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving)"
 	ready := func(versions ...string) []pushedRow {

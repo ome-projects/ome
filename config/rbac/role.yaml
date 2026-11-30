@@ -207,10 +207,37 @@ rules:
 - apiGroups:
   - kueue.x-k8s.io
   resources:
+  - admissionchecks
+  - clusterqueues
+  - localqueues
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - kueue.x-k8s.io
+  resources:
+  - admissionchecks/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - kueue.x-k8s.io
+  resources:
   - workloads
   verbs:
   - delete
   - get
+  - list
+  - watch
+- apiGroups:
+  - kueue.x-k8s.io
+  resources:
+  - workloads/status
+  verbs:
+  - get
+  - patch
 - apiGroups:
   - leaderworkerset.x-k8s.io
   resources:

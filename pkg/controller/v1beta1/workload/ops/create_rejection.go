@@ -255,8 +255,8 @@ func rejectionParked(input workload.ReconcileInput, row *workload.InstanceStatus
 // one Warning per episode carrying the apiserver's own words, so the
 // operator sees which webhook is unreachable, and none while the row
 // keeps reporting the same wait or another authority's.
-func recordAdmissionWait(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, idx int32, podName string, rejection workload.APIRejection) error {
-	entered, err := holds.RecordAdmissionRefusal(ctx, input, plan, idx, podName, rejection.Message)
+func recordAdmissionWait(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, idx int32, podName string, rejection workload.APIRejection, podWrite *metav1.Condition) error {
+	entered, err := holds.RecordPodWriteRefusal(ctx, input, plan, idx, podName, rejection.Message, podWrite)
 	if err != nil {
 		return err
 	}
@@ -468,21 +468,13 @@ func recordUpdateFailureInRetryBlock(ctx context.Context, input workload.Reconci
 	return workload.RecordUpdateFailureInRetryBlock(ctx, input, targetRev, reason, cause)
 }
 
-// instanceFailureReason summarizes the failure evidence the escalators
-// already stamped on the instance (LastFailure) for RetryBlock.Reason:
-// the kubelet detail message when present, else the compact termination
-// fragment, else fallback.
+// instanceFailureReason gives the retry notice the recorded reason.
+// Operators can read the full message in the instance's last failure.
 func instanceFailureReason(s *workload.InstanceStatus, fallback string) string {
-	if s == nil || s.LastFailure == nil {
+	if s == nil || s.LastFailure == nil || s.LastFailure.Reason == "" {
 		return fallback
 	}
-	if s.LastFailure.Message != "" {
-		return s.LastFailure.Message
-	}
-	if short := s.LastFailure.ShortString(); short != "" {
-		return short
-	}
-	return fallback
+	return s.LastFailure.Reason
 }
 
 // instanceFailureCause classifies the failure evidence the escalators

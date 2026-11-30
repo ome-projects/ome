@@ -342,7 +342,7 @@ func TestReconcile_HeldFinalStepStopsOnACrashLoop(t *testing.T) {
 		in.Now = in.Now.Add(time.Minute)
 		res := mustReconcile(t, isvc, in)
 		cs := rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent)
-		if cs.Failed == nil || cs.Failed.Reason != v1beta1.CanaryFailureCapacityTimeout || phaseOf(isvc) != v1beta1.RolloutPhaseFailed || cs.CurrentStep != 1 {
+		if cs.Failed == nil || cs.Failed.Reason != v1beta1.CanaryFailureCrashLoop || phaseOf(isvc) != v1beta1.RolloutPhaseFailed || cs.CurrentStep != 1 {
 			t.Fatalf("a crash loop stops the held final step, got phase=%q status=%+v", phaseOf(isvc), cs)
 		}
 		if !res.Active || res.Partition != in.DesiredReplicas || res.RequeueAfter != failedRequeue {

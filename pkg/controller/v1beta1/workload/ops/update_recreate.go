@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/drain"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
@@ -85,22 +86,12 @@ type recreateRoll struct {
 	desired []podTarget
 }
 
-// recreateUpdate runs the recreate roll of one Instance: every pod of the
-// set leaves rotation and is deleted, and the set is built again under the
-// roll target at the next recreation count. It shares the drain, delete
-// and rebuild skeleton with the repair but starts from a template change
-// rather than from a lost pod. The phases below run in order, from the
-// top on every pass; the row and the pods found decide how far a pass
-// gets:
-//
-//	open the attempt; refuse pods that name no recreation count; drain
-//	the old set; delete the old set; wait for the old set to clear on a
-//	live read; plan the rebuilt set; free the names of its terminal
-//	members; create the missing members; mark the set serving; wait for
-//	the promote bar; promote.
+// recreateUpdate takes the old pods out of service and rebuilds the Instance
+// at the requested revision. Each pass checks how far its pods have progressed.
 func recreateUpdate(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan, target *appsv1.ControllerRevision, pods []*corev1.Pod) (bool, error) {
 	roll := &recreateRoll{deps: deps, input: input, plan: plan, inst: inst, target: target, pods: pods}
 	phases := []func(context.Context) (bool, error){
+		roll.finishServingPodBeforeProtocolChange,
 		roll.openAttempt,
 		roll.refuseUnlabelledPods,
 		roll.drainOldPods,
@@ -118,6 +109,69 @@ func recreateUpdate(ctx context.Context, deps workload.Deps, input workload.Reco
 		}
 	}
 	return roll.promote(ctx)
+}
+
+// A rebuilt single pod can be a decoder's only partner before its rebuild finishes.
+// Finish on the protocol it serves so that moving it again requires a new start.
+func (r *recreateRoll) finishServingPodBeforeProtocolChange(ctx context.Context) (bool, error) {
+	row := r.input.ObservedState.Instance(r.inst.Index)
+	if !recreateInFlight(row) || row.TargetRevision == "" || row.TargetRevision == r.target.Name ||
+		(row.Operation.TargetRevision != "" && row.Operation.TargetRevision != row.TargetRevision) ||
+		revision.PairingProtocolFromRevision(r.target) == "" {
+		return false, nil
+	}
+	live, err := query.LiveListPodsForInstance(ctx, r.deps.Reader(), r.input.Key.Namespace, r.input.Key.OwnerName, r.plan.Component, r.inst.Index)
+	if err != nil {
+		return true, fmt.Errorf("read pods before changing the rebuild protocol (instance=%d): %w", r.inst.Index, err)
+	}
+	pod := r.rebuiltPodOnPreviousProtocol(row, live)
+	if pod == nil || !podreadiness.IsServing(pod) {
+		return false, nil
+	}
+	if !podreadiness.IsPodReady(pod) {
+		// Close the gate before changing the target. If the kubelet makes the pod Ready first,
+		// the write conflicts and the next pass checks whether a decoder can use it.
+		return false, podreadiness.HoldStartingPod(ctx, r.deps.Client, pod)
+	}
+	// Admission for the next move counts cached pods. Wait until it can see this partner.
+	cached := r.rebuiltPodOnPreviousProtocol(row, r.pods)
+	if cached == nil || cached.UID != pod.UID || !podreadiness.ReadyAndServing(cached) {
+		return true, nil
+	}
+	r.newPods = live
+	if waiting, err := r.waitForPromoteBar(ctx); waiting || err != nil {
+		return true, err
+	}
+
+	rev := row.TargetRevision
+	finished, err := status.FinishServingRebuild(ctx, r.input, row)
+	if err != nil || !finished {
+		return true, err
+	}
+	workload.RecordNormal(r.deps.Recorder, workload.EventTarget(r.input), workload.EventReasonRecreateUpdateCompleted,
+		"OMENative %s finished rebuilding on revision %s. Its pod keeps serving until the rollout admits the move to %s.",
+		workload.InstanceKey(r.input.Key.Component, r.inst.Index), rev, r.target.Name)
+	return true, nil
+}
+
+func (r *recreateRoll) rebuiltPodOnPreviousProtocol(row *workload.InstanceStatus, pods []*corev1.Pod) *corev1.Pod {
+	if len(pods) != 1 {
+		return nil
+	}
+	pod := pods[0]
+	if !query.RoutedRunner(pod) || pod.DeletionTimestamp != nil || query.IsTerminalPod(pod) {
+		return nil
+	}
+	count, labelled := query.InstanceIncarnationFromLabels(pod)
+	if !labelled || count <= 0 || count != row.Incarnation || !query.RevisionFromPod(pod).Same(query.RevisionFromName(row.TargetRevision)) ||
+		!query.PodNameIs(pod.Name, r.input.Key.OwnerName, r.plan.Component, r.inst.Index, workload.RunnerDefault, row.ActiveOrdinal) {
+		return nil
+	}
+	protocol := pod.Labels[query.LabelPairingProtocol]
+	if protocol == "" || protocol == revision.PairingProtocolFromRevision(r.target) {
+		return nil
+	}
+	return pod
 }
 
 // openAttempt records the attempt on the row and sorts the pods the pass

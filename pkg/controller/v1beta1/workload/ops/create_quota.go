@@ -64,20 +64,38 @@ func quotaRoomForSet(ctx context.Context, reader client.Reader, namespace string
 	return nil, nil
 }
 
-// quotaShortOfSet reports the resource on which one quota cannot admit the
-// pods it applies to, or nil. A quota whose enforced limits are not yet
-// written, or whose scopes the reading cannot evaluate for a pod, admits
-// here and answers at the create.
+// quotaShortOfSet reports one enforced limit that the matching pods would exceed.
+// Admission decides when the limits or the scope of the quota are unknown.
 func quotaShortOfSet(quota *corev1.ResourceQuota, pods []*corev1.Pod) *quotaShortfall {
 	if len(quota.Status.Hard) == 0 {
 		return nil
 	}
+	need, members := quotaUsageForSet(quota, pods)
+	if need == nil {
+		return nil
+	}
+	for name, hard := range quota.Status.Hard {
+		wanted := need[name]
+		if wanted.IsZero() {
+			continue
+		}
+		room := remainingQuota(hard, quota.Status.Used, name)
+		if wanted.Cmp(room) > 0 {
+			return &quotaShortfall{quota: quota.Name, resource: name, room: room, need: wanted, members: members}
+		}
+	}
+	return nil
+}
+
+// quotaUsageForSet counts the pods within the quota's scopes and sums their usage.
+// A nil resource list means the scope of a pod could not be evaluated.
+func quotaUsageForSet(quota *corev1.ResourceQuota, pods []*corev1.Pod) (corev1.ResourceList, int) {
 	need := corev1.ResourceList{}
 	members := 0
 	for _, pod := range pods {
 		applies, known := quotaAppliesToPod(quota, pod)
 		if !known {
-			return nil
+			return nil, 0
 		}
 		if !applies {
 			continue
@@ -89,23 +107,19 @@ func quotaShortOfSet(quota *corev1.ResourceQuota, pods []*corev1.Pod) *quotaShor
 			need[name] = sum
 		}
 	}
-	for name, hard := range quota.Status.Hard {
-		wanted, asked := need[name]
-		if !asked || wanted.IsZero() {
-			continue
-		}
-		room := hard.DeepCopy()
-		if used, charged := quota.Status.Used[name]; charged {
-			room.Sub(used)
-		}
-		if room.Sign() < 0 {
-			room = resource.Quantity{}
-		}
-		if wanted.Cmp(room) > 0 {
-			return &quotaShortfall{quota: quota.Name, resource: name, room: room, need: wanted, members: members}
-		}
+	return need, members
+}
+
+// remainingQuota subtracts charged usage from an enforced limit. An overused resource has zero room.
+func remainingQuota(hard resource.Quantity, usage corev1.ResourceList, name corev1.ResourceName) resource.Quantity {
+	room := hard.DeepCopy()
+	if used, charged := usage[name]; charged {
+		room.Sub(used)
 	}
-	return nil
+	if room.Sign() < 0 {
+		return resource.Quantity{}
+	}
+	return room
 }
 
 // podQuotaUsage is what admission charges a quota for one pod, in the

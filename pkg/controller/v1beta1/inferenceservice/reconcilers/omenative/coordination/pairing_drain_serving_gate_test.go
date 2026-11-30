@@ -314,6 +314,7 @@ func (w *drainFleet) requirePairable(side v1beta1.ComponentType, want int, when 
 // pairable minimum of 24. All 24 keep a decode pod they can pair with. The
 // other counts play the same way.
 func TestEvaluatePairingDrain_DrainsAskedBeforeTheKubeletReportsTheFirst(t *testing.T) {
+	t.Parallel()
 	for _, shape := range lastDrainShapes() {
 		t.Run(shape.name, func(t *testing.T) {
 			fleet := newDrainFleet(t, shape)
@@ -331,6 +332,7 @@ func TestEvaluatePairingDrain_DrainsAskedBeforeTheKubeletReportsTheFirst(t *test
 // gives the same answers: it keeps the last old pod and names how many
 // Instances would pair without it.
 func TestEvaluatePairingDrain_DrainsAskedAfterTheKubeletReportsEach(t *testing.T) {
+	t.Parallel()
 	for _, shape := range lastDrainShapes() {
 		t.Run(shape.name, func(t *testing.T) {
 			fleet := newDrainFleet(t, shape)
@@ -348,6 +350,7 @@ func TestEvaluatePairingDrain_DrainsAskedAfterTheKubeletReportsEach(t *testing.T
 // the kubelet reports. Whatever took the first pod out, the gate does not
 // count it and keeps the second, so all 6 prefill Instances keep a partner.
 func TestEvaluatePairingDrain_TheFirstPodTakenOutByEachDrainWriter(t *testing.T) {
+	t.Parallel()
 	shape := lastDrains{engines: 6, decoders: 2, leaving: v1beta1.DecoderComponent, drains: 2, partnerless: 3}
 	for _, writer := range []string{
 		podreadiness.WriterUpdateInPlace, podreadiness.WriterUpdateRecreateDrain, podreadiness.WriterRestartDrain,
@@ -375,6 +378,7 @@ func TestEvaluatePairingDrain_TheFirstPodTakenOutByEachDrainWriter(t *testing.T)
 // the decode replacement as unable to pair yet and keeps the old decode
 // pod. Both decode Instances pair after the report.
 func TestEvaluatePairingDrain_TheReplacementsOnlyPartnerTakenOutBeforeTheAsk(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	shape := lastDrains{engines: 6, decoders: 2, leaving: v1beta1.DecoderComponent}
 	objs := []client.Object{

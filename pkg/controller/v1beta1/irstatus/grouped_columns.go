@@ -210,56 +210,80 @@ func buildGroups[V cmp.Ordered, G any](groups *valueGroups[V], n uint64, build f
 	return out, nil
 }
 
-// validateGroupColumn checks one grouped column: a bounded group count,
-// values inside their domain in strictly ascending canonical order, each
-// index set canonical, bounded by and contained in members, the groups
-// pairwise disjoint, and, for a required column, exact coverage of members.
-// An absent optional column is valid; an explicitly empty one is not.
+// validateGroupColumn checks ordered values against their domain and parses their member sets.
+// Each member can belong to at most one group. A required column covers every member.
 func validateGroupColumn[V cmp.Ordered, G any](groups []G, members indexSet, required bool, kind groupKind[V, G]) ([]indexSet, error) {
-	n := members.Cardinality()
 	if len(groups) == 0 {
-		switch {
-		case required:
-			return nil, newCodecError(ErrorReasonCoverage)
-		case groups != nil:
-			return nil, newCodecError(ErrorReasonValueDomain)
-		default:
-			return nil, nil
-		}
+		return nil, validateEmptyGroupColumn(required, groups != nil)
 	}
-	if uint64(len(groups)) > n {
+	memberCount := members.Cardinality()
+	if uint64(len(groups)) > memberCount {
 		return nil, newCodecError(ErrorReasonCardinalityLimit)
 	}
-
-	sets := make([]indexSet, len(groups))
-	var covered uint64
-	for i := range groups {
-		group := &groups[i]
-		value := kind.value(group)
-		if !kind.inDomain(value) {
-			return nil, newCodecError(ErrorReasonValueDomain)
-		}
-		if i > 0 && kind.value(&groups[i-1]) >= value {
-			return nil, newCodecError(ErrorReasonCanonicalOrder)
-		}
-		set, err := parseIndexSet(kind.indexes(group), n)
-		if err != nil {
-			return nil, err
-		}
-		if !set.IsSubsetOf(members) {
-			return nil, newCodecError(ErrorReasonCoverage)
-		}
-		covered += set.Cardinality()
-		if covered > n {
-			return nil, newCodecError(ErrorReasonCoverage)
-		}
-		sets[i] = set
+	sets, covered, err := parseGroupColumnSets(groups, members, memberCount, kind)
+	if err != nil {
+		return nil, err
 	}
-	if required && covered != n {
+	if required && covered != memberCount {
 		return nil, newCodecError(ErrorReasonCoverage)
 	}
 	if !disjointIndexSets(sets) {
 		return nil, newCodecError(ErrorReasonCoverage)
 	}
 	return sets, nil
+}
+
+// validateEmptyGroupColumn accepts an absent optional column. A required
+// column needs groups, and a present optional column must contain a group.
+func validateEmptyGroupColumn(required, explicit bool) error {
+	switch {
+	case required:
+		return newCodecError(ErrorReasonCoverage)
+	case explicit:
+		return newCodecError(ErrorReasonValueDomain)
+	default:
+		return nil
+	}
+}
+
+// parseGroupColumnSets parses every group's index set in column order and
+// counts the members they cover, stopping when the running count passes
+// the member count.
+func parseGroupColumnSets[V cmp.Ordered, G any](groups []G, members indexSet, memberCount uint64, kind groupKind[V, G]) ([]indexSet, uint64, error) {
+	sets := make([]indexSet, len(groups))
+	var covered uint64
+	for groupIndex := range groups {
+		set, err := parseGroupColumnSet(groups, groupIndex, members, memberCount, kind)
+		if err != nil {
+			return nil, 0, err
+		}
+		covered += set.Cardinality()
+		if covered > memberCount {
+			return nil, 0, newCodecError(ErrorReasonCoverage)
+		}
+		sets[groupIndex] = set
+	}
+	return sets, covered, nil
+}
+
+// parseGroupColumnSet checks one group in a column. Its value is in the
+// domain and above the previous value, and its index set parses within
+// the member bound and inside members.
+func parseGroupColumnSet[V cmp.Ordered, G any](groups []G, groupIndex int, members indexSet, memberCount uint64, kind groupKind[V, G]) (indexSet, error) {
+	group := &groups[groupIndex]
+	value := kind.value(group)
+	if !kind.inDomain(value) {
+		return indexSet{}, newCodecError(ErrorReasonValueDomain)
+	}
+	if groupIndex > 0 && kind.value(&groups[groupIndex-1]) >= value {
+		return indexSet{}, newCodecError(ErrorReasonCanonicalOrder)
+	}
+	set, err := parseIndexSet(kind.indexes(group), memberCount)
+	if err != nil {
+		return indexSet{}, err
+	}
+	if !set.IsSubsetOf(members) {
+		return indexSet{}, newCodecError(ErrorReasonCoverage)
+	}
+	return set, nil
 }

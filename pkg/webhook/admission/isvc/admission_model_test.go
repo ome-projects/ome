@@ -1542,7 +1542,6 @@ var admissionModelKnownClasses = map[string]string{
 	"refused-drain-the-band-admits":                    "the drain feasibility rule refuses a drain-first member whose first drain lies outside twice the tolerance and says the rollout would stop for good; the engine's band admits that first drain from a fully serving group and raises the outside-tolerance warning event instead (open question; held by TestAdmission_TheDrainFeasibilityRuleRefusesAFirstDrainTheBandAdmits)",
 	"verb-refused-after-a-config-change":               "the drain feasibility rule reads the whole stored spec on every write, so once the configured tolerance narrows under a stored object every write to it is refused, the pause and the roll back included, until one write also changes the tolerance or a strategy (open question; held by TestAdmission_AStoredObjectRefusesItsPauseOnceTheToleranceNarrows)",
 	"verb-refused-on-an-object-stored-before-its-rule": "the same rule on an object an older manager admitted: every write is refused until one also changes the tolerance or a strategy (the same open question)",
-	"named-way-out-refused":                            "a ratio refusal at a tolerance of zero names adding replicas as a way out, and no count fits a band of zero width (fix pending; held by TestAdmission_ARatioRefusalAtToleranceZeroNamesAddingReplicasAsAWayOut)",
 	"refusal-without-a-reason":                         "the scaling policy, readyPolicy and backend refusals carry no reason token",
 }
 
@@ -1741,26 +1740,30 @@ func TestAdmission_AStoredObjectRefusesItsPauseOnceTheToleranceNarrows(t *testin
 	}
 }
 
-// TestAdmission_ARatioRefusalAtToleranceZeroNamesAddingReplicasAsAWayOut
-// holds the picture: the in-place pair at a tolerance of zero is refused,
-// and the refusal names adding decoder replicas as a way out, which no
-// count takes: a band of zero width admits no drain. When the refusal
-// stops naming it, this test fails, and the known class and this lock go
-// with it.
-func TestAdmission_ARatioRefusalAtToleranceZeroNamesAddingReplicasAsAWayOut(t *testing.T) {
+// An operator can resubmit the service with any tolerance or strategy the refusal suggests.
+func TestAdmission_ARatioRefusalAtToleranceZeroNamesOnlyWaysOutThatAreAdmitted(t *testing.T) {
 	cfg := admissionModelInPlacePair(ptr.To[int32](0), "")
 	w := newAdmissionModelWorld(t, cfg, admissionModelChartConfig)
-	err := w.create(cfg.build())
+	refused := cfg.build()
+	err := w.create(refused)
 	require.Error(t, err)
-	if !strings.Contains(err.Error(), "add decoder replicas") {
-		t.Fatalf("the picture moved: the refusal no longer names adding replicas as a way out; remove the known class and this lock: %v", err)
-	}
+	require.Contains(t, err.Error(), validation.ReasonRatioDrainInfeasible)
 	for n := 9; n <= 64; n++ {
 		try := cfg.build()
 		admissionModelSetReplicas(try, v1beta1.DecoderComponent, n)
 		if w.create(try) == nil {
-			t.Fatalf("the picture moved: %d decoders are admitted at a tolerance of zero", n)
+			t.Fatalf("admission accepted %d decoders at zero tolerance", n)
 		}
+	}
+	if strings.Contains(err.Error(), "add decoder replicas") {
+		t.Fatalf("the refusal names adding decoder replicas, and no count up to 64 is admitted: %v", err)
+	}
+	for _, way := range []string{"widen maintainRatio.tolerance to at least 8", "give the decoder the SurgeThenDrain update strategy", "give the engine a SurgeThenDrain or RecreatePod update strategy"} {
+		require.Contains(t, err.Error(), way)
+	}
+	w.waysOut(nil, refused, err)
+	for _, f := range w.findings {
+		t.Errorf("%s: %s", f.class, f.message)
 	}
 	t.Logf("%v", err)
 }

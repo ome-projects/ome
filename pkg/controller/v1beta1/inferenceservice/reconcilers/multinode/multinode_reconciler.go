@@ -35,7 +35,9 @@ func NewMultiNodeReconciler(client client.Client,
 	componentExt *v1beta1.ComponentExtensionSpec,
 	headPodSpec *corev1.PodSpec,
 	workerSize int,
-	workerPodSpec *corev1.PodSpec) (*MultiNodeReconciler, error) {
+	workerPodSpec *corev1.PodSpec,
+	podOnlyAnnotationPrefixes []string,
+	scrape controllerconfig.PodMonitorConfig) (*MultiNodeReconciler, error) {
 
 	url, err := createRawURL(clientset, componentMeta)
 	if err != nil {
@@ -46,10 +48,10 @@ func NewMultiNodeReconciler(client client.Client,
 	return &MultiNodeReconciler{
 		client:     client,
 		scheme:     scheme,
-		LWS:        lws.NewLWSReconciler(client, scheme, headPodSpec, workerPodSpec, int32(workerSize), componentExt, componentMeta),
+		LWS:        lws.NewLWSReconciler(client, scheme, headPodSpec, workerPodSpec, int32(workerSize), componentExt, componentMeta, podOnlyAnnotationPrefixes),
 		URL:        url,
-		Service:    service.NewServiceReconciler(client, scheme, componentMeta, componentExt, headPodSpec, selector),
-		PodMonitor: podmonitor.NewPodMonitorReconciler(client, scheme, componentMeta, headPodSpec),
+		Service:    service.NewServiceReconciler(client, scheme, componentMeta, componentExt, headPodSpec, selector, podOnlyAnnotationPrefixes),
+		PodMonitor: podmonitor.NewPodMonitorReconciler(client, scheme, componentMeta, headPodSpec, scrape),
 	}, nil
 }
 

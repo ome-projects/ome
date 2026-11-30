@@ -150,8 +150,11 @@ type Params struct {
 	// Spec.Component field stamps this verbatim.
 	Component v1beta1.ComponentType
 
+	// DefaultMinReplicas supplies the starting count when the component omits its minimum.
+	DefaultMinReplicas *int
+
 	// ComponentExt is the merged ComponentExtensionSpec for this
-	// Component. The projector reads MinReplicas (defaults to 1) and
+	// Component. The projector reads MinReplicas and
 	// Lifecycle. Other fields (autoscaler, KEDA, deployment strategy)
 	// are owned by the ISVC controller's other reconcilers — they
 	// don't influence the IR Spec.
@@ -180,6 +183,9 @@ type Params struct {
 	// dispatch site since EngineSpec / DecoderSpec aren't carried
 	// through this bag.
 	MultiPod bool
+
+	// PodOnlyAnnotationPrefixes selects inherited annotations for the pod templates.
+	PodOnlyAnnotationPrefixes []string
 
 	// TopologyKey is the resolved gang co-location node-label key for
 	// this Component (effective ISVC↔runtime value). Projected verbatim
@@ -836,7 +842,7 @@ func desiredReplicas(ir *v1beta1.InferenceReplica, p Params) *int32 {
 		return ir.Spec.Replicas
 	}
 	if creating || !isAutoscalerManaged(effective) {
-		return replicasFromComponentExt(p.ComponentExt)
+		return replicasFromComponentExt(p.ComponentExt, p.DefaultMinReplicas)
 	}
 	// Update + autoscaler-managed: preserve the live (autoscaler-written)
 	// value; a live nil or <= 0 falls back to MinReplicas, so a nil is
@@ -844,7 +850,7 @@ func desiredReplicas(ir *v1beta1.InferenceReplica, p Params) *int32 {
 	if ir.Spec.Replicas != nil && *ir.Spec.Replicas > 0 {
 		return ir.Spec.Replicas
 	}
-	return replicasFromComponentExt(p.ComponentExt)
+	return replicasFromComponentExt(p.ComponentExt, p.DefaultMinReplicas)
 }
 
 // placementReplicaLimit captures committed demand before the pause is
@@ -879,17 +885,18 @@ func isAutoscalerManaged(a *v1beta1.ComponentAutoscaler) bool {
 	return a.Class != v1beta1.AutoscalerNone
 }
 
-// replicasFromComponentExt projects ComponentExtensionSpec.MinReplicas
-// into the IR Spec.Replicas pointer. A nil or non-positive MinReplicas
-// projects the API default (constants.DefaultMinReplicas); the admission
-// rule that sizes a maintainRatio member reads an unset count the same way.
-func replicasFromComponentExt(c *v1beta1.ComponentExtensionSpec) *int32 {
-	if c == nil || c.MinReplicas == nil || *c.MinReplicas <= 0 {
-		one := int32(constants.DefaultMinReplicas)
-		return &one
+// The scale subresource requires a count even when the replica runs its implicit single instance.
+func replicasFromComponentExt(c *v1beta1.ComponentExtensionSpec, defaultMinReplicas *int) *int32 {
+	if c != nil && c.MinReplicas != nil && *c.MinReplicas > 0 {
+		r := int32(*c.MinReplicas)
+		return &r
 	}
-	r := int32(*c.MinReplicas)
-	return &r
+	if defaultMinReplicas != nil && *defaultMinReplicas > 0 {
+		r := int32(*defaultMinReplicas)
+		return &r
+	}
+	count := constants.InferenceReplicaCountWhenUnset
+	return &count
 }
 
 // runnersFromParams produces the IR.Spec.Runners projection: the rendered
@@ -897,11 +904,12 @@ func replicasFromComponentExt(c *v1beta1.ComponentExtensionSpec) *int32 {
 // without re-rendering.
 func runnersFromParams(p Params) []v1beta1.Runner {
 	return render.Runners(render.Templates{
-		ObjectMeta: p.ObjectMeta,
-		Primary:    p.PodSpec,
-		Worker:     p.WorkerPodSpec,
-		WorkerSize: p.WorkerSize,
-		MultiPod:   p.MultiPod,
+		ObjectMeta:                p.ObjectMeta,
+		Primary:                   p.PodSpec,
+		Worker:                    p.WorkerPodSpec,
+		WorkerSize:                p.WorkerSize,
+		MultiPod:                  p.MultiPod,
+		PodOnlyAnnotationPrefixes: p.PodOnlyAnnotationPrefixes,
 	}, p.ComponentExt)
 }
 

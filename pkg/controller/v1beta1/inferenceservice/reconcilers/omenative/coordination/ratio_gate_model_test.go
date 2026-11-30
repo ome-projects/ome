@@ -518,6 +518,7 @@ func ratioModelRunner() huntModelRunner {
 // spec, and every lead past the allowance or serving ratio outside the
 // tolerance with a known cause.
 func TestRatioGate_ReferenceShapesResizedUnderTheRatioRule(t *testing.T) {
+	t.Parallel()
 	runner := ratioModelRunner()
 	runner.explore(t, ratioModelConfigs(runner.full()))
 }
@@ -542,6 +543,7 @@ func findingClasses(w *huntWorld, st *huntState) map[string]string {
 // a decoder at 0 of 10, the allowance and no more. The explorer reads no
 // lead past the allowance, and the roll finishes.
 func TestRatioGate_TheLockstepHoldsTheLeadingSideAtItsAllowance(t *testing.T) {
+	t.Parallel()
 	inPlace, surge := v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategySurgeThenDrain
 	cfg := ratioModelConfig("lock", [2]int32{30, 10}, inPlace, surge, ratioModelSettings()[1], false, "")
 	cfg.fails, cfg.scales = 0, 0
@@ -585,6 +587,7 @@ func TestRatioGate_TheLockstepHoldsTheLeadingSideAtItsAllowance(t *testing.T) {
 // serving-ratio-drains-admitted-on-a-peer-patch-dip; this test fails the
 // day the band reads the peer at the count its patch returns to.
 func TestRatioGate_DrainsAdmittedWhileThePeerPatchesInPlaceLeaveTheRatioOutsideTheTolerance(t *testing.T) {
+	t.Parallel()
 	recreate, inPlace := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategyInPlaceIfPossible
 	cfg := ratioModelConfig("lock", [2]int32{30, 10}, recreate, inPlace, ratioModelSettings()[1], false, "")
 	cfg.fails, cfg.scales = 0, 0
@@ -637,6 +640,7 @@ func TestRatioGate_DrainsAdmittedWhileThePeerPatchesInPlaceLeaveTheRatioOutsideT
 // out. This test fails the day the reference stops following the spec or
 // the lag grows past one service pass.
 func TestRatioGate_AResizeReachesTheBandOneServicePassLater(t *testing.T) {
+	t.Parallel()
 	inPlace, recreate := v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategyRecreatePod
 	cfg := ratioModelConfig("lock", [2]int32{12, 8}, inPlace, recreate, ratioModelSettings()[0], false, "")
 	cfg.fails, cfg.scales = 0, 1
@@ -675,6 +679,7 @@ func TestRatioGate_AResizeReachesTheBandOneServicePassLater(t *testing.T) {
 // says so with RatioStepOutsideTolerance. This test fails the day a side
 // of one holds for good again or the event stops naming the step.
 func TestRatioGate_ADecoderCutToOneTakesItsOneDrainOutsideTheTolerance(t *testing.T) {
+	t.Parallel()
 	inPlace, recreate := v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategyRecreatePod
 	cfg := ratioModelConfig("lock", [2]int32{12, 8}, inPlace, recreate, ratioModelSettings()[0], false, "")
 	cfg.fails, cfg.scales = 0, 1
@@ -724,6 +729,7 @@ func TestRatioGate_ADecoderCutToOneTakesItsOneDrainOutsideTheTolerance(t *testin
 // (12:4 cut to 12:2 at tolerance 20, 12:8 grown to 18:4 at 5) does. The
 // explorer fails the picture as ratio-rule-waits-on-the-pairing-gate.
 func TestRatioGate_TheLockstepLetsASideFinishWhosePeerThePairingGatesHoldStill(t *testing.T) {
+	t.Parallel()
 	inPlace, surge := v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategySurgeThenDrain
 	cfg := ratioModelConfig("lock", [2]int32{12, 4}, inPlace, surge, ratioModelSettings()[1], true, "")
 	cfg.fails, cfg.scales = 0, 0

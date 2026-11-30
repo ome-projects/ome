@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -183,7 +184,9 @@ func TestBuildHTTPRoute_MultiClusterEqualWeightSorted(t *testing.T) {
 		{Cluster: "cluster-a", BackendHost: "a.example"},
 	}}
 
+	wantClusters := slices.Clone(target.Clusters)
 	route := p.buildHTTPRoute(testISVC(), target)
+	assert.Equal(t, wantClusters, target.Clusters, "building the route preserves the input clusters")
 
 	refs := route.Spec.Rules[0].BackendRefs
 	require.Len(t, refs, 2, "one backendRef per cluster")

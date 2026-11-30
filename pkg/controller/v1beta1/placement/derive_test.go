@@ -316,23 +316,32 @@ func TestDeriveISVC_PlacementPolicyAnnotationFollowsTheSpec(t *testing.T) {
 	}
 }
 
-// The queue label reaches the pods of every component the derived copy
-// declares: the engine, the decoder and the router.
-func TestDeriveISVC_QueueLabelReachesTheRouter(t *testing.T) {
-	src := &v1beta1.InferenceService{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "prod", UID: "uid-1"},
-		Spec: v1beta1.InferenceServiceSpec{
-			Engine: &v1beta1.EngineSpec{}, Decoder: &v1beta1.DecoderSpec{}, Router: &v1beta1.RouterSpec{},
-		},
-	}
-	d := DeriveISVC(src, "", "gpu-queue")
-	for name, labels := range map[string]map[string]string{
-		"engine":  d.Spec.Engine.Labels,
-		"decoder": d.Spec.Decoder.Labels,
-		"router":  d.Spec.Router.Labels,
+// Every declared block carries the configured queue on the member copy.
+func TestDeriveISVC_QueueLabelReachesEveryRole(t *testing.T) {
+	const queue = "gpu-queue"
+	for _, tc := range []struct {
+		name    string
+		encoder *v1beta1.EncoderSpec
+	}{
+		{name: "without an encoder"},
+		{name: "with an encoder", encoder: &v1beta1.EncoderSpec{}},
 	} {
-		if got := labels[constants.KueueQueueLabelKey]; got != "gpu-queue" {
-			t.Errorf("%s queue label = %q, want gpu-queue", name, got)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			src := &v1beta1.InferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "prod", UID: "uid-1"},
+				Spec: v1beta1.InferenceServiceSpec{
+					Engine: &v1beta1.EngineSpec{}, Decoder: &v1beta1.DecoderSpec{},
+					Encoder: tc.encoder, Router: &v1beta1.RouterSpec{},
+				},
+			}
+			d := DeriveISVC(src, "", queue)
+			assert.Equal(t, queue, d.Spec.Engine.Labels[constants.KueueQueueLabelKey], "engine")
+			assert.Equal(t, queue, d.Spec.Decoder.Labels[constants.KueueQueueLabelKey], "decoder")
+			assert.Equal(t, queue, d.Spec.Router.Labels[constants.KueueQueueLabelKey], "router")
+			if tc.encoder != nil {
+				require.NotNil(t, d.Spec.Encoder)
+				assert.Equal(t, queue, d.Spec.Encoder.Labels[constants.KueueQueueLabelKey], "encoder")
+			}
+		})
 	}
 }

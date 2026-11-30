@@ -250,6 +250,7 @@ func repeat(n int, inst drainInstance) []drainInstance {
 // cohort is the one it is traded for, so the no-partner reason cannot name
 // it.
 func TestEvaluatePairingDrain_HoldsWhateverPhaseTheGroupReads(t *testing.T) {
+	t.Parallel()
 	dec := v1beta1.DecoderComponent
 	oldServing := drainInstance{old: "pair-v1", oldReady: true}
 	newServing := drainInstance{new: "pair-v2", newReady: true, promoted: true}

@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/analysis"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/rollout"
 )
 
@@ -22,7 +23,9 @@ import (
 // supplies ready Pod counts per revision for the rollback, re-arm and cutover
 // checks, and stands in for capacity only when no replica was observed.
 type ReconcileInputs struct {
-	Client client.Client
+	// RollbackAtNextOpen keeps an operator's request for the revision pushed after this cutover.
+	RollbackAtNextOpen bool
+	Client             client.Client
 	// Reader is the live API reader for one-off reads of types the manager does
 	// not watch (the analysis auth Secret): reading those through the cached
 	// Client would spin up a cluster-wide informer for the type.
@@ -106,6 +109,10 @@ type ReconcileInputs struct {
 	// restart keeps the step, and the step moves only once a full soak has
 	// passed since it.
 	CanaryRestartedAt time.Time
+	// LiveCanaryState refreshes the pod counts and restart history before a timed step moves.
+	LiveCanaryState func(context.Context, *ReconcileInputs) error
+	// recordCapacityProgress reads the replicas of the components this run updates.
+	recordCapacityProgress func(*v1beta1.CanaryStatus)
 	// InstancesOffTarget names, per retargeted member, the Instances the
 	// member's replica does not count as serving on its target revision,
 	// each with the phase its row reports, in index order. Only the stop at
@@ -123,7 +130,9 @@ type ReconcileInputs struct {
 	// a member absent here has its traffic left alone. nil (single-Component
 	// callers) writes the primary's alone.
 	Secondaries map[v1beta1.ComponentType]MemberRevisions
-	Now         time.Time
+	// StartHold describes a budget that prevents the primary replica from starting the step.
+	StartHold *StartHold
+	Now       time.Time
 	// Sampler reads analysis metric results without blocking the reconcile: a miss
 	// kicks a bounded background query and an event re-reconciles when it lands.
 	// The controller wires *Sampler; tests inject a fake. Only used by analysis steps.
@@ -144,6 +153,9 @@ type ReconcileInputs struct {
 	// re-arms toward a new target — opening a run is the run layer's job, and
 	// starting a canary outside a pinned run would execute an unpinned plan.
 	RunActive bool
+	// AdoptedRun keeps the saved step while OME restores a missing run.
+	// Pod health and the traffic each version can serve still apply.
+	AdoptedRun bool
 	// TargetID identifies the canary group's pinned Component target set. Unlike
 	// the primary revision hash, it changes when only a secondary Component
 	// changes, but not when an unrelated rollout group changes.
@@ -191,6 +203,8 @@ type MemberRevisions struct {
 	// StableInstancesKept is the member's Instances headed for its stable
 	// revision, counted as the primary's are; nil reads as unknown.
 	StableInstancesKept *int32
+	// StartHold describes a budget that prevents this replica from starting the step.
+	StartHold *StartHold
 }
 
 // retargeted reports whether the member rolls toward a revision other than
@@ -433,6 +447,11 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 		cs.StableRevisionHash = in.StableRevisionHash
 	}
 
+	liveShort, err := observeTimedDrain(ctx, &in, cs, plan)
+	if err != nil {
+		return nil, err
+	}
+
 	// A canary pod that served and keeps dying is the canary's verdict on the
 	// revision, read before any gate so no count can argue with it: the
 	// ladder parks where it stands and the broken revision serves nothing.
@@ -448,7 +467,7 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 
 	// A forced promote applies at every step of an armed ladder: it lifts the
 	// step's capacity wait and opens the step's gate if it has one.
-	forced := forceRequested(in.ISVC, cs)
+	forced := !in.AdoptedRun && forceRequested(in.ISVC, cs)
 
 	// The step's partition keeps the stable revision's last instance (the
 	// held floor) for as long as the canary is in flight, so the capacity a
@@ -457,22 +476,17 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 	partition := stepPartition(step, in.DesiredReplicas)
 	newCount := in.DesiredReplicas - partition
 
-	// Capacity gate: don't shift traffic until the canary Instances serve, as
-	// their replicas account for them — the primary's own newCount AND every
-	// secondary component's canary capacity (PD, so a serving router can't
-	// advance the step while the engine/decoder canary Instances behind it are
-	// still coming up). The wait is timed from when it
-	// began, never from the step's soak anchor, so a long bake cannot spend the
-	// budget and a dip cannot restart the soak (a canary pod's restart does,
-	// through the soak's own reading of the pods); past the ready timeout the
-	// canary parks Failed with the stable revision still serving, and the
-	// roll is held where it stands (EffectivePartition holds every Instance).
+	// Every member must have enough serving instances before traffic shifts.
+	if in.recordCapacityProgress != nil {
+		in.recordCapacityProgress(cs)
+	}
 	readyCanary := readyCanaryCapacity(in)
 	// A target with Ready pods is the member's latest ready revision whether
 	// or not the step's capacity is met yet.
 	publishReadyRevisions(in)
 	state := rollout.StateOf(cs, in.ISVC.Status.Components[in.Component].RolloutPhase, len(plan.Steps))
-	capacityShort := readyCanary < newCount || !in.SecondaryCapacityReady
+	capacityShort := liveShort || readyCanary < newCount || !in.SecondaryCapacityReady
+	waitedForCapacity := cs.CapacityWaitSince != nil
 	// A forced step's wait keeps no clock: the operator lifted it, so it is
 	// never timed and never parks, while the partition still asks for the
 	// staged count and capacity converges behind the gate. A clock that was
@@ -480,17 +494,26 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 	lifted := forced && cs.CapacityWaitSince != nil
 	if forced {
 		cs.CapacityWaitSince = nil
+		cs.StepHold = nil
 	}
 	if capacityShort && !forced && cs.CapacityWaitSince == nil {
 		cs.CapacityWaitSince = &metav1.Time{Time: in.Now}
 	}
+	timeout := ReadyTimeout(in.ISVC, plan, in.DefaultReadyTimeout)
 	if capacityShort && !forced && state != rollout.CanaryStateDraining {
+		if cs.CurrentStep == 0 && state == rollout.CanaryStateStaging && !waitedForCapacity {
+			beginFirstWait(in)
+		}
 		// The held split names the canary revision only while a pod of it
 		// serves; its share rests on the stable revision otherwise and
 		// returns on the pass that sees a canary pod serve again.
 		holdGroupTraffic(in)
+		// A plan edit can hold a traffic increase while the replica still refuses the start.
+		if state == rollout.CanaryStateStaging || (state == rollout.CanaryStatePreHold && cs.StepHold != nil) {
+			holdStepBehindBudget(in, cs, step, timeout)
+		}
 	}
-	if capacityShort && !forced && capacityGateExpired(cs, resolveReadyTimeout(in, plan), in.Now) {
+	if capacityShort && !forced && capacityGateExpired(cs, timeout, in.Now) {
 		// A drain's split names the canary revision alone, so its park hands
 		// the traffic back to the held stable instance, as a crash park does.
 		if state == rollout.CanaryStateDraining {
@@ -517,6 +540,11 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 	}
 	if !capacityShort {
 		cs.CapacityWaitSince = nil
+		cs.StepHold = nil
+	}
+
+	if in.AdoptedRun {
+		return holdRecoveredStep(ctx, in, cs, plan, state, partition), nil
 	}
 
 	// Pre-step hold (repin clamp): the pinned plan was replaced mid-run and
@@ -553,7 +581,7 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 	// Capacity satisfied: program this step's external traffic weight on
 	// every member of the unit.
 	weightBefore := cs.ObservedTrafficWeight
-	applyGroupTraffic(in, step.Traffic)
+	applyGroupTraffic(in, step.Traffic, state, waitedForCapacity)
 
 	// Final step (TrafficWeight 100): shift traffic off the stable revision,
 	// hold its last instance through the drain window, then release it: the
@@ -581,6 +609,10 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 		// the window.
 		gateOpen := stepIsAnalysis(step) && !shifted && !opening
 		setPhase(in.ISVC, in.Component, v1beta1.RolloutPhasePromoting)
+		// While the drain keeps the stable instance, its release needs no live pod list.
+		if !opening && !shifted && (capacityShort || !drainElapsed(cs, plan, in.Now)) {
+			in.LiveCanaryState = nil
+		}
 		// The final 100% step honors the same gate as intermediate steps: analysis
 		// validates at full traffic (a breach within the drain window still rolls
 		// back; an inconclusive stall parks Failed), a bare Pause holds completion
@@ -608,6 +640,13 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 					return (&Result{Active: true, Partition: partition}).wake(stepWake(in, step)), nil
 				}
 			case decAdvance:
+				// A final pause can end while the release waits for missing instances.
+				// A restart in the live pods still extends the pause.
+				if res, held, err := confirmTimedAdvance(ctx, &in, cs, step, partition, !capacityShort); err != nil {
+					return nil, err
+				} else if held {
+					return res, nil
+				}
 				// gate passed at 100% — fall through to the drain window + completion.
 			}
 		}
@@ -664,6 +703,11 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 			setPhase(in.ISVC, in.Component, v1beta1.RolloutPhasePaused)
 			return (&Result{Active: true, Partition: partition}).wake(stepWake(in, step)), nil
 		case decAdvance:
+			if res, held, err := confirmTimedAdvance(ctx, &in, cs, step, partition, true); err != nil {
+				return nil, err
+			} else if held {
+				return res, nil
+			}
 			// fall through to advance.
 		}
 	}
@@ -684,6 +728,7 @@ func reconcile(ctx context.Context, in ReconcileInputs, take func(string)) (*Res
 // no force drove always takes the stable path. The pod that broke the step
 // is named in the event, with where the traffic went.
 func parkOnCrash(in ReconcileInputs, cs *v1beta1.CanaryStatus) *Result {
+	cs.StepHold = nil
 	where := "the step's traffic is back on the stable revision"
 	if forcedThisCanary(cs) && !stableSideServes(in) && stableSideKeepsNoInstance(in) {
 		// The step's weight stays recorded, so the stopped canary's hold
@@ -698,7 +743,7 @@ func parkOnCrash(in ReconcileInputs, cs *v1beta1.CanaryStatus) *Result {
 	emit(in.Recorder, in.ISVC, corev1.EventTypeWarning, EventReasonCanaryPodCrashed,
 		"%s canary pod %s keeps dying after it was serving (%s); the ladder is parked at step %d and %s",
 		in.Crash.Component, in.Crash.PodName, in.Crash.Detail, cs.CurrentStep, where)
-	parkFailed(in, cs, v1beta1.CanaryFailureCapacityTimeout)
+	parkFailed(in, cs, v1beta1.CanaryFailureCrashLoop)
 	return (&Result{Active: true, Partition: in.DesiredReplicas}).wake(in.ParkedRequeue)
 }
 
@@ -798,6 +843,7 @@ func finishCutover(in ReconcileInputs, cs *v1beta1.CanaryStatus, plan *v1beta1.G
 	}
 	if cs.StableRevisionHash == "" {
 		cs.CapacityWaitSince = nil
+		cs.CapacityProgress = nil
 		setPhase(in.ISVC, in.Component, v1beta1.RolloutPhaseStable)
 		return &Result{Active: false}
 	}
@@ -805,7 +851,10 @@ func finishCutover(in ReconcileInputs, cs *v1beta1.CanaryStatus, plan *v1beta1.G
 		if rolling && cs.CapacityWaitSince == nil {
 			cs.CapacityWaitSince = &metav1.Time{Time: in.Now}
 		}
-		if timeout := resolveReadyTimeout(in, plan); rolling && capacityGateExpired(cs, timeout, in.Now) {
+		if rolling && in.recordCapacityProgress != nil {
+			in.recordCapacityProgress(cs)
+		}
+		if timeout := ReadyTimeout(in.ISVC, plan, in.DefaultReadyTimeout); rolling && capacityGateExpired(cs, timeout, in.Now) {
 			reportCutoverTimeout(in, cs, timeout)
 			return stopOnCapacityTimeout(in, cs)
 		}
@@ -818,6 +867,7 @@ func finishCutover(in ReconcileInputs, cs *v1beta1.CanaryStatus, plan *v1beta1.G
 	// re-enqueues nothing, so the completing pass asks to come back once at
 	// the step cadence rather than wait for an unrelated event.
 	cs.CapacityWaitSince = nil
+	cs.CapacityProgress = nil
 	recordPromotedRevisions(in, cs.StableRevisionHash)
 	cs.StableRevisionHash = ""
 	setPhase(in.ISVC, in.Component, v1beta1.RolloutPhaseStable)
@@ -877,26 +927,15 @@ func instancesOffTargetLabel(instances map[v1beta1.ComponentType][]string) strin
 // and drained. The primary is read from its own ready counts; each secondary
 // from the pair the dispatcher resolved for it.
 func cutoverComplete(in ReconcileInputs) bool {
-	if readyCanaryCapacity(in) < in.DesiredReplicas || servesOtherRevision(in.PerRevisionPods, in.CanaryRevisionHash) {
+	if !coordination.AllServeRevision(readyCanaryCapacity(in), in.DesiredReplicas, in.PerRevisionPods, in.CanaryRevisionHash) {
 		return false
 	}
 	for c, m := range in.Secondaries {
-		if m.ReadyCanaryCapacity < m.DesiredReplicas || servesOtherRevision(in.GroupReadyPerRevisionPods[c], m.CanaryRevisionHash) {
+		if !coordination.AllServeRevision(m.ReadyCanaryCapacity, m.DesiredReplicas, in.GroupReadyPerRevisionPods[c], m.CanaryRevisionHash) {
 			return false
 		}
 	}
 	return true
-}
-
-// servesOtherRevision reports whether any ready pod runs a revision other
-// than hash.
-func servesOtherRevision(readyPods map[string]int32, hash string) bool {
-	for h, n := range readyPods {
-		if h != "" && h != hash && n > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // resetCanaryStatus re-arms the state machine at step 0 toward a new target,
@@ -914,6 +953,7 @@ func servesOtherRevision(readyPods map[string]int32, hash string) bool {
 // scratch. Pending is the honest phase at step 0, and the pass's own gate
 // overwrites it as soon as it decides.
 func resetCanaryStatus(isvc *v1beta1.InferenceService, c v1beta1.ComponentType, cs *v1beta1.CanaryStatus, targetID, hash string, now time.Time) {
+	delete(isvc.Status.Annotations, firstWaitKey(c))
 	*cs = v1beta1.CanaryStatus{
 		TargetID:           targetID,
 		CanaryRevisionHash: hash,
@@ -1043,13 +1083,10 @@ func drainElapsed(cs *v1beta1.CanaryStatus, plan *v1beta1.GroupCanary, now time.
 	return !now.Before(deadline)
 }
 
-// resolveReadyTimeout is how long a step's capacity gate may stay unsatisfied
-// before the canary is marked Failed: the ready-timeout annotation wins, then
-// the plan's readyTimeout, then the operator-configured default. Zero (nothing
-// configured anywhere) disables the escalation — the value is deliberately
-// config-driven with no in-code literal.
-func resolveReadyTimeout(in ReconcileInputs, plan *v1beta1.GroupCanary) time.Duration {
-	if v, ok := in.ISVC.Annotations[constants.RolloutReadyTimeoutAnnotation]; ok {
+// ReadyTimeout reads the service annotation, the group's plan and the operator
+// configuration in that order. A zero timeout leaves the capacity wait open.
+func ReadyTimeout(isvc *v1beta1.InferenceService, plan *v1beta1.GroupCanary, configured time.Duration) time.Duration {
+	if v, ok := isvc.Annotations[constants.RolloutReadyTimeoutAnnotation]; ok {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			return d
 		}
@@ -1057,7 +1094,7 @@ func resolveReadyTimeout(in ReconcileInputs, plan *v1beta1.GroupCanary) time.Dur
 	if plan != nil && plan.ReadyTimeout != nil && plan.ReadyTimeout.Duration > 0 {
 		return plan.ReadyTimeout.Duration
 	}
-	return in.DefaultReadyTimeout
+	return configured
 }
 
 // effectiveCanaryPlan is the effective canary body for callers that hold only
@@ -1070,13 +1107,9 @@ func effectiveCanaryPlan(in ReconcileInputs) *v1beta1.GroupCanary {
 	return g.Canary
 }
 
-// capacityGateExpired reports whether the current capacity wait has lasted
-// past the timeout, measured from CapacityWaitSince. A nil status, an
-// unrecorded wait or a non-positive timeout is never expired, so a transient
-// nil cannot wrongly fail a rollout.
+// capacityGateExpired stops the wait after a full timeout without another
+// instance first serving its target version.
 func capacityGateExpired(cs *v1beta1.CanaryStatus, timeout time.Duration, now time.Time) bool {
-	if cs == nil || cs.CapacityWaitSince == nil || timeout <= 0 {
-		return false
-	}
-	return !now.Before(cs.CapacityWaitSince.Time.Add(timeout))
+	start := cs.CapacityTimeoutStart()
+	return start != nil && timeout > 0 && !now.Before(start.Add(timeout))
 }

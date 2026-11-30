@@ -3,7 +3,9 @@ package capacity
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
@@ -337,4 +340,217 @@ func TestReaderNormalizesEachMembersResolvedShape(t *testing.T) {
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("normalized samples (-want +got):\n%s", diff)
 	}
+}
+
+// TestVerifiedRowReportsTheFirstFailure checks which error a pool returns when several checks fail.
+func TestVerifiedRowReportsTheFirstFailure(t *testing.T) {
+	f := inputs()
+	key := pair{"device", "standard"}
+	demand := pool(&f)
+	demand.ResourceName, demand.ResourceFlavor = key.resource, key.flavor
+	unmapped := row(&f)
+	unmapped.Attribution = nil
+	unobserved := unmapped.DeepCopy()
+	unobserved.ObservedAt = nil
+	unavailable := unobserved.DeepCopy()
+	unavailable.ReportAvailable = false
+	expired := unmapped.DeepCopy()
+	expired.ObservedAt = &metav1.Time{Time: sampleTime.Add(-time.Minute - time.Nanosecond)}
+	for _, test := range []struct {
+		name  string
+		count int
+		row   *v1beta1.AcceleratorClusterCapacityStatus
+		want  string
+	}{
+		{"another pool cannot supply the row", 0, nil, "identified available report is missing for device/standard"},
+		{"one nil row counts as missing", 1, nil, "identified available report is missing for device/standard"},
+		{"duplicates take priority over availability", 2, unavailable, "duplicate report for device/standard"},
+		{"availability takes priority over observation time", 1, unavailable, "identified available report is missing for device/standard"},
+		{"observation time takes priority over attribution", 1, unobserved, "report for device/standard is missing a fresh observation time"},
+		{"a row past the age limit stays expired", 1, expired, "report for device/standard is missing a fresh observation time"},
+		{"a fresh row still needs attribution", 1, unmapped, "report mapping is unverified or incompatible for device/standard"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reading := clusterReading{clusterUID: f.clusters[0].UID, now: sampleTime, maxAge: time.Minute,
+				rows: map[pair][]*v1beta1.AcceleratorClusterCapacityStatus{
+					key:                 slices.Repeat([]*v1beta1.AcceleratorClusterCapacityStatus{test.row}, test.count),
+					{"device", "other"}: {unmapped},
+				}}
+			got, err := reading.verifiedRow(key, *demand)
+			if got != nil || err == nil || err.Error() != test.want {
+				t.Fatalf("verifiedRow() = %v, %v, want nil and %q", got, err, test.want)
+			}
+		})
+	}
+}
+
+// TestVerifiedRowReturnsTheFreshRow checks both ends of the accepted interval and an empty label selector.
+func TestVerifiedRowReturnsTheFreshRow(t *testing.T) {
+	f := inputs()
+	report, demand := row(&f), pool(&f)
+	report.Attribution.NodeLabels = map[string]string{}
+	demand.NodeLabels = nil
+	key := pair{demand.ResourceName, demand.ResourceFlavor}
+	reading := clusterReading{clusterUID: f.clusters[0].UID, now: sampleTime, maxAge: time.Minute,
+		rows: map[pair][]*v1beta1.AcceleratorClusterCapacityStatus{key: {report}}}
+	for _, test := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{"observed now", 0},
+		{"one nanosecond before expiry", time.Minute - time.Nanosecond},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			report.ObservedAt = &metav1.Time{Time: reading.now.Add(-test.age)}
+			got, err := reading.verifiedRow(key, *demand)
+			if err != nil || got != report {
+				t.Fatalf("verifiedRow() = %p, %v, want the input row %p", got, err, report)
+			}
+		})
+	}
+}
+
+type memberCapacityInput struct {
+	cluster v1beta1.WorkloadCluster
+	demand  Demand
+	reports []v1beta1.AcceleratorCapacityStatus
+}
+
+// memberCapacityForPools gives each flavor its own identity and labels in one source report.
+func memberCapacityForPools(keys ...pair) memberCapacityInput {
+	f := inputs()
+	member := memberCapacityInput{cluster: f.clusters[0], demand: Demand{Fingerprint: f.demands[f.clusters[0].Name].Fingerprint}}
+	for _, key := range keys {
+		required := *pool(&f)
+		required.ResourceName, required.ResourceFlavor = key.resource, key.flavor
+		required.FlavorUID = types.UID(key.flavor)
+		required.NodeLabels = map[string]string{"class": key.flavor}
+		report := f.root.Status.Capacity[0].DeepCopy()
+		report.ResourceName, report.ResourceFlavor = key.resource, key.flavor
+		report.PerCluster[0].Attribution.FlavorUID = required.FlavorUID
+		report.PerCluster[0].Attribution.NodeLabels = maps.Clone(required.NodeLabels)
+		member.demand.Pools = append(member.demand.Pools, required)
+		member.reports = append(member.reports, *report)
+	}
+	return member
+}
+
+// requireError checks that a failure discards even the pools that passed before it.
+func (m memberCapacityInput) requireError(t *testing.T, want string) {
+	t.Helper()
+	got, err := normalize(m.cluster, m.demand, m.reports, sampleTime, time.Minute)
+	if err == nil || err.Error() != want {
+		t.Fatalf("normalize() error = %v, want %q", err, want)
+	}
+	if diff := cmp.Diff(Sample{}, got); diff != "" {
+		t.Fatalf("partial capacity sample (-want +got)\n%s", diff)
+	}
+}
+
+// TestNormalizeChecksDemandBeforeReports verifies which demand error takes priority when a report is missing.
+func TestNormalizeChecksDemandBeforeReports(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		primaryUnits int64
+		extraDemand  string
+		want         string
+	}{
+		{"negative primary count precedes invalid pool demand", -1, "0", "resolved accelerator demand and fingerprint are required"},
+		{"invalid pool demand precedes a missing report", 0, "0", "demand for device/standard must be positive whole units within int64"},
+		{"combined demand overflow precedes a missing report", 0, "9223372036854775807", "combined demand for device/standard exceeds whole int64 units"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			member := memberCapacityForPools(pair{"device", "standard"})
+			member.demand.PrimaryUnits = test.primaryUnits
+			extra := member.demand.Pools[0]
+			extra.Quantity = resource.MustParse(test.extraDemand)
+			member.demand.Pools = append(member.demand.Pools, extra)
+			member.reports = nil
+			member.requireError(t, test.want)
+		})
+	}
+}
+
+// TestNormalizeChecksEachPoolBeforeCombiningReports checks a second pool from another source.
+func TestNormalizeChecksEachPoolBeforeCombiningReports(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		available bool
+		quantity  string
+		want      string
+	}{
+		{"an unavailable report precedes invalid hardware", false, "-1", "identified available report is missing for device/small"},
+		{"invalid hardware precedes a different source", true, "-1", "allocatable for device/small must be nonnegative whole units within int64"},
+		{"different source identities cannot supply one sample", true, "1", "required pools belong to different source reports or attribution mappings"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			member := memberCapacityForPools(pair{"device", "large"}, pair{"device", "small"})
+			report := &member.reports[1].PerCluster[0]
+			report.ReportAvailable, report.Allocatable = test.available, resource.MustParse(test.quantity)
+			report.ReportUID = "other-report"
+			member.requireError(t, test.want)
+		})
+	}
+}
+
+// TestNormalizeScalesWithinTheIntegerLimit checks both sides of the largest usable hardware count.
+func TestNormalizeScalesWithinTheIntegerLimit(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		units     int64
+		required  int64
+		available int64
+		want      int64
+		wantError bool
+	}{
+		{"one primary replica accepts the largest count", 1, 1, math.MaxInt64, math.MaxInt64, false},
+		{"demand at the integer limit fits", 1, math.MaxInt64, math.MaxInt64, math.MaxInt64, false},
+		{"the largest count that fits after doubling", 2, 1, math.MaxInt64 / 2, math.MaxInt64 - 1, false},
+		{"one more device would overflow after doubling", 2, 1, math.MaxInt64/2 + 1, 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			member := memberCapacityForPools(pair{"device", "standard"})
+			member.demand.PrimaryUnits = test.units
+			member.demand.Pools[0].Quantity = *resource.NewQuantity(test.required, resource.DecimalSI)
+			member.reports[0].PerCluster[0].Allocatable = *resource.NewQuantity(test.available, resource.DecimalSI)
+			if test.wantError {
+				member.requireError(t, "allocatable for device/standard must be nonnegative whole units within int64")
+				return
+			}
+			got, err := normalize(member.cluster, member.demand, member.reports, sampleTime, time.Minute)
+			if err != nil || got.Weight != test.want/test.required || len(got.Pools) != 1 || got.Pools[0].Allocatable != test.want {
+				t.Fatalf("normalize() = %+v, %v, want weight %d from %d devices", got, err, test.want/test.required, test.want)
+			}
+		})
+	}
+}
+
+// TestNormalizeReadsPoolsInNameOrder checks the order of the returned pools and the first failure.
+func TestNormalizeReadsPoolsInNameOrder(t *testing.T) {
+	member := memberCapacityForPools(pair{"device-b", "small"}, pair{"device-a", "small"}, pair{"device-a", "large"})
+	for index, quantity := range []int64{80, 16, 48} {
+		report := &member.reports[index].PerCluster[0]
+		report.Allocatable = *resource.NewQuantity(quantity, resource.DecimalSI)
+		report.ObservedAt = &metav1.Time{Time: sampleTime.Add(-time.Duration(index) * time.Second)}
+	}
+	t.Run("the middle pool sets the weight", func(t *testing.T) {
+		sample, err := normalize(member.cluster, member.demand, member.reports, sampleTime, time.Minute)
+		if err != nil || sample.Weight != 2 || len(sample.Pools) != 3 {
+			t.Fatalf("normalize() = %+v, %v, want weight 2 and three pools", sample, err)
+		}
+		for index, want := range []struct {
+			resource, flavor string
+			available        int64
+			age              time.Duration
+		}{{"device-a", "large", 48, 2 * time.Second}, {"device-a", "small", 16, time.Second}, {"device-b", "small", 80, 0}} {
+			got := sample.Pools[index]
+			if got.ResourceName != want.resource || got.ResourceFlavor != want.flavor || got.Allocatable != want.available || sampleTime.Sub(got.ObservedAt.Time) != want.age {
+				t.Fatalf("pool %d = %+v, want %+v", index, got, want)
+			}
+		}
+	})
+	t.Run("the first missing pool is named by resource then flavor", func(t *testing.T) {
+		member.reports = nil
+		member.requireError(t, "identified available report is missing for device-a/large")
+	})
 }

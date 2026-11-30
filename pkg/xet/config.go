@@ -2,9 +2,8 @@ package xet
 
 import (
 	"errors"
-	"fmt"
+	"strconv"
 
-	"github.com/go-playground/validator/v10"
 	"github.com/spf13/viper"
 
 	"sigs.k8s.io/ome/pkg/agentconfig"
@@ -12,11 +11,8 @@ import (
 )
 
 const (
-	DefaultHFEndpoint             = "https://huggingface.co"
-	DefaultHFCacheDir             = "/tmp/.cache/huggingface"
-	DefaultMaxConcurrentDownloads = 4
-	DefaultLogLevel               = "info"
-	RepoTypeModel                 = "model"
+	DefaultLogLevel = "info"
+	RepoTypeModel   = "model"
 )
 
 // Config holds configuration for the xet client
@@ -31,118 +27,47 @@ type Config struct {
 	EnableProgressReporting bool   `mapstructure:"enable_progress_reporting"`
 }
 
-// Option represents a configuration option function
-type Option func(*Config) error
-
-// Apply applies the given options to the configuration
-func (c *Config) Apply(opts ...Option) error {
-	for _, o := range opts {
-		if o == nil {
-			continue
-		}
-
-		if err := o(c); err != nil {
-			return err
-		}
+// defaultConfig returns a default configuration
+func defaultConfig() *Config {
+	return &Config{
+		EnableDedup: true,
+		LogLevel:    DefaultLogLevel,
 	}
-	return nil
 }
 
-// NewConfig builds and returns a new configuration from the given options
-func NewConfig(opts ...Option) (*Config, error) {
-	c := &Config{}
-	if err := c.Apply(opts...); err != nil {
+// newConfig reads the hub settings and supplies the logger.
+func newConfig(v *viper.Viper, params HubParams) (*Config, error) {
+	c, err := agentconfig.Load(v, Config{})
+	if err != nil {
 		return nil, err
 	}
-
+	if params.Logger == nil {
+		return nil, errors.New("invalid logger nil")
+	}
+	// Viper can truncate fractions or wrap integers when it copies a YAML number into a uint32.
+	if count := v.GetString("max_concurrent_downloads"); count != "" {
+		if _, err := strconv.ParseUint(count, 0, 32); err != nil {
+			return nil, errors.New("max_concurrent_downloads must be a positive 32-bit integer")
+		}
+	}
+	c.Logger = params.Logger
+	c.fillDefaults()
 	return c, nil
 }
 
-// defaultHubConfig returns a default configuration
-func defaultConfig() *Config {
-	return &Config{
-		Endpoint:               DefaultHFEndpoint,
-		CacheDir:               DefaultHFCacheDir,
-		MaxConcurrentDownloads: DefaultMaxConcurrentDownloads,
-		EnableDedup:            true,
-		LogLevel:               DefaultLogLevel,
-	}
-}
-
-// WithViper attempts to resolve the configuration using Viper
-func WithViper(v *viper.Viper) Option {
-	return func(c *Config) error {
-		if err := agentconfig.BindEnvs(v, c); err != nil {
-			return fmt.Errorf("error occurred when binding envs: %+v", err)
-		}
-
-		if err := v.Unmarshal(c); err != nil {
-			return fmt.Errorf("error occurred when unmarshalling config: %+v", err)
-		}
-		return nil
-	}
-}
-
-// WithLogger specifies the logger
-func WithLogger(logger logging.Interface) Option {
-	return func(c *Config) error {
-		if logger == nil {
-			return errors.New("invalid logger nil")
-		}
-
-		c.Logger = logger
-		return nil
-	}
-}
-
-// WithAppParams applies configuration parameters from Hub params.
-func WithAppParams(params HubParams) Option {
-	return func(c *Config) error {
-		return nil
-	}
-}
-
-// WithEnableProgressReporting specifies if enable progress reporting
-func WithEnableProgressReporting(enableProgressReporting bool) Option {
-	return func(c *Config) error {
-		c.EnableProgressReporting = enableProgressReporting
-		return nil
-	}
-}
-
-// WithDefaults specifies the default values for the configuration if not already set
-func WithDefaults() Option {
-	return func(c *Config) error {
-		if c.Endpoint == "" {
-			c.Endpoint = DefaultHFEndpoint
-		}
-		if c.CacheDir == "" {
-			c.CacheDir = DefaultHFCacheDir
-		}
-		if c.MaxConcurrentDownloads == 0 {
-			c.MaxConcurrentDownloads = DefaultMaxConcurrentDownloads
-		}
-		if c.LogLevel == "" {
-			c.LogLevel = DefaultLogLevel
-		}
-
-		return nil
+// fillDefaults sets the log level when the configuration leaves it empty.
+func (c *Config) fillDefaults() {
+	if c.LogLevel == "" {
+		c.LogLevel = DefaultLogLevel
 	}
 }
 
 func (c *Config) Validate() error {
-	validate := validator.New()
-	if err := validate.Struct(c); err != nil {
-		return fmt.Errorf("config validation failed: %w", err)
-	}
-
-	// Additional custom validations
 	if c.Endpoint == "" {
-		return errors.New("endpoint is required")
+		return errors.New("endpoint must be set in the agent config")
 	}
-	if c.MaxConcurrentDownloads <= 0 {
-		return errors.New("max workers must be positive")
+	if c.MaxConcurrentDownloads == 0 {
+		return errors.New("max_concurrent_downloads must be set and positive in the agent config")
 	}
-
 	return nil
 }

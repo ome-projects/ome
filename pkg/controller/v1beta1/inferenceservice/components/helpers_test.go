@@ -7,6 +7,8 @@ import (
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	pkgtest "sigs.k8s.io/ome/pkg/utils/testing"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -17,4 +19,17 @@ import (
 func componentClient(t testing.TB, opts ...fakeclient.Option) client.WithWatch {
 	t.Helper()
 	return fakeclient.New(t, append([]fakeclient.Option{fakeclient.WithTypes(kedav1.AddToScheme, monitoringv1.AddToScheme)}, opts...)...)
+}
+
+func testModelPathsConfig(t *testing.T) *controllerconfig.InferenceServicesConfig {
+	t.Helper()
+	cm, err := pkgtest.ShippedInferenceServiceConfigMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := controllerconfig.ParseModelPathsConfig(cm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &controllerconfig.InferenceServicesConfig{ModelPaths: paths}
 }

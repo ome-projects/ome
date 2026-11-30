@@ -246,7 +246,9 @@ func acceleratorsOf(node *corev1.Node, wanted map[string]struct{}) []chip {
 		}
 		out = append(out, chip{name: string(name), quantity: q.DeepCopy()})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	if len(out) > 1 {
+		sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	}
 	return out
 }
 

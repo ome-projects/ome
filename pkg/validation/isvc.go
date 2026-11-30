@@ -90,8 +90,7 @@ func ValidateEngineDecoderConfig(spec *v1beta1.InferenceServiceSpec) error {
 // ValidateLeaderWorkerPairing enforces that the Leader / Worker spec pair of
 // each declared Component is consistent: either both are absent (single-pod)
 // or both are present (multi-pod) with Worker.Size positive when set. An
-// unset size is legal: it resolves at reconcile time to the runtime's value,
-// or to one worker. Only the engine and the decoder can declare the pair.
+// unset size can come from the runtime or deploy.replicas.defaultWorkerSize.
 //
 // Each refusal carries the shared "InvalidLeaderWorkerPairing" reason and the
 // specific reason from the constants above.
@@ -122,7 +121,7 @@ func validateLeaderWorkerPairing(component string, leader *v1beta1.LeaderSpec, w
 	}
 	if worker.Size != nil && *worker.Size <= 0 {
 		return fmt.Errorf(
-			"%s: %s.worker.size must be a positive integer when set; leave it unset to use the runtime's size or one worker (%s)",
+			"%s: %s.worker.size must be a positive integer when set. Supply the count on the service, through the runtime, or through deploy.replicas.defaultWorkerSize (%s)",
 			ReasonInvalidLeaderWorkerPairing, component, ReasonWorkerSizeMustBePositive,
 		)
 	}

@@ -2,6 +2,7 @@ package controllerconfig
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,8 @@ func TestParseTPUSliceProvisioningConfig(t *testing.T) {
 	noAnnotations.Slice.Annotations = map[string]string{}
 	withPodAnnotations := validTPUSliceConfig()
 	withPodAnnotations.Slice.PodAnnotations = []string{"example.com/priority", "example.com/tolerance"}
+	withAdmissionCheck := validTPUSliceConfig()
+	withAdmissionCheck.AdmissionCheck = &TPUSliceAdmissionCheck{ControllerName: "ome.io/tpu-slice"}
 
 	tests := []struct {
 		name string
@@ -114,6 +117,32 @@ func TestParseTPUSliceProvisioningConfig(t *testing.T) {
 				field(b, "slice")["podAnnotations"] = []any{"example.com/priority", "example.com/tolerance"}
 			})),
 			want: withPodAnnotations,
+		},
+		{
+			name: "admission check",
+			raw: ptr.To(tpuSliceBlock(t, func(b map[string]any) {
+				b["admissionCheck"] = map[string]any{"controllerName": "ome.io/tpu-slice"}
+			})),
+			want: withAdmissionCheck,
+		},
+		{
+			name:    "admission check without a controller name",
+			raw:     ptr.To(tpuSliceBlock(t, func(b map[string]any) { b["admissionCheck"] = map[string]any{} })),
+			wantErr: []string{"admissionCheck.controllerName: required"},
+		},
+		{
+			name: "admission check controller name too long",
+			raw: ptr.To(tpuSliceBlock(t, func(b map[string]any) {
+				b["admissionCheck"] = map[string]any{"controllerName": "example.com/" + strings.Repeat("a", 242)}
+			})),
+			wantErr: []string{"admissionCheck.controllerName: must be at most 253 characters, got 254"},
+		},
+		{
+			name: "admission check with an unknown field",
+			raw: ptr.To(tpuSliceBlock(t, func(b map[string]any) {
+				b["admissionCheck"] = map[string]any{"controllerName": "ome.io/tpu-slice", "name": "x"}
+			})),
+			wantErr: []string{"unknown field"},
 		},
 		{
 			name:    "empty object names every required field",
@@ -415,5 +444,38 @@ func TestReadyTimeoutDuration(t *testing.T) {
 	got, err := ParseTPUSliceProvisioningConfig(&v1.ConfigMap{Data: map[string]string{TPUSliceProvisioningConfigName: raw}})
 	if err != nil || got.Slice.ReadyTimeoutDuration() != 10*time.Minute {
 		t.Fatalf("Parse = %+v, %v; want a 10m ready timeout", got, err)
+	}
+}
+
+func TestAdmissionCheckDurationsValidate(t *testing.T) {
+	check := func(extra map[string]any) string {
+		return tpuSliceBlock(t, func(b map[string]any) {
+			ac := map[string]any{"controllerName": "ome.io/tpu-slice"}
+			for k, v := range extra {
+				ac[k] = v
+			}
+			b["admissionCheck"] = ac
+		})
+	}
+	parse := func(raw string) (*TPUSliceProvisioningConfig, error) {
+		return ParseTPUSliceProvisioningConfig(&v1.ConfigMap{Data: map[string]string{TPUSliceProvisioningConfigName: raw}})
+	}
+
+	got, err := parse(check(map[string]any{"provisionTimeout": "20m", "retryDelay": "90s"}))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got.AdmissionCheck.ProvisionTimeoutDuration() != 20*time.Minute || got.AdmissionCheck.RetryDelayDuration() != 90*time.Second {
+		t.Fatalf("durations = %v, %v; want 20m, 90s", got.AdmissionCheck.ProvisionTimeoutDuration(), got.AdmissionCheck.RetryDelayDuration())
+	}
+	if got, err := parse(check(nil)); err != nil || got.AdmissionCheck.ProvisionTimeoutDuration() != 0 || got.AdmissionCheck.RetryDelayDuration() != 0 {
+		t.Fatalf("unset durations = %+v, %v; want zero", got, err)
+	}
+	for key, raw := range map[string]string{"provisionTimeout": "-1m", "retryDelay": "abc"} {
+		_, err := parse(check(map[string]any{key: raw}))
+		want := fmt.Sprintf("admissionCheck.%s: %q must be a positive duration", key, raw)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse with %s=%q = %v, want an error containing %q", key, raw, err, want)
+		}
 	}
 }

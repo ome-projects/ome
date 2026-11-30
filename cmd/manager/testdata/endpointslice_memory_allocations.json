@@ -1,0 +1,11 @@
+{
+  "recordedOn": {
+    "date": "2026-11-25",
+    "machine": "linux/amd64, 384 cores, go1.26.7"
+  },
+  "reason": "Admitting 1,000 endpoints costs the decode of the slices; the transform sets fields to nil and allocates nothing, so the count stands within its jitter.",
+  "tolerancePercent": 10,
+  "budgets": {
+    "endpoint/allocations-per-1000-endpoints/list": 17316
+  }
+}

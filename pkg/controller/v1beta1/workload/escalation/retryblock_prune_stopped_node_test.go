@@ -16,15 +16,8 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
-// TestPruneOutlivedRetryBlocks_BesideAPodOnAStoppedNode stages the cleanup
-// of a revision's retry record beside a pod whose node stopped reporting.
-// Two Instances run the revision and have been Ready on it for an hour. A
-// crash of the first, half an hour ago, left the record: one attempt spent,
-// in backoff. Its rebuilt pod has served ever since, so the rows have
-// outlived the failure and the record goes. Then the node under the second
-// Instance's pod stops: Ready is False on the pod while its containers and
-// its serving gate read true. That pod takes no traffic. The cleanup
-// reads its Instance as serving and removes the record all the same.
+// A retry record for two Instances stays while one has a pod on a stopped node.
+// Once both serve again, the previous failure can expire.
 func TestPruneOutlivedRetryBlocks_BesideAPodOnAStoppedNode(t *testing.T) {
 	const rev = "own-engine-current1"
 	now := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
@@ -59,7 +52,7 @@ func TestPruneOutlivedRetryBlocks_BesideAPodOnAStoppedNode(t *testing.T) {
 		pruned bool
 	}{
 		{name: "every pod Ready: the record goes", second: podOf(1, corev1.ConditionTrue, readySince.Time), pruned: true},
-		{name: "a pod on a node that stopped five minutes ago: the record goes", second: podOf(1, corev1.ConditionFalse, now.Add(-5*time.Minute)), pruned: true},
+		{name: "a pod on a node that stopped five minutes ago: the record stays", second: podOf(1, corev1.ConditionFalse, now.Add(-5*time.Minute))},
 		{name: "the node is back and the pod Ready for ten seconds: the record goes", second: podOf(1, corev1.ConditionTrue, now.Add(-10*time.Second)), pruned: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

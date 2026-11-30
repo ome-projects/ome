@@ -338,17 +338,9 @@ func SetLatestReadyRevision(cs *v1beta1.ComponentStatusSpec, prefix string, comp
 	return true
 }
 
-// RecordRolledOutRevision publishes revisionHash's per-revision Service name
-// under the Component's replica prefix as the Component's
-// LatestRolledoutRevision, the revision that fully owns its traffic, and
-// demotes the revision it supersedes to PreviousRolledoutRevision:
-// supersededHash when the writer knows which revision owned the traffic
-// before, else the prior LatestRolledoutRevision. Recording the current
-// LatestRolledoutRevision again changes nothing, so Previous never collapses
-// onto Latest. Every OMENative writer of these fields goes through here,
-// coordination for the Components it owns and the canary executor for the
-// members of its groups, so one Component has one writer and both writers
-// keep one meaning. Reports whether the status changed.
+// RecordRolledOutRevision saves the rollback version under the component's revision Service name.
+// A new version moves the supplied former version, or the last recorded one, into the previous slot.
+// Recording the same version again preserves both slots.
 func RecordRolledOutRevision(cs *v1beta1.ComponentStatusSpec, prefix string, component v1beta1.ComponentType, revisionHash, supersededHash string) bool {
 	if revisionHash == "" {
 		return false

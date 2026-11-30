@@ -1,25 +1,7 @@
 package audit
 
-// ReasonForceDelete is the Reason stamped on stuck-Terminating
-// force-delete records — the terminal ledger rows scale-down escalation
-// writes after force-deleting a pod wedged on a dead node
-// (and the report-only rows for finalizer-pinned pods).
-//
-// ForceDelete entries are RECORDS, never work orders, and every ledger
-// reader must treat them as inert:
-//   - written terminal (Phase=Completed), so the in-flight readers
-//     (HasInFlightMigrationForInstance, InFlightEntry) never resume
-//     them as migrations, and the adapter's upgrade import (which
-//     additionally filters Reason=ForceDelete) never synthesizes a
-//     status.migrations entry from one — so they can never reach the
-//     migration capacity gate, which counts status entries;
-//   - not AutoRecover, so the relocation budget / node-exclusion
-//     helpers (CountAutoRecoverAttempts, RecentAutoRecoverFromNodes,
-//     NewestAutoRecoverEntry, RemoveAutoRecoverEntries) never count
-//     them.
-//
-// RequestUUID carries the force-deleted pod's UID (a valid UUID), so
-// one pod object yields at most one row across passes and restarts.
+// ReasonForceDelete identifies a forced pod deletion or a warning about a finalizer that blocks deletion.
+// OME writes a completed entry for the pod UID. Migration and automatic recovery skip these entries.
 const ReasonForceDelete = "ForceDelete"
 
 // OutcomeForceDeleteUnreachable is the Outcome stamped when the
@@ -33,8 +15,8 @@ const ReasonForceDelete = "ForceDelete"
 const OutcomeForceDeleteUnreachable = "force-delete-unreachable"
 
 // OutcomeForceDeleteFinalizerReport is the Outcome stamped on the
-// report-only row for a pod that is overdue but pinned by foreign
-// finalizers. The row is a dedup marker keyed by the pod UID: the
+// report-only row for a pod that is overdue but held by another
+// controller's finalizers. The row is the dedup key, by pod UID: the
 // Warning event is emitted once, and this persisted row suppresses
 // repeats across passes and controller restarts.
 const OutcomeForceDeleteFinalizerReport = "finalizer-report"

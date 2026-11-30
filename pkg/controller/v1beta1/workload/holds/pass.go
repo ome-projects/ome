@@ -205,7 +205,7 @@ func runRow(ctx context.Context, in PassInput, row Row, readings []reading, out 
 	if err := wait.apply(ctx, in, row, readings); err != nil {
 		return fmt.Errorf("retire placement wait (instance=%d): %w", row.Status.Index, err)
 	}
-	return nil
+	return reportMigrationGate(ctx, in, row, readings, *out)
 }
 
 // skips reports whether the row is one this authority never touches: a

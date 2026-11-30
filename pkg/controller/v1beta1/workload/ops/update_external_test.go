@@ -6,6 +6,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -164,6 +165,10 @@ func TestCleanupOfLeftoverPods_APodListedTerminatingIsNotReadAgain(t *testing.T)
 	reads := &podReadCounter{Reader: c}
 	plan := buildPlanSinglePodEngine(1)
 	input := buildTestInput(isvc, c, workload.ComponentEngine)
+	input.ConfirmCleanupInstance = func(context.Context, *workload.InstanceStatus) (bool, error) {
+		t.Fatal("cleanup only waits for this terminating pod and should not read the replica")
+		return false, nil
+	}
 	done, err := ops.CleanupWreckage(context.Background(), workload.Deps{Client: c, APIReader: reads, Recorder: events},
 		input, plan, plan.Instances[0], target, []*corev1.Pod{listed})
 	if err != nil || done {
@@ -209,14 +214,30 @@ func TestCleanupWreckage_VanishedAlienIsNotAnError(t *testing.T) {
 
 func TestCleanupWreckage_UnroutedAlienIsDeletedImmediately(t *testing.T) {
 	isvc, c, pod, target, events := alienFixture(t, false /* serving */)
+	ctx := t.Context()
+	if err := c.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+		t.Fatal(err)
+	}
+	c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, next client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			pre := (&client.DeleteOptions{}).ApplyOptions(opts).Preconditions
+			if pre == nil || pre.UID == nil || *pre.UID != pod.UID {
+				t.Fatalf("cleanup delete must require the selected pod UID %q, got %+v", pod.UID, pre)
+			}
+			if pre.ResourceVersion == nil || *pre.ResourceVersion != pod.ResourceVersion {
+				t.Fatalf("cleanup delete must require the selected pod version %q, got %+v", pod.ResourceVersion, pre)
+			}
+			return next.Delete(ctx, obj, opts...)
+		},
+	})
 	plan := buildPlanSinglePodEngine(1)
 	input := buildTestInput(isvc, c, workload.ComponentEngine)
-	if _, err := ops.CleanupWreckage(context.Background(), workload.Deps{Client: c, Recorder: events},
+	if _, err := ops.CleanupWreckage(ctx, workload.Deps{Client: c, Recorder: events},
 		input, plan, plan.Instances[0], target, []*corev1.Pod{pod}); err != nil {
 		t.Fatalf("CleanupWreckage: %v", err)
 	}
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pod), &corev1.Pod{}); err == nil {
-		t.Errorf("an alien that was never in rotation has nothing to wait for; it must go in this pass")
+	if err := c.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Errorf("read pod after cleanup: got %v, want NotFound", err)
 	}
 }
 
@@ -380,5 +401,78 @@ func TestCleanupWreckage_RejectedWriteDisposesRowOnce(t *testing.T) {
 				t.Fatalf("InstanceRejected events on the sweep after: got %d want 0", n)
 			}
 		})
+	}
+}
+
+func TestCleanupKeepsAPodThatChangesWhileTheReplicaIsRead(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		serving bool
+		replace bool
+	}{
+		{name: "before taking a serving pod out of rotation", serving: true},
+		{name: "before deleting a pod"},
+		{name: "a replacement starts serving before deletion", replace: true},
+		{name: "a new serving pod under the same name", serving: true, replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc, c, listed, target, events := alienFixture(t, tc.serving)
+			plan := buildPlanSinglePodEngine(1)
+			input := buildTestInput(isvc, c, workload.ComponentEngine)
+			key := client.ObjectKeyFromObject(listed)
+			ctx := t.Context()
+			checked := false
+			wantUID := listed.UID
+			if tc.replace {
+				wantUID += "-replacement"
+			}
+			input.ConfirmCleanupInstance = func(context.Context, *workload.InstanceStatus) (bool, error) {
+				checked = true
+				serveCleanupTarget(t, c, isvc, listed, target, tc.replace)
+				return true, nil
+			}
+			deps := workload.Deps{Client: c, Recorder: events}
+			_, err := ops.CleanupWreckage(ctx, deps, input, plan, plan.Instances[0], target, []*corev1.Pod{listed})
+			if err != nil || !checked {
+				t.Fatalf("replica checked = %v, error = %v", checked, err)
+			}
+			live := &corev1.Pod{}
+			if err := c.Get(ctx, key, live); err != nil {
+				t.Fatalf("read pod after cleanup: %v", err)
+			}
+			if live.UID != wantUID || live.DeletionTimestamp != nil || !query.RevisionFromPod(live).Same(query.RevisionOf(target)) || !podreadiness.ReadyAndServing(live) {
+				t.Fatalf("the pod must still serve its new version, UID %s, revision %s, serving %v",
+					live.UID, query.RevisionFromPod(live), podreadiness.IsServing(live))
+			}
+		})
+	}
+}
+
+func serveCleanupTarget(t *testing.T, c client.Client, isvc *v1beta1.InferenceService, listed *corev1.Pod, target *appsv1.ControllerRevision, replace bool) {
+	t.Helper()
+	ctx := t.Context()
+	live := &corev1.Pod{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(listed), live); err != nil {
+		t.Fatal(err)
+	}
+	if replace {
+		if err := c.Delete(ctx, live); err != nil {
+			t.Fatal(err)
+		}
+		live.UID, live.ResourceVersion = listed.UID+"-replacement", ""
+		if err := c.Create(ctx, live); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live.Labels[query.LabelRevisionHash] = query.RevisionOf(target).Hash()
+	live.Spec.Containers[0].Image = "example-model:2"
+	if err := c.Update(ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	live.Status.Conditions = podForInstance(isvc, 0, true, true).Status.Conditions
+	live.Status.Conditions = append(live.Status.Conditions, corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue})
+	live.Status.Phase = corev1.PodRunning
+	if err := c.Status().Update(ctx, live); err != nil {
+		t.Fatal(err)
 	}
 }

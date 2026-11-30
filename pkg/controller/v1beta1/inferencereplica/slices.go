@@ -127,7 +127,9 @@ type slicePass struct {
 }
 
 // provisionSlices prepares the pass's slices. An opted-in ir's pods are
-// placed on provisioned slices; while ir opts in or holds a slice, an
+// placed on provisioned slices; when the controller answers TPU slice
+// admission checks, the pods of an Instance a listing queue governs are
+// created before their slices. While ir opts in or holds a slice, an
 // Instance is finalized only once its slices are released. It returns nil
 // when neither holds.
 func (r *Reconciler) provisionSlices(ctx context.Context, ir *v1beta1.InferenceReplica, deps *workloadtypes.Deps, input *workloadtypes.ReconcileInput) (*slicePass, error) {
@@ -142,6 +144,17 @@ func (r *Reconciler) provisionSlices(ctx context.Context, ir *v1beta1.InferenceR
 	pass := &slicePass{p: p}
 	if slicesOptedIn(ir) {
 		pass.placer = sliceprovision.NewPlacer(p, r.Client, r.componentPods(ir), r.Recorder)
+		if r.sliceChecks != nil {
+			pods, err := input.CachedPods.Pods(ctx, componentPodLister(r.Client, ir))
+			if err != nil {
+				return nil, err
+			}
+			q, err := r.newSliceQueue(ctx, ir, p, pods)
+			if err != nil {
+				return nil, err
+			}
+			pass.placer.SetQueue(q)
+		}
 		deps.Provisioner = pass.placer
 	} else {
 		pass.pinned = r.pinnedSlices(ir, p)

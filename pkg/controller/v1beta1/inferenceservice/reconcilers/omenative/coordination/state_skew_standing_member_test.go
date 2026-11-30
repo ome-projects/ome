@@ -73,6 +73,7 @@ func restingAtPartition(m map[v1beta1.ComponentType]*ComponentObservation) {
 // scale-up pending. A member with a start left that runs ahead is still
 // named.
 func TestComputeTransition_AMemberWithNoStartLeftIsNeverNamedHeld(t *testing.T) {
+	t.Parallel()
 	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	pair := []v1beta1.ComponentType{eng, dec}

@@ -12,7 +12,9 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -56,6 +58,7 @@ func drainGate(t *testing.T, isvc *v1beta1.InferenceService, comp v1beta1.Compon
 // Ready first. Draining the old decoder would leave the old engine unpaired,
 // so the drain is held; once the engine's replacement serves it is allowed.
 func TestEvaluatePairingDrain_HoldsTheLastPartnerUntilThePeerServesTarget(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	oldEngine := drainPod("llama", v1beta1.EngineComponent, "llama-engine-0-default-0", "default", "v1", true)
 	oldDecoder := drainPod("llama", v1beta1.DecoderComponent, "llama-decoder-0-default-0", "default", "v1", true)
@@ -86,6 +89,7 @@ func TestEvaluatePairingDrain_HoldsTheLastPartnerUntilThePeerServesTarget(t *tes
 // gate finds them there, so the same hold-then-allow sequence plays out
 // with both roles served by referenced replicas.
 func TestEvaluatePairingDrain_ReferencedPeerPodsAreFoundUnderTheirOwnPrefix(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}}
 	oldEngine := drainPod("pool-a", v1beta1.EngineComponent, "pool-a-engine-0-default-0", "default", "v1", true)
@@ -108,6 +112,7 @@ func TestEvaluatePairingDrain_ReferencedPeerPodsAreFoundUnderTheirOwnPrefix(t *t
 }
 
 func TestEvaluatePairingDrain_ReplacementNotYetReadyIsNotCapacity(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	oldEngine := drainPod("llama", v1beta1.EngineComponent, "llama-engine-0-default-0", "default", "v1", true)
 	pendingEngine := drainPod("llama", v1beta1.EngineComponent, "llama-engine-0-default-1", "default", "v2", false)
@@ -119,6 +124,7 @@ func TestEvaluatePairingDrain_ReplacementNotYetReadyIsNotCapacity(t *testing.T) 
 }
 
 func TestEvaluatePairingDrain_GangWorkersDoNotCount(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	oldEngine := drainPod("llama", v1beta1.EngineComponent, "llama-engine-0-leader-0", "leader", "v1", true)
 	oldEngineWorker := drainPod("llama", v1beta1.EngineComponent, "llama-engine-0-worker-0", "worker", "v1", true)
@@ -136,6 +142,7 @@ func TestEvaluatePairingDrain_GangWorkersDoNotCount(t *testing.T) {
 }
 
 func TestEvaluatePairingDrain_InactivePaths(t *testing.T) {
+	t.Parallel()
 	oldEngine := drainPod("llama", v1beta1.EngineComponent, "llama-engine-0-default-0", "default", "v1", true)
 	oldDecoder := drainPod("llama", v1beta1.DecoderComponent, "llama-decoder-0-default-0", "default", "v1", true)
 	newDecoder := drainPod("llama", v1beta1.DecoderComponent, "llama-decoder-0-default-1", "default", "v2", true)
@@ -174,10 +181,102 @@ func TestEvaluatePairingDrain_InactivePaths(t *testing.T) {
 }
 
 func TestEvaluatePairingDrain_FailsClosedWhenPodsCannotBeListed(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	c := fakeclient.New(t, fakeclient.FailingVerb(fakeclient.List, fakeclient.EveryCall, errors.New("apiserver unavailable")).OnKind(&corev1.PodList{}))
 	allowed, gate, reason := EvaluatePairingDrain(context.Background(), c, isvc, v1beta1.DecoderComponent, forwardTarget(isvc, v1beta1.DecoderComponent), GroupDefaults{}, []string{"x"})
 	if allowed || gate != v1beta1.RolloutHoldGatePairing || !strings.Contains(reason, "failing closed") {
 		t.Fatalf("a list error must fail closed with a retryable Pairing hold: allowed=%v gate=%q reason=%s", allowed, gate, reason)
 	}
+}
+
+func TestScaleDownKeepsTheDecoderItsPrefillCanUse(t *testing.T) {
+	t.Parallel()
+	service := pairingISVC("v2")
+	for _, test := range []struct {
+		name      string
+		bothReady bool
+		keep      int32
+	}{
+		{"only the old protocol has a ready prefill", false, 1},
+		{"both protocols have a ready prefill", true, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := pairedDecoderScaleDown(t, service, test.bothReady)
+			plan, err := workload.BuildPlan(types.ComponentDecoder, input.DesiredSpec, input.ObservedState)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.Instances) != 1 || plan.Instances[0].Index != 1 {
+				t.Fatalf("published counts must keep decoder 1, got %v", plan.Instances)
+			}
+			if err := workload.RankScaleDownInstances(t.Context(), types.Deps{}, input, &plan); err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.Instances) != 1 || plan.Instances[0].Index != test.keep {
+				t.Errorf("OME kept %v, want decoder %d with a compatible prefill", plan.Instances, test.keep)
+			}
+		})
+	}
+}
+
+func TestScaleDownKeepsTheMoveOfTheRemainingDecoder(t *testing.T) {
+	t.Parallel()
+	input := pairedDecoderScaleDown(t, pairingISVC("v2"), true)
+	for index, name := range []string{"node-a", "node-b"} {
+		input.ObservedState.Migrations = append(input.ObservedState.Migrations, types.MigrationRecord{
+			Trigger: types.MigrationTriggerManual, Phase: types.MigrationPhaseAccepted,
+			SourceInstance: int32(index), FromNode: name,
+		})
+	}
+	plan, err := workload.BuildPlan(types.ComponentDecoder, input.DesiredSpec, input.ObservedState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkMove := func(index int32, name string) {
+		t.Helper()
+		if len(plan.Instances) != 1 || plan.Instances[0].Index != index {
+			t.Fatalf("expected one decoder at index %d, got %+v", index, plan.Instances)
+		}
+		rules := plan.Instances[0].ExcludedNodes
+		if len(rules) != 1 || rules[0] != (types.NodeExclusion{Node: name, EveryRevision: true}) {
+			t.Fatalf("decoder %d must keep its move off %s, got %+v", index, name, rules)
+		}
+	}
+	checkMove(1, "node-b")
+	if err := workload.RankScaleDownInstances(t.Context(), types.Deps{}, input, &plan); err != nil {
+		t.Fatal(err)
+	}
+	checkMove(0, "node-a")
+}
+
+func pairedDecoderScaleDown(t *testing.T, service *v1beta1.InferenceService, bothReady bool) types.ReconcileInput {
+	t.Helper()
+	newDecoder := drainPod(service.Name, v1beta1.DecoderComponent, service.Name+"-decoder-0-default-0", "default", "v2", true)
+	oldDecoder := drainPod(service.Name, v1beta1.DecoderComponent, service.Name+"-decoder-1-default-0", "default", "v1", true)
+	decoders := []*corev1.Pod{newDecoder, oldDecoder}
+	for _, pod := range decoders {
+		pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{Type: query.ServingConditionType, Status: corev1.ConditionTrue})
+	}
+	oldPrefill := drainPod(service.Name, v1beta1.EngineComponent, service.Name+"-engine-0-default-0", "default", "v1", true)
+	newPrefill := drainPod(service.Name, v1beta1.EngineComponent, service.Name+"-engine-1-default-0", "default", "v2", bothReady)
+	owner := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{UID: "decoder-owner"}}
+	input := types.ReconcileInput{
+		Key:               types.Key{OwnerName: service.Name, Component: types.ComponentDecoder},
+		OwnerObject:       owner,
+		DesiredSpec:       types.WorkloadDesiredSpec{Replicas: 1, PairingProtocol: "v2"},
+		AuthoritativePods: &types.ComponentPodSnapshot{OwnerUID: owner.UID, Pods: decoders},
+		ObservedState:     types.WorkloadObservedState{RollTarget: forwardTarget(service, v1beta1.DecoderComponent).Name},
+	}
+	for i, pod := range decoders {
+		rev := query.ControllerRevisionName(service.Name, types.ComponentDecoder, query.RevisionFromPod(pod).Hash())
+		input.ObservedState.InstanceStatuses = append(input.ObservedState.InstanceStatuses, types.InstanceStatus{
+			Index: int32(i), Phase: types.InstancePhaseReady, RunningRevision: rev, PodCount: 1, ServingPodCount: int32(i),
+		})
+	}
+	input.DrainGate = func(names []string) (bool, types.RolloutHoldGate, string) {
+		ok, why, message := drainGate(t, service, v1beta1.DecoderComponent, names, newDecoder, oldDecoder, oldPrefill, newPrefill)
+		return ok, types.RolloutHoldGate(why), message
+	}
+	return input
 }

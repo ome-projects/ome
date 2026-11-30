@@ -8,15 +8,251 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/evidence"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	types "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
+
+func TestRestartPublishesRunningAndKeepsTheExitDuringBackoff(t *testing.T) {
+	const walk = `scenario: restart-after-wait
+arrows: [T-empty-create]
+initial:
+  spec: {replicas: 1, image: runner:v1}
+  pods: [{index: 0, phase: Pending, node: node-a}]
+timeline:
+  - tick: 1
+`
+	ctx := t.Context()
+	d := mustDriver(t, walk)
+	ref := PodRef{Index: 0}
+	wait := TimelineEvent{ID: "pod.waiting", Variant: "ImagePullBackOff", Args: EventArgs{Pod: &ref}}
+	restart := TimelineEvent{ID: "pod.containerRestart", Args: EventArgs{Pod: &ref}}
+	if err := d.apply(ctx, wait); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.apply(ctx, restart); err != nil {
+		t.Fatal(err)
+	}
+	pod, err := d.getPod(ctx, d.podName(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pod.Status.Phase != corev1.PodRunning {
+		t.Errorf("after the restart the pod is %s, want Running", pod.Status.Phase)
+	}
+	start := d.clock.Now()
+	d.clock.Step(20 * time.Second)
+	exited := d.clock.Now()
+	wait.Variant, wait.Args.Reason, wait.Args.ExitMessage = "CrashLoopBackOff", "Error", "runner exited"
+	if err := d.apply(ctx, wait); err != nil {
+		t.Fatal(err)
+	}
+	d.clock.Step(10 * time.Second)
+	if err := d.apply(ctx, restart); err != nil {
+		t.Fatal(err)
+	}
+	pod, err = d.getPod(ctx, d.podName(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := pod.Status.ContainerStatuses[0].LastTerminationState.Terminated
+	if last == nil || last.Message != wait.Args.ExitMessage || !last.StartedAt.Time.Equal(start) || !last.FinishedAt.Time.Equal(exited) {
+		t.Errorf("the restart should keep the exit recorded before backoff, got %+v", last)
+	}
+}
+
+func TestPodRemovalAfterARequestKeepsALivePod(t *testing.T) {
+	d := mustDriver(t, resumedSurge)
+	ref := PodRef{Index: 0}
+	ev := TimelineEvent{ID: "pod.deleted", Args: EventArgs{Pod: &ref, AfterRequest: true}}
+	if err := d.apply(t.Context(), ev); err == nil || !strings.Contains(err.Error(), "no deletion request") {
+		t.Fatalf("a live pod needs a deletion request, got %v", err)
+	}
+	if _, err := d.getPod(t.Context(), d.podName(ref)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunnerExitDatesTheSecondRestart(t *testing.T) {
+	const walk = `scenario: two-runs
+arrows: [T-empty-create]
+initial:
+  spec: {replicas: 1, containerName: ome-container, image: runner:v1}
+  rows: [{index: 0, phase: Ready, runningRevision: current, readySince: 0s}]
+  pods: [{index: 0, node: node-a, ready: true, serving: true, routed: true}]
+timeline:
+  - tick: 1
+`
+	ctx := context.Background()
+	d := mustDriver(t, walk)
+	ref := PodRef{Index: 0}
+	name := d.podName(ref)
+	bound, err := d.getPod(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restart := TimelineEvent{ID: "pod.containerRestart", Args: EventArgs{Pod: &ref}}
+	d.clock.Step(20 * time.Second)
+	if err := d.apply(ctx, restart); err != nil {
+		t.Fatal(err)
+	}
+	lastStart := metav1.NewTime(d.clock.Now())
+	d.clock.Step(35 * time.Second)
+	if err := d.apply(ctx, restart); err != nil {
+		t.Fatal(err)
+	}
+	pod, err := d.getPod(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := metav1.NewTime(d.clock.Now())
+	want := corev1.ContainerStatus{
+		Name: d.containerName(), Image: bound.Spec.Containers[0].Image, Ready: true, RestartCount: 2,
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: now}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			StartedAt: lastStart, FinishedAt: now, Reason: "Error", ExitCode: 1,
+		}},
+	}
+	if !apiequality.Semantic.DeepEqual(pod.Status.ContainerStatuses, []corev1.ContainerStatus{want}) ||
+		pod.UID != bound.UID || pod.Spec.NodeName != "node-a" || pod.Status.Phase != corev1.PodRunning {
+		t.Errorf("expected two runs on the bound pod, got %+v", pod.Status)
+	}
+	row := d.store.Rows()[0]
+	input := types.ReconcileInput{
+		Clock: d.clock, StuckPodGrace: time.Minute, DesiredSpec: types.WorkloadDesiredSpec{PodSpec: &pod.Spec},
+		ObservedState:     types.WorkloadObservedState{InstanceStatuses: []types.InstanceStatus{row}, CurrentRevision: "earlier", UpdateRevision: row.RunningRevision},
+		UpdateRetryPolicy: &types.RetryPolicy{MaxAttempts: 3, InitialDelay: time.Minute, MaxDelay: 30 * time.Minute, Multiplier: 2},
+	}
+	d.clock.Step(16 * time.Second)
+	plan := types.ComponentPlan{Component: types.ComponentEngine, RestartPolicy: types.RestartPolicyNone}
+	inst := types.InstancePlan{Index: 0, Runners: []types.RunnerPlan{{Name: DefaultRunner, Size: 1}}}
+	if restart, why := ops.DetectRestartTriggerWithPods(input, plan, inst, []*corev1.Pod{pod}); !restart {
+		t.Errorf("OME missed the second exit since Ready: %s", why)
+	}
+	restart.Args.Message = "StartError"
+	if err := d.apply(ctx, restart); err != nil {
+		t.Fatal(err)
+	}
+	pod, err = d.getPod(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := pod.Status.ContainerStatuses[0]
+	last := cs.LastTerminationState.Terminated
+	if pod.UID != bound.UID || cs.RestartCount != 4 || cs.State.Running == nil || !cs.State.Running.StartedAt.Time.Equal(d.clock.Now()) ||
+		last == nil || last.Reason != "StartError" || last.ExitCode != 128 || last.StartedAt.Unix() != 0 || !last.FinishedAt.Time.Equal(d.clock.Now()) {
+		t.Errorf("expected a failed start and the following run on the same pod: %+v", cs)
+	}
+}
+
+func TestWaitingPodReportsTheFailedStart(t *testing.T) {
+	const walk = `scenario: failed-start
+arrows: [T-empty-create]
+initial:
+  spec: {replicas: 1, image: runner:v2}
+  pods: [{index: 0, phase: Pending, node: node-a}]
+timeline:
+  - tick: 1
+`
+	ctx := context.Background()
+	d := mustDriver(t, walk)
+	ref := PodRef{Index: 0}
+	name := d.podName(ref)
+	initial, err := d.getPod(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := TimelineEvent{ID: "pod.waiting", Variant: "RunContainerError", Args: EventArgs{Pod: &ref, Reason: "StartError", ExitMessage: "executable missing"}}
+	for count := int32(0); count <= 1; count++ {
+		d.clock.Step(10 * time.Second)
+		if err := d.apply(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.getPod(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := corev1.ContainerStatus{
+			Name: d.containerName(), Image: "runner:v2", RestartCount: count,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "RunContainerError"}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				Reason: "StartError", ExitCode: 128, Message: "executable missing", StartedAt: metav1.Unix(0, 0), FinishedAt: metav1.NewTime(d.clock.Now()),
+			}},
+		}
+		if !apiequality.Semantic.DeepEqual(p.Status.ContainerStatuses, []corev1.ContainerStatus{want}) ||
+			p.Status.Phase != corev1.PodRunning || p.UID == "" || p.UID != initial.UID || p.Spec.NodeName != "node-a" {
+			t.Fatalf("unexpected status after attempt %d: %+v", count+1, p.Status)
+		}
+		backoff := TimelineEvent{ID: "pod.waiting", Variant: "CrashLoopBackOff", Args: EventArgs{Pod: &ref}}
+		d.clock.Step(time.Second)
+		if err := d.apply(ctx, backoff); err != nil {
+			t.Fatal(err)
+		}
+		p, err = d.getPod(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.State.Waiting.Reason = "CrashLoopBackOff"
+		if !apiequality.Semantic.DeepEqual(p.Status.ContainerStatuses, []corev1.ContainerStatus{want}) {
+			t.Fatalf("backoff changed the failed attempt: %+v", p.Status.ContainerStatuses)
+		}
+		for _, kind := range []corev1.PodConditionType{corev1.ContainersReady, corev1.PodReady} {
+			cond := findCondition(p, kind)
+			if cond == nil || cond.Status != corev1.ConditionFalse || cond.Reason != "ContainersNotReady" || cond.Message != "containers with unready status: [main]" {
+				t.Errorf("unexpected %s condition after the failed start: %+v", kind, cond)
+			}
+		}
+	}
+	for _, tc := range []struct{ waiting, reason, container, why string }{
+		{"CrashLoopBackOff", "Error", "", "no running process"},
+		{"CrashLoopBackOff", "StartError", "absent", "declares no container"},
+		{"CrashLoopBackOff", "", "", "exit message needs the reason"},
+	} {
+		ev := event
+		ev.Variant, ev.Args.Reason, ev.Args.Container = tc.waiting, tc.reason, tc.container
+		if err := d.apply(ctx, ev); err == nil || !strings.Contains(err.Error(), tc.why) {
+			t.Errorf("expected %q, got %v", tc.why, err)
+		}
+	}
+	checkReadyAfterFailedStart(t, d, ref)
+}
+
+func checkReadyAfterFailedStart(t *testing.T, d *driver, ref PodRef) {
+	t.Helper()
+	ctx := context.Background()
+	ready := TimelineEvent{ID: "pod.containersReady", Args: EventArgs{Pod: &ref}}
+	d.clock.Step(17 * time.Second)
+	for _, tc := range []struct{ duration, why string }{
+		{"invalid", "duration"}, {"-1s", "between pod creation"}, {"1h", "between pod creation"},
+		{"19s", "before its previous exit"}, {"15s", ""}, {"10s", "different start time"},
+	} {
+		ready.Args.RunningFor = tc.duration
+		err := d.apply(ctx, ready)
+		if tc.why != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.why) {
+				t.Errorf("runningFor=%s: wanted %q, got %v", tc.duration, tc.why, err)
+			}
+			continue
+		}
+		p, getErr := d.getPod(ctx, d.podName(ref))
+		if err != nil || getErr != nil {
+			t.Fatalf("observe readiness: %v, %v", err, getErr)
+		}
+		cs := p.Status.ContainerStatuses[0]
+		if !cs.Ready || cs.RestartCount != 2 || cs.State.Running == nil || !cs.State.Running.StartedAt.Time.Equal(d.clock.Now().Add(-15*time.Second)) ||
+			cs.LastTerminationState.Terminated == nil || cs.LastTerminationState.Terminated.ExitCode != 128 {
+			t.Errorf("unexpected start after backoff: %+v", cs)
+		}
+	}
+}
 
 // TestApplyOperationDeadlineNeedsASlack keeps the harness from inventing a
 // behavioral value the scenario did not state.
@@ -195,6 +431,8 @@ func TestApplyPolicyTuningRewritesEachKnob(t *testing.T) {
 		{"minReadySeconds", "soon", "non-negative number"},
 		{"instanceReadyTimeout", "later", "instanceReadyTimeout"},
 		{"markNotReady", "maybe", "not a boolean"},
+		{"restartPolicy", "RecreateInstance", "not one of"},
+		{"restartPolicy", "none", "not one of"},
 		{"pacing", "x", "not a knob"},
 		{"", "x", "needs a variant"},
 	} {
@@ -455,8 +693,7 @@ timeline:
 // TestApplyNodeLostIsWhatTheEvidenceReads pins the three node-death
 // forms against the engine's own evidence: the taint and the NodeReady
 // transition age from the instant they are written, the gone node reads
-// as gone, the pod leaves Ready for the node lifecycle controller's
-// reason, and the nodeUnreachable clock lands on the threshold.
+// as gone, the pod leaves Ready, and the nodeUnreachable clock lands on the threshold.
 func TestApplyNodeLostIsWhatTheEvidenceReads(t *testing.T) {
 	const bound = `
 scenario: bound-pods
@@ -504,8 +741,8 @@ timeline:
 			t.Fatalf("index %d: evidence inside the threshold reads %s, want %s", index, got, kind)
 		}
 		if index != 2 {
-			if cond := findCondition(pod, corev1.PodReady); cond == nil || cond.Status != corev1.ConditionFalse || cond.Reason != nodeNotReadyReason {
-				t.Fatalf("index %d: the pod leaves Ready for the node's reason, got %+v", index, cond)
+			if cond := findCondition(pod, corev1.PodReady); cond == nil || cond.Status != corev1.ConditionFalse || cond.Reason != "" {
+				t.Fatalf("index %d: the node controller changes only Ready's status and transition time, got %+v", index, cond)
 			}
 		}
 	}
@@ -517,6 +754,15 @@ timeline:
 		if _, got := read(index); got != kind {
 			t.Fatalf("index %d: evidence past the threshold reads %s, want %s", index, got, kind)
 		}
+	}
+	if err := stageRecovery(t, d, "node.recovered: {node: node-0}"); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := read(0); got != evidence.NodeHealthy {
+		t.Fatalf("the kubelet reported Ready on node-0, got %s", got)
+	}
+	if _, got := read(1); got != evidence.NodeNotReady {
+		t.Fatalf("node-1 still has an overdue loss, got %s", got)
 	}
 	if err := lose(2, "UnreachableTaint"); err != nil {
 		t.Fatalf("a gone node may come back tainted: %v", err)
@@ -615,61 +861,234 @@ timeline:
 	}
 }
 
-// TestApplyPodWaitingKeepsTheRunnersRestartRecord pins what a waiting
-// episode leaves on a container that restarted before it: the kubelet
-// keeps the restart count and the last termination while the container
-// waits, which is the record the crash-loop ladder dates its count by.
-// A container that never restarted parks with an empty record.
 func TestApplyPodWaitingKeepsTheRunnersRestartRecord(t *testing.T) {
-	const ready = `
-scenario: ready-pods
+	const walk = `
+scenario: waiting-runner
 arrows: [T-empty-create]
 initial:
-  spec: {replicas: 2, image: registry.example.com/runtime:v1}
+  spec: {replicas: 1, image: registry.example.com/runtime:v1}
+  pods: [{index: 0, phase: Pending}]
+timeline:
+  - tick: 1
+`
+	for _, tc := range []struct {
+		name       string
+		reason     string
+		restarts   int32
+		terminated bool
+		phase      corev1.PodPhase
+	}{
+		{"first pull", "ImagePullBackOff", 0, false, corev1.PodPending},
+		{"first exit", "CrashLoopBackOff", 0, true, corev1.PodRunning},
+		{"restart count alone", "ImagePullBackOff", 1, false, corev1.PodRunning},
+		{"repeated exits", "CrashLoopBackOff", 2, true, corev1.PodRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			d := mustDriver(t, walk)
+			ref := PodRef{Index: 0}
+			name := d.podName(ref)
+			prior := corev1.ContainerState{}
+			if tc.terminated {
+				prior.Terminated = &corev1.ContainerStateTerminated{
+					Reason: "Error", ExitCode: 17, FinishedAt: metav1.NewTime(d.clock.Now()),
+				}
+			}
+			if err := d.patchPod(ctx, name, func(pod *corev1.Pod) {
+				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+					Name: d.containerName(), LastTerminationState: prior, RestartCount: tc.restarts,
+				}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			waiting := TimelineEvent{ID: "pod.waiting", Variant: tc.reason, Args: EventArgs{Pod: &ref, Message: "waiting to start"}}
+			if err := d.apply(ctx, waiting); err != nil {
+				t.Fatal(err)
+			}
+			pod, err := d.getPod(ctx, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pod.Status.Phase != tc.phase {
+				t.Errorf("pod phase = %s, want %s", pod.Status.Phase, tc.phase)
+			}
+			for _, kind := range []corev1.PodConditionType{corev1.PodReady, corev1.ContainersReady} {
+				if cond := findCondition(pod, kind); cond == nil || cond.Status != corev1.ConditionFalse {
+					t.Errorf("%s = %+v, want False", kind, cond)
+				}
+			}
+			want := []corev1.ContainerStatus{{
+				Name: d.containerName(), Image: pod.Spec.Containers[0].Image,
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+					Reason: tc.reason, Message: waiting.Args.Message,
+				}},
+				RestartCount: tc.restarts, LastTerminationState: prior,
+			}}
+			if !apiequality.Semantic.DeepEqual(pod.Status.ContainerStatuses, want) {
+				t.Errorf("container statuses = %+v, want %+v", pod.Status.ContainerStatuses, want)
+			}
+		})
+	}
+}
+
+// TestWaitingAndRestartRecordTheStatedExitCode stages a clean exit behind
+// a backoff wait and behind a restart: both keep reason Completed with
+// code 0, and a walk that omits the code keeps the default.
+func TestWaitingAndRestartRecordTheStatedExitCode(t *testing.T) {
+	const walk = `
+scenario: stated-exit
+arrows: [T-empty-create]
+initial:
+  spec: {replicas: 1, image: registry.example.com/runtime:v1}
   rows:
     - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
-    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
   pods:
     - {index: 0, ready: true, serving: true, routed: true}
-    - {index: 1, ready: true, serving: true, routed: true}
 timeline:
   - tick: 1
 `
 	ctx := context.Background()
-	d := mustDriver(t, ready)
-	restarted := &PodRef{Index: 0}
-	if _, err := applyContainerRestart(ctx, d, TimelineEvent{ID: "pod.containerRestart", Args: EventArgs{Pod: restarted, Message: "Error"}}); err != nil {
-		t.Fatalf("restart: %v", err)
+	d := mustDriver(t, walk)
+	ref := PodRef{Index: 0}
+	name := d.podName(ref)
+	zero := int32(0)
+	waiting := TimelineEvent{ID: "pod.waiting", Variant: "CrashLoopBackOff",
+		Args: EventArgs{Pod: &ref, Reason: "Completed", ExitCode: &zero, Message: "back-off restarting failed container"}}
+	if err := d.apply(ctx, waiting); err != nil {
+		t.Fatalf("waiting with a stated code: %v", err)
 	}
-	waiting := TimelineEvent{ID: "pod.waiting", Variant: "CrashLoopBackOff", Args: EventArgs{Pod: restarted, Message: "back-off restarting failed container"}}
-	if _, err := applyPodWaiting(ctx, d, waiting); err != nil {
-		t.Fatalf("waiting: %v", err)
-	}
-	pod, err := d.getPod(ctx, d.podName(*restarted))
+	pod, err := d.getPod(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pod.Status.ContainerStatuses) != 1 {
-		t.Fatalf("one container status expected, got %+v", pod.Status.ContainerStatuses)
+	if last := pod.Status.ContainerStatuses[0].LastTerminationState.Terminated; last == nil ||
+		last.Reason != "Completed" || last.ExitCode != 0 {
+		t.Fatalf("the wait should keep the clean exit, got %+v", last)
+	}
+	restart := TimelineEvent{ID: "pod.containerRestart", Args: EventArgs{Pod: &ref}}
+	if err := d.apply(ctx, restart); err != nil {
+		t.Fatalf("resume after backoff: %v", err)
+	}
+	d.clock.Step(time.Second)
+	restart.Args.Message, restart.Args.ExitCode = "Completed", &zero
+	if err := d.apply(ctx, restart); err != nil {
+		t.Fatalf("restart with a stated code: %v", err)
+	}
+	pod, err = d.getPod(ctx, name)
+	if err != nil {
+		t.Fatal(err)
 	}
 	cs := pod.Status.ContainerStatuses[0]
-	if cs.State.Waiting == nil || cs.State.Waiting.Reason != "CrashLoopBackOff" {
-		t.Fatalf("the container must wait in CrashLoopBackOff, got %+v", cs.State)
+	if last := cs.LastTerminationState.Terminated; last == nil || last.Reason != "Completed" ||
+		last.ExitCode != 0 || cs.State.Running == nil {
+		t.Fatalf("the restart should keep the clean exit beside the new run, got %+v", cs)
 	}
-	if cs.RestartCount != 1 || cs.LastTerminationState.Terminated == nil || cs.LastTerminationState.Terminated.Reason != "Error" {
-		t.Fatalf("the restart record must survive the waiting episode, got restartCount=%d lastState=%+v", cs.RestartCount, cs.LastTerminationState)
+	plain := TimelineEvent{ID: "pod.containerRestart", Args: EventArgs{Pod: &ref, Message: "Error"}}
+	if err := d.apply(ctx, plain); err != nil {
+		t.Fatalf("restart with no stated code: %v", err)
 	}
-	never := &PodRef{Index: 1}
-	waiting.Args.Pod = never
-	if _, err := applyPodWaiting(ctx, d, waiting); err != nil {
-		t.Fatalf("waiting: %v", err)
-	}
-	pod, err = d.getPod(ctx, d.podName(*never))
+	pod, err = d.getPod(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cs := pod.Status.ContainerStatuses[0]; cs.RestartCount != 0 || cs.LastTerminationState.Terminated != nil {
-		t.Fatalf("a container that never restarted parks with an empty record, got restartCount=%d lastState=%+v", cs.RestartCount, cs.LastTerminationState)
+	if last := pod.Status.ContainerStatuses[0].LastTerminationState.Terminated; last == nil || last.ExitCode != 1 {
+		t.Fatalf("a walk that omits the code should keep the default, got %+v", last)
+	}
+}
+
+// A stated code belongs to a published exit of a process that ran.
+func TestStatedExitCodeRefusesContradictions(t *testing.T) {
+	const walk = `
+scenario: stated-exit-refused
+arrows: [T-empty-create]
+initial:
+  spec: {replicas: 1, image: registry.example.com/runtime:v1}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+`
+	zero, wild := int32(0), int32(300)
+	ref := PodRef{Index: 0}
+	for _, tc := range []struct {
+		name  string
+		event TimelineEvent
+		want  string
+	}{
+		{"code without reason", TimelineEvent{ID: "pod.waiting", Variant: "CrashLoopBackOff",
+			Args: EventArgs{Pod: &ref, ExitCode: &zero}}, "needs the reason"},
+		{"restart without reason", TimelineEvent{ID: "pod.containerRestart",
+			Args: EventArgs{Pod: &ref, ExitCode: &zero}}, "needs the reason"},
+		{"code with failed start", TimelineEvent{ID: "pod.waiting", Variant: "CrashLoopBackOff",
+			Args: EventArgs{Pod: &ref, Reason: "StartError", ExitCode: &zero}}, "never ran"},
+		{"code outside range", TimelineEvent{ID: "pod.waiting", Variant: "CrashLoopBackOff",
+			Args: EventArgs{Pod: &ref, Reason: "Completed", ExitCode: &wild}}, "outside the 0 to 255"},
+		{"code with unpublished termination", TimelineEvent{ID: "pod.containerRestart",
+			Args: EventArgs{Pod: &ref, Termination: "unpublished", ExitCode: &zero}}, "needs the termination published"},
+		{"restart code outside range", TimelineEvent{ID: "pod.containerRestart",
+			Args: EventArgs{Pod: &ref, Message: "Completed", ExitCode: &wild}}, "outside the 0 to 255"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := mustDriver(t, walk)
+			if err := d.apply(context.Background(), tc.event); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want a refusal naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRestartCannotGiveAWaitingRunnerAnotherExit(t *testing.T) {
+	const walk = `scenario: resume-after-backoff
+arrows: [T-empty-create]
+initial:
+  spec: {replicas: 1, image: runner:v1}
+  pods: [{index: 0, node: node-a, ready: true}]
+timeline:
+  - tick: 1
+`
+	d := mustDriver(t, walk)
+	ref := PodRef{Index: 0}
+	outOfMemory, clean := int32(137), int32(0)
+	d.clock.Step(time.Second)
+	finished := d.clock.Now()
+	wait := TimelineEvent{ID: "pod.waiting", Variant: "CrashLoopBackOff",
+		Args: EventArgs{Pod: &ref, Reason: "OOMKilled", ExitCode: &outOfMemory}}
+	if err := d.apply(t.Context(), wait); err != nil {
+		t.Fatal(err)
+	}
+	d.clock.Step(time.Second)
+	wait.Args = EventArgs{Pod: &ref}
+	if err := d.apply(t.Context(), wait); err != nil {
+		t.Fatal(err)
+	}
+	restart := TimelineEvent{ID: "pod.containerRestart", Args: EventArgs{Pod: &ref, Message: "Completed"}}
+	for _, code := range []*int32{&clean, nil} {
+		restart.Args.ExitCode = code
+		if err := d.apply(t.Context(), restart); err == nil || !strings.Contains(err.Error(), "no running process") {
+			t.Fatalf("expected the restart to refuse a second exit during the same wait, got %v", err)
+		}
+	}
+	restart.Args = EventArgs{Pod: &ref}
+	if err := d.apply(t.Context(), restart); err != nil {
+		t.Fatal(err)
+	}
+	pod, err := d.getPod(t.Context(), d.podName(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := pod.Status.ContainerStatuses[0].LastTerminationState.Terminated
+	if last == nil || last.Reason != "OOMKilled" || last.ExitCode != outOfMemory ||
+		last.StartedAt.IsZero() || !last.FinishedAt.Time.Equal(finished) {
+		t.Fatalf("the next run must keep the observed exit, got %+v", last)
+	}
+	if err := d.apply(t.Context(), wait); err != nil {
+		t.Fatal(err)
+	}
+	restart.Args.Message = "Error"
+	if err := d.apply(t.Context(), restart); err != nil {
+		t.Fatalf("the next wait can report its exit at restart: %v", err)
 	}
 }
 
@@ -792,6 +1211,9 @@ timeline:
 	}
 	if !evidence.PodRunningNotReady(pod) || !evidence.ContainersUnreadyPastGrace(pod, d.clock.Now(), time.Minute) {
 		t.Fatalf("the never-served pod reads running, not ready and past the grace: %+v", pod.Status)
+	}
+	if running := pod.Status.ContainerStatuses[0].State.Running; running == nil || !running.StartedAt.Time.Equal(before) {
+		t.Errorf("the unready runner first started at %v, got %+v", before, running)
 	}
 
 	d.cfg.StuckPodGrace = ""
@@ -981,16 +1403,12 @@ timeline:
 	}
 }
 
-// TestApplyGateDenyStagesADrainAnswerForAPodAndAStartAnswerForEveryStart
-// keeps gate.deny an honest answer: the Pairing hold is the drain-time
-// answer, it names a pod and carries the reason the gate would give; a
-// start-time answer (Ratio, Sequential, Budget) names no pod and stands
-// for every fresh start; a hold with no reason, a start-time answer with
-// a pod, or an answer of the plan gate or the retry record fails the run.
+// A scenario can supply a peer's answer while the local plan and retry
+// record continue to govern the component's own attempts.
 func TestApplyGateDenyStagesADrainAnswerForAPodAndAStartAnswerForEveryStart(t *testing.T) {
 	d := &driver{opts: DefaultOptions()}
 	pod := &PodRef{Index: 0, Ordinal: 1}
-	for _, variant := range []string{"RetryBlock", "Held", "Plan"} {
+	for _, variant := range []string{"RetryBlock", "Plan"} {
 		if _, err := applyGateDeny(context.Background(), d, TimelineEvent{ID: "gate.deny", Variant: variant, Args: EventArgs{Message: "x"}}); err == nil || !strings.Contains(err.Error(), "can be staged") {
 			t.Fatalf("%s: expected the cannot-be-staged error, got %v", variant, err)
 		}
@@ -1018,6 +1436,11 @@ func TestApplyGateDenyStagesADrainAnswerForAPodAndAStartAnswerForEveryStart(t *t
 	}
 	if detail != "gate=Ratio" || d.startHold.gate != types.RolloutHoldGateRatio || d.startHold.reason != "engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving)" {
 		t.Fatalf("the start-time hold must be recorded with its gate and reason, got detail=%q hold=%+v", detail, d.startHold)
+	}
+	const reason = "the decoder exhausted its retries"
+	detail, err = applyGateDeny(context.Background(), d, TimelineEvent{ID: "gate.deny", Variant: "Held", Args: EventArgs{Message: reason}})
+	if err != nil || detail != "gate=Held" || d.startHold.gate != types.RolloutHoldGateHeld || d.startHold.reason != reason {
+		t.Fatalf("staging the decoder's stop returned %q, %v and hold %+v", detail, err, d.startHold)
 	}
 }
 
@@ -1281,5 +1704,45 @@ timeline:
 `
 	if _, err := Parse([]byte(startsWrong), Vocabulary{}); err == nil || !strings.Contains(err.Error(), "initial.spec.requests") {
 		t.Fatalf("a scenario that starts with such an amount must not load: %v", err)
+	}
+}
+
+// TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing covers the
+// removal event: it names the pod in the trace, leaves every pod alone,
+// needs the pod it names, and still applies once that pod is gone.
+func TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing(t *testing.T) {
+	const walk = `scenario: removal-marks-a-break-gone
+arrows: [T-empty-create]
+initial:
+  spec: {replicas: 1, image: runner:v1}
+  pods: [{index: 0, phase: Pending, node: node-a}]
+timeline:
+  - tick: 1
+`
+	ctx := t.Context()
+	d := mustDriver(t, walk)
+	ref := PodRef{Index: 0}
+	before, err := d.getPod(ctx, d.podName(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "pod=" + before.Name
+	got, err := eventAppliers["pod.causeRemoved"](ctx, d, TimelineEvent{ID: "pod.causeRemoved", Args: EventArgs{Pod: &ref}})
+	if err != nil || got != want {
+		t.Fatalf("the trace names the pod the break left: %q, %v", got, err)
+	}
+	after, err := d.getPod(ctx, d.podName(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !apiequality.Semantic.DeepEqual(before, after) {
+		t.Fatalf("the removal changes no pod: %+v vs %+v", before, after)
+	}
+	if _, err := eventAppliers["pod.causeRemoved"](ctx, d, TimelineEvent{ID: "pod.causeRemoved"}); err == nil {
+		t.Fatal("a removal that names no pod must be refused")
+	}
+	gone := PodRef{Index: 9}
+	if _, err := eventAppliers["pod.causeRemoved"](ctx, d, TimelineEvent{ID: "pod.causeRemoved", Args: EventArgs{Pod: &gone}}); err != nil {
+		t.Fatalf("a removal stages even when its pod is already gone: %v", err)
 	}
 }

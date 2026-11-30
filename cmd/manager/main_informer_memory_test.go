@@ -42,21 +42,12 @@ const (
 	// cacheSyncWait bounds a cache start; a sync that takes longer is a
 	// failure, not a slow machine.
 	cacheSyncWait = 2 * time.Minute
-	// lockPods and lockReplicas are the counts the lock measures at: the
-	// per-object cost is the slope between the smaller and the larger run,
-	// so the cache's own fixed cost cancels. Every replica carries
-	// lockReplicaRows rows, the largest reference replica, and the
-	// Instance cost is the slope over replicas of that one size: the decoded
-	// rows of a replica grow in steps with its row count, so a slope between
-	// two row counts of one replica moves by up to a quarter with the counts
-	// chosen. The fixed cost differs by tens of kilobytes from one sample to
-	// the next; eight replicas of 4,000 rows cost megabytes, which keeps that
-	// margin under one percent of the slope.
-	lockPods          = 1000
-	lockPodsLarge     = 2000
-	lockReplicaRows   = 4000
-	lockReplicas      = 2
-	lockReplicasLarge = 10
+	lockPods      = 1000
+	lockPodsLarge = 2000
+	// Keep the row count per replica fixed so its decoded slices have
+	// the same capacity at both cache sizes.
+	lockReplicaRows = 4000
+	lockReplicas    = 2
 	// lockPodsFleet is the most pods one replica puts on a cluster in a
 	// large install. Beside the slope, the lock records what the manager's
 	// cache holds per pod over lockPods and over lockPodsFleet pods beyond
@@ -177,8 +168,9 @@ func startManagerCache(tb testing.TB, c cache.Cache) *runningCache {
 		<-done
 	}
 	var pods toolscache.Indexer
+	// The timed wait below covers the first list for every informer.
 	for _, obj := range []client.Object{&corev1.Pod{}, &v1beta1.InferenceReplica{}, &v1beta1.InferenceService{}} {
-		informer, err := c.GetInformer(ctx, obj)
+		informer, err := c.GetInformer(ctx, obj, cache.BlockUntilSynced(false))
 		if err != nil {
 			stop()
 			tb.Fatal(err)
@@ -350,14 +342,14 @@ var warmUpOnce sync.Once
 // cache over them and reads what the cache holds once the server has
 // dropped its own copy of the bytes, cacheSamples times. forget names the
 // kinds the server drops before the reading.
-func measureCache(tb testing.TB, variant podCacheVariant, initialEvents bool, build func() []client.Object, forget ...client.Object) cacheReading {
+func measureCache(tb testing.TB, variant podCacheVariant, initialEvents bool, wantReplicas int, build func() []client.Object, forget ...client.Object) cacheReading {
 	tb.Helper()
 	warmUpOnce.Do(func() {
-		measureCacheOnce(tb, cachedAsTheManagerDoes, false, func() []client.Object { return podObjects(100, fleetPod) }, &corev1.Pod{})
+		measureCacheOnce(tb, cachedAsTheManagerDoes, false, 0, func() []client.Object { return podObjects(100, fleetPod) }, &corev1.Pod{})
 	})
 	samples := make([]cacheReading, cacheSamples)
 	for i := range samples {
-		samples[i] = measureCacheOnce(tb, variant, initialEvents, build, forget...)
+		samples[i] = measureCacheOnce(tb, variant, initialEvents, wantReplicas, build, forget...)
 	}
 	return combineSamples(samples)
 }
@@ -400,7 +392,7 @@ func median(values []int64) int64 {
 	return (sorted[count/2-1] + sorted[count/2]) / 2
 }
 
-func measureCacheOnce(tb testing.TB, variant podCacheVariant, initialEvents bool, build func() []client.Object, forget ...client.Object) cacheReading {
+func measureCacheOnce(tb testing.TB, variant podCacheVariant, initialEvents bool, wantReplicas int, build func() []client.Object, forget ...client.Object) cacheReading {
 	tb.Helper()
 	server := fleetServer(tb, initialEvents)
 	c := managerCache(tb, server, variant)
@@ -416,8 +408,11 @@ func measureCacheOnce(tb testing.TB, variant podCacheVariant, initialEvents bool
 		server.Forget(kind)
 	}
 	after := readSettledLiveHeap()
-	running.stop()
-	server.Close()
+	defer server.Close()
+	defer running.stop()
+	if wantReplicas > 0 {
+		checkCachedReplicaCount(tb, c, wantReplicas)
+	}
 	return cacheReading{
 		objects:     count,
 		heapAlloc:   int64(after.alloc) - int64(before.alloc),
@@ -426,6 +421,18 @@ func measureCacheOnce(tb testing.TB, variant podCacheVariant, initialEvents bool
 		sync:        elapsed,
 
 		heapInuseTotal: int64(after.inuse),
+	}
+}
+
+// Listing replicas allocates a result slice, so check their count after reading the heap.
+func checkCachedReplicaCount(tb testing.TB, c cache.Cache, want int) {
+	tb.Helper()
+	var replicas v1beta1.InferenceReplicaList
+	if err := c.List(context.Background(), &replicas, client.UnsafeDisableDeepCopy); err != nil {
+		tb.Fatalf("could not count the replicas in the cache (%v)", err)
+	}
+	if got := len(replicas.Items); got != want {
+		tb.Fatalf("the cache holds %d replicas, want %d for the memory reading", got, want)
 	}
 }
 
@@ -449,7 +456,7 @@ func podObjects(count int, build func(int) *corev1.Pod) []client.Object {
 // measurePods measures the cache over count pods listed at start.
 func measurePods(tb testing.TB, count int, variant podCacheVariant, initialEvents bool, build func(int) *corev1.Pod) cacheReading {
 	tb.Helper()
-	return measureCache(tb, variant, initialEvents, func() []client.Object { return podObjects(count, build) }, &corev1.Pod{})
+	return measureCache(tb, variant, initialEvents, 0, func() []client.Object { return podObjects(count, build) }, &corev1.Pod{})
 }
 
 // measureReplicas measures the cache over count replicas, each with the
@@ -463,7 +470,7 @@ func measureReplicas(tb testing.TB, count int, rows []v1beta1.OMENativeInstanceS
 		}
 		return append(objects, fleetInferenceService(len(rows)))
 	}
-	return measureCache(tb, cachedAsTheManagerDoes, false, build, &v1beta1.InferenceReplica{}, &v1beta1.InferenceService{})
+	return measureCache(tb, cachedAsTheManagerDoes, false, count, build, &v1beta1.InferenceReplica{}, &v1beta1.InferenceService{})
 }
 
 // watchReading is the allocations one pod costs when it arrives as a watch
@@ -553,12 +560,15 @@ var replicaShapes = []struct {
 	name            string
 	rows            func(int) []v1beta1.OMENativeInstanceStatus
 	form            irstatus.Encoding
+	extraReplicas   int
 	lockBytes       bool
 	lockAllocations bool
 }{
-	{name: "columns-uniform", rows: irstatustest.UniformRows, form: irstatus.EncodingColumnarV2},
-	{name: "columns-ready-since", rows: irstatustest.ReadySinceRows, form: irstatus.EncodingColumnarV2, lockBytes: true},
-	{name: "plain-list", rows: irstatustest.UniformRows, form: irstatus.EncodingDenseV1, lockBytes: true, lockAllocations: true},
+	{name: "columns-uniform", rows: irstatustest.UniformRows, form: irstatus.EncodingColumnarV2, extraReplicas: 8},
+	// A replica with compact ready times holds about 30 KB. Measure enough
+	// replicas for their combined size to outweigh unrelated heap changes.
+	{name: "columns-ready-since", rows: irstatustest.ReadySinceRows, form: irstatus.EncodingColumnarV2, extraReplicas: 128, lockBytes: true},
+	{name: "plain-list", rows: irstatustest.UniformRows, form: irstatus.EncodingDenseV1, extraReplicas: 8, lockBytes: true, lockAllocations: true},
 }
 
 // TestInformerMemoryStaysWithinBudget holds the bytes one pod and one
@@ -576,7 +586,7 @@ func TestInformerMemoryStaysWithinBudget(t *testing.T) {
 	defer bytesGolden.Close()
 	defer allocationsGolden.Close()
 
-	empty := measureCache(t, cachedAsTheManagerDoes, false, func() []client.Object { return nil })
+	empty := measureCache(t, cachedAsTheManagerDoes, false, 0, func() []client.Object { return nil })
 	for _, variant := range []podCacheVariant{cachedAsTheManagerDoes, cachedWithManagedFieldsStrippedOnly, cachedAsServed} {
 		small := measurePods(t, lockPods, variant, false, fleetPod)
 		large := measurePods(t, lockPodsLarge, variant, false, fleetPod)
@@ -597,12 +607,15 @@ func TestInformerMemoryStaysWithinBudget(t *testing.T) {
 			continue
 		}
 		rows := shape.rows(lockReplicaRows)
+		replicas := lockReplicas + shape.extraReplicas
 		small := measureReplicas(t, lockReplicas, rows, shape.form)
-		large := measureReplicas(t, lockReplicasLarge, rows, shape.form)
-		instances := int64((lockReplicasLarge - lockReplicas) * lockReplicaRows)
-		t.Logf("%s: live heap samples %v B with %d replicas, %v B with %d replicas of %d rows", shape.name, small.heapSamples, lockReplicas, large.heapSamples, lockReplicasLarge, lockReplicaRows)
+		large := measureReplicas(t, replicas, rows, shape.form)
+		instances := int64(shape.extraReplicas * lockReplicaRows)
+		heapBytes := perThousand(large.heapAlloc, small.heapAlloc, instances)
+		t.Logf("%s: live heap samples %v B with %d replicas, %v B with %d replicas of %d rows (%d B per 1000 instances)",
+			shape.name, small.heapSamples, lockReplicas, large.heapSamples, replicas, lockReplicaRows, heapBytes)
 		if shape.lockBytes {
-			bytesGolden.CheckCount("instance/live-heap-bytes-per-1000-instances/"+shape.name, perThousand(large.heapAlloc, small.heapAlloc, instances))
+			bytesGolden.CheckCount("instance/live-heap-bytes-per-1000-instances/"+shape.name, heapBytes)
 		}
 		allocations := perThousand(large.allocations, small.allocations, instances)
 		if shape.lockAllocations {
@@ -644,7 +657,7 @@ func TestInformerMemoryReadings(t *testing.T) {
 	perThousandPods := func(r cacheReading, field int64) string {
 		return mb(field * 1000 / int64(r.objects))
 	}
-	empty := measureCache(t, cachedAsTheManagerDoes, false, func() []client.Object { return nil })
+	empty := measureCache(t, cachedAsTheManagerDoes, false, 0, func() []client.Object { return nil })
 	t.Logf("empty cache, five informers: live heap %s (in use %s), %d allocations, sync %s", mb(empty.heapAlloc), mb(empty.heapInuse), empty.allocations, empty.sync)
 
 	t.Logf("pods | cached | protocol | live heap per 1,000 pods | heap in use, whole process | allocations per pod | sync")
@@ -701,14 +714,16 @@ func TestInformerMemoryReadings(t *testing.T) {
 	events := measureWatchEvents(t, 10000)
 	t.Logf("watch events at 10,000 pods: %d allocations per added pod, %d per modified pod", events.added, events.modified)
 
-	t.Logf("replica form | live heap per 1,000 Instances (slope over %d to %d replicas of %d rows) | allocations per 1,000 Instances | live heap of one replica", lockReplicas, lockReplicasLarge, lockReplicaRows)
+	t.Logf("replica form | replicas of %d rows | live heap per 1,000 Instances | allocations per 1,000 Instances | live heap of one replica", lockReplicaRows)
 	for _, shape := range replicaShapes {
 		rows := shape.rows(lockReplicaRows)
+		replicas := lockReplicas + shape.extraReplicas
 		small := measureReplicas(t, lockReplicas, rows, shape.form)
-		large := measureReplicas(t, lockReplicasLarge, rows, shape.form)
-		instances := int64((lockReplicasLarge - lockReplicas) * lockReplicaRows)
-		t.Logf("%s | %s | %d | %s", shape.name, mb(perThousand(large.heapAlloc, small.heapAlloc, instances)), perThousand(large.allocations, small.allocations, instances), mb((large.heapAlloc-small.heapAlloc)/int64(lockReplicasLarge-lockReplicas)))
+		large := measureReplicas(t, replicas, rows, shape.form)
+		instances := int64(shape.extraReplicas * lockReplicaRows)
+		t.Logf("%s | %d to %d | %s | %d | %s", shape.name, lockReplicas, replicas, mb(perThousand(large.heapAlloc, small.heapAlloc, instances)),
+			perThousand(large.allocations, small.allocations, instances), mb((large.heapAlloc-small.heapAlloc)/int64(shape.extraReplicas)))
 	}
-	service := measureCache(t, cachedAsTheManagerDoes, false, func() []client.Object { return []client.Object{fleetInferenceService(1000)} }, &v1beta1.InferenceService{})
+	service := measureCache(t, cachedAsTheManagerDoes, false, 0, func() []client.Object { return []client.Object{fleetInferenceService(1000)} }, &v1beta1.InferenceService{})
 	t.Logf("one InferenceService: live heap %s beyond the empty cache, %d allocations", mb(service.heapAlloc-empty.heapAlloc), service.allocations-empty.allocations)
 }

@@ -276,6 +276,7 @@ func startForce(in ReconcileInputs, cs *v1beta1.CanaryStatus, runID string) {
 	}
 	cs.Failed = nil
 	cs.CapacityWaitSince = nil
+	cs.StepHold = nil
 	cs.PreStepHold = false
 	emit(in.Recorder, in.ISVC, corev1.EventTypeWarning, EventReasonRolloutForceStarted,
 		"%s canary forced to 100%% (Disruptive) for run %s: every Instance still on revision %s is replaced at once, and the service serves nothing until revision %s is Ready; reason: %s",

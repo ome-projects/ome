@@ -138,3 +138,78 @@ func TestStableSide_AStoppedUnitKeepsOneStableSideToo(t *testing.T) {
 		"the 100% share of the traffic is back on engine stable revision old",
 		"the 100% share of the traffic is back on decoder stable revision decold")
 }
+
+func TestFirstSplit_TheOldEngineAndDecoderBothHaveToServe(t *testing.T) {
+	t.Run("both first warn at the split", func(t *testing.T) { checkPairedFirstSplit(t, false) })
+	t.Run("the engine warned during the wait", func(t *testing.T) { checkPairedFirstSplit(t, true) })
+}
+
+func checkPairedFirstSplit(t *testing.T, engineWarned bool) {
+	t.Helper()
+	isvc, in, first := eightByEight(fourSteps(), map[string]int32{"new": 1})
+	if engineWarned {
+		writeTraffic(isvc, v1beta1.EngineComponent, "new", "old", pdCanaryProtocol, pdStableProtocol, 0)
+	}
+	decoderOf(&in, 0, 0, false, nil)
+	mustReconcile(t, isvc, in)
+	if engineWarned {
+		expectOneEvent(t, first, EventReasonCanaryTrafficOffStable, "no pod serves engine stable revision old", "100% share")
+	} else {
+		expectNoEvents(t, first)
+	}
+
+	decoderOf(&in, 1, 0, true, nil)
+	mustReconcile(t, isvc, in)
+	unitAllOnCanary(t, isvc)
+
+	recovery := record.NewFakeRecorder(16)
+	in.Recorder = recovery
+	if engineWarned {
+		decoderOf(&in, 1, 7, true, nil)
+	} else {
+		enginePods(&in, map[string]int32{"new": 1, "old": 7}, nil)
+	}
+	mustReconcile(t, isvc, in)
+	unitAllOnCanary(t, isvc)
+	expectNoEvents(t, recovery)
+
+	enginePods(&in, map[string]int32{"new": 1, "old": 7}, nil)
+	decoderOf(&in, 1, 7, true, nil)
+	mustReconcile(t, isvc, in)
+	expectTargets(t, isvc, v1beta1.EngineComponent, map[string]trafficWant{
+		"new": {percent: 10, protocol: pdCanaryProtocol, latest: true},
+		"old": {percent: 90, protocol: pdStableProtocol},
+	})
+	expectTargets(t, isvc, v1beta1.DecoderComponent, map[string]trafficWant{
+		"decnew": {percent: 10, protocol: pdCanaryProtocol, latest: true},
+		"decold": {percent: 90, protocol: pdStableProtocol},
+	})
+	expectOneEvent(t, recovery, EventReasonCanaryTrafficBackOnStable, "the 90% share of the traffic is back on engine", "back on decoder")
+	words := []string{"no pod serves decoder stable revision decold", "serves on every member again"}
+	if !engineWarned {
+		words = append(words, "no pod serves engine stable revision old")
+	}
+	expectOneEvent(t, first, EventReasonCanaryTrafficOffStable, words...)
+}
+
+func TestServingIntermediateEngineAllowsTheOldDecoderToTakeTraffic(t *testing.T) {
+	isvc, in, rec := eightByEight(fourSteps(), map[string]int32{"new": 1})
+	writeTraffic(isvc, v1beta1.EngineComponent, "new", "old", pdCanaryProtocol, pdStableProtocol, 0)
+	decoderOf(&in, 0, 0, false, nil)
+	mustReconcile(t, isvc, in)
+	expectOneEvent(t, rec, EventReasonCanaryTrafficOffStable, "100% share")
+	enginePods(&in, map[string]int32{"new": 1, "middle": 1}, nil)
+	decoderOf(&in, 1, 0, true, nil)
+	mustReconcile(t, isvc, in)
+	unitAllOnCanary(t, isvc)
+	expectOneEvent(t, rec, EventReasonCanaryTrafficOffStable, "decoder stable revision decold",
+		"the traffic returns to a stable revision when a pod of it serves again")
+	decoderOf(&in, 1, 7, true, nil)
+	mustReconcile(t, isvc, in)
+	expectTargets(t, isvc, v1beta1.EngineComponent, map[string]trafficWant{
+		"new": {percent: 10, protocol: pdCanaryProtocol, latest: true}, "middle": {percent: 90},
+	})
+	expectTargets(t, isvc, v1beta1.DecoderComponent, map[string]trafficWant{
+		"decnew": {percent: 10, protocol: pdCanaryProtocol, latest: true}, "decold": {percent: 90, protocol: pdStableProtocol},
+	})
+}

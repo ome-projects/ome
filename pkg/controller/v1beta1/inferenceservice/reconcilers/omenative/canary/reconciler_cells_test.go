@@ -2,6 +2,7 @@ package canary
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +77,13 @@ var cellAlso = map[string]func(t *testing.T, isvc *v1beta1.InferenceService){
 	// A breach that lands while a canary pod is being rebuilt is counted.
 	"canary/Serving[A,short]/sample[fail]":                failedChecks(1),
 	"canary/Serving[A,onlyPod,short]/sample[failAtLimit]": failedChecks(3),
+
+	// The explanation stays visible through timeout and clears when the replica admits the start.
+	"canary/Staging/budgetSpent":                   stepHoldNamesTheBudget,
+	"canary/Staging/budgetSpent[again]":            stepHoldSinceKept,
+	"canary/Staging/budgetSpent[admitted]":         stepHoldCleared,
+	"canary/Staging/budgetSpent[thenReadyTimeout]": stepHoldNamesTheBudget,
+	"canary/Staging[final]/budgetSpent":            stepHoldNamesTheBudget,
 }
 
 type cellWant struct {
@@ -1230,6 +1238,36 @@ func waitCleared(t *testing.T, isvc *v1beta1.InferenceService) {
 	}
 }
 
+func stepHoldNamesTheBudget(t *testing.T, isvc *v1beta1.InferenceService) {
+	t.Helper()
+	hold := rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent).StepHold
+	if hold == nil || hold.Gate != v1beta1.RolloutHoldGateBudget {
+		t.Fatalf("the step hold must be the Budget gate's, got %+v", hold)
+	}
+	for _, want := range []string{"budget 1 exhausted (would become 2)", "engine Instance 0 is down (Failed: CreateContainerConfigError", "ready timeout of 15m0s"} {
+		if !strings.Contains(hold.Reason, want) {
+			t.Errorf("the step hold names %q; got %q", want, hold.Reason)
+		}
+	}
+}
+
+// stepHoldSinceKept reads the hold's start kept from the pass that first
+// read it, a cadence before this one.
+func stepHoldSinceKept(t *testing.T, isvc *v1beta1.InferenceService) {
+	t.Helper()
+	stepHoldNamesTheBudget(t, isvc)
+	if since := rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent).StepHold.Since; !since.Time.Equal(time.Unix(1000, 0)) {
+		t.Errorf("the hold keeps the start of its first pass, got %v", since)
+	}
+}
+
+func stepHoldCleared(t *testing.T, isvc *v1beta1.InferenceService) {
+	t.Helper()
+	if rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent).StepHold != nil {
+		t.Error("the step hold must be cleared once the start is admitted")
+	}
+}
+
 // failedChecks reads the step's failing checks at want: a breach that lands
 // while a canary pod is being rebuilt is counted, since the metric gate is
 // read for a retreat under the loss.
@@ -1429,6 +1467,29 @@ func otherGroupRunNewSteps(steps []v1beta1.RolloutGroupStep) func(*v1beta1.Infer
 func evReplicasUp(_ *v1beta1.InferenceService, in *ReconcileInputs) { in.DesiredReplicas = 8 }
 func evCapacityDropped(_ *v1beta1.InferenceService, in *ReconcileInputs) {
 	in.PerRevisionPods = map[string]int32{"new": 1, "old": 2}
+}
+
+// Instance 0 needs its missing ConfigMap key before another engine can stop.
+func evBudgetSpent(_ *v1beta1.InferenceService, in *ReconcileInputs) {
+	in.StartHold = &StartHold{
+		Target: "svc-engine-new",
+		Reason: "per-Component unavailability budget 1 exhausted (would become 2)",
+		Down:   []InstanceDown{{Index: 0, Detail: "Failed: CreateContainerConfigError: couldn't find key value in ConfigMap ns/svc-config"}},
+	}
+}
+
+// A replica can admit the start before any new pod becomes ready.
+func evBudgetAdmitted(_ *v1beta1.InferenceService, in *ReconcileInputs) { in.StartHold = nil }
+
+// The next pass begins with the explanation from the first budget refusal.
+func fixtureStagingBudgetHeld(t *testing.T) (*v1beta1.InferenceService, ReconcileInputs) {
+	t.Helper()
+	isvc, in := fixtureStaging(t)
+	evBudgetSpent(isvc, &in)
+	mustReconcile(t, isvc, in)
+	stepHoldNamesTheBudget(t, isvc)
+	in.Now = in.Now.Add(reconcileRequeue)
+	return isvc, in
 }
 func evDrainingCapacityDropped(_ *v1beta1.InferenceService, in *ReconcileInputs) {
 	in.PerRevisionPods = map[string]int32{"new": 2, "old": 1}
@@ -2343,6 +2404,12 @@ func TestReconcileCells(t *testing.T) {
 		// already clocked: the step and its clock stay, and the split follows the pods that serve
 		{"canary/Staging/capacityDropped", fixtureStagingServing, evCapacityDropped, cellWant{state: staging, phase: v1beta1.RolloutPhasePending, step: 1, active: true}},
 		{"canary/Staging[final]/capacityDropped", fixtureStagingFinalServing, evCapacityDropped, cellWant{state: staging, phase: v1beta1.RolloutPhasePending, step: 1, active: true}},
+		// One unavailable instance spends the allowance. The step explains the wait until its readiness timeout.
+		{"canary/Staging/budgetSpent", fixtureStaging, evBudgetSpent, cellWant{state: staging, phase: v1beta1.RolloutPhasePending, active: true}},
+		{"canary/Staging/budgetSpent[again]", fixtureStagingBudgetHeld, evBudgetSpent, cellWant{state: staging, phase: v1beta1.RolloutPhasePending, active: true}},
+		{"canary/Staging/budgetSpent[admitted]", fixtureStagingBudgetHeld, evBudgetAdmitted, cellWant{state: staging, phase: v1beta1.RolloutPhasePending, active: true}},
+		{"canary/Staging/budgetSpent[thenReadyTimeout]", fixtureStagingBudgetHeld, evReadyTimeout, cellWant{state: failed, phase: v1beta1.RolloutPhaseFailed, active: true}},
+		{"canary/Staging[final]/budgetSpent", fixtureStagingFinal, evBudgetSpent, cellWant{state: staging, phase: v1beta1.RolloutPhasePending, step: 1, active: true}},
 		{"canary/Draining[capacityShort,inWindow]/capacityDropped", fixtureDrainingShortInWindow, evDrainingCapacityDroppedDeeper, cellWant{state: draining, phase: v1beta1.RolloutPhasePromoting, step: 1, active: true}},
 		{"canary/Draining[capacityShort]/capacityDropped", fixtureDrainingShort, evDrainingCapacityDroppedDeeper, cellWant{state: draining, phase: v1beta1.RolloutPhasePromoting, step: 1, active: true}},
 		// a canary pod lost after the cutover completed is the workload's repair, not a canary state

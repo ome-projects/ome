@@ -1,6 +1,7 @@
 package coordination
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func idleObs(g ResolvedGroup) GroupObservation {
 }
 
 func TestComputeTransition_PausedGlobal(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	obs := idleObs(g)
 	obs.PausedGlobal = true
@@ -41,12 +43,35 @@ func TestComputeTransition_PausedGlobal(t *testing.T) {
 	}
 }
 
+func TestPausedGroupExplainsWhenPodsCanStillStart(t *testing.T) {
+	t.Parallel()
+	pair := []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}
+	for _, tc := range []struct {
+		policy     v1beta1.CoordinationPolicy
+		components []v1beta1.ComponentType
+		canFinish  bool
+	}{
+		{v1beta1.CoordinationPolicyBlueGreen, pair, true},
+		{v1beta1.CoordinationPolicyRollingUpdate, pair, true},
+		{v1beta1.CoordinationPolicySequential, pair, false},
+		{v1beta1.CoordinationPolicyRollingUpdate, pair[:1], false},
+	} {
+		obs := idleObs(ResolvedGroup{Components: tc.components, Policy: tc.policy})
+		obs.PausedGlobal = true
+		message := ComputeTransition(obs).Message
+		if strings.Contains(message, "Pods may still start") != tc.canFinish {
+			t.Errorf("paused %s group with %v reports %q", tc.policy, tc.components, message)
+		}
+	}
+}
+
 // TestComputeTransition_UnpauseRecomputesThePhaseFromTheMembers reads the
 // group on the first pass after the pause annotation is removed: nothing is
 // latched by the pause, so the phase is whatever the members compute, Idle
 // when no member rolls, Surging for a roll in flight, Failed for a Failed
 // row.
 func TestComputeTransition_UnpauseRecomputesThePhaseFromTheMembers(t *testing.T) {
+	t.Parallel()
 	bg := v1beta1.CoordinationPolicyBlueGreen
 	engine, decoder := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	settled := func(c v1beta1.ComponentType) ComponentObservation { return settledOn(c, "rev1") }
@@ -74,6 +99,7 @@ func TestComputeTransition_UnpauseRecomputesThePhaseFromTheMembers(t *testing.T)
 }
 
 func TestComputeTransition_IndependentIdle(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyIndependent}
 	tr := ComputeTransition(idleObs(g))
 	if tr.Phase != v1beta1.CoordinationPhaseIdle {
@@ -82,6 +108,7 @@ func TestComputeTransition_IndependentIdle(t *testing.T) {
 }
 
 func TestComputeTransition_IndependentInFlight(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyIndependent}
 	obs := idleObs(g)
 	c := obs.Components[v1beta1.EngineComponent]
@@ -94,6 +121,7 @@ func TestComputeTransition_IndependentInFlight(t *testing.T) {
 }
 
 func TestComputeTransition_IndependentFailed(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyIndependent}
 	obs := idleObs(g)
 	c := obs.Components[v1beta1.EngineComponent]
@@ -106,6 +134,7 @@ func TestComputeTransition_IndependentFailed(t *testing.T) {
 }
 
 func TestComputeTransition_BlueGreenSurging(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	obs := idleObs(g)
 	// One Component is rolling but has zero new pods (not surged yet).
@@ -122,6 +151,7 @@ func TestComputeTransition_BlueGreenSurging(t *testing.T) {
 }
 
 func TestComputeTransition_BlueGreenWaiting(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	obs := idleObs(g)
 	// Both rolling, both have surge pods, but engine's new pods not Ready.
@@ -144,6 +174,7 @@ func TestComputeTransition_BlueGreenWaiting(t *testing.T) {
 }
 
 func TestComputeTransition_BlueGreenShifting(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	obs := idleObs(g)
 	// Both rolling, all new pods Ready, but old pods still up.
@@ -163,6 +194,7 @@ func TestComputeTransition_BlueGreenShifting(t *testing.T) {
 }
 
 func TestComputeTransition_BlueGreenScalingDown(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	obs := idleObs(g)
 	// All rolling, new pods Ready, old pods gone (TotalPods == NewRevisionPods).
@@ -182,6 +214,7 @@ func TestComputeTransition_BlueGreenScalingDown(t *testing.T) {
 }
 
 func TestComputeTransition_BlueGreenFailed(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	obs := idleObs(g)
 	engine := obs.Components[v1beta1.EngineComponent]
@@ -198,6 +231,7 @@ func TestComputeTransition_BlueGreenFailed(t *testing.T) {
 // supports today). Per-Component pause was never wired in production;
 // it was removed in favor of PausedGlobal exclusively.
 func TestComputeTransition_BlueGreenPaused(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	obs := idleObs(g)
 	obs.PausedGlobal = true
@@ -213,6 +247,7 @@ func TestComputeTransition_BlueGreenPaused(t *testing.T) {
 // staged shape (AtDesiredShape) with a partition intentionally holding
 // old-revision pods (TotalPods > NewRevisionPods by design).
 func TestComputeTransition_BlueGreenStaged(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	obs := idleObs(g)
 	engine := obs.Components[v1beta1.EngineComponent]
@@ -235,6 +270,7 @@ func TestComputeTransition_BlueGreenStaged(t *testing.T) {
 // companion: a rolling component converged to a static partition rests
 // at Staged instead of ScalingDown forever.
 func TestComputeTransition_RollingUpdateStaged(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyRollingUpdate}
 	obs := idleObs(g)
 	engine := obs.Components[v1beta1.EngineComponent]
@@ -258,6 +294,7 @@ func TestComputeTransition_RollingUpdateStaged(t *testing.T) {
 // Ready) must NOT be reported Staged — it walks the normal
 // Surging/Waiting path.
 func TestComputeTransition_StagedNotWhenMidRoll(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []v1beta1.CoordinationPolicy{
 		v1beta1.CoordinationPolicyBlueGreen,
 		v1beta1.CoordinationPolicyRollingUpdate,
@@ -288,6 +325,7 @@ func TestComputeTransition_StagedNotWhenMidRoll(t *testing.T) {
 // guard: a full rollout (Partition=0) that converged must NOT hijack
 // the Staged path — it reaches ScalingDown/Idle via the existing flow.
 func TestComputeTransition_StagedNotWhenPartitionZero(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []v1beta1.CoordinationPolicy{
 		v1beta1.CoordinationPolicyBlueGreen,
 		v1beta1.CoordinationPolicyRollingUpdate,
@@ -312,6 +350,7 @@ func TestComputeTransition_StagedNotWhenPartitionZero(t *testing.T) {
 }
 
 func TestComputeTransition_RollingUpdateSurging(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyRollingUpdate}
 	obs := idleObs(g)
 	engine := obs.Components[v1beta1.EngineComponent]
@@ -325,6 +364,7 @@ func TestComputeTransition_RollingUpdateSurging(t *testing.T) {
 }
 
 func TestComputeTransition_RollingUpdateIdle(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyRollingUpdate}
 	tr := ComputeTransition(idleObs(g))
 	if tr.Phase != v1beta1.CoordinationPhaseIdle {
@@ -333,6 +373,7 @@ func TestComputeTransition_RollingUpdateIdle(t *testing.T) {
 }
 
 func TestComputeTransition_RollingUpdateFailed(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: v1beta1.CoordinationPolicyRollingUpdate}
 	obs := idleObs(g)
 	engine := obs.Components[v1beta1.EngineComponent]
@@ -352,6 +393,7 @@ func TestComputeTransition_RollingUpdateFailed(t *testing.T) {
 // operator action. Asserted per policy over the same recovered
 // observation.
 func TestComputeTransition_FailedExitsOnRecovery(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []v1beta1.CoordinationPolicy{
 		v1beta1.CoordinationPolicyIndependent,
 		v1beta1.CoordinationPolicyBlueGreen,
@@ -385,6 +427,7 @@ func TestComputeTransition_FailedExitsOnRecovery(t *testing.T) {
 }
 
 func TestComputeTransition_SequentialActiveComponent(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -411,6 +454,7 @@ func TestComputeTransition_SequentialActiveComponent(t *testing.T) {
 }
 
 func TestComputeTransition_SequentialAwaitingNext(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -439,6 +483,7 @@ func TestComputeTransition_SequentialAwaitingNext(t *testing.T) {
 }
 
 func TestComputeTransition_SequentialFailedBlocks(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -463,6 +508,7 @@ func TestComputeTransition_SequentialFailedBlocks(t *testing.T) {
 }
 
 func TestComputeTransition_SequentialNextStartsAfterPrevious(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -496,6 +542,7 @@ func TestComputeTransition_SequentialNextStartsAfterPrevious(t *testing.T) {
 // duration has elapsed since the previous Component completed (as
 // recorded in PreviousPhaseEnteredAt).
 func TestComputeTransition_SequentialSoakHolds(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -543,6 +590,7 @@ func TestComputeTransition_SequentialSoakHolds(t *testing.T) {
 // releases once the configured Soak duration has elapsed, letting the
 // next Component begin its rollout.
 func TestComputeTransition_SequentialSoakReleases(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -588,6 +636,7 @@ func TestComputeTransition_SequentialSoakReleases(t *testing.T) {
 // Instance rebuilt, its group entry's transition time moved a second ago)
 // reads the member's phase, never Awaiting again.
 func TestComputeTransition_SequentialWaitDoesNotRestartOnTheNextMembersPhaseChange(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -634,6 +683,7 @@ func TestComputeTransition_SequentialWaitDoesNotRestartOnTheNextMembersPhaseChan
 // default behavior (Soak=0): the next Component starts the moment
 // the previous Component finishes, no time-based hold.
 func TestComputeTransition_SequentialNoSoakRunsImmediately(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -688,6 +738,7 @@ func TestComputeTransition_SequentialNoSoakRunsImmediately(t *testing.T) {
 // behavior, not a regression. The point of this test is that the
 // LARGER side's surge gets through — that's what unblocks rollouts.
 func TestComputeSurgeBudgetWithRatio_UsesServingPodsBaseline(t *testing.T) {
+	t.Parallel()
 	tol := int32(25)
 	g := ResolvedGroup{
 		Name:       "0",
@@ -749,6 +800,7 @@ func TestComputeSurgeBudgetWithRatio_UsesServingPodsBaseline(t *testing.T) {
 // by reverting the ServingPods population in buildComponentObservation)
 // would break this test alongside the cluster-level suite.
 func TestComputeSurgeBudgetWithRatio_NewPodsBaselineWouldDeadlock(t *testing.T) {
+	t.Parallel()
 	tol := int32(25)
 	g := ResolvedGroup{
 		Name:       "0",
@@ -801,6 +853,7 @@ func TestComputeSurgeBudgetWithRatio_NewPodsBaselineWouldDeadlock(t *testing.T) 
 // handoff (skipped) even though RolloutInFlight is still true, so the
 // active selector advances to the next genuinely-unfinished Component.
 func TestActiveSequentialComponent_SkipsAtDesiredShape(t *testing.T) {
+	t.Parallel()
 	order := []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}
 	components := map[v1beta1.ComponentType]ComponentObservation{
 		v1beta1.EngineComponent:  {Component: v1beta1.EngineComponent, RolloutInFlight: true, AtDesiredShape: true},
@@ -816,6 +869,7 @@ func TestActiveSequentialComponent_SkipsAtDesiredShape(t *testing.T) {
 // regression guard: a leading Component that is in flight and NOT at its
 // desired shape must still be the active/blocking Component.
 func TestActiveSequentialComponent_StillBlocksWhenNotStaged(t *testing.T) {
+	t.Parallel()
 	order := []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}
 	components := map[v1beta1.ComponentType]ComponentObservation{
 		v1beta1.EngineComponent:  {Component: v1beta1.EngineComponent, RolloutInFlight: true, AtDesiredShape: false},
@@ -831,6 +885,7 @@ func TestActiveSequentialComponent_StillBlocksWhenNotStaged(t *testing.T) {
 // staged leading Component counts as completed so the count advances past
 // it to the next Component.
 func TestCompletedSequentialComponents_CountsAtDesiredShape(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
@@ -853,6 +908,7 @@ func TestCompletedSequentialComponents_CountsAtDesiredShape(t *testing.T) {
 // selector+counter check: with engine staged (RolloutInFlight, staged)
 // and decoder genuinely rolling, the group drives decoder — not engine.
 func TestComputeTransition_SequentialHandsOffOnStaged(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
@@ -1005,6 +1061,7 @@ func ratioBalanced(obs GroupObservation, engine, decoder int32) GroupObservation
 // the dominant policy; a case whose outcome differs under another policy
 // carries that policy's variant beside it.
 func TestComputeTransition_PhaseFollowsTheMembersFromEveryState(t *testing.T) {
+	t.Parallel()
 	const (
 		idle    = v1beta1.CoordinationPhaseIdle
 		surging = v1beta1.CoordinationPhaseSurging
@@ -1253,6 +1310,7 @@ func TestComputeTransition_PhaseFollowsTheMembersFromEveryState(t *testing.T) {
 // five-minute wait, every decoder pod out of rotation at t+2m45s and still
 // out at t+6m, then Ready again at t+6m.
 func TestComputeTransition_SequentialHoldsWhileTheFinishedMemberIsNotReady(t *testing.T) {
+	t.Parallel()
 	engine, decoder := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	// readyAgainNow is the decoder Ready again at this instant.
 	readyAgainNow := func(m ComponentObservation) ComponentObservation {

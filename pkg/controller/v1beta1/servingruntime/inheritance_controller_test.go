@@ -2,6 +2,7 @@ package servingruntime
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"testing"
 
@@ -328,5 +329,28 @@ func TestDependentsFanout(t *testing.T) {
 				t.Errorf("dependents mismatch (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestRuntimeStatusUsesConfiguredDepth(t *testing.T) {
+	names := []string{"one", "two", "three", "four", "five", "six"}
+	var runtimes []client.Object
+	parent := ""
+	for _, name := range names {
+		runtimes = append(runtimes, mkCSR(name, parent, envSpec()))
+		parent = name
+	}
+	r, cl := newReconciler(t, runtimes...)
+	r.InheritMaxDepth = 5
+	runReconcile(t, r, "", "six")
+	status := mustGetCSR(t, cl, "six").Status
+	if len(status.Conditions) != 1 || status.Conditions[0].Status != metav1.ConditionFalse || status.Conditions[0].Reason != ReasonMaxDepthExceeded {
+		t.Fatalf("six runtimes at limit five: conditions=%v", status.Conditions)
+	}
+	r.InheritMaxDepth = 6
+	runReconcile(t, r, "", "six")
+	status = mustGetCSR(t, cl, "six").Status
+	if !slices.Equal(status.InheritanceChain, names) || status.Conditions[0].Status != metav1.ConditionTrue {
+		t.Fatalf("six runtimes at limit six: chain=%v conditions=%v", status.InheritanceChain, status.Conditions)
 	}
 }

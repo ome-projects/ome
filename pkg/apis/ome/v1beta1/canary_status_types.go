@@ -111,12 +111,15 @@ type CanaryStatus struct {
 	// +listMapKey=name
 	MetricResults []AnalysisMetricResult `json:"metricResults,omitempty"`
 
-	// CapacityWaitSince is when the current step's capacity gate became unmet.
-	// The ready timeout is measured from here and never from the step's soak
-	// anchor, so a long soak cannot spend the capacity budget and a capacity
-	// dip cannot restart the soak. Cleared once the step's capacity is met.
+	// CapacityWaitSince is when the current wait for canary capacity began.
+	// The wait ends when the step has enough serving instances.
 	// +optional
 	CapacityWaitSince *metav1.Time `json:"capacityWaitSince,omitempty"`
+
+	// CapacityProgress records which instances have served the target versions
+	// of this canary. A replacement at the same index counts only once.
+	// +optional
+	CapacityProgress *CanaryCapacityProgress `json:"capacityProgress,omitempty"`
 
 	// StableSideShortSince is when the executor first read the stable side
 	// short under the split the current step serves: a member runs fewer
@@ -131,17 +134,16 @@ type CanaryStatus struct {
 	// +optional
 	StableSideShortSince *metav1.Time `json:"stableSideShortSince,omitempty"`
 
-	// Failed records that the canary is parked at CurrentStep: the capacity
-	// gate stayed unmet past the ready timeout, analysis stayed inconclusive
-	// past the stall timeout, or a rollback found no stable revision to
-	// return to. While set the step machine does not run, the phase reads
-	// Failed and the stable revision keeps serving. A re-arm toward a new
-	// target clears any park. A rollback request clears a capacity-timeout
-	// or analysis park and drains the rejected revision; a park for a
-	// missing stable revision refuses the request and removes it, since the
-	// revert it asks for is the one that could not run.
+	// Failed records why the rollout stopped at CurrentStep and when it stopped.
+	// Each component's traffic status shows which revisions receive requests.
+	// Resume, push a new revision, or roll back if the stable revision is available.
 	// +optional
 	Failed *CanaryFailure `json:"failed,omitempty"`
+
+	// StepHold names the replica budget and unavailable instances that prevent a canary step from starting.
+	// Since records when the step first saw the hold. A capacity timeout keeps the explanation.
+	// +optional
+	StepHold *RolloutHold `json:"stepHold,omitempty"`
 
 	// Forced records a force that drives the unit's open run to 100%
 	// (ome.io/rollout-force-mode): the mode, the reason, the run, and
@@ -150,6 +152,33 @@ type CanaryStatus struct {
 	// record of what happened until the next force or a new run replaces it.
 	// +optional
 	Forced *CanaryForce `json:"forced,omitempty"`
+}
+
+// CanaryCapacityProgress survives pod loss while a canary rolls out.
+type CanaryCapacityProgress struct {
+	// LastReadyTime is the latest time an instance first served its target version.
+	LastReadyTime metav1.Time `json:"lastReadyTime"`
+
+	// ServedInstances groups consecutive indexes for each component into sorted ranges.
+	ServedInstances map[ComponentType][]CanaryInstanceRange `json:"servedInstances"`
+}
+
+// CanaryInstanceRange includes every instance index from First through Last.
+type CanaryInstanceRange struct {
+	First int32 `json:"first"`
+	Last  int32 `json:"last"`
+}
+
+// CapacityTimeoutStart returns when the wait began or when another instance
+// first served its target version, whichever came later.
+func (cs *CanaryStatus) CapacityTimeoutStart() *metav1.Time {
+	if cs == nil || cs.CapacityWaitSince == nil {
+		return nil
+	}
+	if p := cs.CapacityProgress; p != nil && p.LastReadyTime.After(cs.CapacityWaitSince.Time) {
+		return &p.LastReadyTime
+	}
+	return cs.CapacityWaitSince
 }
 
 // CanaryForce is one force on a canary run: the request and how it ended.
@@ -265,8 +294,9 @@ type AnalysisMetricResult struct {
 
 // CanaryFailure is why and when a canary parked.
 type CanaryFailure struct {
-	// Reason names the gate that gave up, or the write that stopped the unit.
-	// +kubebuilder:validation:Enum=CapacityTimeout;AnalysisStalled;StableRevisionMissing;PhaseWritten
+	// Reason names the gate that gave up, the crash loop that stopped the
+	// step, or the write that stopped the unit.
+	// +kubebuilder:validation:Enum=CapacityTimeout;AnalysisStalled;StableRevisionMissing;PhaseWritten;CrashLoop
 	Reason CanaryFailureReason `json:"reason"`
 
 	// Time is when the canary parked.
@@ -291,4 +321,7 @@ const (
 	// from outside the controller while the canary was short of its last
 	// step, with no reason of its own; the stop is kept and named so.
 	CanaryFailurePhaseWritten CanaryFailureReason = "PhaseWritten"
+	// CanaryFailureCrashLoop: a canary pod kept dying after it was serving,
+	// so the step stopped at once instead of waiting out the ready timeout.
+	CanaryFailureCrashLoop CanaryFailureReason = "CrashLoop"
 )

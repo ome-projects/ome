@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -330,11 +331,12 @@ func notReadyReason(s gke.Slice) string {
 }
 
 // Pinned returns the names of the slices the pods are confined to. A
-// terminal pod holds no chips, so it pins nothing.
+// terminal pod holds no chips, so it counts for nothing; neither does a pod
+// created before its slice while it is gated.
 func (p *Provisioner) Pinned(pods []*corev1.Pod) map[string]struct{} {
 	pinned := map[string]struct{}{}
 	for _, pod := range pods {
-		if pod == nil || query.IsTerminalPod(pod) {
+		if pod == nil || query.IsTerminalPod(pod) || afterQuotaGated(pod) {
 			continue
 		}
 		if name := pod.Spec.NodeSelector[p.cfg.NodeLabels.Slice]; name != "" {
@@ -345,11 +347,12 @@ func (p *Provisioner) Pinned(pods []*corev1.Pod) map[string]struct{} {
 }
 
 // Held returns the names of the slices that pods not being deleted are
-// confined to: the slices a pod still runs, or may yet run, on.
+// confined to: the slices a pod still runs, or may yet run, on. A gated pod
+// created before its slice holds none yet.
 func (p *Provisioner) Held(pods []*corev1.Pod) map[string]struct{} {
 	held := map[string]struct{}{}
 	for _, pod := range pods {
-		if pod == nil || pod.DeletionTimestamp != nil || query.IsTerminalPod(pod) {
+		if pod == nil || pod.DeletionTimestamp != nil || query.IsTerminalPod(pod) || afterQuotaGated(pod) {
 			continue
 		}
 		if name := pod.Spec.NodeSelector[p.cfg.NodeLabels.Slice]; name != "" {
@@ -378,14 +381,22 @@ type LostSlice struct {
 //     label to the slice's new hosts.
 //
 // The owner releases a slice only once no pod holds it and creates a pod only
-// once its slice is ready, so each case is a change from outside. Pods
-// confined to a name the owner does not give its slices are ignored. A cached
-// read that finds a pod's slice intact is trusted; any other is confirmed
-// live, since the cache may lag.
+// once its slice is ready, so each case is a change from outside. A pod
+// created before its slice waits for it: such a pod is never lost while
+// gated, and once ungated its slice counts as created after it only when
+// the slice is newer than the pod's binding to a node. Pods confined to a
+// name the owner does not give its slices are ignored. A cached read that
+// finds a pod's slice intact is trusted; any other is confirmed live, since
+// the cache may lag.
 func (p *Provisioner) Lost(ctx context.Context, pods []*corev1.Pod) ([]LostSlice, error) {
 	held := map[string][]*corev1.Pod{}
 	for _, pod := range pods {
 		if pod == nil || pod.DeletionTimestamp != nil || query.IsTerminalPod(pod) {
+			continue
+		}
+		// A pod created before its slice that no node has taken never ran
+		// on the slice, so the slice cannot be lost under it.
+		if _, started := startedAt(pod); !started {
 			continue
 		}
 		if name := pod.Spec.NodeSelector[p.cfg.NodeLabels.Slice]; p.names(name) {
@@ -433,7 +444,7 @@ func (p *Provisioner) lostUnder(ctx context.Context, c *gke.Client, nodes client
 		return l, nil
 	}
 	for _, pod := range pods {
-		if s.Created.After(pod.CreationTimestamp.Time) {
+		if since, ok := startedAt(pod); ok && s.Created.After(since) {
 			l.Pods = append(l.Pods, pod)
 		}
 	}
@@ -442,6 +453,21 @@ func (p *Provisioner) lostUnder(ctx context.Context, c *gke.Client, nodes client
 		return l, nil
 	}
 	return p.movedUnder(ctx, nodes, s, pods)
+}
+
+// startedAt is when pod began to need its slice: its creation, or, for a
+// pod created before its slice, its binding to a node. An unbound pod
+// created before its slice has not started.
+func startedAt(pod *corev1.Pod) (time.Time, bool) {
+	if pod.Annotations[AnnotationAfterQuota] != "true" {
+		return pod.CreationTimestamp.Time, true
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionTrue {
+			return c.LastTransitionTime.Time, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // movedUnder is how nodes find s moved off the nodes pods are bound to: s

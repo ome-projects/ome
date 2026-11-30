@@ -353,6 +353,7 @@ func messageAround(parts []string, message string) bool {
 }
 
 func TestSequentialTransition(t *testing.T) {
+	t.Parallel()
 	for _, row := range sequentialRows {
 		t.Run(row.name, func(t *testing.T) {
 			obs := groupOf(v1beta1.CoordinationPolicySequential, row.members...)

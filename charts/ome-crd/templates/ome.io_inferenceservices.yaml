@@ -1360,6 +1360,7 @@ spec:
                         enum:
                         - Ceiling
                         - Reported
+                        - StaticWeights
                         type: string
                       options:
                         additionalProperties:
@@ -1391,10 +1392,16 @@ spec:
                         && !has(self.samples) && !has(self.quorum) && !has(self.maxAge))'
                     - message: an enabled capacity poll must specify path, method,
                         format, period, timeout, samples, quorum, and maxAge
-                      rule: (has(self.disabled) && self.disabled) || (has(self.path)
-                        && has(self.method) && has(self.format) && has(self.period)
-                        && has(self.timeout) && has(self.samples) && has(self.quorum)
-                        && has(self.maxAge))
+                      rule: (has(self.disabled) && self.disabled) || (has(self.mode)
+                        && self.mode == 'StaticWeights') || (has(self.path) && has(self.method)
+                        && has(self.format) && has(self.period) && has(self.timeout)
+                        && has(self.samples) && has(self.quorum) && has(self.maxAge))
+                    - message: StaticWeights polls no endpoint and must not be combined
+                        with capacity poll fields
+                      rule: '!has(self.mode) || self.mode != ''StaticWeights'' ||
+                        (!has(self.path) && !has(self.method) && !has(self.format)
+                        && !has(self.options) && !has(self.period) && !has(self.timeout)
+                        && !has(self.samples) && !has(self.quorum) && !has(self.maxAge))'
                     - message: period must be positive
                       rule: '!has(self.period) || duration(self.period) > duration(''0s'')'
                     - message: timeout must be positive
@@ -1664,125 +1671,7 @@ spec:
                   type: string
                 type: object
               canary:
-                properties:
-                  analysisFailedChecks:
-                    format: int32
-                    type: integer
-                  canaryRevisionHash:
-                    type: string
-                  capacityWaitSince:
-                    format: date-time
-                    type: string
-                  currentStep:
-                    format: int32
-                    type: integer
-                  failed:
-                    properties:
-                      reason:
-                        enum:
-                        - CapacityTimeout
-                        - AnalysisStalled
-                        - StableRevisionMissing
-                        - PhaseWritten
-                        type: string
-                      time:
-                        format: date-time
-                        type: string
-                    required:
-                    - reason
-                    type: object
-                  forced:
-                    properties:
-                      canaryRevisionHash:
-                        type: string
-                      endReason:
-                        enum:
-                        - Completed
-                        - Crash
-                        - RolledBack
-                        - RunClosed
-                        - Paused
-                        - Removed
-                        - Changed
-                        - Expired
-                        type: string
-                      endedAt:
-                        format: date-time
-                        type: string
-                      mode:
-                        enum:
-                        - Disruptive
-                        type: string
-                      reason:
-                        type: string
-                      runID:
-                        type: string
-                      startedAt:
-                        format: date-time
-                        type: string
-                    required:
-                    - mode
-                    - reason
-                    - runID
-                    - startedAt
-                    type: object
-                  lastConclusiveEvaluationTime:
-                    format: date-time
-                    type: string
-                  lastEvaluationTime:
-                    format: date-time
-                    type: string
-                  metricResults:
-                    items:
-                      properties:
-                        message:
-                          type: string
-                        name:
-                          type: string
-                        operator:
-                          type: string
-                        passed:
-                          type: boolean
-                        threshold:
-                          type: string
-                        time:
-                          format: date-time
-                          type: string
-                        value:
-                          type: string
-                      required:
-                      - name
-                      - passed
-                      type: object
-                    type: array
-                    x-kubernetes-list-map-keys:
-                    - name
-                    x-kubernetes-list-type: map
-                  observedTrafficWeight:
-                    format: int32
-                    type: integer
-                  preStepHold:
-                    type: boolean
-                  promotedThrough:
-                    type: string
-                  rollbackRequested:
-                    type: boolean
-                  rolledBackRevisionHash:
-                    type: string
-                  stableRevisionHash:
-                    type: string
-                  stableSideShortSince:
-                    format: date-time
-                    type: string
-                  stepEnteredTime:
-                    format: date-time
-                    type: string
-                  targetID:
-                    type: string
-                required:
-                - currentStep
-                - observedTrafficWeight
-                type: object
+{{- include "ome-crd.schema.b808374994ad" . | nindent 16 }}
               components:
                 additionalProperties:
                   properties:
@@ -1894,125 +1783,7 @@ spec:
                           type: string
                       type: object
                     canary:
-                      properties:
-                        analysisFailedChecks:
-                          format: int32
-                          type: integer
-                        canaryRevisionHash:
-                          type: string
-                        capacityWaitSince:
-                          format: date-time
-                          type: string
-                        currentStep:
-                          format: int32
-                          type: integer
-                        failed:
-                          properties:
-                            reason:
-                              enum:
-                              - CapacityTimeout
-                              - AnalysisStalled
-                              - StableRevisionMissing
-                              - PhaseWritten
-                              type: string
-                            time:
-                              format: date-time
-                              type: string
-                          required:
-                          - reason
-                          type: object
-                        forced:
-                          properties:
-                            canaryRevisionHash:
-                              type: string
-                            endReason:
-                              enum:
-                              - Completed
-                              - Crash
-                              - RolledBack
-                              - RunClosed
-                              - Paused
-                              - Removed
-                              - Changed
-                              - Expired
-                              type: string
-                            endedAt:
-                              format: date-time
-                              type: string
-                            mode:
-                              enum:
-                              - Disruptive
-                              type: string
-                            reason:
-                              type: string
-                            runID:
-                              type: string
-                            startedAt:
-                              format: date-time
-                              type: string
-                          required:
-                          - mode
-                          - reason
-                          - runID
-                          - startedAt
-                          type: object
-                        lastConclusiveEvaluationTime:
-                          format: date-time
-                          type: string
-                        lastEvaluationTime:
-                          format: date-time
-                          type: string
-                        metricResults:
-                          items:
-                            properties:
-                              message:
-                                type: string
-                              name:
-                                type: string
-                              operator:
-                                type: string
-                              passed:
-                                type: boolean
-                              threshold:
-                                type: string
-                              time:
-                                format: date-time
-                                type: string
-                              value:
-                                type: string
-                            required:
-                            - name
-                            - passed
-                            type: object
-                          type: array
-                          x-kubernetes-list-map-keys:
-                          - name
-                          x-kubernetes-list-type: map
-                        observedTrafficWeight:
-                          format: int32
-                          type: integer
-                        preStepHold:
-                          type: boolean
-                        promotedThrough:
-                          type: string
-                        rollbackRequested:
-                          type: boolean
-                        rolledBackRevisionHash:
-                          type: string
-                        stableRevisionHash:
-                          type: string
-                        stableSideShortSince:
-                          format: date-time
-                          type: string
-                        stepEnteredTime:
-                          format: date-time
-                          type: string
-                        targetID:
-                          type: string
-                      required:
-                      - currentStep
-                      - observedTrafficWeight
-                      type: object
+{{- include "ome-crd.schema.b808374994ad" . | nindent 22 }}
                     latestReadyRevision:
                       type: string
                     latestRolledoutRevision:
@@ -2884,6 +2655,9 @@ spec:
                               type: string
                             stableRevision:
                               type: string
+                            startsBeforeRun:
+                              format: int32
+                              type: integer
                           required:
                           - component
                           type: object
@@ -3001,6 +2775,9 @@ spec:
                               type: string
                             stableRevision:
                               type: string
+                            startsBeforeRun:
+                              format: int32
+                              type: integer
                           required:
                           - component
                           type: object

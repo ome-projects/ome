@@ -271,47 +271,14 @@ func verifyEncodingField(status schema) error {
 	return nil
 }
 
-// verifyColumns checks the column object property by property: the required
-// ones, the index sets, every list with its atomic shape, the group lists
-// with their value and index set, the pod counts held to one, the nonzero
-// rule on the recreation counts, the readySince columns and the shape of the
-// entries. It reports which readySince columns the schema lacks.
+// verifyColumns reports the first schema error. A valid schema can omit
+// readySince columns when its entries can store the times.
 func verifyColumns(columns schema) (Capabilities, error) {
-	if columns.Type != "object" {
-		return Capabilities{}, fmt.Errorf("type is %q, want object", columns.Type)
+	if err := verifyColumnObject(columns); err != nil {
+		return Capabilities{}, err
 	}
-	for _, name := range requiredColumnProperties {
-		if !slices.Contains(columns.Required, name) {
-			return Capabilities{}, fmt.Errorf("%s is not required", name)
-		}
-	}
-	for _, name := range indexSetProperties {
-		property, ok := columns.Properties[name]
-		if !ok {
-			return Capabilities{}, fmt.Errorf("index-set property %s is missing", name)
-		}
-		if err := verifyIndexSet(property); err != nil {
-			return Capabilities{}, fmt.Errorf("%s: %w", name, err)
-		}
-	}
-	for _, name := range atomicListProperties {
-		if err := verifyAtomicList(name, columns.Properties); err != nil {
-			return Capabilities{}, err
-		}
-	}
-	for _, name := range groupColumns {
-		if err := verifyGroupItems(name, columns.Properties[name].Items); err != nil {
-			return Capabilities{}, err
-		}
-	}
-	for _, name := range countColumns {
-		value := columns.Properties[name].Items.Properties["value"]
-		if value.Minimum == nil || *value.Minimum != 1 {
-			return Capabilities{}, fmt.Errorf("%s items value lacks minimum 1", name)
-		}
-	}
-	if len(columns.Properties["incarnations"].Items.Validations) == 0 {
-		return Capabilities{}, errors.New("incarnations items lack the nonzero value rule")
+	if err := verifyColumnLists(columns.Properties); err != nil {
+		return Capabilities{}, err
 	}
 	missing, err := verifyReadySinceColumns(columns)
 	if err != nil {
@@ -321,6 +288,60 @@ func verifyColumns(columns schema) (Capabilities, error) {
 		return Capabilities{}, err
 	}
 	return Capabilities{MissingReadySinceColumns: missing}, nil
+}
+
+// verifyColumnObject requires an object with the mandatory fields and checks
+// the shape of each index set stored directly on it.
+func verifyColumnObject(columns schema) error {
+	if columns.Type != "object" {
+		return fmt.Errorf("type is %q, want object", columns.Type)
+	}
+	for _, name := range requiredColumnProperties {
+		if !slices.Contains(columns.Required, name) {
+			return fmt.Errorf("%s is not required", name)
+		}
+	}
+	for _, name := range indexSetProperties {
+		property, ok := columns.Properties[name]
+		if !ok {
+			return fmt.Errorf("index-set property %s is missing", name)
+		}
+		if err := verifyIndexSet(property); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// verifyColumnLists checks every list's shape before inspecting group items.
+// Each group needs both indexes and a value before its value constraints apply.
+func verifyColumnLists(properties map[string]schema) error {
+	for _, name := range atomicListProperties {
+		if err := verifyAtomicList(name, properties); err != nil {
+			return err
+		}
+	}
+	for _, name := range groupColumns {
+		if err := verifyGroupItems(name, properties[name].Items); err != nil {
+			return err
+		}
+	}
+	return verifyGroupValues(properties)
+}
+
+// verifyGroupValues requires a minimum of one for each pod count and a
+// validation rule for the recreation counts.
+func verifyGroupValues(properties map[string]schema) error {
+	for _, name := range countColumns {
+		value := properties[name].Items.Properties["value"]
+		if value.Minimum == nil || *value.Minimum != 1 {
+			return fmt.Errorf("%s items value lacks minimum 1", name)
+		}
+	}
+	if len(properties["incarnations"].Items.Validations) == 0 {
+		return errors.New("incarnations items lack the nonzero value rule")
+	}
+	return nil
 }
 
 // verifyReadySinceColumns names the readySince columns the schema lacks; a

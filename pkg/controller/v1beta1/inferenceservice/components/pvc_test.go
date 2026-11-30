@@ -14,8 +14,9 @@ import (
 	"sigs.k8s.io/ome/pkg/render"
 )
 
-func newPVCBaseComponent(uri string) *BaseComponentFields {
+func newPVCBaseComponent(t *testing.T, uri string) *BaseComponentFields {
 	return &BaseComponentFields{Piece: render.Piece{
+		InferenceServiceConfig: testModelPathsConfig(t),
 		BaseModel: &v1beta1.BaseModelSpec{
 			Storage: &v1beta1.StorageSpec{StorageUri: ptr.To(uri)},
 		},
@@ -26,7 +27,7 @@ func newPVCBaseComponent(uri string) *BaseComponentFields {
 
 func TestUpdatePodSpecVolumes_PVC(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
-	b := newPVCBaseComponent("pvc://my-pvc/models/llama")
+	b := newPVCBaseComponent(t, "pvc://my-pvc/models/llama")
 
 	podSpec := &v1.PodSpec{}
 	render.UpdatePodSpecVolumes(&b.Piece, &v1beta1.InferenceService{}, podSpec, &metav1.ObjectMeta{})
@@ -42,7 +43,7 @@ func TestUpdatePodSpecVolumes_PVC(t *testing.T) {
 
 func TestUpdatePodSpecVolumes_PVC_ClusterScoped(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
-	b := newPVCBaseComponent("pvc://shared:my-pvc/models/llama")
+	b := newPVCBaseComponent(t, "pvc://shared:my-pvc/models/llama")
 
 	podSpec := &v1.PodSpec{}
 	render.UpdatePodSpecVolumes(&b.Piece, &v1beta1.InferenceService{}, podSpec, &metav1.ObjectMeta{})
@@ -74,22 +75,22 @@ func TestUpdatePodSpecVolumes_HostPath_Unchanged(t *testing.T) {
 
 func TestUpdateVolumeMounts_PVC(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
-	b := newPVCBaseComponent("pvc://my-pvc/models/llama")
+	b := newPVCBaseComponent(t, "pvc://my-pvc/models/llama")
 
 	container := &v1.Container{Name: "main"}
-	render.UpdateVolumeMounts(&b.Piece, &v1beta1.InferenceService{}, container, &metav1.ObjectMeta{})
+	g.Expect(render.UpdateVolumeMounts(&b.Piece, &v1beta1.InferenceService{}, container, &metav1.ObjectMeta{})).To(gomega.Succeed())
 
 	g.Expect(container.VolumeMounts).To(gomega.HaveLen(1))
 	vm := container.VolumeMounts[0]
 	g.Expect(vm.Name).To(gomega.Equal("llama-7b"))
-	g.Expect(vm.MountPath).To(gomega.Equal(constants.ModelDefaultMountPath))
+	g.Expect(vm.MountPath).To(gomega.Equal("/opt/ml/model"))
 	g.Expect(vm.SubPath).To(gomega.Equal("models/llama"))
 	g.Expect(vm.ReadOnly).To(gomega.BeTrue())
 }
 
 func TestUpdatePodSpecNodeSelector_PVC_Skipped(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
-	b := newPVCBaseComponent("pvc://my-pvc/models/llama")
+	b := newPVCBaseComponent(t, "pvc://my-pvc/models/llama")
 
 	podSpec := &v1.PodSpec{}
 	render.UpdatePodSpecNodeSelector(&b.Piece, &v1beta1.InferenceService{}, podSpec, "")
@@ -108,10 +109,10 @@ func TestUpdatePodSpecNodeSelector_PVC_Skipped(t *testing.T) {
 
 func TestUpdateEnvVariables_PVC_SetsModelPath(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
-	b := newPVCBaseComponent("pvc://my-pvc/models/llama")
+	b := newPVCBaseComponent(t, "pvc://my-pvc/models/llama")
 
 	container := &v1.Container{Name: "main"}
-	render.UpdateEnvVariables(&b.Piece, &v1beta1.InferenceService{}, container, &metav1.ObjectMeta{})
+	g.Expect(render.UpdateEnvVariables(&b.Piece, &v1beta1.InferenceService{}, container, &metav1.ObjectMeta{})).To(gomega.Succeed())
 
 	var got string
 	for _, e := range container.Env {
@@ -119,5 +120,5 @@ func TestUpdateEnvVariables_PVC_SetsModelPath(t *testing.T) {
 			got = e.Value
 		}
 	}
-	g.Expect(got).To(gomega.Equal(constants.ModelDefaultMountPath))
+	g.Expect(got).To(gomega.Equal("/opt/ml/model"))
 }

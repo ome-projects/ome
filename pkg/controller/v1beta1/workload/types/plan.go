@@ -83,13 +83,9 @@ type ComponentPlan struct {
 	// never).
 	MigrationMode MigrationMode
 
-	// Paused stops the dispatcher from starting a new operation or a new
-	// STEP: no Migration, Update, or Create work begins, while an attempt
-	// already in flight runs the step it is on to that step's boundary,
-	// so a hold never leaves an Instance mid-step. Scale-down remains
-	// active so a reduced desired replica count can still release
-	// capacity, and the restart pass keeps repairing existing Instances
-	// at their current revision unless PauseFreeze is also set.
+	// Paused holds fresh updates outside the group's open prefill and decode batch.
+	// Work already in progress can finish its current step. Scale-down can release capacity.
+	// Existing Instances may be repaired at their running revision unless PauseFreeze is set.
 	Paused bool
 
 	// PauseFreeze deepens Paused onto the restart pass: no repair starts,
@@ -106,10 +102,8 @@ type ComponentPlan struct {
 	// topology domain.
 	TopologyKey string
 
-	// InstanceTopologyKeys holds a temporary per-Instance override while live
-	// pods still carry affinity rendered from an older revision. Missing pods in
-	// that active gang must use the same immutable topology contract; fresh
-	// Instances and surge indices fall back to TopologyKey.
+	// InstanceTopologyKeys starts with the key of the revision each instance will render.
+	// The gang controller replaces each entry with the key safe for its current pods.
 	InstanceTopologyKeys map[int32]string
 
 	// TopologySpread is the gang spreading policy ("Preferred" / "Required";
@@ -220,6 +214,16 @@ func (p ComponentPlan) TopologyKeyForInstance(index int32) string {
 	return p.TopologyKey
 }
 
+// TopologyKeyForInstanceAndPods returns the Component's desired key for an
+// empty gang. Once any member is live, the Instance's revision or live
+// override holds the immutable contract those members were rendered under.
+func (p ComponentPlan) TopologyKeyForInstanceAndPods(index int32, podCount int) string {
+	if podCount == 0 {
+		return p.TopologyKey
+	}
+	return p.TopologyKeyForInstance(index)
+}
+
 // InstanceAt returns the planned Instance with Index idx, or nil when the
 // plan does not cover it. The Instances ascend by index: a plan with no
 // index missing below idx holds it at position idx, read in one probe, and
@@ -253,13 +257,12 @@ type DemotionSelection struct {
 	Reason string
 }
 
-// NodeExclusion is one node an Instance's rebuild must not land on, and
-// the revision the exclusion was recorded for. A relocation directive is
-// evidence about one revision on one node; a rebuild at any other
-// revision is a different workload and lands wherever there is room.
+// NodeExclusion keeps a rebuild off a node. A relocation applies to the
+// revision that failed there. An open move request applies to every revision.
 type NodeExclusion struct {
-	Node     string
-	Revision string
+	Node          string
+	Revision      string
+	EveryRevision bool
 }
 
 // InstancePlan is the desired state for one Instance — the atomic
@@ -287,12 +290,8 @@ type InstancePlan struct {
 	// paths.
 	MigrationOverlay *MigrationOverlay
 
-	// ExcludedNodes lists nodes this Instance's pods must not land on —
-	// the relocation-directive memory (AutoRecover ledger entries)
-	// projected through WorkloadObservedState.ExcludedNodesByInstance.
-	// Render materializes each entry as the same required NotIn
-	// hostname term the migration overlay uses, on a pod of the
-	// revision the entry was recorded for. Empty for normal Instances.
+	// ExcludedNodes lists the nodes this Instance's pods must avoid
+	// because of a recorded relocation or a pending move request.
 	ExcludedNodes []NodeExclusion
 
 	// PeerHostnames is an optional render-time cache of the Instance's

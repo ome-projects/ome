@@ -96,39 +96,27 @@ func CurrentSurgeInFlight(statuses []types.InstanceStatus) int32 {
 	return n
 }
 
-// CurrentUnavailableInFlight counts InstanceStatuses currently in an
-// unavailable Update (non-surge step) — those whose pod is offline or being
-// patched in place. A Failed Instance whose Update operation is preserved for
-// retry still consumes the budget; otherwise the dispatcher can start another
-// healthy Instance in the same wake-up and take the whole Component offline.
-// Used as the prior-pass anchor for the per-Component MaxUnavailable budget
-// check, similar to how coordination.CheckUnavailability counts
-// (replicas - serving).
-//
-// We exclude surge lifecycle steps because those don't take pods
-// offline (a new pod surges IN before the old one drains OUT). Other
-// Updating steps (InPlace, Drain) DO take the pod offline, so they
-// count.
+// CurrentUnavailableInFlight counts updates that take an Instance offline,
+// including failed updates that still own their slot. A surge spends a slot
+// only when its pods stop serving, which the caller checks from the pod list.
 func CurrentUnavailableInFlight(statuses []types.InstanceStatus) int32 {
 	var n int32
-	for _, s := range statuses {
-		// A parked attempt holds no slot in either phase: the ownership
-		// table reads it as settled and claiming nothing, so the next attempt on its
-		// Instance is a fresh start; a Failed continuation still claims one.
-		updating := s.Phase == types.InstancePhaseUpdating && types.StateOf(&s) != types.StateUpdateParked
-		failedUpdate := s.Phase == types.InstancePhaseFailed && types.ClaimOf(&s) == types.OwnerUpdate
-		if !updating && !failedUpdate {
-			continue
+	for i := range statuses {
+		if UnavailableUpdateInFlight(&statuses[i]) {
+			n++
 		}
-		if types.SurgeReplacementInFlight(&s) || (s.Operation != nil && replacementGangSteps[s.Operation.Step]) {
-			// A surge keeps the Instance's own pod serving, and a
-			// replacement gang's row is its source's attempt seen from the
-			// other index: it has no set of its own to take offline.
-			continue
-		}
-		n++
 	}
 	return n
+}
+
+// UnavailableUpdateInFlight reports whether this update holds a place under maxUnavailable.
+// A failed update can still hold its place. A parked update or a surge replacement does not:
+// the source and its replacement share one availability decision.
+func UnavailableUpdateInFlight(s *types.InstanceStatus) bool {
+	updating := s.Phase == types.InstancePhaseUpdating && types.StateOf(s) != types.StateUpdateParked
+	failedUpdate := s.Phase == types.InstancePhaseFailed && types.ClaimOf(s) == types.OwnerUpdate
+	return (updating || failedUpdate) && !types.SurgeReplacementInFlight(s) &&
+		(s.Operation == nil || !replacementGangSteps[s.Operation.Step])
 }
 
 // replacementGangSteps are the steps of a gang surge's replacement row,

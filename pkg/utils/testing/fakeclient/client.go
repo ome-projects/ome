@@ -50,6 +50,7 @@ type config struct {
 	objects   []client.Object
 	status    []client.Object
 	indexes   []index
+	reads     *ReplayReads
 	raw       []interceptor.Funcs
 	observers map[Verb][]*Calls
 	failures  map[Verb][]*Failure
@@ -74,7 +75,11 @@ func New(t testing.TB, opts ...Option) client.WithWatch {
 	for _, ix := range cfg.indexes {
 		b = b.WithIndex(ix.obj, ix.field, ix.extract)
 	}
-	return cfg.layer(b.Build())
+	store := b.Build()
+	if cfg.reads != nil {
+		store = cfg.reads.privateClient(store)
+	}
+	return cfg.layer(store)
 }
 
 // Wrap layers behaviours and raw hooks over a client that exists already,
@@ -114,6 +119,8 @@ func (c *config) storeOption() string {
 		return "WithStatusSubresource"
 	case len(c.indexes) > 0:
 		return "WithIndex"
+	case c.reads != nil:
+		return "WithReplayReads"
 	}
 	return ""
 }

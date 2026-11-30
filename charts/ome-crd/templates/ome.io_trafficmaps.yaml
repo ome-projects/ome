@@ -51,6 +51,7 @@ spec:
                 enum:
                 - Ceiling
                 - Reported
+                - StaticWeights
                 type: string
               entries:
                 items:
@@ -68,6 +69,10 @@ spec:
                           x-kubernetes-int-or-string: true
                         fallbackReason:
                           type: string
+                        guaranteedReplicas:
+                          format: int32
+                          minimum: 0
+                          type: integer
                         ready:
                           format: int32
                           type: integer

@@ -872,6 +872,7 @@ func eventModelRunner() huntModelRunner {
 // step admits without a known cause, no two sides wait on each other, no
 // hold stands without a way out, and every other reading is a known class.
 func TestBatchStepEvents_ReferenceShapesUnderFollowersRefusalsAndLostNodes(t *testing.T) {
+	t.Parallel()
 	runner := eventModelRunner()
 	runner.explore(t, eventModelConfigs(runner.full()))
 }
@@ -891,6 +892,7 @@ func TestBatchStepEvents_ReferenceShapesUnderFollowersRefusalsAndLostNodes(t *te
 // batch-overfilled-by-a-rebuild; this test fails the day the rebuild of a
 // short gang is paced by the batch step or counted apart from its starts.
 func TestBatchStepEvents_AGangShortOfAWorkerIsRebuiltByTheRollWithNoGateAsked(t *testing.T) {
+	t.Parallel()
 	lockShortGangStartsWithNoGateAsked(t, v1beta1.UpdateStrategyRecreatePod, huntOpenDrain, huntOpenDrain)
 }
 
@@ -903,6 +905,7 @@ func TestBatchStepEvents_AGangShortOfAWorkerIsRebuiltByTheRollWithNoGateAsked(t 
 // otherwise leave the gang short for the whole hold. This test fails the
 // day a surge of a short gang is put to the gate again.
 func TestBatchStepEvents_AGangShortOfAWorkerSurgesByTheRollWithNoGateAsked(t *testing.T) {
+	t.Parallel()
 	lockShortGangStartsWithNoGateAsked(t, v1beta1.UpdateStrategySurgeThenDrain, huntOpenSurge, huntSurgeShort)
 }
 
@@ -981,6 +984,7 @@ func settleWith(w *huntWorld, st *huntState, mv huntMove, order []int) *huntStat
 // day an attempt the grace ended settles its batch for the peer, spends
 // the retry record, or goes unnamed in the hold.
 func TestBatchStepEvents_ARefusedAttemptEndsOnTheGraceWithTheRetriesUntouched(t *testing.T) {
+	t.Parallel()
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	chart := batchModelSettings()[2]
 	cfg := eventModelConfig("lock", [2]int32{12, 8}, "10%", recreate, recreate, chart, 0)
@@ -1051,6 +1055,7 @@ func TestBatchStepEvents_ARefusedAttemptEndsOnTheGraceWithTheRetriesUntouched(t 
 // The explorer reads the window as follower-count-a-pass-behind; this
 // test fails the day the follower's count lands with the anchor's.
 func TestBatchStepEvents_AFollowersCountLandsOneServicePassAfterTheAnchors(t *testing.T) {
+	t.Parallel()
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	cfg := eventModelConfig("lock", [2]int32{12, 8}, "10%", recreate, recreate, batchModelSettings()[0], 0)
 	cfg.fails, cfg.parts, cfg.follower = 0, 0, v1beta1.DecoderComponent
@@ -1131,6 +1136,7 @@ func TestBatchStepEvents_AFollowersCountLandsOneServicePassAfterTheAnchors(t *te
 // unreported gang stops costing the group budget beside its own rebuild,
 // or the blocked rebuild gains a way out of its own.
 func TestBatchStepEvents_ALostNodeUnderAnOldGangHoldsTheBatchUntilThePodIsRemoved(t *testing.T) {
+	t.Parallel()
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	cfg := eventModelConfig("lock", [2]int32{12, 8}, "10%", recreate, recreate, batchModelSettings()[0], 2)
 	cfg.fails, cfg.scales, cfg.parts, cfg.lostNodes, cfg.groupUnavail = 0, 0, 0, 1, "10%"

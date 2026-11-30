@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -40,6 +41,10 @@ type ComponentObservation struct {
 	// restart. RatioBalanced math projects against this — operators
 	// care about live traffic capacity, not rollout progress.
 	ServingPods int32
+
+	// A server may have both a batch limit and a serving limit. Its replica records which one held the start.
+	heldSurges      int32
+	surgeHoldReason string
 
 	// NewRevisionPods counts the Instances whose row runs the target
 	// ControllerRevision (UpdateRevision in LifecycleStatus terms): the
@@ -233,10 +238,14 @@ type HeldStart struct {
 // shape directly.
 func ComputeTransition(obs GroupObservation) GroupTransition {
 	if obs.PausedGlobal {
+		message := "rollout paused via " + constants.PausedRolloutAnnotation + " annotation"
+		if obs.Group.Policy != v1beta1.CoordinationPolicySequential && groupPairsEngineAndDecoder(obs.Group) {
+			message += ". Pods may still start on either side of a prefill and decode batch already under way."
+		}
 		return GroupTransition{
 			Phase:          v1beta1.CoordinationPhasePaused,
 			CompositePhase: string(v1beta1.CoordinationPhasePaused),
-			Message:        "rollout paused via ome.io/rollout-paused annotation",
+			Message:        message,
 		}
 	}
 	switch obs.Group.Policy {
@@ -800,7 +809,7 @@ func computeSurgeBudgetWithRatio(obs GroupObservation) (map[v1beta1.ComponentTyp
 		if proposed <= 0 || !obs.Components[c].startsRemain() {
 			continue
 		}
-		d := EvaluateSurge(obs.Group.Pacing, state, c, proposed)
+		d := obs.Components[c].observedSurge(obs.Group.Pacing, state, c, proposed)
 		budget[c] = d.AllowedSurgeDelta
 		if d.SkewRejected {
 			held = append(held, HeldStart{Component: c, Strategy: obs.Components[c].UpdateStrategy})
@@ -813,6 +822,23 @@ func computeSurgeBudgetWithRatio(obs GroupObservation) (map[v1beta1.ComponentTyp
 		return cmp.Compare(a.Component, b.Component)
 	})
 	return budget, held
+}
+
+// A batch and a serving-count limit share the Ratio gate. Publish the serving wait
+// when the replica's reason agrees with the current counts.
+func (c ComponentObservation) observedSurge(pacing v1beta1.CoordinationPacing, state RatioState, component v1beta1.ComponentType, proposed int32) RatioDecision {
+	if c.heldSurges != 0 && (c.UpdateStrategy == workloadtypes.UpdateStrategySurgeThenDrain || c.UpdateStrategy == "") {
+		state.InFlightSurge = map[v1beta1.ComponentType]int32{component: c.heldSurges}
+		// The replica asks about one start even when the group's budget allows more.
+		decision := EvaluateSurge(pacing, state, component, 1)
+		// A stored replica can report the same serving wait without the counts.
+		const plainReason = "surge would skew cross-Component serving ratio past tolerance"
+		if decision.SkewRejected && (decision.Reason == c.surgeHoldReason || c.surgeHoldReason == plainReason) {
+			return decision
+		}
+		state.InFlightSurge = nil
+	}
+	return EvaluateSurge(pacing, state, component, proposed)
 }
 
 // memberRank orders members as the group declares them; one the group does

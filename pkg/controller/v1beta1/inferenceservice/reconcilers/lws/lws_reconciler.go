@@ -34,11 +34,12 @@ func NewLWSReconciler(client client.Client,
 	workerPod *corev1.PodSpec,
 	workerSize int32,
 	componentExt *v1beta1.ComponentExtensionSpec,
-	componentMeta metav1.ObjectMeta) *LWSReconciler {
+	componentMeta metav1.ObjectMeta,
+	podOnlyAnnotationPrefixes []string) *LWSReconciler {
 	return &LWSReconciler{
 		client: client,
 		scheme: scheme,
-		LWS:    createLWS(headPod, workerPod, workerSize, componentExt, componentMeta),
+		LWS:    createLWS(headPod, workerPod, workerSize, componentExt, componentMeta, podOnlyAnnotationPrefixes),
 	}
 }
 
@@ -46,7 +47,8 @@ func createLWS(headPod *corev1.PodSpec,
 	workerPod *corev1.PodSpec,
 	workerSize int32,
 	componentExt *v1beta1.ComponentExtensionSpec,
-	componentMeta metav1.ObjectMeta) *lws.LeaderWorkerSet {
+	componentMeta metav1.ObjectMeta,
+	podOnlyAnnotationPrefixes []string) *lws.LeaderWorkerSet {
 
 	headPodMeta := componentMeta.DeepCopy()
 	workerPodMeta := componentMeta.DeepCopy()
@@ -57,8 +59,8 @@ func createLWS(headPod *corev1.PodSpec,
 	utils.SetPodLabelsFromAnnotations(workerPodMeta)
 	// The LeaderWorkerSet carries the component's object metadata whole; its
 	// pod templates take only the annotations that belong on a pod.
-	headPodMeta.Annotations = render.PodTemplateAnnotations(headPodMeta.Annotations, componentExt.Annotations)
-	workerPodMeta.Annotations = render.PodTemplateAnnotations(workerPodMeta.Annotations, componentExt.Annotations)
+	headPodMeta.Annotations = render.PodTemplateAnnotations(headPodMeta.Annotations, componentExt.Annotations, podOnlyAnnotationPrefixes)
+	workerPodMeta.Annotations = render.PodTemplateAnnotations(workerPodMeta.Annotations, componentExt.Annotations, podOnlyAnnotationPrefixes)
 
 	// Need to remove Prometheus annotations for workerPods as workerPods don't expose endpoints
 	abandonedWorkerPodAnnotations := []string{

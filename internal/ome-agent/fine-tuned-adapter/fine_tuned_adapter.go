@@ -1,6 +1,7 @@
 package fine_tuned_adapter
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -9,19 +10,19 @@ import (
 	"sigs.k8s.io/ome/pkg/zipper"
 )
 
-const (
-	BigFileSizeInMB              = 200
-	DefaultDownloadChunkSizeInMB = 128
-	DefaultDownloadThreads       = 12
-)
-
 type FineTunedAdapter struct {
 	logger logging.Interface
 	Config Config
 }
 
-// NewFineTunedAdapter constructs a fine-tuned weight adapter from the given configuration.
+// NewFineTunedAdapter checks the download settings before the adapter starts.
 func NewFineTunedAdapter(config *Config) (*FineTunedAdapter, error) {
+	if config == nil {
+		return nil, errors.New("fine-tuned adapter config is nil")
+	}
+	if err := config.Transfer.validate(); err != nil {
+		return nil, err
+	}
 	return &FineTunedAdapter{
 		logger: config.AnotherLogger,
 		Config: *config,
@@ -42,9 +43,9 @@ func (m *FineTunedAdapter) Start() error {
 		*m.Config.FineTunedWeightURI,
 		m.Config.ZippedFineTunedWeightDirectory,
 		ociobjectstore.WithBaseNameOnly(true),
-		ociobjectstore.WithChunkSize(DefaultDownloadChunkSizeInMB),
-		ociobjectstore.WithThreads(DefaultDownloadThreads),
-		ociobjectstore.WithSizeThreshold(BigFileSizeInMB),
+		ociobjectstore.WithChunkSize(m.Config.Transfer.DownloadChunkSizeMB),
+		ociobjectstore.WithThreads(m.Config.Transfer.DownloadThreads),
+		ociobjectstore.WithSizeThreshold(m.Config.Transfer.BigFileThresholdMB),
 	)
 	if err != nil {
 		return err

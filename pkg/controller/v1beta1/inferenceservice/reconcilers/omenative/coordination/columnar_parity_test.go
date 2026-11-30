@@ -76,6 +76,7 @@ type gateVerdict struct {
 // coordination readers through their production decoded accessors against
 // the same logical rows stored as DenseV1 and as ColumnarV2.
 func TestCoordinationGatesDecodeColumnarV2Identically(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("pairing gate", func(t *testing.T) {
@@ -203,6 +204,7 @@ func TestCoordinationGatesDecodeColumnarV2Identically(t *testing.T) {
 // malformed or unbounded ColumnarV2 payload denies every row-consuming gate
 // with a read failure instead of an empty observation.
 func TestCoordinationGatesFailClosedOnUndecodableColumnarV2(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const name = "seq"
 	isvc := mkSequentialFixture(name, 0)

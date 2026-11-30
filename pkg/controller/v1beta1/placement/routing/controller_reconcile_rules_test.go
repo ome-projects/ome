@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -82,9 +83,10 @@ type reconcileOutcome struct {
 }
 
 type reconcileRule struct {
-	name  string
-	world func(t *testing.T) reconcileRuleWorld
-	want  reconcileOutcome
+	name     string
+	world    func(t *testing.T) reconcileRuleWorld
+	want     reconcileOutcome
+	checkMap func(*testing.T, *v1beta1.TrafficMap)
 }
 
 func placedService() *v1beta1.InferenceService {
@@ -177,8 +179,9 @@ func describeCondition(tm *v1beta1.TrafficMap, conditionType string) string {
 
 // runReconcileRule seeds the observers and the series, runs one pass and
 // reads what it left.
-func runReconcileRule(t *testing.T, w reconcileRuleWorld) reconcileOutcome {
+func runReconcileRule(t *testing.T, rule reconcileRule) reconcileOutcome {
 	t.Helper()
+	w := rule.world(t)
 	resetRoutingSeries()
 	t.Cleanup(resetRoutingSeries)
 	capacityFallbackClusters.WithLabelValues(testNS, testName).Set(1)
@@ -196,6 +199,9 @@ func runReconcileRule(t *testing.T, w reconcileRuleWorld) reconcileOutcome {
 		out.Map = describeMap(tm)
 		out.Routable = describeCondition(tm, v1beta1.TrafficMapRoutable)
 		out.OverrideActive = describeCondition(tm, v1beta1.TrafficMapOverrideActive)
+		if rule.checkMap != nil {
+			rule.checkMap(t, tm)
+		}
 	}
 	out.ProbeForgotten = w.prober != nil && !probeStateHeld(w.prober)
 	out.PollerForgotten = w.poller != nil && !capacityStateHeld(w.poller)
@@ -414,7 +420,7 @@ var reconcileRules = []reconcileRule{
 			w.config.Capacity = CapacityConfig{Mode: "Bogus"}
 			return w
 		},
-		want: leftAlone(`resolve capacity policy: routing.capacity.mode "Bogus" must be Ceiling or Reported`),
+		want: leftAlone(`resolve capacity policy: routing.capacity.mode "Bogus" must be Ceiling, Reported, or StaticWeights`),
 	},
 	{
 		name: "a map at the key the service does not control is refused before the observers run",
@@ -512,6 +518,34 @@ var reconcileRules = []reconcileRule{
 		},
 	},
 	{
+		name: "a probe that expires against a slow server is a failed probe, not a failed pass",
+		world: func(t *testing.T) reconcileRuleWorld {
+			probe := testProbeConfig()
+			probe.Timeout = 100 * time.Millisecond
+			w := observedWorld(t, probe, CapacityConfig{}, true, false)
+			slow := endpointServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(600 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+			})
+			w.objects[0].(*v1beta1.InferenceService).Status.Placement.Candidates[0].Endpoint = mustAPISURL(t, slow.URL)
+			return w
+		},
+		want: reconcileOutcome{
+			Result: ctrl.Result{RequeueAfter: testProbeConfig().Period},
+			Map:    `entries a:1, source "uid-1"`, Routable: "True/Routable", OverrideActive: "False/NoOverrides",
+			ProbeForgotten: true, FallbackSeries: 0, EntrySeries: 1,
+		},
+		checkMap: func(t *testing.T, tm *v1beta1.TrafficMap) {
+			require.Len(t, tm.Spec.Entries, 1)
+			probe := tm.Spec.Entries[0].Probe
+			require.NotNil(t, probe)
+			require.Equal(t, v1beta1.ProbeResultFailing, probe.Result)
+			require.Equal(t, int32(1), probe.ConsecutiveFailures)
+			require.False(t, probe.Gated)
+			require.Contains(t, probe.Message, context.DeadlineExceeded.Error())
+		},
+	},
+	{
 		name: "an enabled capacity poll schedules the next pass at its period and records the fallback series",
 		world: func(t *testing.T) reconcileRuleWorld {
 			return observedWorld(t, ProbeConfig{}, controllerTestCapacityConfig(), false, true)
@@ -550,7 +584,7 @@ var reconcileRules = []reconcileRule{
 func TestReconcileRules(t *testing.T) {
 	for _, rule := range reconcileRules {
 		t.Run(rule.name, func(t *testing.T) {
-			got := runReconcileRule(t, rule.world(t))
+			got := runReconcileRule(t, rule)
 			if diff := cmp.Diff(rule.want, got); diff != "" {
 				t.Fatalf("what the pass left (-want +got):\n%s", diff)
 			}

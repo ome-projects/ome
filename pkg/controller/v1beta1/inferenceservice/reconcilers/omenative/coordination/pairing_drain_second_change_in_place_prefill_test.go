@@ -36,6 +36,7 @@ import (
 // when the decoder is named first, and under the pairing gate when no side
 // is.
 func TestPairingGates_SecondChangeOnOneByOne_PrefillWaitsForADecoderOfTheFinalProtocol(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	inPlace, surge := v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategySurgeThenDrain
 	oldPod, replacement := "llama-decoder-0-default-0", "llama-decoder-0-default-1"
