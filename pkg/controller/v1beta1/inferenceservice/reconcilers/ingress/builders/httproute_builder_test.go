@@ -2,19 +2,17 @@ package builders
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
+	netv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
-	duckv1 "knative.dev/pkg/apis/duck/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -641,63 +639,20 @@ func TestHTTPRouteBuilder_TopLevelEngineFallbackUsesEngineServicePort(t *testing
 	assert.Equal(t, customPort, int32(*route.Spec.Rules[0].BackendRefs[0].Port))
 }
 
-// TestHTTPRouteBuilder_BackendRefFallsBackToDefaultPort verifies that when
-// the component Service can't be resolved (nil client / missing Service),
-// the backendRef uses the default port consts (preserves prior behavior).
-func TestHTTPRouteBuilder_BackendRefFallsBackToDefaultPort(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		component   string
-		setup       func(*v1beta1.InferenceService)
-		isvc        *v1beta1.InferenceService
-		expportPort int32
-	}{
-		{
-			name:        "engine",
-			component:   EngineComponent,
-			isvc:        createTestInferenceServiceHTTPRoute("test-isvc", "default"),
-			setup:       func(i *v1beta1.InferenceService) { setEngineReady(i) },
-			expportPort: EngineDefaultPort,
-		},
-		{
-			name:      "router",
-			component: RouterComponent,
-			isvc:      createTestInferenceServiceWithRouterHTTPRoute("test-isvc", "default"),
-			setup: func(i *v1beta1.InferenceService) {
-				setEngineReady(i)
-				setRouterReady(i)
-			},
-			expportPort: RouterDefaultPort,
-		},
-		{
-			name:      "decoder",
-			component: DecoderComponent,
-			isvc:      createTestInferenceServiceWithDecoderHTTPRoute("test-isvc", "default"),
-			setup: func(i *v1beta1.InferenceService) {
-				setEngineReady(i)
-				setDecoderReady(i)
-			},
-			expportPort: DecoderDefaultPort,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.setup(tc.isvc)
-			// nil-client builder -> port resolution falls back to defaults.
-			builder := createHTTPRouteBuilder()
-
-			result, err := builder.BuildHTTPRoute(context.Background(), tc.isvc, tc.component)
-			require.NoError(t, err)
-			require.NotNil(t, result)
-			route := result.(*gatewayapiv1.HTTPRoute)
-
-			require.Len(t, route.Spec.Rules, 1)
-			require.Len(t, route.Spec.Rules[0].BackendRefs, 1)
-			assert.Equal(t, tc.expportPort, int32(*route.Spec.Rules[0].BackendRefs[0].Port))
+func TestHTTPRouteBuilder_BackendWaitsForItsService(t *testing.T) {
+	isvc := createTestInferenceServiceWithRouterAndDecoderHTTPRoute("test-isvc", "default")
+	setEngineReady(isvc)
+	setDecoderReady(isvc)
+	setRouterReady(isvc)
+	for _, component := range []string{EngineComponent, DecoderComponent, RouterComponent, TopLevelComponent} {
+		t.Run(component, func(t *testing.T) {
+			builder := createHTTPRouteBuilderWithClient(fakeClientWithServices(t))
+			route, err := builder.BuildHTTPRoute(context.Background(), isvc, component)
+			require.Error(t, err)
+			require.Nil(t, route)
 		})
 	}
 }
-
-// ----- per-ISVC subdomain ingress scheme (opt-in) -----
 
 // TestHTTPRouteBuilder_SharedHostScheme_Default pins the default (flag OFF)
 // scheme: every component route uses the shared "llm.<IngressDomain>" host,
@@ -854,6 +809,7 @@ func TestHTTPRouteBuilder_NamespaceIngressGateways(t *testing.T) {
 		return b
 	}
 	buildTopLevel := func(t *testing.T, b *HTTPRouteBuilder, isvc *v1beta1.InferenceService) *gatewayapiv1.HTTPRoute {
+		b.client = fakeClientWithServices(t, newServicePort(constants.EngineServiceName(isvc.Name), isvc.Namespace, 30000))
 		result, err := b.BuildHTTPRoute(context.Background(), isvc, TopLevelComponent)
 		require.NoError(t, err)
 		return result.(*gatewayapiv1.HTTPRoute)
@@ -1043,7 +999,12 @@ func TestHTTPRouteBuilder_ZeroDefaultTimeout_DisablesRouteTimeout(t *testing.T) 
 }
 
 func createHTTPRouteBuilder() *HTTPRouteBuilder {
+	return createHTTPRouteBuilderWithClient(routeServices())
+}
+
+func createHTTPRouteBuilderWithClient(c client.Client) *HTTPRouteBuilder {
 	return &HTTPRouteBuilder{
+		client: c,
 		ingressConfig: &controllerconfig.IngressConfig{
 			IngressDomain:              "example.com",
 			DomainTemplate:             "{{.Name}}.{{.Namespace}}.{{.IngressDomain}}",
@@ -1055,12 +1016,6 @@ func createHTTPRouteBuilder() *HTTPRouteBuilder {
 		domainService: services.NewDomainService(),
 		pathService:   services.NewPathService(),
 	}
-}
-
-func createHTTPRouteBuilderWithClient(c client.Client) *HTTPRouteBuilder {
-	b := createHTTPRouteBuilder()
-	b.client = c
-	return b
 }
 
 // createHTTPRouteBuilderPerISVC is createHTTPRouteBuilder with the opt-in
@@ -1079,48 +1034,6 @@ func hasURLRewriteFilter(rule gatewayapiv1.HTTPRouteRule) bool {
 		}
 	}
 	return false
-}
-
-func newServicePort(name, namespace string, port int32) *corev1.Service {
-	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec: corev1.ServiceSpec{
-			Ports: []corev1.ServicePort{{
-				Name:       "http",
-				Port:       port,
-				TargetPort: intstr.FromInt32(port),
-				Protocol:   corev1.ProtocolTCP,
-			}},
-		},
-	}
-}
-
-func fakeClientWithServices(t *testing.T, svcs ...*corev1.Service) client.Client {
-	t.Helper()
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	objs := make([]client.Object, 0, len(svcs))
-	for _, s := range svcs {
-		objs = append(objs, s)
-	}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
-}
-
-func createTestInferenceServiceHTTPRoute(name, namespace string) *v1beta1.InferenceService {
-	return &v1beta1.InferenceService{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
-		Spec: v1beta1.InferenceServiceSpec{
-			Engine: &v1beta1.EngineSpec{},
-		},
-		Status: v1beta1.InferenceServiceStatus{
-			Status: duckv1.Status{
-				Conditions: []apis.Condition{},
-			},
-		},
-	}
 }
 
 func createTestInferenceServiceHTTPRouteWithTimeout(name, namespace string, timeoutSeconds int64) *v1beta1.InferenceService {
@@ -1158,13 +1071,6 @@ func createTestInferenceServiceWithRouterAndDecoderHTTPRoute(name, namespace str
 	isvc.Spec.Router = &v1beta1.RouterSpec{}
 	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
 	return isvc
-}
-
-func setEngineReady(isvc *v1beta1.InferenceService) {
-	isvc.Status.SetCondition(v1beta1.EngineReady, &apis.Condition{
-		Type:   v1beta1.EngineReady,
-		Status: corev1.ConditionTrue,
-	})
 }
 
 func setRouterReady(isvc *v1beta1.InferenceService) {
@@ -1257,6 +1163,11 @@ func TestHTTPRouteBuilder_CapacityEndpointNeedsTheRouterServicePort(t *testing.T
 			builder := createHTTPRouteBuilderWithClient(c)
 			builder.ingressConfig.PerISVCSubdomain = true
 			result, err := builder.BuildHTTPRoute(context.Background(), capacityEndpointISVC(), TopLevelComponent)
+			if name == "service missing" {
+				require.ErrorContains(t, err, "test-isvc-router")
+				require.Nil(t, result)
+				return
+			}
 			require.NoError(t, err)
 			route := result.(*gatewayapiv1.HTTPRoute)
 			require.Len(t, route.Spec.Rules, 1)
@@ -1401,9 +1312,12 @@ func TestHTTPRouteBuilder_EachComponentRouteCarriesItsOwnTargets(t *testing.T) {
 	setComponentTraffic(isvc, v1beta1.RouterComponent, []v1beta1.ComponentTrafficTarget{
 		target("test-isvc-router-rev-a", 70), target("test-isvc-router-rev-b", 30)})
 	builder := createHTTPRouteBuilderWithClient(fakeClientWithServices(t,
-		newServicePort("test-isvc-engine", "default", port),
-		newServicePort("test-isvc-decoder", "default", port),
-		newServicePort("test-isvc-router", "default", port),
+		newServicePort("test-isvc-engine-rev-a", "default", port),
+		newServicePort("test-isvc-engine-rev-b", "default", port),
+		newServicePort("test-isvc-router-rev-a", "default", port),
+		newServicePort("test-isvc-router-rev-b", "default", port),
+		newServicePort("test-isvc-decoder-rev-a", "default", port),
+		newServicePort("test-isvc-decoder-rev-b", "default", port),
 	))
 
 	for component, want := range map[string][]backendExpectation{
@@ -1446,25 +1360,41 @@ func TestHTTPRouteBuilder_EachComponentRouteCarriesItsOwnTargets(t *testing.T) {
 	})
 }
 
-// TestHTTPRouteBuilder_WeightedBackendPortFallsBackToComponentPort: a target
-// whose per-revision Service cannot be read yet is published on the
-// Component's own port rather than the built-in default.
-func TestHTTPRouteBuilder_WeightedBackendPortFallsBackToComponentPort(t *testing.T) {
-	const componentPort int32 = 8000
+func TestHTTPRouteBuilder_WeightedRouteWaitsForEveryRevisionService(t *testing.T) {
+	ctx := context.Background()
 	isvc := createTestInferenceServiceHTTPRoute("test-isvc", "default")
 	setEngineReady(isvc)
-	setComponentTraffic(isvc, v1beta1.EngineComponent, []v1beta1.ComponentTrafficTarget{
-		target("test-isvc-engine-rev-a", 90), target("test-isvc-engine-rev-b", 10)})
-	builder := createHTTPRouteBuilderWithClient(fakeClientWithServices(t,
-		newServicePort("test-isvc-engine", "default", componentPort)))
-
-	result, err := builder.BuildHTTPRoute(context.Background(), isvc, EngineComponent)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assertBackends(t, result.(*gatewayapiv1.HTTPRoute), []backendExpectation{
-		{name: "test-isvc-engine-rev-a", weight: ptr.To(int32(90)), port: componentPort},
-		{name: "test-isvc-engine-rev-b", weight: ptr.To(int32(10)), port: componentPort},
-	})
+	const stable = "test-isvc-engine-rev-a"
+	const canary = "test-isvc-engine-rev-b"
+	setComponentTraffic(isvc, v1beta1.EngineComponent, []v1beta1.ComponentTrafficTarget{target(stable, 90), target(canary, 10)})
+	aggregate := newServicePort("test-isvc-engine", "default", 8000)
+	c := fakeClientWithServices(t, aggregate, newServicePort(stable, "default", 9000))
+	builder := createHTTPRouteBuilderWithClient(c)
+	for _, component := range []string{EngineComponent, TopLevelComponent} {
+		route, err := builder.BuildHTTPRoute(ctx, isvc, component)
+		require.ErrorContains(t, err, canary)
+		require.Nil(t, route)
+	}
+	require.NoError(t, c.Delete(ctx, aggregate))
+	canaryService := newServicePort(canary, "default", 9100)
+	ports := canaryService.Spec.Ports
+	canaryService.Spec.Ports = nil
+	require.NoError(t, c.Create(ctx, canaryService))
+	for _, component := range []string{EngineComponent, TopLevelComponent} {
+		route, err := builder.BuildHTTPRoute(ctx, isvc, component)
+		require.ErrorContains(t, err, "declares no port")
+		require.Nil(t, route)
+	}
+	canaryService.Spec.Ports = ports
+	require.NoError(t, c.Update(ctx, canaryService))
+	for _, component := range []string{EngineComponent, TopLevelComponent} {
+		route, err := builder.BuildHTTPRoute(ctx, isvc, component)
+		require.NoError(t, err)
+		assertBackends(t, route.(*gatewayapiv1.HTTPRoute), []backendExpectation{
+			{name: stable, weight: ptr.To(int32(90)), port: 9000},
+			{name: canary, weight: ptr.To(int32(10)), port: 9100},
+		})
+	}
 }
 
 // TestHTTPRouteBuilder_RenderFollowsTargetChanges: the same builder renders
@@ -1473,7 +1403,11 @@ func TestHTTPRouteBuilder_WeightedBackendPortFallsBackToComponentPort(t *testing
 func TestHTTPRouteBuilder_RenderFollowsTargetChanges(t *testing.T) {
 	isvc := createTestInferenceServiceHTTPRoute("test-isvc", "default")
 	setEngineReady(isvc)
-	builder := createHTTPRouteBuilder()
+	const servingPort = 30000
+	builder := createHTTPRouteBuilderWithClient(fakeClientWithServices(t,
+		newServicePort("test-isvc-engine", "default", servingPort),
+		newServicePort("test-isvc-engine-rev-a", "default", servingPort),
+		newServicePort("test-isvc-engine-rev-b", "default", servingPort)))
 	render := func() *gatewayapiv1.HTTPRoute {
 		result, err := builder.BuildHTTPRoute(context.Background(), isvc, EngineComponent)
 		require.NoError(t, err)
@@ -1484,17 +1418,71 @@ func TestHTTPRouteBuilder_RenderFollowsTargetChanges(t *testing.T) {
 	setComponentTraffic(isvc, v1beta1.EngineComponent, []v1beta1.ComponentTrafficTarget{
 		target("test-isvc-engine-rev-a", 90), target("test-isvc-engine-rev-b", 10)})
 	assertBackends(t, render(), []backendExpectation{
-		{name: "test-isvc-engine-rev-a", weight: ptr.To(int32(90)), port: EngineDefaultPort},
-		{name: "test-isvc-engine-rev-b", weight: ptr.To(int32(10)), port: EngineDefaultPort},
+		{name: "test-isvc-engine-rev-a", weight: ptr.To(int32(90)), port: servingPort},
+		{name: "test-isvc-engine-rev-b", weight: ptr.To(int32(10)), port: servingPort},
 	})
 
 	setComponentTraffic(isvc, v1beta1.EngineComponent, []v1beta1.ComponentTrafficTarget{
 		target("test-isvc-engine-rev-a", 50), target("test-isvc-engine-rev-b", 50)})
 	assertBackends(t, render(), []backendExpectation{
-		{name: "test-isvc-engine-rev-a", weight: ptr.To(int32(50)), port: EngineDefaultPort},
-		{name: "test-isvc-engine-rev-b", weight: ptr.To(int32(50)), port: EngineDefaultPort},
+		{name: "test-isvc-engine-rev-a", weight: ptr.To(int32(50)), port: servingPort},
+		{name: "test-isvc-engine-rev-b", weight: ptr.To(int32(50)), port: servingPort},
 	})
 
 	setComponentTraffic(isvc, v1beta1.EngineComponent, nil)
-	assertBackends(t, render(), []backendExpectation{{name: "test-isvc-engine", port: EngineDefaultPort}})
+	assertBackends(t, render(), []backendExpectation{{name: "test-isvc-engine", port: servingPort}})
+}
+
+// Routes use the service name and wait for its port.
+
+func TestRoutesWaitForAPortlessService(t *testing.T) {
+	svc := newServicePort("test-isvc-engine", "default", 8000)
+	svc.Spec.Ports = nil
+	c := fakeClientWithServices(t, svc)
+	isvc := createTestInferenceServiceHTTPRoute("test-isvc", "default")
+	setEngineReady(isvc)
+	gateway := createHTTPRouteBuilderWithClient(c)
+	route, err := gateway.BuildHTTPRoute(context.Background(), isvc, EngineComponent)
+	require.ErrorContains(t, err, "declares no port")
+	require.Nil(t, route)
+
+	ingress := createIngressBuilder()
+	ingress.client = c
+	route, err = ingress.BuildIngress(context.Background(), isvc)
+	require.ErrorContains(t, err, "declares no port")
+	require.Nil(t, route)
+}
+
+func TestRoutesUseTheNameOfTheServiceTheyRead(t *testing.T) {
+	isvc := createTestInferenceServiceHTTPRoute(strings.Repeat("a", 60), "default")
+	setEngineReady(isvc)
+	name := constants.ServiceObjectName(constants.EngineServiceName(isvc.Name))
+	c := fakeClientWithServices(t, newServicePort(name, isvc.Namespace, 8000))
+	route, err := createHTTPRouteBuilderWithClient(c).BuildHTTPRoute(context.Background(), isvc, EngineComponent)
+	require.NoError(t, err)
+	ref := route.(*gatewayapiv1.HTTPRoute).Spec.Rules[0].BackendRefs[0]
+	require.Equal(t, name, string(ref.Name))
+	require.Equal(t, int32(8000), int32(*ref.Port))
+
+	ingress := createIngressBuilder()
+	ingress.client = c
+	route, err = ingress.BuildIngress(context.Background(), isvc)
+	require.NoError(t, err)
+	backend := route.(*netv1.Ingress).Spec.Rules[0].HTTP.Paths[0].Backend.Service
+	require.Equal(t, name, backend.Name)
+	require.Equal(t, int32(8000), backend.Port.Number)
+}
+
+func TestRoutesWaitWithoutAServiceClient(t *testing.T) {
+	isvc := createTestInferenceServiceHTTPRoute("test-isvc", "default")
+	setEngineReady(isvc)
+	route, err := createHTTPRouteBuilderWithClient(nil).BuildHTTPRoute(t.Context(), isvc, EngineComponent)
+	require.ErrorContains(t, err, "without a client")
+	require.Nil(t, route)
+
+	ingress := createIngressBuilder()
+	ingress.client = nil
+	route, err = ingress.BuildIngress(t.Context(), isvc)
+	require.ErrorContains(t, err, "without a client")
+	require.Nil(t, route)
 }

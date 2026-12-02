@@ -112,6 +112,11 @@ func (t targetPair) converged(recorded string) bool {
 	return t.current == recorded && t.target == recorded && !t.straggling()
 }
 
+// A scale-up can reach the replica before its status counts the new Instances.
+func (t targetPair) missingInstances() bool {
+	return t.replicas < coordination.EffectiveDesiredReplicas(t.replica)
+}
+
 // A move can publish an extra Instance before it promotes the copy.
 // Keep the run closed only when the requested Instances are on target and
 // each remaining row belongs to a same-version move or its cleanup.
@@ -174,6 +179,27 @@ func rowNeedsRollout(row v1beta1.OMENativeInstanceStatus, target string, failedC
 	default:
 		return true
 	}
+}
+
+// A horizontal autoscaler applies a fixed service size on its next sync.
+// Placement can limit how many of those instances the replica may create.
+func (t targetPair) waitingForScale(isvc *v1beta1.InferenceService, comp v1beta1.ComponentType) bool {
+	if t.missingInstances() {
+		return true
+	}
+	ir := t.replica
+	if ir == nil || ir.Spec.Autoscaler == nil || ir.Spec.Autoscaler.Class != v1beta1.AutoscalerHPA || ir.Spec.Replicas == nil || *ir.Spec.Replicas <= 0 {
+		return false
+	}
+	member := v1beta1.SpecOf(&isvc.Spec, comp)
+	if member == nil || member.Extension.MinReplicas == nil || *member.Extension.MinReplicas != member.Extension.MaxReplicas {
+		return false
+	}
+	size := *member.Extension.MinReplicas
+	if policy := ir.Spec.PlacementExecution; policy != nil && policy.PauseSurge && ir.Spec.PlacementReplicaLimit != nil {
+		size = min(size, int(*ir.Spec.PlacementReplicaLimit))
+	}
+	return int(*ir.Spec.Replicas) < size
 }
 
 // observeGroupTargets reads the live revisions of each grouped or recorded member still in OMENative mode.

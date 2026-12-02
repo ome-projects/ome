@@ -2,6 +2,8 @@ package workload_test
 
 import (
 	"context"
+	"flag"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -795,47 +797,44 @@ func TestUpdatePass_SurgesOfAFleetPassTakeTheNextFreeIndexesInOrder(t *testing.T
 	}
 }
 
-// TestUpdatePassOpeningSurgesCostGrowsWithTheInstanceCount: the pass that
-// opens 400 gang surges over 4,000 gangs costs about eight times the pass
-// that opens 50 over 500, not sixty-four: every surge of the pass takes
-// its index from one set of the taken indexes, resumed where the last
-// surge took its own, instead of each surge reading every row into a set
-// of its own. The cost is read as the bytes the pass allocates, which are
-// the same on every machine whatever else it runs, so one ceiling gates
-// everywhere; a duration moves with the load beside the test. Bytes
-// rather than the allocation count, because a set read per surge is a few
-// dozen allocations holding two entries per row: it barely moves the
-// count and multiplies the bytes.
+var updateGangSurgePass = flag.Bool("update-gang-surge-pass", false, "re-record testdata/gang_surge_pass_allocations.json from this run")
+
+// All replacements share the set of taken indexes, so bytes grow with the gang
+// count. The budgets at each size also catch extra work repeated for every gang.
 func TestUpdatePassOpeningSurgesCostGrowsWithTheInstanceCount(t *testing.T) {
 	if testing.Short() {
 		t.Skip("fleet-size gate; skipped under -short")
 	}
 	const small, large = 500, 4000
-	// A cost that grows with the count gives a ratio of 8 between the two
-	// sizes, less the pass's fixed share, and one that grows with its
-	// square gives 64. The ceiling sits just above the linear reading: the
-	// bytes do not move with the machine, so it needs no room for load.
 	const ceiling = 10.0
 	ctx := logr.NewContext(context.Background(), logr.Discard())
-	allocated := map[int]uint64{}
-	for _, n := range []int{small, large} {
-		allocated[n] = gangFleetPassBytes(t, ctx, n)
+	sizes := []int{small, large}
+	cost := map[int]allocationReading{}
+	for _, n := range sizes {
+		cost[n] = gangFleetPassCost(t, ctx, n)
 	}
-	ratio := float64(allocated[large]) / float64(allocated[small])
-	t.Logf("update pass opening %d surges: %d bytes at %d gangs, %d at %d, %.2fx (ceiling %.0fx)", large/10, allocated[small], small, allocated[large], large, ratio, ceiling)
+	ratio := float64(cost[large].bytes) / float64(cost[small].bytes)
+	t.Logf("update pass opening %d surges: %d bytes at %d gangs, %d at %d, %.2fx (ceiling %.0fx)", large/10, cost[small].bytes, small, cost[large].bytes, large, ratio, ceiling)
 	if ratio > ceiling {
-		t.Errorf("the pass over %d gangs allocates %.2fx the bytes of the pass over %d, above the ceiling of %.0fx: the cost grows faster than the count", large, ratio, small, ceiling)
+		t.Fatalf("the pass over %d gangs allocates %.2fx the bytes of the pass over %d, above the ceiling of %.0fx: the cost grows faster than the count", large, ratio, small, ceiling)
 	}
+	t.Run("cost per size", func(t *testing.T) {
+		golden := allocbudget.Open(t, "testdata/gang_surge_pass_allocations.json", *updateGangSurgePass)
+		defer golden.Close()
+		for _, n := range sizes {
+			name := fmt.Sprintf("%d gangs/", n)
+			t.Logf("Opening replacements for %d gangs used %d bytes and %d allocations", n, cost[n].bytes, cost[n].allocs)
+			golden.CheckCount(name+"bytes", int64(cost[n].bytes))
+			golden.CheckCount(name+"allocations", int64(cost[n].allocs))
+		}
+	})
 }
 
-// gangFleetPassBytes is the bytes one pass allocates opening the surges of
-// a roll over n gangs: the smallest of allocbudget.Samples passes, each
-// over its own roll built outside the reading, since the pass reserves the
-// surges it opens in the snapshot and a second pass over the same rows
-// would open none. Every pass must open a surge on a tenth of the gangs.
-func gangFleetPassBytes(t *testing.T, ctx context.Context, n int) uint64 {
+// Each pass reserves the replacements it opens. A fresh roll for each sample
+// lets us measure the same work and exclude the cost of building the fleet.
+func gangFleetPassCost(t *testing.T, ctx context.Context, n int) allocationReading {
 	t.Helper()
-	var best uint64
+	var best allocationReading
 	for i := 0; i < allocbudget.Samples; i++ {
 		roll := newGangFleetRoll(ctx, t, n)
 		reading, err := measureCall(func() error { return roll.execute(ctx) })
@@ -845,8 +844,11 @@ func gangFleetPassBytes(t *testing.T, ctx context.Context, n int) uint64 {
 		if opened := len(roll.surgesOpened()); opened != n/10 {
 			t.Fatalf("%d gangs: the pass opened %d surges, want %d", n, opened, n/10)
 		}
-		if i == 0 || reading.bytes < best {
-			best = reading.bytes
+		if i == 0 || reading.bytes < best.bytes {
+			best.bytes = reading.bytes
+		}
+		if i == 0 || reading.allocs < best.allocs {
+			best.allocs = reading.allocs
 		}
 	}
 	return best

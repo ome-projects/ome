@@ -251,13 +251,18 @@ func newUpdateAdmission(input types.ReconcileInput, selection *UpdateSelection, 
 }
 
 func (a *updateAdmission) update(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan types.ComponentPlan, item UpdateItem, pods map[int32][]*corev1.Pod) (bool, error) {
+	if a.selection.UnavailBudget != escalation.BudgetNoLimit && (input.ApplyInstanceMutations != nil || input.ApplyInstanceMutationsWithRetryBlock != nil) {
+		return a.updateWithStopBudget(ctx, deps, input, plan, item, pods)
+	}
+	return workloadops.UpdateWithPods(ctx, deps, input, plan, item.Instance, a.target, input.DesiredSpec.PodSpec, pods[item.Instance.Index])
+}
+
+func (a *updateAdmission) updateWithStopBudget(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan types.ComponentPlan, item UpdateItem, pods map[int32][]*corev1.Pod) (bool, error) {
 	var hold *types.RolloutHold
 	var readErr error
-	if a.selection.UnavailBudget != escalation.BudgetNoLimit && (input.ApplyInstanceMutations != nil || input.ApplyInstanceMutationsWithRetryBlock != nil) {
-		input.UpdateStartPrecondition = func(live types.InstanceMutationSnapshot) bool {
-			hold, readErr = a.stopBudgetHold(ctx, deps, input, plan, item, live, pods)
-			return readErr == nil && hold == nil
-		}
+	input.UpdateStartPrecondition = func(live types.InstanceMutationSnapshot) bool {
+		hold, readErr = a.stopBudgetHold(ctx, deps, input, plan, item, live, pods)
+		return readErr == nil && hold == nil
 	}
 	done, err := workloadops.UpdateWithPods(ctx, deps, input, plan, item.Instance, a.target, input.DesiredSpec.PodSpec, pods[item.Instance.Index])
 	if readErr != nil {

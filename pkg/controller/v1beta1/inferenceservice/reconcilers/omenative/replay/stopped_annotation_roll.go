@@ -26,7 +26,7 @@ func (m *member) stoppedAnnotationRoll(target *memberVersion) bool {
 	})
 }
 
-func (d *driver) publishStoppedAnnotationRoll(ctx context.Context, m *member, ir *v1beta1.InferenceReplica) error {
+func (d *driver) publishReplicaRoll(ctx context.Context, m *member, ir *v1beta1.InferenceReplica) error {
 	if _, err := d.ensureRevision(ctx, m, m.target); err != nil {
 		return err
 	}
@@ -48,7 +48,13 @@ func (d *driver) publishStoppedAnnotationRoll(ctx context.Context, m *member, ir
 	if hold := pass.status.RolloutHold; hold != nil {
 		holdLabel = fmt.Sprintf(" hold=%s", hold.Gate)
 	}
-	return d.storeReplicaPublication(ctx, m, ir, pass.status, pass.rows, holdLabel)
+	if err := d.storeReplicaPublication(ctx, m, ir, pass.status, pass.rows, holdLabel); err != nil {
+		return err
+	}
+	if m.current == m.target {
+		m.imageRoll = false
+	}
+	return nil
 }
 
 func (m *member) readRollRows(pass *replicaPass) error {
@@ -169,10 +175,22 @@ func (d *driver) copyRollPodWrites(ctx context.Context, m *member, p *podState, 
 		return fmt.Errorf("replay: unknown revision on pod %s", after.Name)
 	}
 	p.version = version
+	if m.imageRoll && p.probe == nil {
+		for _, condition := range before.Status.Conditions {
+			if condition.Type == corev1.PodReady {
+				p.probe = &podProbe{uid: before.UID, ready: condition}
+				break
+			}
+		}
+	}
 	for i := range after.Status.Conditions {
 		gate := &after.Status.Conditions[i]
 		if gate.Type != query.ServingConditionType {
 			continue
+		}
+		if m.imageRoll {
+			setReadinessCondition(&p.serving, &p.servingAt, gate.Status == corev1.ConditionTrue, d.clock.Now())
+			gate.LastTransitionTime.Time = p.servingAt
 		}
 		p.replicaGate = gate.DeepCopy()
 		p.serving = gate.Status == corev1.ConditionTrue
@@ -185,6 +203,11 @@ func (d *driver) copyRollPodWrites(ctx context.Context, m *member, p *podState, 
 	return d.cluster.staging(func() error {
 		prev := before.DeepCopy()
 		before.Labels, before.Annotations, before.Spec = after.Labels, after.Annotations, after.Spec
+		if m.imageRoll && before.Spec.Containers[0].Image != prev.Spec.Containers[0].Image {
+			before.Generation++
+			p.specImage = before.Spec.Containers[0].Image
+			p.imagePatchUID = before.UID
+		}
 		if !equality.Semantic.DeepEqual(before, prev) {
 			if err := d.cluster.cli.Patch(ctx, before, client.MergeFrom(prev)); err != nil {
 				return err

@@ -2,6 +2,7 @@ package testing
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	gotesting "testing"
@@ -15,6 +16,8 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"sigs.k8s.io/ome/pkg/utils/testing/testetcd"
 )
 
 var log = logf.Log.WithName("TestingEnvSetup")
@@ -32,7 +35,7 @@ const (
 )
 
 func SetupEnvTest() *envtest.Environment {
-	t := &envtest.Environment{
+	t := ForBusyHosts(&envtest.Environment{
 		// Paths are relative to the calling test package, one entry per depth a caller sits at.
 		CRDDirectoryPaths: []string{
 			filepath.Join("..", "..", "..", "..", "..", "..", "config", "crd", "ome.io_trainedmodels.yaml"),
@@ -41,8 +44,7 @@ func SetupEnvTest() *envtest.Environment {
 			filepath.Join("..", "..", "..", "..", "test", "crds"),
 		},
 		UseExistingCluster: proto.Bool(false),
-	}
-	ForBusyHosts(t)
+	})
 
 	if err := netv1.SchemeBuilder.AddToScheme(scheme.Scheme); err != nil {
 		log.Error(err, "Failed to add networking v1 scheme")
@@ -54,21 +56,16 @@ func SetupEnvTest() *envtest.Environment {
 	return t
 }
 
-// ForBusyHosts tunes an envtest control plane for a shared host. etcd
-// fails a write with "etcdserver: request timed out" when a proposal is
-// not committed within five seconds plus twice the election timeout, and
-// several control planes starting at once starve one another of CPU for
-// longer than the default one-second window, so the raft timing is
-// widened; a single-member cluster still elects itself immediately
-// because etcd advances the initial election tick. The start, CRD and
-// stop waits the caller left unset are raised to the busy-host values.
+// ForBusyHosts fills unset control-plane deadlines. Etcd gives a write five seconds plus
+// twice its election timeout. A single member waits for its first election before serving.
 func ForBusyHosts(env *envtest.Environment) *envtest.Environment {
 	if env.ControlPlane.Etcd == nil {
 		env.ControlPlane.Etcd = &envtest.Etcd{}
 	}
 	args := env.ControlPlane.Etcd.Configure()
-	args.Append("heartbeat-interval", "500")
-	args.Append("election-timeout", "5000")
+	testetcd.SetFlags(func(flag, value string) {
+		args.Set(flag, value)
+	})
 	if env.ControlPlaneStartTimeout == 0 {
 		env.ControlPlaneStartTimeout = busyHostStartTimeout
 	}
@@ -79,6 +76,30 @@ func ForBusyHosts(env *envtest.Environment) *envtest.Environment {
 		env.CRDInstallOptions.MaxTime = busyHostCRDWait
 	}
 	return env
+}
+
+// CheckSharedHostEtcdTimings checks that etcd receives each shared-host timing exactly once.
+func CheckSharedHostEtcdTimings(t gotesting.TB, etcd *envtest.Etcd) {
+	t.Helper()
+	for _, timing := range []struct{ flag, env, want string }{
+		{"heartbeat-interval", "ETCD_HEARTBEAT_INTERVAL", "500"},
+		{"election-timeout", "ETCD_ELECTION_TIMEOUT", "5000"},
+	} {
+		var values []string
+		if etcd != nil {
+			values = etcd.Configure().Get(timing.flag).Get(nil)
+		}
+		if value, set := os.LookupEnv(timing.env); set {
+			if values != nil {
+				t.Errorf("etcd receives both --%s and %s", timing.flag, timing.env)
+				continue
+			}
+			values = []string{value}
+		}
+		if len(values) != 1 || values[0] != timing.want {
+			t.Errorf("etcd needs %s ms from --%s or %s, got %q", timing.want, timing.flag, timing.env, values)
+		}
+	}
 }
 
 // CRDInstallForBusyHosts returns install options for crds on a running

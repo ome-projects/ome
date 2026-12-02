@@ -7,56 +7,9 @@ import (
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/selection"
-	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
-
-func wc(name string, ready bool, labels map[string]string) v1beta1.WorkloadCluster {
-	st := metav1.ConditionFalse
-	if ready {
-		st = metav1.ConditionTrue
-	}
-	return v1beta1.WorkloadCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid"), Labels: labels},
-		Status:     v1beta1.WorkloadClusterStatus{Conditions: []metav1.Condition{{Type: v1beta1.WorkloadClusterReady, Status: st, Reason: "Observed"}}},
-	}
-}
-
-// testAffinity expresses a conjunction compactly in controller fixtures.
-func testAffinity(selectors ...string) []v1beta1.ClusterAffinityTerm {
-	var term v1beta1.ClusterAffinityTerm
-	for _, input := range selectors {
-		if input == "" {
-			continue
-		}
-		selector, err := labels.Parse(input)
-		if err != nil {
-			return []v1beta1.ClusterAffinityTerm{{MatchExpressions: []v1beta1.ClusterSelectorRequirement{{Key: "invalid", Operator: "Invalid"}}}}
-		}
-		requirements, _ := selector.Requirements()
-		for _, req := range requirements {
-			op := map[selection.Operator]corev1.NodeSelectorOperator{
-				selection.Equals: corev1.NodeSelectorOpIn, selection.DoubleEquals: corev1.NodeSelectorOpIn, selection.In: corev1.NodeSelectorOpIn,
-				selection.NotEquals: corev1.NodeSelectorOpNotIn, selection.NotIn: corev1.NodeSelectorOpNotIn,
-				selection.Exists: corev1.NodeSelectorOpExists, selection.DoesNotExist: corev1.NodeSelectorOpDoesNotExist,
-				selection.GreaterThan: corev1.NodeSelectorOpGt, selection.LessThan: corev1.NodeSelectorOpLt,
-			}[req.Operator()]
-			r := v1beta1.ClusterSelectorRequirement{Key: req.Key(), Operator: op, Values: req.Values().List()}
-			if req.Key() == metav1.ObjectNameField {
-				term.MatchFields = append(term.MatchFields, r)
-			} else {
-				term.MatchExpressions = append(term.MatchExpressions, r)
-			}
-		}
-	}
-	if len(term.MatchExpressions)+len(term.MatchFields) == 0 {
-		return nil
-	}
-	return []v1beta1.ClusterAffinityTerm{term}
-}
 
 func isvcReq(requirements, selector string) *v1beta1.InferenceService {
 	return isvcPlacement(&v1beta1.PlacementSpec{Policy: v1beta1.PlacementPolicyClusterAffinity, Mode: v1beta1.PlacementModeSingle, ClusterAffinity: testAffinity(requirements, selector)})

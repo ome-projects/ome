@@ -7,25 +7,29 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
-	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/yaml"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -33,9 +37,6 @@ import (
 	ometesting "sigs.k8s.io/ome/pkg/utils/testing"
 )
 
-// The start-up test below runs the manager the way main does, so it owns
-// the process's one signal handler and the one envtest control plane; a
-// second such test in this package would have to share them.
 const (
 	startupTestTimeout = 3 * time.Minute
 	startupTestPoll    = 500 * time.Millisecond
@@ -146,19 +147,20 @@ func dropReadySinceColumns(t *testing.T, crd *apiextensionsv1.CustomResourceDefi
 	return nil
 }
 
-// gaugeValue reads one gauge without labels from the manager's registry.
-func gaugeValue(t *testing.T, name string) (float64, bool) {
+// gaugeValue reads one gauge without labels from the running manager.
+func gaugeValue(t *testing.T, addr, name string) (float64, bool) {
 	t.Helper()
-	families, err := metrics.Registry.Gather()
+	client := &http.Client{Timeout: startupTestTimeout}
+	response, err := client.Get("http://" + addr + "/metrics")
 	require.NoError(t, err)
-	for _, family := range families {
-		if family.GetName() != name {
-			continue
-		}
-		for _, metric := range family.GetMetric() {
-			if len(metric.GetLabel()) == 0 && metric.GetGauge() != nil {
-				return metric.GetGauge().GetValue(), true
-			}
+	defer response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(response.Body)
+	require.NoError(t, err)
+	for _, metric := range families[name].GetMetric() {
+		if len(metric.GetLabel()) == 0 && metric.GetGauge() != nil {
+			return metric.GetGauge().GetValue(), true
 		}
 	}
 	return 0, false
@@ -176,20 +178,101 @@ func startupConfigMap(t *testing.T, root string) *corev1.ConfigMap {
 	return cm
 }
 
-func freePort(t *testing.T) int {
+// installArgs reads the arguments the installed Deployment passes to the manager.
+func installArgs(t *testing.T, root string) []string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	data, err := os.ReadFile(filepath.Join(root, "config", "manager", "manager.yaml"))
 	require.NoError(t, err)
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port
+	manifest, _, _ := strings.Cut(string(data), "\n---\n")
+	deployment := &appsv1.Deployment{}
+	require.NoError(t, yaml.Unmarshal([]byte(manifest), deployment))
+	containers := deployment.Spec.Template.Spec.Containers
+	require.Len(t, containers, 1, "the manager Deployment runs one container")
+	return containers[0].Args
+}
+
+func managerAddresses(t *testing.T) (string, string) {
+	t.Helper()
+	health, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer health.Close()
+	metrics, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer metrics.Close()
+	return health.Addr().String(), metrics.Addr().String()
+}
+
+func startSchemaTestManager(t *testing.T, root string) (*lockedLog, string, func()) {
+	t.Helper()
+	args := append([]string{"manager"}, installArgs(t, root)...)
+	health, metrics := managerAddresses(t)
+	args = append(args, "--health-probe-addr="+health, "--metrics-bind-address="+metrics,
+		"--metrics-secure=false", "--leader-elect=false", "--webhook=false")
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.Command(executable, args...)
+	cmd.Env = append(os.Environ(), "GOMAXPROCS="+strconv.Itoa(runtime.GOMAXPROCS(0)))
+	logs := &lockedLog{}
+	cmd.Stderr, cmd.Stdout = logs, logs
+	parent, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = parent.Close() })
+	require.NoError(t, cmd.Start())
+	done := make(chan struct{})
+	var exitErr error
+	go func() {
+		exitErr = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-done
+		if t.Failed() {
+			t.Logf("manager output:\n%s", logs)
+		}
+	})
+
+	err = wait.PollUntilContextTimeout(t.Context(), startupTestPoll, startupTestTimeout, true, func(ctx context.Context) (bool, error) {
+		select {
+		case <-done:
+			return false, fmt.Errorf("manager exited during startup (%v)", exitErr)
+		default:
+		}
+		for _, url := range []string{"http://" + health + "/healthz", "http://" + metrics + "/metrics"} {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			if err != nil {
+				return false, err
+			}
+			response, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return false, nil
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	require.NoError(t, err, "manager startup failed\n%s", logs)
+	return logs, metrics, func() {
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		select {
+		case <-done:
+			require.NoError(t, exitErr, "manager shutdown failed\n%s", logs)
+		case <-time.After(startupTestTimeout):
+			t.Fatalf("manager did not stop on SIGTERM\n%s", logs)
+		}
+	}
 }
 
 // eventsNaming lists the events of the install namespace whose message
 // names every one of the parts.
-func eventsNaming(t *testing.T, clientset kubernetes.Interface, parts ...string) []corev1.Event {
-	t.Helper()
-	events, err := clientset.CoreV1().Events(constants.OMENamespace).List(context.Background(), metav1.ListOptions{})
-	require.NoError(t, err)
+func eventsNaming(ctx context.Context, clientset kubernetes.Interface, parts ...string) ([]corev1.Event, error) {
+	events, err := clientset.CoreV1().Events(constants.OMENamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
 	var named []corev1.Event
 	for _, event := range events.Items {
 		names := true
@@ -200,19 +283,41 @@ func eventsNaming(t *testing.T, clientset kubernetes.Interface, parts ...string)
 			named = append(named, event)
 		}
 	}
-	return named
+	return named, nil
 }
 
-// When a deploy upgrades the manager before the CRD chart, the InferenceReplica
-// CRD, whose status is typed throughout, lacks a status field this release
-// writes and the three readySince columns of its per-Instance status. The
-// manager must start, keep running, and say so where an operator looks: a
-// log line and an event in the install namespace that name the CRD and the
-// field, and for the readySince columns a log line naming them and the
-// gauge that counts them, since every status write keeps each Instance's
-// Ready time in its own entry until a start finds the columns. The other
-// CRDs, installed at this release's schema, must not be named. Once the
-// current CRD is applied the same places must say that the CRD is current.
+func requireMissingFieldReports(t *testing.T, logs *lockedLog, clientset kubernetes.Interface, crd, field string) {
+	t.Helper()
+	var inLog bool
+	var count int
+	err := wait.PollUntilContextTimeout(t.Context(), startupTestPoll, startupTestTimeout, true, func(ctx context.Context) (bool, error) {
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			if strings.Contains(line, crd) && strings.Contains(line, field) {
+				inLog = true
+				break
+			}
+		}
+		found, err := eventsNaming(ctx, clientset, crd, field)
+		if err == nil {
+			count = len(found)
+		}
+		return inLog && count > 0, err
+	})
+	require.NoError(t, err, "expected a log line and an event in %s naming both %s and %s (log found %t, matching events %d)\n%s",
+		constants.OMENamespace, crd, field, inLog, count, logs)
+}
+
+func requireNoEventsNaming(t *testing.T, clientset kubernetes.Interface, crds []string) {
+	t.Helper()
+	for _, crd := range crds {
+		events, err := eventsNaming(t.Context(), clientset, crd)
+		require.NoError(t, err)
+		require.Empty(t, events, "a CRD at this release's schema is named in an event")
+	}
+}
+
+// The running manager names missing schema fields in its log and a warning on its pod.
+// It counts missing readySince columns and reports when the installed schema is current.
 func TestStartupUnderACRDThatLacksAFieldOfThisRelease(t *testing.T) {
 	root := repoRoot(t)
 	crds := generatedCRDs(t, root)
@@ -231,10 +336,11 @@ func TestStartupUnderACRDThatLacksAFieldOfThisRelease(t *testing.T) {
 	field := "status." + dropFirstStatusField(t, lagging)
 	columns := dropReadySinceColumns(t, lagging)
 
-	env := ometesting.ForBusyHosts(&envtest.Environment{CRDs: crds})
+	local := false
+	env := ometesting.ForBusyHosts(&envtest.Environment{CRDs: crds, UseExistingCluster: &local})
+	t.Cleanup(func() { _ = env.Stop() })
 	cfg, err := env.Start()
 	require.NoError(t, err, "envtest did not start; KUBEBUILDER_ASSETS names the control plane binaries")
-	t.Cleanup(func() { _ = env.Stop() })
 
 	user, err := env.AddUser(envtest.User{Name: "ome-manager", Groups: []string{"system:masters"}}, nil)
 	require.NoError(t, err)
@@ -246,7 +352,7 @@ func TestStartupUnderACRDThatLacksAFieldOfThisRelease(t *testing.T) {
 
 	clientset, err := kubernetes.NewForConfig(cfg)
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := t.Context()
 	_, err = clientset.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: constants.OMENamespace}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	_, err = clientset.CoreV1().ConfigMaps(constants.OMENamespace).Create(ctx, startupConfigMap(t, root), metav1.CreateOptions{})
@@ -257,70 +363,28 @@ func TestStartupUnderACRDThatLacksAFieldOfThisRelease(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: hostname, Namespace: constants.OMENamespace},
 		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: "manager"}}},
 	}
-	_, err = clientset.CoreV1().Pods(constants.OMENamespace).Create(ctx, managerPod, metav1.CreateOptions{})
+	managerPod, err = clientset.CoreV1().Pods(constants.OMENamespace).Create(ctx, managerPod, metav1.CreateOptions{})
 	require.NoError(t, err)
 
-	logs := &lockedLog{}
-	ctrl.SetLogger(zap.New(zap.WriteTo(logs)))
-	options := DefaultOptions()
-	options.metricsAddr = "0"
-	options.probeAddr = fmt.Sprintf("127.0.0.1:%d", freePort(t))
-	options.webhookPort = freePort(t)
-	options.enableWebhook = false
-	options.enableLeaderElection = false
+	logs, metricsAddr, stopManager := startSchemaTestManager(t, root)
 
-	ran := make(chan bool, 1)
-	go func() { ran <- (&startup{options: options}).run() }()
-	stopped := false
-	stopManager := func() {
-		if stopped {
-			return
-		}
-		stopped = true
-		require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
-		select {
-		case ok := <-ran:
-			require.True(t, ok, "start-up did not go on to the end; log:\n%s", logs.String())
-		case <-time.After(startupTestTimeout):
-			t.Fatalf("the manager did not stop on SIGTERM; log:\n%s", logs.String())
-		}
-	}
-	t.Cleanup(stopManager)
-
-	require.Eventually(t, func() bool {
-		select {
-		case ok := <-ran:
-			t.Fatalf("start-up ended early with %v; log:\n%s", ok, logs.String())
-		default:
-		}
-		response, err := http.Get("http://" + options.probeAddr + "/healthz")
-		if err != nil {
-			return false
-		}
-		response.Body.Close()
-		return response.StatusCode == http.StatusOK
-	}, startupTestTimeout, startupTestPoll, "the manager did not come up; log:\n%s", logs.String())
-
-	require.Eventually(t, func() bool {
-		log := logs.String()
-		return strings.Contains(log, lagging.Name) && strings.Contains(log, field) && len(eventsNaming(t, clientset, lagging.Name, field)) > 0
-	}, startupTestTimeout, startupTestPoll,
-		"the manager runs under a CRD that lacks %s and neither its log nor an event in %s names %s and the field; log:\n%s",
-		field, constants.OMENamespace, lagging.Name, logs.String())
+	requireMissingFieldReports(t, logs, clientset, lagging.Name, field)
 	for _, column := range columns {
 		require.Contains(t, logs.String(), column, "the manager runs under a CRD that lacks the readySince column %s and its log does not name it; log:\n%s", column, logs.String())
 	}
-	missing, present := gaugeValue(t, "ome_omenative_ir_status_readysince_columns_missing")
+	missing, present := gaugeValue(t, metricsAddr, "ome_omenative_ir_status_readysince_columns_missing")
 	require.True(t, present, "the gauge of missing readySince columns is not registered")
 	require.Equal(t, float64(len(columns)), missing, "the gauge of missing readySince columns")
-	for _, event := range eventsNaming(t, clientset, lagging.Name, field) {
+	warnings, err := eventsNaming(ctx, clientset, lagging.Name, field)
+	require.NoError(t, err)
+	require.NotEmpty(t, warnings)
+	for _, event := range warnings {
 		t.Logf("the manager said, on %s %s: %s %s", event.InvolvedObject.Kind, event.InvolvedObject.Name, event.Reason, event.Message)
 		require.Equal(t, corev1.EventTypeWarning, event.Type, "event %s/%s: %s", event.Reason, event.InvolvedObject.Name, event.Message)
 		require.Equal(t, hostname, event.InvolvedObject.Name, "the event is not on the manager Pod: %+v", event.InvolvedObject)
+		require.Equal(t, managerPod.UID, event.InvolvedObject.UID, "warning belongs to a different manager pod")
 	}
-	for _, other := range otherCRDs {
-		require.Empty(t, eventsNaming(t, clientset, other), "a CRD at this release's schema is named in an event")
-	}
+	requireNoEventsNaming(t, clientset, otherCRDs)
 
 	extensions, err := apiextensionsclient.NewForConfig(cfg)
 	require.NoError(t, err)
@@ -330,19 +394,21 @@ func TestStartupUnderACRDThatLacksAFieldOfThisRelease(t *testing.T) {
 	_, err = extensions.ApiextensionsV1().CustomResourceDefinitions().Update(ctx, installed, metav1.UpdateOptions{})
 	require.NoError(t, err)
 
-	require.Eventually(t, func() bool {
-		for _, event := range eventsNaming(t, clientset, lagging.Name) {
-			if event.Type == corev1.EventTypeNormal && !strings.Contains(event.Message, field) {
+	err = wait.PollUntilContextTimeout(ctx, startupTestPoll, startupTestTimeout, true, func(ctx context.Context) (bool, error) {
+		events, err := eventsNaming(ctx, clientset, lagging.Name)
+		if err != nil {
+			return false, err
+		}
+		for _, event := range events {
+			if event.InvolvedObject.UID == managerPod.UID && event.Type == corev1.EventTypeNormal && !strings.Contains(event.Message, field) {
 				t.Logf("the manager said, on %s %s: %s %s", event.InvolvedObject.Kind, event.InvolvedObject.Name, event.Reason, event.Message)
-				return true
+				return true, nil
 			}
 		}
-		return false
-	}, startupTestTimeout, startupTestPoll,
-		"the current CRD was applied and no event in %s says %s is current; log:\n%s", constants.OMENamespace, lagging.Name, logs.String())
+		return false, nil
+	})
+	require.NoError(t, err, "the current CRD was applied and no event in %s says %s is current\n%s", constants.OMENamespace, lagging.Name, logs)
 
 	stopManager()
-	for _, other := range otherCRDs {
-		require.Empty(t, eventsNaming(t, clientset, other), "a CRD at this release's schema is named in an event")
-	}
+	requireNoEventsNaming(t, clientset, otherCRDs)
 }

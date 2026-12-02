@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -1059,29 +1060,8 @@ func deleteOwned(status workload.InstanceStatus) bool {
 	return workload.Owner(&status) == workload.OwnerDelete
 }
 
-// What an elapsed drain deadline does.
-//
-// A Delete operation carries the same deadline every other operation
-// does, but a drain has no backstop to hand it to: the phase must not
-// move (the row is on its way out), the delete wave keeps the index,
-// and force-deleting a wedged pod is gated on the configured policy
-// plus node evidence. What is missing without this pass is the operator
-// ever being told. So the deadline is consumed for visibility: one
-// Warning naming the Instance, its pods and how far past the deadline
-// the drain is, plus a record on the row that readers of the status can
-// aggregate. Announced once per episode, keyed by the deadline itself.
-
-// announceOverdueDrains records and reports every delete-owned row
-// whose drain is past its operation deadline. The record lands first
-// and the event fires from the commit callback, so an announcement
-// survives exactly as long as the write that earned it: a failed write
-// emits nothing and the next pass says it again.
-//
-// Every owned row, not only the wave this pass drives. A row deferred
-// behind the pod budget is the one an operator is least likely to
-// notice and most likely to be waiting on, and reporting it costs
-// nothing: the announcement reads the observation the wave was selected
-// from and takes no external effect.
+// announceOverdueDrains includes Instances waiting for room in the pod budget.
+// Each overdue delete operation earns one warning when its status record commits.
 func announceOverdueDrains(
 	ctx context.Context,
 	deps workload.Deps,
@@ -1093,39 +1073,53 @@ func announceOverdueDrains(
 	statuses := input.ObservedState.InstanceStatuses
 	mutations := make([]workload.InstanceMutation, 0, len(statuses))
 	for _, row := range statuses {
-		pods := sortedInstancePods(podsByInstance[row.Index])
+		pods := podsByInstance[row.Index]
 		overdue, ok := overdueDrain(row, pods, now)
 		if !ok {
 			continue
 		}
-		deadline := row.Operation.Deadline
-		index := row.Index
-		detail := overdueDrainPodDetail(pods)
-		record := &workload.InstanceTermination{
-			PodName: overdueDrainPodName(pods),
-			Reason:  workload.DrainOverdueReason,
-			Message: detail,
-			Time:    deadline,
-		}
-		mutations = append(mutations, workload.InstanceMutation{
-			Index:  index,
-			Mutate: status.AnnounceDrainOverdue(deadline, record),
-			OnCommit: func(*workload.InstanceStatus, *workload.InstanceStatus) {
-				workload.RecordWarning(deps.Recorder, workload.EventTarget(input), workload.EventReasonDrainOverdue,
-					"OMENative %s: drain overdue by %s (deadline %s); %s",
-					workload.InstanceKey(plan.Component, index), overdue.Round(time.Second),
-					deadline.UTC().Format(time.RFC3339), detail)
-			},
-		})
+		record := overdueDrainRecord(row, pods)
+		mutations = append(mutations, overdueDrainMutation(deps.Recorder, workload.EventTarget(input), plan.Component, row.Index, overdue, record))
 	}
+	return writeOverdueDrainRecords(ctx, input, mutations)
+}
+
+// overdueDrainRecord stores the operation deadline with the pods still present on this pass.
+func overdueDrainRecord(row workload.InstanceStatus, pods []*corev1.Pod) *workload.InstanceTermination {
+	pods = sortedInstancePods(pods)
+	return &workload.InstanceTermination{
+		PodName: overdueDrainPodName(pods),
+		Reason:  workload.DrainOverdueReason,
+		Message: overdueDrainPodDetail(pods),
+		Time:    row.Operation.Deadline,
+	}
+}
+
+// overdueDrainMutation pairs the record with its warning so a refused write leaves both due on retry.
+func overdueDrainMutation(
+	recorder record.EventRecorder, target client.Object, component workload.ComponentType,
+	index int32, overdue time.Duration, record *workload.InstanceTermination,
+) workload.InstanceMutation {
+	mutation := workload.InstanceMutation{Index: index, Mutate: status.AnnounceDrainOverdue(record.Time, record)}
+	mutation.OnCommit = func(*workload.InstanceStatus, *workload.InstanceStatus) {
+		workload.RecordWarning(recorder, target, workload.EventReasonDrainOverdue,
+			"OMENative %s: drain overdue by %s (deadline %s); %s",
+			workload.InstanceKey(component, index), overdue.Round(time.Second),
+			record.Time.UTC().Format(time.RFC3339), record.Message)
+	}
+	return mutation
+}
+
+// writeOverdueDrainRecords submits all due records in observation order and skips an empty batch.
+func writeOverdueDrainRecords(writeContext context.Context, input workload.ReconcileInput, mutations []workload.InstanceMutation) error {
 	if len(mutations) == 0 {
 		return nil
 	}
 	if input.ApplyInstanceMutationsWithRetryBlock == nil {
 		return fmt.Errorf("DeleteBatch: owner-aware atomic status adapter is required")
 	}
-	if err := input.ApplyInstanceMutationsWithRetryBlock(ctx, mutations, "", nil); err != nil {
-		return fmt.Errorf("DeleteBatch: announce overdue drain: %w", err)
+	if writeError := input.ApplyInstanceMutationsWithRetryBlock(writeContext, mutations, "", nil); writeError != nil {
+		return fmt.Errorf("DeleteBatch: announce overdue drain: %w", writeError)
 	}
 	return nil
 }
@@ -1149,10 +1143,8 @@ func sortedInstancePods(pods []*corev1.Pod) []*corev1.Pod {
 	return out
 }
 
-// overdueDrain reports how far past its deadline a Delete-owned row's
-// drain is, and whether it is overdue at all. A row with no pods left
-// has nothing to wait on — it is completing this pass — and a zero
-// deadline means the operation was never given one.
+// overdueDrain reports how late a delete is when it still has pods, has passed
+// its operation deadline and still needs a warning.
 func overdueDrain(s workload.InstanceStatus, pods []*corev1.Pod, now time.Time) (time.Duration, bool) {
 	if !deleteOwned(s) || len(pods) == 0 {
 		return 0, false

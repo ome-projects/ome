@@ -37,15 +37,6 @@ func TestAssignGangDomain_AssignedAndNoFit_CountsEachResult(t *testing.T) {
 	}
 }
 
-func counterValue(t *testing.T, m compmetrics.CounterMetric) float64 {
-	t.Helper()
-	v, err := testutil.GetCounterMetricValue(m)
-	if err != nil {
-		t.Fatalf("read counter: %v", err)
-	}
-	return v
-}
-
 func gaugeValue(t *testing.T, m compmetrics.GaugeMetric) float64 {
 	t.Helper()
 	v, err := testutil.GetGaugeMetricValue(m)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -4394,5 +4396,385 @@ func TestSetHoldsSurgeSlot(t *testing.T) {
 				t.Fatalf("SetHoldsSurgeSlot = %v, want %v", got, tc.holds)
 			}
 		})
+	}
+}
+
+// A failed update can still have a pod after the original pod disappears.
+
+// TestHeldInstanceKeepsAFailedAttempt_ReadsTheAttemptsOwnPodWhenTheSourceIsGone
+// holds the rule the partition's hold stands on. A held Instance whose
+// attempt toward the target failed is named while a pod of that attempt
+// stands, whether its old pod still serves beside the failed replacement
+// (SurgeThenDrain) or is gone and only the recreated pod that never served
+// stands (RecreatePod). An Instance with no pod left is the create pass's
+// to rebuild and is not named; a row whose attempt still claims the
+// update, whose target is another revision, or that already runs the
+// target is not either, and a pod of a revision the roll has left is not
+// the attempt's.
+func TestHeldInstanceKeepsAFailedAttempt_ReadsTheAttemptsOwnPodWhenTheSourceIsGone(t *testing.T) {
+	const oldHash, targetHash, otherHash = "aaaa1111", "bbbb2222", "cccc3333"
+	oldRevision, targetRevision := "owner-engine-"+oldHash, "owner-engine-"+targetHash
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: targetRevision}}
+	failed := func(targetOfAttempt string, op *workload.InstanceOperation) *workload.InstanceStatus {
+		return &workload.InstanceStatus{Index: 0, Phase: workload.InstancePhaseFailed, RunningRevision: oldRevision, TargetRevision: targetOfAttempt, Operation: op}
+	}
+	stopped := &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepParked, TargetRevision: targetRevision}
+	claimed := &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepDrain, TargetRevision: targetRevision}
+	leaving := func(pod *corev1.Pod) { pod.DeletionTimestamp = &metav1.Time{Time: time.Now()} }
+	cases := []struct {
+		name string
+		row  *workload.InstanceStatus
+		pods []*corev1.Pod
+		want bool
+	}{
+		{"the source serves beside the failed replacement", failed(targetRevision, nil), []*corev1.Pod{podOf(0, oldHash), podOf(0, targetHash)}, true},
+		{"the source stands and the failed replacement is on its way out", failed(targetRevision, nil), []*corev1.Pod{podOf(0, oldHash), podOf(0, targetHash, leaving)}, true},
+		{"the source is gone and the recreated pod stands", failed(targetRevision, stopped), []*corev1.Pod{podOf(0, targetHash, gateLost)}, true},
+		{"the source is gone and the recreated pod stands with no operation", failed(targetRevision, nil), []*corev1.Pod{podOf(0, targetHash, gateLost)}, true},
+		{"no pod is left", failed(targetRevision, stopped), nil, false},
+		{"the only pod left is on its way out", failed(targetRevision, stopped), []*corev1.Pod{podOf(0, targetHash, leaving)}, false},
+		{"the attempt still claims the update", failed(targetRevision, claimed), []*corev1.Pod{podOf(0, targetHash)}, false},
+		{"the attempt was toward a revision the roll has left", failed("owner-engine-"+otherHash, nil), []*corev1.Pod{podOf(0, oldHash), podOf(0, otherHash)}, false},
+		{"the row is Ready", &workload.InstanceStatus{Index: 0, Phase: workload.InstancePhaseReady, RunningRevision: oldRevision, TargetRevision: targetRevision}, []*corev1.Pod{podOf(0, oldHash)}, false},
+		{"only a pod of a revision the roll has left stands", failed(targetRevision, nil), []*corev1.Pod{podOf(0, otherHash)}, false},
+		{"the row already runs the target", &workload.InstanceStatus{Index: 0, Phase: workload.InstancePhaseFailed, RunningRevision: targetRevision, TargetRevision: targetRevision}, []*corev1.Pod{podOf(0, targetHash)}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HeldInstanceKeepsAFailedAttempt(tc.row, target, tc.pods); got != tc.want {
+				t.Errorf("HeldInstanceKeepsAFailedAttempt = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// The update pass finds pods on the requested revision in their listed order.
+
+// rolledSetMember is a pod as the rolled-set reading tells its members
+// apart: the revision its label names, and whether it is being deleted.
+type rolledSetMember struct {
+	name     string
+	revision string
+	deleting bool
+}
+
+func (m rolledSetMember) pod() *corev1.Pod {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: m.name, Labels: map[string]string{}}}
+	if m.revision != "" {
+		pod.Labels[query.LabelRevisionHash] = query.RevisionHashFromControllerRevisionName(m.revision)
+	}
+	if m.deleting {
+		pod.DeletionTimestamp = &metav1.Time{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	}
+	return pod
+}
+
+func rolledSetMembers(members ...rolledSetMember) []*corev1.Pod {
+	pods := make([]*corev1.Pod, 0, len(members))
+	for _, m := range members {
+		if m.name == "" {
+			pods = append(pods, nil)
+			continue
+		}
+		pods = append(pods, m.pod())
+	}
+	return pods
+}
+
+func podNames(pods []*corev1.Pod) []string {
+	names := make([]string, 0, len(pods))
+	for _, pod := range pods {
+		names = append(names, pod.Name)
+	}
+	return names
+}
+
+// TestRolledSetPods_KeepsThePodsOnTheRevisionInListOrder holds the set the
+// roll reads an Instance's pods as: the live pods carrying the target
+// revision's label or no revision label at all, in the order the list has
+// them; a pod of another revision, a pod being deleted and a nil entry are
+// not members. With no target revision only the unlabelled pods are.
+func TestRolledSetPods_KeepsThePodsOnTheRevisionInListOrder(t *testing.T) {
+	const target, other = "svc-engine-rev-b", "svc-engine-rev-a"
+	cases := []struct {
+		name   string
+		target string
+		pods   []*corev1.Pod
+		want   []string
+	}{
+		{name: "every pod on the revision, in list order", target: target,
+			pods: rolledSetMembers(rolledSetMember{name: "a", revision: target}, rolledSetMember{name: "b", revision: target}, rolledSetMember{name: "c", revision: target}),
+			want: []string{"a", "b", "c"}},
+		{name: "a pod of another revision is not a member", target: target,
+			pods: rolledSetMembers(rolledSetMember{name: "a", revision: target}, rolledSetMember{name: "x", revision: other}, rolledSetMember{name: "b", revision: target}),
+			want: []string{"a", "b"}},
+		{name: "a pod with no revision label is a member", target: target,
+			pods: rolledSetMembers(rolledSetMember{name: "a"}, rolledSetMember{name: "b", revision: target}),
+			want: []string{"a", "b"}},
+		{name: "a pod being deleted is not a member, on the revision or not", target: target,
+			pods: rolledSetMembers(rolledSetMember{name: "a", revision: target, deleting: true}, rolledSetMember{name: "b", revision: target}, rolledSetMember{name: "c", deleting: true}),
+			want: []string{"b"}},
+		{name: "a nil entry is not a member", target: target,
+			pods: rolledSetMembers(rolledSetMember{}, rolledSetMember{name: "a", revision: target}),
+			want: []string{"a"}},
+		{name: "no pod on the revision is an empty set", target: target,
+			pods: rolledSetMembers(rolledSetMember{name: "x", revision: other}, rolledSetMember{name: "y", revision: other}),
+			want: []string{}},
+		{name: "no target revision keeps the unlabelled pods alone", target: "",
+			pods: rolledSetMembers(rolledSetMember{name: "a", revision: target}, rolledSetMember{name: "b"}),
+			want: []string{"b"}},
+		{name: "no pods is an empty set", target: target, want: []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := podNames(rolledSetPods(tc.target, tc.pods)); !slices.Equal(got, tc.want) {
+				t.Errorf("rolledSetPods = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// rolledSetPodsCopied is the set read one append per member: the live
+// pods carrying the target's revision or no revision, in list order. The
+// reading rolledSetPods is held to.
+func rolledSetPodsCopied(target string, pods []*corev1.Pod) []*corev1.Pod {
+	targetRev := query.RevisionFromName(target)
+	own := make([]*corev1.Pod, 0, len(pods))
+	for _, pod := range pods {
+		if pod == nil || pod.DeletionTimestamp != nil {
+			continue
+		}
+		if podRev := query.RevisionFromPod(pod); !podRev.IsZero() && !podRev.Same(targetRev) {
+			continue
+		}
+		own = append(own, pod)
+	}
+	return own
+}
+
+// TestRolledSetPods_AgreesWithTheCopiedSetOnRandomLists draws 300,000 pod
+// lists of up to twelve entries from a pool of pods on the target, on
+// another revision, on a revision whose hash is the target's under another
+// name, with no revision label, being deleted or nil, against a target
+// named, named with another revision's hash, or empty, and holds the set
+// equal to the copied reading pod for pod, in order.
+func TestRolledSetPods_AgreesWithTheCopiedSetOnRandomLists(t *testing.T) {
+	const target = "svc-engine-rev-b"
+	targets := []string{target, "svc-decoder-rev-b", "svc-engine-rev-a", ""}
+	pool := []*corev1.Pod{
+		nil,
+		rolledSetMember{name: "on-target", revision: target}.pod(),
+		rolledSetMember{name: "on-target-deleting", revision: target, deleting: true}.pod(),
+		rolledSetMember{name: "other-revision", revision: "svc-engine-rev-a"}.pod(),
+		rolledSetMember{name: "other-revision-deleting", revision: "svc-engine-rev-a", deleting: true}.pod(),
+		rolledSetMember{name: "same-hash-other-name", revision: "svc-decoder-rev-b"}.pod(),
+		rolledSetMember{name: "no-revision", revision: ""}.pod(),
+		rolledSetMember{name: "no-revision-deleting", revision: "", deleting: true}.pod(),
+	}
+	r := rand.New(rand.NewPCG(25, 1))
+	var members, lists, shared int
+	for draw := 0; draw < 300000; draw++ {
+		pods := make([]*corev1.Pod, r.IntN(13))
+		for i := range pods {
+			pods[i] = pool[r.IntN(len(pool))]
+		}
+		chosen := targets[r.IntN(len(targets))]
+		got, want := rolledSetPods(chosen, pods), rolledSetPodsCopied(chosen, pods)
+		if len(got) != len(want) {
+			t.Fatalf("draw %d, target %q, list %v: %d members, want %d", draw, chosen, podNames(pods), len(got), len(want))
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("draw %d, target %q, list %v: member %d is %s, want %s", draw, chosen, podNames(pods), i, got[i].Name, want[i].Name)
+			}
+		}
+		if len(pods) > 0 && len(got) == len(pods) {
+			shared++
+		}
+		members += len(got)
+		lists++
+	}
+	t.Logf("%d lists, %d members, %d lists whose every pod is a member", lists, members, shared)
+	if shared == 0 || shared == lists {
+		t.Fatalf("the draws took one path alone: %d of %d lists had every pod a member", shared, lists)
+	}
+}
+
+// TestRolledSetPods_AllocatesNothingWhenEveryPodIsAMember: an Instance at
+// rest hands the roll a list whose every pod is on the target, and the roll
+// reads it as it is; a list with a pod to leave out is copied.
+func TestRolledSetPods_AllocatesNothingWhenEveryPodIsAMember(t *testing.T) {
+	const target = "svc-engine-rev-b"
+	atRest := rolledSetMembers(rolledSetMember{name: "leader", revision: target}, rolledSetMember{name: "worker-0", revision: target}, rolledSetMember{name: "worker-1"})
+	if allocs := testing.AllocsPerRun(100, func() { rolledSetPods(target, atRest) }); allocs != 0 {
+		t.Errorf("a list whose every pod is a member cost %.0f allocations per reading, want none", allocs)
+	}
+	if got := rolledSetPods(target, atRest); len(got) != len(atRest) || &got[0] != &atRest[0] {
+		t.Errorf("a list whose every pod is a member is read as a copy; want the list itself")
+	}
+	mixed := rolledSetMembers(rolledSetMember{name: "leader", revision: target}, rolledSetMember{name: "stale", revision: "svc-engine-rev-a"})
+	if got := rolledSetPods(target, mixed); len(got) != 1 || &got[0] == &mixed[0] {
+		t.Errorf("a list with a pod to leave out = %v sharing the list %v; want the members in a list of their own", podNames(got), &got[0] == &mixed[0])
+	}
+}
+
+// An updated instance needs serving pods before it can release its rollout slot.
+
+// rolledPodPicture describes a member of the target set or a pod left over from another revision.
+type rolledPodPicture struct {
+	name                         string
+	worker                       bool
+	ready, containersReady, gate corev1.ConditionStatus
+	deleting                     bool
+	revision                     string
+}
+
+func (p rolledPodPicture) pod(target string, at time.Time) *corev1.Pod {
+	revision := target
+	if p.revision != "" {
+		revision = p.revision
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: p.name, Labels: map[string]string{
+			query.LabelRevisionHash: query.RevisionHashFromControllerRevisionName(revision),
+		}},
+		Spec: corev1.PodSpec{ReadinessGates: []corev1.PodReadinessGate{{ConditionType: query.ServingConditionType}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+			{Type: corev1.PodReady, Status: p.ready, LastTransitionTime: metav1.NewTime(at)},
+			{Type: corev1.ContainersReady, Status: p.containersReady, LastTransitionTime: metav1.NewTime(at)},
+			{Type: query.ServingConditionType, Status: p.gate, LastTransitionTime: metav1.NewTime(at)},
+		}},
+	}
+	if p.worker {
+		pod.Labels[query.LabelRunner] = workload.RunnerWorker
+	}
+	if p.deleting {
+		pod.DeletionTimestamp = &metav1.Time{Time: at}
+	}
+	return pod
+}
+
+// Each member of a moved set needs both Ready and the serving gate before the set can serve.
+func TestRolledInstanceNotServing_TheBarAMovedSetIsReadAt(t *testing.T) {
+	const target = "svc-decoder-rev-b"
+	yes, no := corev1.ConditionTrue, corev1.ConditionFalse
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	serving := rolledPodPicture{name: "leader", ready: yes, containersReady: yes, gate: yes}
+	for _, tc := range []struct {
+		name       string
+		pods       []rolledPodPicture
+		notServing bool
+	}{
+		{name: "a pod Ready with the gate serves", pods: []rolledPodPicture{serving}},
+		{name: "a pod whose containers are not ready does not serve", pods: []rolledPodPicture{{name: "leader", ready: no, containersReady: no, gate: yes}}, notServing: true},
+		{name: "a pod the engine holds out of rotation does not serve", pods: []rolledPodPicture{{name: "leader", ready: no, containersReady: yes, gate: no}}, notServing: true},
+		{name: "a pod still Ready whose gate the engine turned off does not serve", pods: []rolledPodPicture{{name: "leader", ready: yes, containersReady: yes, gate: no}}, notServing: true},
+		{name: "a pod whose Ready the node took away does not serve", pods: []rolledPodPicture{{name: "leader", ready: no, containersReady: yes, gate: yes}}, notServing: true},
+		{name: "a gang with every member Ready serves", pods: []rolledPodPicture{serving, {name: "worker", worker: true, ready: yes, containersReady: yes, gate: yes}}},
+		{name: "a gang whose worker's gate the engine turned off does not serve", pods: []rolledPodPicture{serving, {name: "worker", worker: true, ready: yes, containersReady: yes, gate: no}}, notServing: true},
+		{name: "a gang whose worker's Ready the node took away does not serve", pods: []rolledPodPicture{serving, {name: "worker", worker: true, ready: no, containersReady: yes, gate: yes}}, notServing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readySince := metav1.NewTime(now.Add(-time.Hour))
+			row := &workload.InstanceStatus{Index: 0, Phase: workload.InstancePhaseReady, RunningRevision: target, ReadySince: &readySince}
+			pods := make([]*corev1.Pod, 0, len(tc.pods))
+			for _, p := range tc.pods {
+				pods = append(pods, p.pod(target, now.Add(-time.Minute)))
+			}
+			got, _, why := RolledInstanceNotServing(row, target, now.Add(-2*time.Hour), pods, int32(len(pods)), 60, now)
+			if got != tc.notServing {
+				t.Fatalf("not serving = %t (%q), want %t", got, why, tc.notServing)
+			}
+		})
+	}
+}
+
+// The hold names only the target pods whose containers and gates still report ready.
+func TestRolledPodsNotReadyAlone_NamesThePodsOnlyReadyKeepsOut(t *testing.T) {
+	const target, other = "svc-decoder-rev-b", "svc-decoder-rev-a"
+	yes, no := corev1.ConditionTrue, corev1.ConditionFalse
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	serving := rolledPodPicture{name: "leader", ready: yes, containersReady: yes, gate: yes}
+	onAStoppedNode := rolledPodPicture{name: "worker", worker: true, ready: no, containersReady: yes, gate: yes}
+	for _, tc := range []struct {
+		name string
+		pods []rolledPodPicture
+		want []string
+	}{
+		{name: "every pod Ready", pods: []rolledPodPicture{serving}},
+		{name: "a pod on a stopped node", pods: []rolledPodPicture{{name: "leader", ready: no, containersReady: yes, gate: yes}}, want: []string{"Pod leader reports Ready=False"}},
+		{name: "a gang's worker on a stopped node", pods: []rolledPodPicture{serving, onAStoppedNode}, want: []string{"Pod worker reports Ready=False"}},
+		{name: "both pods of a gang on stopped nodes", pods: []rolledPodPicture{{name: "leader", ready: no, containersReady: yes, gate: yes}, onAStoppedNode}, want: []string{"Pod leader reports Ready=False", "Pod worker reports Ready=False"}},
+		{name: "a pod being deleted on a stopped node", pods: []rolledPodPicture{{name: "leader", ready: no, containersReady: yes, gate: yes, deleting: true}}, want: []string{"Pod leader reports Ready=False"}},
+		{name: "a pod that fails its probe", pods: []rolledPodPicture{{name: "leader", ready: no, containersReady: no, gate: yes}}},
+		{name: "a pod the engine holds out of rotation", pods: []rolledPodPicture{{name: "leader", ready: no, containersReady: yes, gate: no}}},
+		{name: "a pod of another revision on a stopped node", pods: []rolledPodPicture{serving, {name: "old", ready: no, containersReady: yes, gate: yes, revision: other}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pods := []*corev1.Pod{nil}
+			for _, p := range tc.pods {
+				pods = append(pods, p.pod(target, at))
+			}
+			if got := RolledPodsNotReadyAlone(target, pods); !slices.Equal(got, tc.want) {
+				t.Fatalf("named %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A surge can continue with a stopped member only when every other required pod can serve.
+func TestRolledInstanceHoldsSlot_SurgeBesideAStoppedNode(t *testing.T) {
+	const target = "svc-decoder-rev-b"
+	now := time.Now()
+	yes, no := corev1.ConditionTrue, corev1.ConditionFalse
+	stopped := rolledPodPicture{name: "worker", ready: no, containersReady: yes, gate: yes}.pod(target, now)
+	serving := rolledPodPicture{name: "leader", ready: yes, containersReady: yes, gate: yes}.pod(target, now)
+	deleting := stopped.DeepCopy()
+	deleting.DeletionTimestamp = &metav1.Time{Time: now}
+	failed := serving.DeepCopy()
+	failed.Status.Phase = corev1.PodFailed
+	other := stopped.DeepCopy()
+	other.Labels[query.LabelRevisionHash] = query.RevisionHashFromControllerRevisionName("svc-decoder-rev-a")
+	gated := stopped.DeepCopy()
+	gated.Spec.ReadinessGates = append(gated.Spec.ReadinessGates, corev1.PodReadinessGate{ConditionType: "example.com/approved"})
+	for _, tc := range []struct {
+		name  string
+		pods  []*corev1.Pod
+		holds bool
+	}{
+		{"one stopped worker", []*corev1.Pod{serving, stopped}, false},
+		{"one stopped worker waiting for deletion", []*corev1.Pod{serving, deleting}, false},
+		{"the leader is missing", []*corev1.Pod{stopped}, true},
+		{"one pod cannot account for two members", []*corev1.Pod{stopped, stopped}, true},
+		{"the leader has failed but still reports Ready", []*corev1.Pod{failed, stopped}, true},
+		{"only the old worker lost Ready", []*corev1.Pod{serving, other}, true},
+		{"another gate keeps the worker out", []*corev1.Pod{serving, gated}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := &workload.InstanceStatus{Phase: workload.InstancePhaseReady, RunningRevision: target}
+			got, _, why := RolledInstanceHoldsSlot(row, target, time.Time{}, tc.pods, 2, 0, now, true)
+			if got != tc.holds {
+				t.Fatalf("surge slot held = %t (%s), want %t", got, why, tc.holds)
+			}
+		})
+	}
+}
+
+func TestRolledInstanceOnANodeWithUnknownPodPhase(t *testing.T) {
+	const target = "svc-decoder-rev-b"
+	now := time.Now()
+	pod := rolledPodPicture{name: "worker", ready: corev1.ConditionFalse, containersReady: corev1.ConditionTrue, gate: corev1.ConditionTrue}.pod(target, now)
+	pod.Status.Phase = corev1.PodUnknown
+	pods := []*corev1.Pod{pod}
+	row := &workload.InstanceStatus{Phase: workload.InstancePhaseReady, RunningRevision: target}
+
+	if held, _, _ := RolledInstanceHoldsSlot(row, target, time.Time{}, pods, 1, 0, now, false); !held {
+		t.Error("a drain-first update must wait while the worker lacks Ready")
+	}
+	if held, _, _ := RolledInstanceHoldsSlot(row, target, time.Time{}, pods, 1, 0, now, true); held {
+		t.Error("the surge must be able to start a replacement beside the stopped worker")
+	}
+	if got := RolledPodsNotReadyAlone(target, pods); !slices.Equal(got, []string{"Pod worker reports Ready=False"}) {
+		t.Errorf("pod report = %v, want the worker's Ready condition", got)
 	}
 }

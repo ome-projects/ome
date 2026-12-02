@@ -24,12 +24,9 @@ const (
 	DispatcherModeIncremental DispatcherMode = "Incremental"
 )
 
-// Dispatcher turns the matched candidate set for one source ISVC into the subset
-// to nominate on this pass. The placement controller persists nominations. It
-// returns the nominated subset (a prefix of candidates, in sorted order) and an
-// advisory hold: a non-zero requeue delay asking the caller to wait before
-// widening (an incremental round still in progress), zero to use the normal poll.
-// now is injected so the round clock is testable without sleeping.
+// Dispatcher chooses which eligible clusters to nominate for a service.
+// The placement controller saves the nominations and supplies the current time.
+// A positive hold asks the controller to wait before adding candidates.
 type Dispatcher interface {
 	Nominate(key types.UID, candidates []string, now time.Time) (nominated []string, hold time.Duration)
 }
@@ -91,62 +88,53 @@ func newIncrementalDispatcher(stepSize int, roundTimeout time.Duration) *increme
 	}
 }
 
-// Nominate widens the in-memory nominated set one batch per round: the first
-// pass nominates the leading batch and starts the round clock; within
-// roundTimeout it returns the same set plus the remaining hold; once the round
-// elapses it appends the next batch. candidates is assumed sorted, so the
-// nominated set is always a prefix of it (deterministic, never un-nominated);
-// candidates that left the fleet are dropped from the retained set.
+// Nominate keeps surviving nominees until the round expires. When none remain,
+// the service starts again with the leading batch of current candidates.
 func (d *incrementalDispatcher) Nominate(key types.UID, candidates []string, now time.Time) ([]string, time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	if len(candidates) == 0 {
-		// Nothing to nominate; clear any stale round so a later re-match starts
-		// fresh rather than inheriting an empty/elapsed window.
 		delete(d.rounds, key)
 		return nil, 0
 	}
 
-	r, found := d.rounds[key]
+	round, found := d.rounds[key]
 	if found {
-		// Reconcile the retained set against the current candidates: keep only the
-		// clusters that are still candidates (a departed cluster must not stay
-		// nominated), preserving the established order.
-		r.nominated = intersectOrdered(r.nominated, candidates)
+		round.nominated = intersectOrdered(round.nominated, candidates)
 	}
-	if !found || len(r.nominated) == 0 {
-		// First batch (or the retained set emptied because every prior nominee
-		// left): nominate the leading batch and start the round clock.
-		first := slices.Clone(candidates[:d.batchEnd(0, len(candidates))])
-		d.rounds[key] = &incrementalRound{nominated: first, roundStart: now}
-		// If the leading batch already covers every candidate there is nothing left
-		// to widen to, so impose no hold (consistent with the full-set case below).
-		if len(first) >= len(candidates) {
-			return slices.Clone(first), 0
-		}
-		return slices.Clone(first), d.roundTimeout
+	var hold time.Duration
+	if !found || len(round.nominated) == 0 {
+		round = &incrementalRound{}
+		hold = d.startBatch(round, candidates, now)
+		d.rounds[key] = round
+	} else {
+		hold = d.waitOrStartNextBatch(round, candidates, now)
 	}
+	return slices.Clone(round.nominated), hold
+}
 
-	// Already nominated everything? Nothing left to widen to; surface the full set
-	// with no hold so the caller falls back to its normal poll cadence.
-	if len(r.nominated) >= len(candidates) {
-		return slices.Clone(r.nominated), 0
+// waitOrStartNextBatch gives a partial batch its remaining time and leaves a full batch alone.
+func (d *incrementalDispatcher) waitOrStartNextBatch(round *incrementalRound, candidates []string, now time.Time) time.Duration {
+	if len(round.nominated) >= len(candidates) {
+		return 0
 	}
+	if remaining := d.roundTimeout - now.Sub(round.roundStart); remaining > 0 {
+		return remaining
+	}
+	return d.startBatch(round, candidates, now)
+}
 
-	// A batch is in flight. Hold until the round elapses, then add the next batch.
-	if remaining := d.roundTimeout - now.Sub(r.roundStart); remaining > 0 {
-		return slices.Clone(r.nominated), remaining
+// startBatch takes the leading candidates up to the surviving count plus one batch.
+// Even a full batch starts a clock because more candidates may arrive.
+func (d *incrementalDispatcher) startBatch(round *incrementalRound, candidates []string, now time.Time) time.Duration {
+	end := d.batchEnd(len(round.nominated), len(candidates))
+	round.nominated = slices.Clone(candidates[:end])
+	round.roundStart = now
+	if end == len(candidates) {
+		return 0
 	}
-
-	end := d.batchEnd(len(r.nominated), len(candidates))
-	r.nominated = slices.Clone(candidates[:end])
-	r.roundStart = now
-	// If the set is now full there is nothing more to widen to; return no hold.
-	if len(r.nominated) >= len(candidates) {
-		return slices.Clone(r.nominated), 0
-	}
-	return slices.Clone(r.nominated), d.roundTimeout
+	return d.roundTimeout
 }
 
 // forget drops any in-memory round state for an ISVC. Called when the source is

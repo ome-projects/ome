@@ -23,7 +23,6 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
-	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/pdb"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/render"
 )
@@ -253,7 +252,7 @@ func TestOMENativeComponentPathsReconcilePDBAfterIRCreation(t *testing.T) {
 					OMENative: &controllerconfig.PodDisruptionBudgetPolicy{MaxUnavailable: &maximum},
 				},
 			}
-			deps := &ComponentDeps{Client: cl, Scheme: scheme, Config: config}
+			deps := &ComponentDeps{DeployConfig: testDeployDefaults(), Client: cl, Scheme: scheme, Config: config}
 			podSpec := &corev1.PodSpec{Containers: []corev1.Container{{Name: constants.MainContainerName, Image: "example.com/runtime:test"}}}
 
 			switch component {
@@ -307,9 +306,10 @@ func TestOMENativeComponentPathsRejectInvalidPDBBeforeChildMutation(t *testing.T
 			}
 			setOMENativePDBTestComponent(isvc, component, ext)
 			deps := &ComponentDeps{
-				Client: cl,
-				Scheme: scheme,
-				Config: &controllerconfig.InferenceServicesConfig{},
+				DeployConfig: testDeployDefaults(),
+				Client:       cl,
+				Scheme:       scheme,
+				Config:       &controllerconfig.InferenceServicesConfig{},
 			}
 			var err error
 			switch component {
@@ -361,21 +361,6 @@ func reconcileOMENativePDBForTest(
 		return err
 	}
 	return ReconcileOMENativePDB(ctx, b, componentType, ir, request)
-}
-
-func mustComponentPDBRequest(
-	t *testing.T,
-	b *BaseComponentFields,
-	isvc *v1beta1.InferenceService,
-	mode constants.DeploymentModeType,
-	component v1beta1.ComponentType,
-	meta metav1.ObjectMeta,
-	ext *v1beta1.ComponentExtensionSpec,
-) pdb.Request {
-	t.Helper()
-	request, err := resolveComponentPDBRequest(b, isvc, mode, component, meta, ext)
-	require.NoError(t, err)
-	return request
 }
 
 func omeNativePDBTestScheme(t *testing.T) *runtime.Scheme {

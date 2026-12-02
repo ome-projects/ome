@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -22,11 +24,12 @@ import (
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	placementcontroller "sigs.k8s.io/ome/pkg/controller/v1beta1/placement"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workloadcluster"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -393,4 +396,126 @@ func statusWriteConflictsOnce(beforeConflict func()) fakeclient.Option {
 			return next.SubResource(sub).Patch(ctx, obj, patch, opts...)
 		},
 	})
+}
+
+// Gateway tests use member clients to look up addresses.
+
+type fakeRemoteClusterClients map[string]workloadcluster.SelectivelyCachingClient
+
+func (f fakeRemoteClusterClients) ClientFor(cluster string) (workloadcluster.SelectivelyCachingClient, bool) {
+	c, ok := f[cluster]
+	return c, ok
+}
+
+func remoteClient(t *testing.T, objects ...client.Object) workloadcluster.SelectivelyCachingClient {
+	t.Helper()
+	return workloadcluster.NewNeverCachingClient(fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithObjects(objects...)))
+}
+
+// Gateway tests share clients, services and route fixtures.
+
+var gatewayFakeUIDCounter atomic.Uint64
+
+// gatewayClient builds the fake client of the Gateway API tests: the
+// gateway.networking.k8s.io group beside the built-ins and ome.io, and a UID
+// on every object created through it, as the apiserver sets one.
+func gatewayClient(t *testing.T, opts ...fakeclient.Option) client.WithWatch {
+	t.Helper()
+	return fakeclient.New(t, append([]fakeclient.Option{
+		fakeclient.WithTypes(gatewayapiv1.Install),
+		fakeclient.WithInterceptors(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.CreateOption) error {
+				setGatewayFakeObjectIdentity(object)
+				return c.Create(ctx, object, opts...)
+			},
+		}),
+	}, opts...)...)
+}
+
+func setGatewayFakeObjectIdentity(objects ...client.Object) {
+	for _, object := range objects {
+		if object.GetUID() == "" {
+			object.SetUID(types.UID("gateway-test-" + strconv.FormatUint(gatewayFakeUIDCounter.Add(1), 10)))
+		}
+	}
+}
+
+// routeUpdatesRefused fails every HTTPRoute update, so a Publish that cannot
+// repoint the route is observable.
+func routeUpdatesRefused() fakeclient.Option {
+	return fakeclient.FailingVerb(fakeclient.Update, fakeclient.EveryCall, errors.New("route update failed")).
+		OnKind(&gatewayapiv1.HTTPRoute{})
+}
+
+// blindCache reads as a controller-runtime cache that has observed nothing of
+// what the direct API reader can see: every Get is NotFound and every List is
+// empty. Writes reach the store.
+func blindCache() fakeclient.Option {
+	return fakeclient.WithInterceptors(interceptor.Funcs{
+		Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "objects"}, key.Name)
+		},
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return nil
+		},
+	})
+}
+
+func testISVC() *v1beta1.InferenceService {
+	return &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "prod", UID: "uid-1"},
+		Spec: v1beta1.InferenceServiceSpec{Placement: &v1beta1.PlacementSpec{
+			Policy: v1beta1.PlacementPolicyClusterAffinity, Mode: v1beta1.PlacementModeSingle,
+		}},
+	}
+}
+
+func baseConfig() Config {
+	return Config{
+		GlobalHostTemplate: "{{.Name}}.{{.Namespace}}.global.example",
+		GlobalGateway:      "ome-system/global-gw",
+		BackendPort:        8080,
+		Labels:             map[string]string{"team": "platform"},
+	}
+}
+
+func gatewayBackendConfig() Config {
+	cfg := baseConfig()
+	cfg.BackendPort = 443
+	cfg.GatewayBackend = GatewayBackendConfig{
+		RewriteHostname: true,
+		TLS: GatewayBackendTLSConfig{
+			Enabled:                 true,
+			WellKnownCACertificates: string(gatewayapiv1.WellKnownCACertificatesSystem),
+		},
+		EndpointSlices: GatewayBackendEndpointSliceConfig{Enabled: true},
+	}
+	return cfg
+}
+
+type staticBackendAddressResolver map[string][]BackendAddress
+
+func (r staticBackendAddressResolver) Resolve(_ context.Context, _ *v1beta1.InferenceService, cluster ServingCluster) ([]BackendAddress, error) {
+	return r[cluster.Cluster], nil
+}
+
+// Gateway traffic map tests share routes and backend fixtures.
+
+func gatewayTrafficMap(owner *v1beta1.InferenceService, entries ...v1beta1.TrafficMapEntry) *v1beta1.TrafficMap {
+	return &v1beta1.TrafficMap{
+		ObjectMeta: metav1.ObjectMeta{Name: owner.Name, Namespace: owner.Namespace},
+		Spec: v1beta1.TrafficMapSpec{
+			Service: owner.Name,
+			Entries: entries,
+		},
+		Status: v1beta1.TrafficMapStatus{SourceUID: owner.UID},
+	}
+}
+
+func gatewayTrafficMapEntry(cluster, host string, weight int32) v1beta1.TrafficMapEntry {
+	return v1beta1.TrafficMapEntry{
+		Cluster:  cluster,
+		Endpoint: &apis.URL{Scheme: "https", Host: host},
+		Weight:   weight,
+	}
 }

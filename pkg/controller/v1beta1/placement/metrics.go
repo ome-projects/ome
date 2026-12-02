@@ -96,58 +96,61 @@ func init() {
 	)
 }
 
-// recordPlacement publishes the placement metrics for one source ISVC from the
-// status this pass just persisted, plus its declared policy. Called from
-// writePlacement after a successful status update so the gauges never advertise
-// a placement the API server rejected.
-func recordPlacement(isvc *v1beta1.InferenceService, res placementResult) {
+// recordPlacement publishes a named service's saved placement and declared policy after the status write succeeds.
+func recordPlacement(isvc *v1beta1.InferenceService, result placementResult) {
 	if isvc == nil || isvc.Name == "" {
 		return
 	}
-	ns, name := isvc.Namespace, isvc.Name
-	match := prometheus.Labels{"namespace": ns, "isvc": name}
-
-	// Phase: reset so only the current phase reports 1.
-	placementPhase.DeletePartialMatch(match)
-	if res.phase != "" {
-		placementPhase.WithLabelValues(ns, name, string(res.phase)).Set(1)
-	}
-
-	// Winner: reset so a re-placement onto a different cluster does not leave
-	// the previous member reporting 1 alongside the new one.
-	placementWinner.DeletePartialMatch(match)
-	if res.winner != "" {
-		placementWinner.WithLabelValues(ns, name, res.winner).Set(1)
-	}
-
-	// Remove every candidate series before recording the saved candidates, so
-	// clusters removed from placement stop reporting.
-	placementCandidate.DeletePartialMatch(match)
-	placementCandidateAdmitted.DeletePartialMatch(match)
-	placementCandidateReady.DeletePartialMatch(match)
-	placementCandidateObservationKnown.DeletePartialMatch(match)
-	placementCandidateObservationFailingSince.DeletePartialMatch(match)
-	for _, c := range res.candidates {
-		if c.Cluster == "" {
-			continue
-		}
-		placementCandidate.WithLabelValues(ns, name, c.Cluster, string(c.Phase)).Set(1)
-		placementCandidateAdmitted.WithLabelValues(ns, name, c.Cluster).Set(float64(c.AdmittedReplicas))
-		placementCandidateReady.WithLabelValues(ns, name, c.Cluster).Set(float64(c.ReadyReplicas))
-		known := float64(0)
-		if c.ObservationKnown {
-			known = 1
-		}
-		placementCandidateObservationKnown.WithLabelValues(ns, name, c.Cluster).Set(known)
-		failingSince := float64(0)
-		if c.ObservationFailingSince != nil {
-			failingSince = float64(c.ObservationFailingSince.Unix())
-		}
-		placementCandidateObservationFailingSince.WithLabelValues(ns, name, c.Cluster).Set(failingSince)
-	}
-
+	service := prometheus.Labels{"namespace": isvc.Namespace, "isvc": isvc.Name}
+	recordPlacementLabel(placementPhase, service, string(result.phase))
+	recordPlacementLabel(placementWinner, service, result.winner)
+	recordPlacementCandidates(service, result.candidates)
 	recordPolicy(isvc)
-	recordCapacity(isvc, res.candidates)
+	recordCapacity(isvc, result.candidates)
+}
+
+// recordPlacementLabel clears the service's previous phase or selected cluster and publishes the current value when present.
+func recordPlacementLabel(gauge *prometheus.GaugeVec, service prometheus.Labels, value string) {
+	gauge.DeletePartialMatch(service)
+	if value != "" {
+		gauge.WithLabelValues(service["namespace"], service["isvc"], value).Set(1)
+	}
+}
+
+// recordPlacementCandidates clears the service's candidate gauges so members missing from the saved list stop reporting.
+func recordPlacementCandidates(service prometheus.Labels, candidates []v1beta1.CandidatePlacement) {
+	placementCandidate.DeletePartialMatch(service)
+	placementCandidateAdmitted.DeletePartialMatch(service)
+	placementCandidateReady.DeletePartialMatch(service)
+	placementCandidateObservationKnown.DeletePartialMatch(service)
+	placementCandidateObservationFailingSince.DeletePartialMatch(service)
+	namespace, name := service["namespace"], service["isvc"]
+	for _, candidate := range candidates {
+		recordCandidateMetrics(namespace, name, candidate)
+	}
+}
+
+// recordCandidateMetrics publishes a named member's phase, replica counts and saved observation.
+func recordCandidateMetrics(namespace, name string, candidate v1beta1.CandidatePlacement) {
+	cluster := candidate.Cluster
+	if cluster == "" {
+		return
+	}
+	placementCandidate.WithLabelValues(namespace, name, cluster, string(candidate.Phase)).Set(1)
+	placementCandidateAdmitted.WithLabelValues(namespace, name, cluster).Set(float64(candidate.AdmittedReplicas))
+	placementCandidateReady.WithLabelValues(namespace, name, cluster).Set(float64(candidate.ReadyReplicas))
+
+	var known float64
+	if candidate.ObservationKnown {
+		known = 1
+	}
+	placementCandidateObservationKnown.WithLabelValues(namespace, name, cluster).Set(known)
+
+	var failingSince float64
+	if candidate.ObservationFailingSince != nil {
+		failingSince = float64(candidate.ObservationFailingSince.Unix())
+	}
+	placementCandidateObservationFailingSince.WithLabelValues(namespace, name, cluster).Set(failingSince)
 }
 
 // recordCapacity publishes the accepted plan's requested total, each member's

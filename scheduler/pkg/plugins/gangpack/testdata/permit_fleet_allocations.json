@@ -1,28 +1,28 @@
 {
   "recordedOn": {
-    "date": "2026-11-26",
-    "machine": "linux/amd64, 384 cores, go1.26.7"
+    "date": "2026-11-30",
+    "machine": "linux/amd64, 192 cores, go1.26.7"
   },
-  "reason": "When every member asks the same of a node, the rest of the gang fits beside a tried node if the slots on fitting nodes cover them, so the matching is a slot count with no search and no allocation; members with different requirements keep the augmenting-path matching. On 504 nodes a first member allocates 355 to 413 by gang size (487 to 755 before), a whole gang of eight 1,345 (1,952). The later member's, the gate's and the filter's budgets are unchanged.",
+  "reason": "A first member groups the labelled nodes into one array shared by all domains. Each domain keeps its nodes in snapshot order. The first member and the whole gang allocate less at every gang size.",
   "tolerancePercent": 4,
   "budgets": {
     "nodes=504/gang=2/pending=100/filter": 0,
-    "nodes=504/gang=2/pending=100/gang": 495,
+    "nodes=504/gang=2/pending=100/gang": 344,
     "nodes=504/gang=2/pending=100/permit-admit": 5,
     "nodes=504/gang=2/pending=100/permit-wait": 7,
-    "nodes=504/gang=2/pending=100/prefilter-first": 355,
+    "nodes=504/gang=2/pending=100/prefilter-first": 204,
     "nodes=504/gang=2/pending=100/prefilter-follower": 54,
     "nodes=504/gang=4/pending=100/filter": 0,
-    "nodes=504/gang=4/pending=100/gang": 737,
+    "nodes=504/gang=4/pending=100/gang": 586,
     "nodes=504/gang=4/pending=100/permit-admit": 5,
     "nodes=504/gang=4/pending=100/permit-wait": 7,
-    "nodes=504/gang=4/pending=100/prefilter-first": 373,
+    "nodes=504/gang=4/pending=100/prefilter-first": 222,
     "nodes=504/gang=4/pending=100/prefilter-follower": 54,
     "nodes=504/gang=8/pending=56/filter": 0,
-    "nodes=504/gang=8/pending=56/gang": 1345,
+    "nodes=504/gang=8/pending=56/gang": 1194,
     "nodes=504/gang=8/pending=56/permit-admit": 5,
     "nodes=504/gang=8/pending=56/permit-wait": 7,
-    "nodes=504/gang=8/pending=56/prefilter-first": 413,
+    "nodes=504/gang=8/pending=56/prefilter-first": 262,
     "nodes=504/gang=8/pending=56/prefilter-follower": 52
   }
 }

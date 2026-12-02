@@ -94,6 +94,9 @@ type member struct {
 	// An annotation edit can roll a pod onto a different revision of the same image.
 	templateEdited bool
 	annotationPass bool
+	imageRoll      bool
+	// The replica can publish an image edit only after the service writes its template.
+	waitForImageProjection bool
 	// The replica publishes a pending version after its projected spec carries the template.
 	pendingTarget *memberVersion
 	// stale publishes the next status as one written before the spec in
@@ -215,6 +218,7 @@ type podState struct {
 	// specImage is the image written directly to this pod. Its revision
 	// still identifies the template used to create it.
 	specImage      string
+	imagePatchUID  k8stypes.UID
 	published      bool
 	ready          bool
 	serving        bool
@@ -348,6 +352,14 @@ func (p podState) listed(now time.Time) bool {
 		return !p.terminating && now.Before(p.endpointReadyUntil)
 	}
 	return !p.terminating && p.podReady() && p.serving && !now.Before(p.podReadySince().Add(p.listedAfter))
+}
+
+// During an image roll, the kubelet can still report Ready after OME closes its gate.
+func (m *member) routedEndpointReady(p podState, now time.Time) bool {
+	if m.imageRoll && !p.draining && !p.terminating {
+		return p.podReady() && !now.Before(p.podReadySince().Add(p.listedAfter))
+	}
+	return p.listed(now)
 }
 
 // A runner can be ready for a full pass before the serving gate opens.
@@ -1035,7 +1047,7 @@ func (d *driver) memberEndpoints(ctx context.Context, m *member) (map[string][]d
 		}
 		service := query.PerRevisionServiceName(d.opts.ServiceName, component, hash)
 		endpoints := byService[service]
-		ready := p.listed(now)
+		ready := m.routedEndpointReady(p, now)
 		pod := byName[d.podName(m.component, p)]
 		if pod != nil && pod.Labels[query.LabelRevisionHash] == hash && (ready || p.terminating) {
 			conditions := discoveryv1.EndpointConditions{Ready: &ready}
@@ -1284,8 +1296,8 @@ func (d *driver) publish(ctx context.Context, m *member) error {
 	}
 	d.acceptProjectedTarget(m, ir)
 	m.annotationPass = m.stoppedAnnotationRoll(m.target)
-	if m.annotationPass {
-		return d.publishStoppedAnnotationRoll(ctx, m, ir)
+	if m.annotationPass || m.imageRoll {
+		return d.publishReplicaRoll(ctx, m, ir)
 	}
 	rollTarget, err := d.rollTargetVersionFrom(ctx, m, ir, m.target)
 	if err != nil {

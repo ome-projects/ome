@@ -75,6 +75,7 @@ type BaseComponentFields struct {
 	CoordinatorFollower    bool
 	CoordinatorTarget      *int32
 	FollowerReleased       bool
+	DeployConfig           *controllerconfig.DeployConfig
 	AutoscalerDefaults     autoscaler.Defaults
 }
 
@@ -102,6 +103,7 @@ func newBaseComponentFields(deps *ComponentDeps, in ComponentInputs, loggerName 
 		},
 		Client:                    deps.Client,
 		APIReader:                 deps.APIReader,
+		DeployConfig:              deps.DeployConfig,
 		Recorder:                  deps.Recorder,
 		QuotaAcceleratorResources: deps.QuotaAcceleratorResources,
 		Scheme:                    deps.Scheme,
@@ -660,7 +662,7 @@ func reconcileStableService(
 ) error {
 	componentMeta := objectMeta.DeepCopy()
 	componentMeta.OwnerReferences = []metav1.OwnerReference{isvcControllerRef(isvc)}
-	sr := service.NewServiceReconciler(b.Client, b.Scheme, *componentMeta, componentExt, podSpec, selector, b.InferenceServiceConfig.PodOnlyPrefixes())
+	sr := service.NewServiceReconciler(b.Client, b.Scheme, *componentMeta, componentExt, podSpec, selector, b.InferenceServiceConfig.PodOnlyPrefixes(), b.DeployConfig.ContainerPort())
 	if _, err := sr.Reconcile(); err != nil {
 		return errors.Wrap(err, "stable service")
 	}

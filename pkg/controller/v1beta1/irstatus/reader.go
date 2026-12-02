@@ -46,9 +46,7 @@ func (d Decoder) Decode(ir *v1beta1.InferenceReplica) (Encoding, error) {
 		return "", err
 	}
 	if encoding == EncodingColumnarV2 {
-		ir.Status.InstanceStatuses = rows
-		ir.Status.InstanceStatusEncoding = nil
-		ir.Status.InstanceStatusColumns = nil
+		setDecodedRows(ir, rows)
 	}
 	return encoding, nil
 }
@@ -90,6 +88,37 @@ func GetDecoded(ctx context.Context, reads client.Reader, key client.ObjectKey, 
 		return "", err
 	}
 	return DecoderOf(reads).Decode(ir)
+}
+
+// GetValidated reads the replica and checks its row encoding and limits. A caller
+// that reads only other status fields can skip expansion. Call the returned
+// function before writing to expand the rows from this read and get their encoding.
+func GetValidated(ctx context.Context, reads client.Reader, key client.ObjectKey, ir *v1beta1.InferenceReplica) (func() Encoding, error) {
+	if err := reads.Get(ctx, key, ir); err != nil {
+		return nil, err
+	}
+	source, err := ObservedEncoding(&ir.Status)
+	if err != nil {
+		return nil, err
+	}
+	if source == EncodingDenseV1 {
+		return func() Encoding { return EncodingDenseV1 }, nil
+	}
+	columns := ir.Status.InstanceStatusColumns
+	plan, err := validateColumns(columns, DecoderOf(reads).maxInstances)
+	if err != nil {
+		return nil, err
+	}
+	return func() Encoding {
+		setDecodedRows(ir, plan.expand(columns, takeRecords))
+		return EncodingColumnarV2
+	}, nil
+}
+
+func setDecodedRows(ir *v1beta1.InferenceReplica, rows []v1beta1.OMENativeInstanceStatus) {
+	ir.Status.InstanceStatuses = rows
+	ir.Status.InstanceStatusEncoding = nil
+	ir.Status.InstanceStatusColumns = nil
 }
 
 // GetDecodedCopy is GetDecoded for a caller that writes the object it read:

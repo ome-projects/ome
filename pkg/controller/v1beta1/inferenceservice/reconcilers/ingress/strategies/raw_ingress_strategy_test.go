@@ -5,14 +5,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -177,7 +180,7 @@ func TestKubernetesIngressStrategy_Reconcile(t *testing.T) {
 
 			// The URL names the target Service's port, so every pass that
 			// reaches it reads a Service that declares one.
-			objs := []client.Object{tt.isvc, targetServiceRaw(tt.isvc, 8080)}
+			objs := append(backendServices(tt.isvc), tt.isvc)
 			if tt.existingIngress != nil {
 				objs = append(objs, tt.existingIngress)
 			}
@@ -545,4 +548,114 @@ func TestKubernetesIngressStrategy_URLWithPort(t *testing.T) {
 			assert.Equal(t, tt.expectedAddressHost, tt.isvc.Status.Address.URL.Host)
 		})
 	}
+}
+
+// The controller creates a missing Ingress.
+
+// The test: a pass over a service with no Ingress creates one in the same
+// pass that writes status.url, so the URL never names an Ingress that does
+// not exist.
+func TestKubernetesIngressStrategy_Reconcile_CreatesTheIngressWhenAbsent(t *testing.T) {
+	isvc := createTestInferenceServiceRaw("test-isvc", "default")
+	setComponentStatusReadyRaw(isvc)
+	cl := fakeclient.New(t, fakeclient.WithScheme(fakeclient.Scheme(t)), fakeclient.WithObjects(isvc, targetServiceRaw(isvc, 8080)))
+	strategy := NewKubernetesIngressStrategy(interfaces.ReconcilerOptions{
+		Client: cl,
+		Scheme: cl.Scheme(),
+		IngressConfig: &controllerconfig.IngressConfig{
+			IngressDomain:    "example.com",
+			IngressClassName: ptr.To("nginx"),
+			DomainTemplate:   "{{.Name}}.{{.Namespace}}.{{.IngressDomain}}",
+			UrlScheme:        "https",
+		},
+		IsvcConfig: &controllerconfig.InferenceServicesConfig{},
+	}, services.NewDomainService(), services.NewPathService())
+
+	require.NoError(t, strategy.Reconcile(context.Background(), isvc))
+	require.NotNil(t, isvc.Status.URL)
+	ingress := &netv1.Ingress{}
+	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Name: isvc.Name, Namespace: isvc.Namespace}, ingress), "the pass that writes status.url also writes the Ingress")
+	require.NotEmpty(t, ingress.Spec.Rules)
+}
+
+// The published URL waits for the backend service port.
+
+// The Ingress and both status addresses wait for the serving port and publish it on retry.
+func TestKubernetesIngressStrategy_URLWaitsForTheServicePort(t *testing.T) {
+	t.Run("ingress and addresses", func(t *testing.T) { checkServicePortWait(t, false) })
+	t.Run("addresses only", func(t *testing.T) { checkServicePortWait(t, true) })
+}
+
+// The Service can disappear between building the Ingress and reading its status address.
+func deleteBackendAfterIngressCreate(isvc *v1beta1.InferenceService) interceptor.Funcs {
+	return interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if err := c.Create(ctx, obj, opts...); err != nil {
+			return err
+		}
+		if _, ok := obj.(*netv1.Ingress); ok {
+			return c.Delete(ctx, targetServiceRaw(isvc, 8081))
+		}
+		return nil
+	}}
+}
+
+func checkServicePortWait(t *testing.T, disableIngress bool) {
+	t.Helper()
+	isvc := createTestInferenceServiceRaw("test-isvc", "default")
+	setComponentStatusReadyRaw(isvc)
+	cl := fakeclient.New(t, fakeclient.WithObjects(isvc), fakeclient.WithInterceptors(deleteBackendAfterIngressCreate(isvc)))
+	strategy := NewKubernetesIngressStrategy(interfaces.ReconcilerOptions{
+		Client: cl,
+		Scheme: cl.Scheme(),
+		IngressConfig: &controllerconfig.IngressConfig{
+			DisableIngressCreation: disableIngress,
+			ClusterDomain:          "cluster.local",
+			IngressDomain:          "example.com",
+			IngressClassName:       ptr.To("nginx"),
+			DomainTemplate:         "{{.Name}}.{{.Namespace}}.{{.IngressDomain}}",
+			UrlScheme:              "https",
+		},
+		IsvcConfig: &controllerconfig.InferenceServicesConfig{},
+	}, services.NewDomainService(), services.NewPathService())
+	ctx := context.Background()
+
+	requireNoURLYet := func(t *testing.T, err error, want string) {
+		t.Helper()
+		require.ErrorContains(t, err, want, "the pass ends with the error so it is retried")
+		require.Nil(t, isvc.Status.URL, "no URL until the port is read")
+		require.Nil(t, isvc.Status.Address, "no address until the port is read")
+		condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+		require.NotNil(t, condition)
+		require.Equal(t, corev1.ConditionFalse, condition.Status)
+		require.Equal(t, "TargetServicePortNotAvailable", condition.Reason)
+		require.Contains(t, condition.Message, want)
+	}
+
+	requireNoURLYet(t, strategy.Reconcile(ctx, isvc), "not found")
+	key := types.NamespacedName{Name: isvc.Name, Namespace: isvc.Namespace}
+	require.True(t, apierrors.IsNotFound(cl.Get(ctx, key, &netv1.Ingress{})))
+
+	service := targetServiceRaw(isvc, 8081)
+	service.Spec.Ports = nil
+	require.NoError(t, cl.Create(ctx, service))
+	requireNoURLYet(t, strategy.Reconcile(ctx, isvc), "declares no port")
+	require.True(t, apierrors.IsNotFound(cl.Get(ctx, key, &netv1.Ingress{})))
+
+	service.Spec.Ports = []corev1.ServicePort{{Port: 8081}}
+	require.NoError(t, cl.Update(ctx, service))
+	if !disableIngress {
+		requireNoURLYet(t, strategy.Reconcile(ctx, isvc), "not found")
+		require.NoError(t, cl.Create(ctx, targetServiceRaw(isvc, 8081)))
+	}
+	require.NoError(t, strategy.Reconcile(ctx, isvc))
+	ingress := &netv1.Ingress{}
+	if err := cl.Get(ctx, key, ingress); disableIngress {
+		require.True(t, apierrors.IsNotFound(err))
+	} else {
+		require.NoError(t, err)
+		require.Equal(t, int32(8081), ingress.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Port.Number)
+	}
+	require.Equal(t, "test-isvc.default.example.com:8081", isvc.Status.URL.Host)
+	require.Equal(t, "test-isvc-engine.default.svc.cluster.local:8081", isvc.Status.Address.URL.Host)
+	require.Equal(t, corev1.ConditionTrue, isvc.Status.GetCondition(v1beta1.IngressReady).Status)
 }

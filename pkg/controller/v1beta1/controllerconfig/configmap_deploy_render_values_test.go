@@ -44,3 +44,39 @@ func TestParseDeployConfig_WorkerSizeAndCPUTarget(t *testing.T) {
 		}
 	}
 }
+
+// The deploy block accepts a serving port and positive readiness probe timings.
+func TestParseDeployConfig_ContainerPortAndReadinessProbe(t *testing.T) {
+	cfg, err := ParseDeployConfig(deployConfigMap(`{"defaultDeploymentMode": "RawDeployment", "defaultContainerPort": 9000,
+	  "defaultReadinessProbe": {"timeoutSeconds": 2, "periodSeconds": 20, "successThreshold": 1, "failureThreshold": 5}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.ContainerPort(); got == nil || *got != 9000 {
+		t.Fatalf("defaultContainerPort: got %v, want 9000", got)
+	}
+	if cfg.DefaultReadinessProbe == nil || cfg.DefaultReadinessProbe.PeriodSeconds != 20 || cfg.DefaultReadinessProbe.FailureThreshold != 5 {
+		t.Fatalf("defaultReadinessProbe: got %+v", cfg.DefaultReadinessProbe)
+	}
+
+	bare, err := ParseDeployConfig(deployConfigMap(`{"defaultDeploymentMode": "RawDeployment"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bare.ContainerPort() != nil || bare.DefaultReadinessProbe != nil {
+		t.Fatalf("unconfigured values must stay nil, got %+v", bare)
+	}
+	if (*DeployConfig)(nil).ContainerPort() != nil {
+		t.Fatal("a nil deploy block configures no port")
+	}
+
+	for _, block := range []string{
+		`{"defaultDeploymentMode": "RawDeployment", "defaultContainerPort": 0}`,
+		`{"defaultDeploymentMode": "RawDeployment", "defaultContainerPort": 70000}`,
+		`{"defaultDeploymentMode": "RawDeployment", "defaultReadinessProbe": {"timeoutSeconds": 1, "periodSeconds": 10, "successThreshold": 1}}`,
+	} {
+		if _, err := ParseDeployConfig(deployConfigMap(block)); err == nil || !strings.Contains(err.Error(), "invalid deploy config") {
+			t.Fatalf("%s: want a config error, got %v", block, err)
+		}
+	}
+}

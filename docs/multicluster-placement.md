@@ -780,7 +780,8 @@ field is required when present, and `refreshInterval` must be shorter than
 All members must expose their configuration in
 `multicluster.placement.memberOperatorNamespace`. This setting also locates
 pinned runtimes for Single, All, and static
-Split. An absent namespace holds resolution when those dependencies are needed.
+Split. Every control plane requires it: the chart refuses to render a control
+plane without it, and the manager refuses to start.
 When upgrading, move it from `placement.capacity.memberOperatorNamespace` to
 `placement.memberOperatorNamespace`.
 The adapter uses the existing placement `fanoutTimeout` for remote operations.

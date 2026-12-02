@@ -40,10 +40,11 @@ func TestRouterReconcileRejectsInvalidPDBBeforeChildMutation(t *testing.T) {
 				Name: constants.MainContainerName, Image: "example.com/runtime:test",
 			}}
 			deps := &ComponentDeps{
-				Client:    cl,
-				Clientset: rawAutoscalerTestClientset(),
-				Scheme:    cl.Scheme(),
-				Config:    &controllerconfig.InferenceServicesConfig{},
+				DeployConfig: testDeployDefaults(),
+				Client:       cl,
+				Clientset:    rawAutoscalerTestClientset(),
+				Scheme:       cl.Scheme(),
+				Config:       &controllerconfig.InferenceServicesConfig{},
 			}
 			router := NewRouter(deps, ComponentInputs{DeploymentMode: mode}, isvc.Spec.Router).(*Router)
 
@@ -98,7 +99,8 @@ func TestRouterReconcilePreflightsForeignPDBBeforeRBAC(t *testing.T) {
 				config.PodDisruptionBudget.OMENative = &controllerconfig.PodDisruptionBudgetPolicy{MaxUnavailable: &maximum}
 			}
 			deps := &ComponentDeps{
-				Client: cl, Clientset: rawAutoscalerTestClientset(), APIReader: liveReader, Scheme: cl.Scheme(), Config: config,
+				DeployConfig: testDeployDefaults(),
+				Client:       cl, Clientset: rawAutoscalerTestClientset(), APIReader: liveReader, Scheme: cl.Scheme(), Config: config,
 			}
 			router := NewRouter(deps, ComponentInputs{DeploymentMode: mode}, isvc.Spec.Router).(*Router)
 
@@ -129,9 +131,10 @@ func TestRouterReconcileWithoutPDBPolicyPreservesRawBehavior(t *testing.T) {
 		Name: constants.MainContainerName, Image: "example.com/runtime:test",
 	}}
 	deps := &ComponentDeps{
-		Client:    cl,
-		Clientset: rawAutoscalerTestClientset(),
-		Scheme:    cl.Scheme(),
+		DeployConfig: testDeployDefaults(),
+		Client:       cl,
+		Clientset:    rawAutoscalerTestClientset(),
+		Scheme:       cl.Scheme(),
 	}
 	router := NewRouter(deps, ComponentInputs{DeploymentMode: constants.RawDeployment}, isvc.Spec.Router).(*Router)
 

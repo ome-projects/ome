@@ -340,3 +340,53 @@ func TestFollowerReleasedAtItsMinReplicasLeavesNoRecord(t *testing.T) {
 		t.Fatalf("status %+v, decoder %d; want no block, no Warning and the decoder at 2", f.parent.Status.ScalingPolicy, f.count(v1beta1.DecoderComponent))
 	}
 }
+
+// Removing a scaling policy preserves the follower count in its replica.
+
+// TestScalingModel_AReleasedFollowerKeepsItsCount: 18 engines, the decoder
+// following at 0.666 to 12 with minReplicas 2 and maxReplicas 16; the policy
+// is removed. A decoder with autoscaler None keeps 12: the coordinator
+// records it as released, with the 12 it keeps and the 2 its minReplicas
+// names, and the projector keeps the count. A decoder with no autoscaler
+// block keeps 12 under the default HPA, whose bounds are the declared
+// [2, 16]; nothing is recorded.
+func TestScalingModel_AReleasedFollowerKeepsItsCount(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		scaler   modelScaler
+		class    v1beta1.AutoscalerClass
+		recorded bool
+	}{
+		{name: "autoscaler None", scaler: scalerNone, class: v1beta1.AutoscalerNone, recorded: true},
+		{name: "no autoscaler block", scaler: scalerDefault, class: v1beta1.AutoscalerHPA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newModelWorld(t, picture(18, scalerExternal, "0.666", 2, 16, rollIdle, tc.scaler))
+			st, _ := w.initial()
+			if st.members[1].replicas() != 12 {
+				t.Fatalf("the decoder carries %d Instances under 18 engines at 0.666; want 12", st.members[1].replicas())
+			}
+			next, findings := w.apply(st, modelMove{kind: "policy-off"})
+			decoder := next.members[1]
+			if decoder.replicas() != 12 || decoder.scalerClass() != tc.class {
+				t.Fatalf("after the policy is removed the decoder carries %d Instances with autoscaler %q; want 12 kept with %q", decoder.replicas(), decoder.scalerClass(), tc.class)
+			}
+			if next.settledIn > settledPassesAllowed {
+				t.Fatalf("the release took %d passes to settle", next.settledIn)
+			}
+			record := releasedEntry(next.status, v1beta1.DecoderComponent)
+			switch {
+			case tc.recorded && (record == nil || record.Current != 12 || record.Target != 2 || readyReason(next.status) != "Released"):
+				t.Fatalf("status = %+v; want the decoder recorded as released, keeping 12 with minReplicas 2, under Ready/Released", next.status)
+			case !tc.recorded && next.status != nil:
+				t.Fatalf("status = %+v; want no block: the decoder's autoscaler owns its count", next.status)
+			}
+			for _, f := range findings {
+				if f.class == "count-wrong" || f.class == "released-record-wrong" {
+					t.Fatal(f.message)
+				}
+				t.Logf("%s: %s", f.class, f.message)
+			}
+		})
+	}
+}

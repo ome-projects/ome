@@ -58,6 +58,8 @@ type GangPack struct {
 	// newer retry of the same PodGroup.
 	attemptMu    sync.RWMutex
 	attemptByPod map[string]uint64
+	// Only pods still binding can wait at the gate. Count them under the same lock as their identities.
+	bindingPods map[uint64]int
 	// reservationBlocked holds pods rejected only because a forming gang owns the
 	// domain they would fit: ordinary pods turned away by Filter, and gang members
 	// whose planning found room only in reserved domains. They are explicitly
@@ -65,6 +67,7 @@ type GangPack struct {
 	// event represents either transition.
 	blockedMu          sync.Mutex
 	reservationBlocked map[string]*v1.Pod
+	waitingForNodes    map[string]reservationWait
 	// templatesIncomplete records gangs that held a member back because the live
 	// member set was still short of minMember. An unscheduled sibling's creation
 	// is not a queue event, so the first PreFilter that sees the set complete
@@ -144,7 +147,7 @@ func (g *GangPack) Name() string { return Name }
 // domain's nodes. Standalone pods continue so Filter can protect forming-gang
 // reservations; labeled gang pods fail closed when their PodGroup cannot be
 // resolved. Unschedulable when a real gang fits in no domain.
-func (g *GangPack) PreFilter(_ context.Context, state framework.CycleState, pod *v1.Pod, nodes []framework.NodeInfo) (*framework.PreFilterResult, *framework.Status) {
+func (g *GangPack) PreFilter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodes []framework.NodeInfo) (*framework.PreFilterResult, *framework.Status) {
 	ns, name, isMember := podGroupNameOf(pod)
 	if !isMember {
 		// Return Success rather than Skip so Filter can enforce outstanding gang
@@ -192,6 +195,11 @@ func (g *GangPack) PreFilter(_ context.Context, state framework.CycleState, pod 
 		return nil, framework.NewStatus(framework.UnschedulableAndUnresolvable,
 			"PodGroup "+key+" must set scheduleTimeoutSeconds or the scheduler must configure defaultPermitTimeoutSeconds")
 	}
+	if g.maxPreemptionsInFlight > 0 {
+		if status := g.retryPendingEvictions(ctx, gang, pod, nodes); status != nil {
+			return nil, status
+		}
+	}
 	return g.assignGangDomain(state, nodes, gang, pod)
 }
 
@@ -226,6 +234,8 @@ type gangCycle struct {
 	free          topology.FreeByDomain
 	// assignment is the domain the gang is committed to, nil until chosen.
 	assignment *assignmentState
+	// renew identifies the completed assignment the gang can replace in its domain.
+	renew uint64
 	// noRoom records that no domain has room for the gang, reserved or not:
 	// the one rejection evicting lower-priority work can cure.
 	noRoom bool
@@ -248,6 +258,16 @@ type gangCycle struct {
 // best-fit afresh: re-planning a live gang into a different domain would leave its
 // bound members without the rest of the gang.
 func (g *GangPack) assignGangDomain(state framework.CycleState, nodes []framework.NodeInfo, gang gangInfo, pod *v1.Pod) (*framework.PreFilterResult, *framework.Status) {
+	g.assignments.RefreshEvictionNodes(func(held placement.Domain, names map[string]struct{}) {
+		for _, info := range nodes {
+			if info == nil {
+				continue
+			}
+			if node := info.Node(); node != nil && domainOf(node, held.TopologyKey) == held.Name {
+				names[node.Name] = struct{}{}
+			}
+		}
+	})
 	assignment, status := g.currentAssignment(gang)
 	if status != nil {
 		return nil, status
@@ -263,7 +283,7 @@ func (g *GangPack) assignGangDomain(state framework.CycleState, nodes []framewor
 		}
 	}
 	if cycle.assignment == nil {
-		if status := g.chooseDomain(cycle); status != nil {
+		if status := g.chooseDomain(cycle, assignment); status != nil {
 			klog.V(4).InfoS("gangpack.assignGangDomain.no_fit", "gang", gang.key, "status", status.Message())
 			if cycle.noRoom && g.maxPreemptionsInFlight > 0 {
 				state.Write(noRoomStateKey, &noRoomState{gang: gang, nodes: nodes, view: cycle.view, members: cycle.members, need: cycle.need})
@@ -347,6 +367,9 @@ func (g *GangPack) readGangCycle(nodes []framework.NodeInfo, gang gangInfo, pod 
 		return nil, status
 	}
 	cycle.need, cycle.members = need, membersOf(templates)
+	if !cycle.members.wholeDomain {
+		cycle.members.wholeDomain = residentRulesMayExclude(cycle.view.residentRules, templates)
+	}
 	if sibling, blocked := siblingAffinityBlocked(pod, templates[1:], cycle.placed.placed); blocked {
 		klog.V(4).InfoS("gangpack.assignGangDomain.sibling_wait", "gang", gang.key, "sibling", klog.KObj(sibling))
 		return nil, framework.NewStatus(framework.Unschedulable,
@@ -411,6 +434,13 @@ func (c *gangCycle) trace() {
 // same way.
 func (g *GangPack) followAssignment(c *gangCycle) *framework.Status {
 	gang, domain := c.gang, c.assignment.domain
+	// A pod can arrive with its node already assigned. Its siblings belong in that node's domain.
+	if c.placed.count > 0 && c.placed.domain != domain && g.assignments.Committed(gang.key, c.assignment.commitment) {
+		g.assignments.Release(gang.key, c.assignment.commitment, nil)
+		g.planAgain(c)
+		return nil
+	}
+	needsReservation := g.membersLeft(c)
 	if status, waiting := g.waitForHeldDomain(c); waiting {
 		return status
 	}
@@ -419,7 +449,7 @@ func (g *GangPack) followAssignment(c *gangCycle) *framework.Status {
 		// which may be what kept other pods out of the domain, so they are
 		// requeued as on any other release.
 		if g.assignments.Release(gang.key, c.assignment.commitment, nil) {
-			g.activateReservationBlocked()
+			g.activateReservationBlocked(c.assignment.commitment)
 		}
 		g.planAgain(c)
 		return nil
@@ -428,9 +458,13 @@ func (g *GangPack) followAssignment(c *gangCycle) *framework.Status {
 		return framework.NewStatus(framework.Unschedulable,
 			"pinned domain "+domain+" cannot fit all remaining gang members "+gang.key)
 	}
-	if g.membersLeft(c) {
-		// The assignment holds no room, so dropping it frees none and no pod
-		// is requeued.
+	if needsReservation {
+		if gang.uid != "" && c.placed.count == 0 {
+			c.renew = c.assignment.commitment
+			c.assignment = nil
+			c.measureRoom()
+			return nil
+		}
 		g.assignments.Release(gang.key, c.assignment.commitment, nil)
 		g.planAgain(c)
 		return nil
@@ -451,63 +485,58 @@ func (g *GangPack) planAgain(c *gangCycle) {
 	klog.V(4).InfoS("gangpack.assignGangDomain.stale_replan", "gang", c.gang.key, "releasedDomain", released)
 }
 
-// membersLeft reports whether the commitment counts members the gang has
-// lost. A commitment with every slot placed holds no room and leaves the gate
-// open, so a member that follows it binds alone. When the gang has more than
-// the member at hand still to place, the commitment is dropped and the gang
-// is planned again, in the domain of the members it kept if any. Room is then
-// reserved for every member still to place, and they wait at the gate
-// together. followAssignment asks only once the domain has room for those
-// members, so a gang that cannot place them keeps its commitment and reserves
-// nothing. A gang short of one member keeps its commitment as well, because
-// that member completes it.
+// A whole gang needs a fresh reservation even in its previous domain. Multiple
+// replacements wait together. A single pod rejoining its siblings completes the gang.
 func (g *GangPack) membersLeft(c *gangCycle) bool {
-	return c.need > 1 && g.assignments.Committed(c.gang.key, c.assignment.commitment)
+	return (c.need > 1 || c.placed.count == 0) && g.assignments.Committed(c.gang.key, c.assignment.commitment)
 }
 
-// chooseDomain commits a gang without an assignment to a domain: it adopts the
-// domain of any already-placed members, else best-fits a fresh one. It records
-// the assignment and the placement metric. The status is Unschedulable only
-// when the gang fits in no domain, and such a gang records no assignment, so
-// it reserves nothing. The assignment's soleFit reports that no other domain
-// free of reservations could take the gang, so a veto in this one has nothing
-// left to re-plan into.
-//
-// Room the snapshot has but Choose withholds belongs to another gang's
-// outstanding reservation. That reservation draining or unwinding produces no
-// cluster event, so the pod is remembered and requeued with the reservation's
-// other blocked pods; a gang short of capacity everywhere is left to the
-// registered pod and node events.
-func (g *GangPack) chooseDomain(c *gangCycle) *framework.Status {
-	gang := c.gang
+// Placed members determine their gang's domain. A whole gang returns to its
+// previous domain if it fits, or takes the tightest available fit.
+func (g *GangPack) chooseDomain(c *gangCycle, previous *assignmentState) *framework.Status {
+	label := "pinned"
+	var status *framework.Status
 	if d, count := c.placed.domain, c.placed.count; count > 0 {
-		// Rebuild from ground truth: the gang lives where its members already are.
-		// A gang that cannot place the rest there records nothing: a reservation
-		// made for a refused member would close the domain with no member at
-		// the gate, so no timeout would end it.
+		// A refused member holds no nodes. With nobody at the gate, no timeout
+		// could return them to the pool.
 		if c.free[d] < c.need {
 			return framework.NewStatus(framework.Unschedulable,
-				"adopted domain "+d+" cannot fit remaining gang members "+gang.key)
+				"adopted domain "+d+" cannot fit remaining gang members "+c.gang.key)
 		}
-		remaining := gang.minMember - count
-		id := g.assignments.Set(gang.placementGang(), d, remaining, c.view.names(d))
-		gangAssignmentTotal.WithLabelValues("adopted").Inc()
-		assignedGroups.Set(float64(g.assignments.Len()))
-		c.assignment = &assignmentState{domain: d, topologyKey: gang.topologyKey, gang: gang, commitment: id, soleFit: true}
-		return nil
+		label = "adopted"
+		status = g.reserveInDomain(c, 0, d, max(0, c.gang.minMember-count), nil)
+	} else {
+		status = g.chooseForUnplacedGang(c, previous)
 	}
+	if status == nil {
+		gangAssignmentTotal.WithLabelValues(label).Inc()
+		assignedGroups.Set(float64(g.assignments.Len()))
+	}
+	return status
+}
+
+func (g *GangPack) chooseForUnplacedGang(c *gangCycle, previous *assignmentState) *framework.Status {
+	gang := c.gang
 	choice, hadFailed := g.withoutFailedDomains(gang, c.free)
+	if c.renew != 0 {
+		if choice[previous.domain] >= c.need {
+			return g.reserveInDomain(c, c.renew, previous.domain, c.need, choice)
+		}
+		g.assignments.Release(gang.key, c.renew, nil)
+	}
 	names := c.view.namesByDomain()
-	d, id, fits := g.assignments.Choose(gang.placementGang(), choice, names, c.need)
+	group := gang.placementGang()
+	if previous != nil && gang.uid != "" {
+		group.PreviousDomain = previous.domain
+	}
+	d, id, fits := g.assignments.Choose(group, choice, names, c.need)
 	if !fits && hadFailed {
 		g.clearFailedDomains(gang)
-		d, id, fits = g.assignments.Choose(gang.placementGang(), c.free, names, c.need)
+		d, id, fits = g.assignments.Choose(group, c.free, names, c.need)
 	}
 	if !fits {
 		return g.noDomainFits(c)
 	}
-	gangAssignmentTotal.WithLabelValues("pinned").Inc()
-	assignedGroups.Set(float64(g.assignments.Len()))
 	c.assignment = &assignmentState{domain: d, topologyKey: gang.topologyKey, gang: gang, commitment: id,
 		soleFit: g.assignments.SoleFit(gang.key, id)}
 	return nil
@@ -534,12 +563,39 @@ func (g *GangPack) noDomainFits(c *gangCycle) *framework.Status {
 // enforces the domain from the recorded state.
 func (g *GangPack) narrowToDomain(state framework.CycleState, c *gangCycle) (*framework.PreFilterResult, *framework.Status) {
 	gang, domain := c.gang, c.assignment.domain
-	candidates := candidateNodes(c.view.byDomain[domain], c.members, c.need)
+	g.blockedMu.Lock()
+	defer g.blockedMu.Unlock()
+	nodes := c.view.byDomain[domain]
+	claims := g.assignments.OtherClaims(c.assignment.commitment, placement.Domain{TopologyKey: gang.topologyKey, Name: domain}, nodeNames(nodes))
+	otherFilters := c.members.wholeDomain && len(claims) > 0
+	held := len(claims) > 0 && g.assignments.HoldsEviction(c.assignment.commitment)
+	// During eviction the gang keeps its unshared nodes until the last member
+	// arrives. Other scheduler filters can check ports and volumes on those nodes.
+	if c.need > 1 && otherFilters && !held {
+		return nil, g.waitForClaims(c.pod, claims)
+	}
+	room := newGangRoom(unclaimedNodes(nodes, claims), c.members, c.need)
+	candidates := room.candidates(c.need - 1)
 	if len(candidates) == 0 {
+		if len(claims) != 0 && c.free[domain] >= c.need {
+			return nil, g.waitForRoomInDomain(state, c, nodes, claims)
+		}
 		return nil, framework.NewStatus(framework.Unschedulable,
 			"pinned domain "+domain+" has no node feasible for gang member "+gang.key)
 	}
+	if len(g.waitingForNodes) > 0 {
+		delete(g.waitingForNodes, podAttemptKey(c.pod))
+	}
 	writeAssignment(state, domain, gang, c.assignment.commitment)
+	assignment := readAssignment(state)
+	assignment.claims = claims
+	assignment.candidates = candidates
+	if held {
+		assignment.eviction = &evictionPlacements{nodes: nodes, members: c.members, need: c.need}
+	}
+	if c.need > 1 {
+		assignment.room, assignment.siblings = room, c.need-1
+	}
 	if c.assignment.soleFit {
 		markSoleFit(state)
 	}
@@ -551,12 +607,8 @@ func (g *GangPack) narrowToDomain(state framework.CycleState, c *gangCycle) (*fr
 // on pod add/remove during preemption.
 func (g *GangPack) PreFilterExtensions() framework.PreFilterExtensions { return nil }
 
-// Filter enforces the gang's assigned domain: once PreFilter has recorded an
-// assignment in CycleState, only nodes in that domain pass; every other node is
-// rejected as UnschedulableAndUnresolvable (a wrong-domain node cannot be made
-// right by preempting on it, so the scheduler must not attempt preemption
-// there). When no assignment is recorded — the pod is not an assigned gang
-// member — Filter imposes no constraint and admits the node.
+// Filter keeps a gang member in its domain and off the nodes promised to
+// other gangs. A standalone pod must leave forming gangs their domains.
 func (g *GangPack) Filter(_ context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) *framework.Status {
 	assignment := readAssignment(state)
 	if assignment == nil {
@@ -566,11 +618,12 @@ func (g *GangPack) Filter(_ context.Context, state framework.CycleState, pod *v1
 		if nodeInfo != nil && nodeInfo.Node() != nil && g.assignments.BlocksNode(nodeInfo.Node().Name, nodeInfo.Node().Labels) {
 			g.rememberReservationBlocked(pod)
 			return framework.NewStatus(framework.UnschedulableAndUnresolvable,
-				"node is reserved for a forming gang")
+				reservedNodeMessage)
 		}
 		return nil
 	}
-	nodeDomain := domainOf(nodeInfo.Node(), assignment.topologyKey)
+	node := nodeInfo.Node()
+	nodeDomain := domainOf(node, assignment.topologyKey)
 	if nodeDomain != assignment.domain {
 		// Trace at V(4): the assignment (domain + topology key) Filter reads from
 		// CycleState, versus the candidate node's domain. Pairs with the
@@ -581,6 +634,13 @@ func (g *GangPack) Filter(_ context.Context, state framework.CycleState, pod *v1
 			"nodeDomain", nodeDomain, "assignedDomain", assignment.domain, "assignedTopologyKey", assignment.topologyKey)
 		return framework.NewStatus(framework.UnschedulableAndUnresolvable,
 			"node not in gang's pinned domain "+assignment.domain)
+	}
+	if node != nil && assignment.claims[node.Name] != 0 {
+		return framework.NewStatus(framework.UnschedulableAndUnresolvable, reservedNodeMessage)
+	}
+	// Kubernetes tries nominated nodes through Filter before it uses the candidate list.
+	if assignment.candidates != nil && (node == nil || !assignment.candidates.Has(node.Name)) {
+		return framework.NewStatus(framework.UnschedulableAndUnresolvable, "the scheduler must choose a node that leaves room for the remaining gang members")
 	}
 	return nil
 }

@@ -72,7 +72,7 @@ func TestComponentReconcileChecksPlacementDemandBeforeWrites(t *testing.T) {
 								},
 							}))
 							configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.OMENamespace}, Data: map[string]string{}}
-							deps := &ComponentDeps{Client: cl, APIReader: cl, Clientset: kubefake.NewClientset(configMap), Scheme: cl.Scheme(), Config: &controllerconfig.InferenceServicesConfig{}}
+							deps := &ComponentDeps{DeployConfig: testDeployDefaults(), Client: cl, APIReader: cl, Clientset: kubefake.NewClientset(configMap), Scheme: cl.Scheme(), Config: &controllerconfig.InferenceServicesConfig{}}
 							in := ComponentInputs{DeploymentMode: mode}
 							runner := &v1beta1.RunnerSpec{Container: corev1.Container{Name: "runner", Image: "example.com/serving:v1", Resources: corev1.ResourceRequirements{
 								Requests: corev1.ResourceList{"example.com/gpu": resource.MustParse("2")}, Limits: corev1.ResourceList{"example.com/gpu": resource.MustParse("2")},

@@ -1,12 +1,16 @@
 package canary
 
 import (
+	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"knative.dev/pkg/apis"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/rollout"
 )
 
@@ -131,5 +135,105 @@ func TestReleaseUndeclaredUnits_AliasFollowsTheRecordsLeft(t *testing.T) {
 	}
 	if isvc.Status.Components[v1beta1.RouterComponent].Canary == nil || isvc.Status.Canary == nil || isvc.Status.Canary.CanaryRevisionHash != "dddddddd" {
 		t.Fatalf("router record %v alias %v, want the router kept and the alias on it", isvc.Status.Components[v1beta1.RouterComponent].Canary, isvc.Status.Canary)
+	}
+}
+
+// Canary runs reach an end under each supported rollout plan.
+
+// TestCanarySteps_RemovingTheRolloutBlockMidRunStillLetsTheRunClose is the
+// first quiet state with no way out the exploration guards against.
+// Four engines run a two-step canary; the first split serves. The operator
+// deletes spec.rollout, then promotes; the canary runs on the plan copy the
+// run keeps, as designed, and reads Stable. The run layer judges a run whose
+// groups left the spec by the members it recorded, so the run closes
+// Completed on its own and the unit's record and phase go with the group.
+// A plan reread issued while such a run is still open closes it at once, as the
+// drift condition says.
+func TestCanarySteps_RemovingTheRolloutBlockMidRunStillLetsTheRunClose(t *testing.T) {
+	w := newGateWorld(t, gateConfigFor(gateShapeNamed("engine4"), v1beta1.UpdateStrategyRecreatePod, "two-manual", 0, nil, false), canaryScheme(t))
+	st := w.initial()
+	w.settle(st)
+	st = w.serveAll(st)
+	if u := w.units(st); len(u) != 1 || u[0].state != rollout.CanaryStateServing {
+		t.Fatalf("the picture is wrong: the first split must be serving, got %s", w.describe(st))
+	}
+	st = w.apply(st, gateMove{kind: "remove"})
+	st = w.apply(st, gateMove{kind: "promote"})
+	st = w.serveAll(st)
+	st = w.apply(st, gateMove{kind: "clock-all"})
+	st = w.serveAll(st)
+	if v1beta1.RolloutRunActive(st.isvc) {
+		t.Errorf("the canary completed on the plan copy the run keeps and the run is still open (%s)", w.describe(st))
+	}
+	if r := st.isvc.Status.Rollout; r == nil || r.LastRun == nil || r.LastRun.Outcome != v1beta1.RolloutRunCompleted {
+		t.Errorf("the run did not close Completed: %s", w.describe(st))
+	}
+	if rec := rollout.CanaryStatusFor(&st.isvc.Status, v1beta1.EngineComponent); rec != nil || st.isvc.Status.Components[v1beta1.EngineComponent].RolloutPhase != "" {
+		t.Errorf("the group is gone and the run closed, and the unit still carries a canary record or phase (%s)", w.describe(st))
+	}
+	for idx, r := range st.members[0].rows {
+		if r.kind != gateRowServing || r.rev != gateRevisions[1] {
+			t.Errorf("engine row %d stands at %s, want version 2 serving", idx, r)
+		}
+	}
+	// The plan reread the drift condition names closes a run that has not finished.
+	st = w.initial()
+	w.settle(st)
+	st = w.serveAll(st)
+	st = w.apply(st, gateMove{kind: "remove"})
+	drift := st.isvc.Status.GetCondition(apis.ConditionType(v1beta1.RolloutPlanDriftCondition))
+	if drift == nil || drift.Status != corev1.ConditionTrue || !strings.Contains(drift.Message, constants.RolloutRepinAnnotation) {
+		t.Fatalf("the picture is wrong: the drift condition must point at the plan reread, got %+v", drift)
+	}
+	st = w.apply(st, gateMove{kind: "repin"})
+	st = w.runPasses(st, 3)
+	if v1beta1.RolloutRunActive(st.isvc) {
+		t.Errorf("the operator set %s=%q as the drift condition says, and the run is still open after three more passes (%s)",
+			constants.RolloutRepinAnnotation, st.isvc.Annotations[constants.RolloutRepinAnnotation], w.describe(st))
+	}
+	if _, ok := st.isvc.Annotations[constants.RolloutRepinAnnotation]; ok {
+		t.Errorf("the plan-reread annotation was not removed with the close (%s)", w.describe(st))
+	}
+}
+
+// TestCanarySteps_RemovingTheCanaryAfterARollbackReleasesTheRollbackTarget
+// is the second such state. Four engines, a two-step canary
+// rolled back at its first step: every Instance is back on version 1, the
+// run closed RolledBack, and the replica carries the rollback target the
+// dispatch wrote. The operator then removes the canary group. The projector
+// keeps the target only while a canary governs the member, so the next pass
+// drops it with the partition, the controller drops the unit's record and
+// phase, and the spec's revision rolls out: version 2 first, then version 3
+// once it is pushed.
+func TestCanarySteps_RemovingTheCanaryAfterARollbackReleasesTheRollbackTarget(t *testing.T) {
+	w := newGateWorld(t, gateConfigFor(gateShapeNamed("engine4"), v1beta1.UpdateStrategyRecreatePod, "two-manual", 0, nil, false), canaryScheme(t))
+	st := w.initial()
+	w.settle(st)
+	st = w.serveAll(st)
+	st = w.apply(st, gateMove{kind: "rollback"})
+	st = w.serveAll(st)
+	if r := st.isvc.Status.Rollout; v1beta1.RolloutRunActive(st.isvc) || r == nil || r.LastRun == nil || r.LastRun.Outcome != v1beta1.RolloutRunRolledBack {
+		t.Fatalf("the picture is wrong: the rollback must have closed the run RolledBack, got %s", w.describe(st))
+	}
+	if st.members[0].rollbackTo == "" {
+		t.Fatalf("the picture is wrong: the replica must carry the rollback target while the unit holds rolled back")
+	}
+	st = w.apply(st, gateMove{kind: "remove"})
+	st = w.runPasses(st, 3)
+	if st.members[0].rollbackTo != "" {
+		t.Errorf("the canary group is gone and the engine replica still carries rollbackToRevision=%s: its Instances stand on %s", st.members[0].rollbackTo, st.members[0])
+	}
+	if rec := rollout.CanaryStatusFor(&st.isvc.Status, v1beta1.EngineComponent); rec != nil || st.isvc.Status.Components[v1beta1.EngineComponent].RolloutPhase != "" {
+		t.Errorf("the group is gone and the unit still carries a canary record or phase (%s)", w.describe(st))
+	}
+	st = w.apply(st, gateMove{kind: "push"})
+	st = w.serveAll(st)
+	if st.members[0].rollbackTo != "" {
+		t.Errorf("version 3 is pushed and the engine replica still carries rollbackToRevision=%s: its Instances stand on %s", st.members[0].rollbackTo, st.members[0])
+	}
+	for idx, r := range st.members[0].rows {
+		if r.kind != gateRowServing || r.rev != gateRevisions[2] {
+			t.Errorf("engine row %d stands at %s, want version 3 serving", idx, r)
+		}
 	}
 }

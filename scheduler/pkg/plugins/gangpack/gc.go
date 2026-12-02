@@ -20,10 +20,7 @@ type gangPodLister interface {
 	gangPods(namespace, name string) ([]*v1.Pod, error)
 }
 
-// runAssignmentGC periodically reconciles the assignment store against live
-// gangs, releasing assignments whose pods are all gone. It runs for the
-// scheduler's lifetime (bounded by ctx) and is a no-op if no pod lister was
-// wired.
+// runAssignmentGC checks assignments against the pod and PodGroup caches until the scheduler stops.
 func (g *GangPack) runAssignmentGC(ctx context.Context) {
 	if g.podLister == nil || g.gcInterval <= 0 {
 		return
@@ -40,11 +37,8 @@ func (g *GangPack) runAssignmentGC(ctx context.Context) {
 	}
 }
 
-// gcAssignments releases assignments whose gangs no longer have live pods.
-// Reservation accounting is owned synchronously by
-// PreFilter/Reserve/PostFilter/Unreserve; a background goroutine must not read
-// SnapshotSharedLister, whose data is only valid during a scheduling cycle and
-// is mutated without reader locking.
+// gcAssignments releases assignments whose gangs are gone. Scheduling callbacks
+// manage live reservations. The scheduler's node snapshot is valid only during a cycle.
 func (g *GangPack) gcAssignments() {
 	live, err := g.podLister.liveGangKeys()
 	if err != nil {
@@ -53,31 +47,62 @@ func (g *GangPack) gcAssignments() {
 	g.pruneTemplatesIncomplete()
 	g.releaseExpiredHolds()
 	for group, owner := range g.assignments.Owners() {
-		stale := !live[group]
-		// A live pod label only identifies namespace/name. Compare the immutable
-		// PodGroup UID as well so deleting and recreating that name cannot keep or
-		// inherit the former object's commitment.
-		if !stale && owner != "" && g.pgReader != nil {
-			namespace, name, ok := splitGangKey(group)
-			if ok {
-				facts, found := g.pgReader.get(namespace, name)
-				stale = !found || facts.uid != owner
-			}
+		gang := gangInfo{key: group, uid: owner}
+		if assignment := g.assignmentToRelease(gang, live[group]); assignment != nil {
+			g.releaseGoneGangAssignment(assignment)
 		}
-		if !stale {
-			continue
+	}
+}
+
+// A PodGroup keeps its completed gang's domain between sets of pods. An unfinished
+// attempt must give up its reservation and waiting pods when its last live pod leaves.
+func (g *GangPack) assignmentToRelease(gang gangInfo, hasLivePods bool) *assignmentState {
+	if hasLivePods {
+		if g.podGroupOwnsAssignment(gang, true) {
+			return nil
 		}
-		domain, token, found, ownerMatch := g.assignments.GetOwnedBy(group, owner)
-		if !found || !ownerMatch {
-			continue
-		}
-		assignment := &assignmentState{
-			domain: domain.Name, topologyKey: domain.TopologyKey,
-			gang: gangInfo{key: group, uid: owner}, commitment: token,
-		}
-		if released, _ := g.releaseAttempt(assignment, nil, false); released {
-			g.clearFailedDomains(assignment.gang)
-		}
+		return g.assignmentForOwner(gang)
+	}
+	assignment := g.assignmentForOwner(gang)
+	if assignment != nil && g.assignments.Committed(gang.key, assignment.commitment) &&
+		g.podGroupOwnsAssignment(gang, false) && !g.hasWaitingAttempt(gang.key, assignment.commitment) {
+		g.assignments.EndCompletedHold(gang.key, assignment.commitment)
+		return nil
+	}
+	return assignment
+}
+
+// When the owner cannot be identified, only live pods can keep the assignment.
+func (g *GangPack) podGroupOwnsAssignment(gang gangInfo, hasLivePods bool) bool {
+	if gang.uid == "" || g.pgReader == nil {
+		return hasLivePods
+	}
+	namespace, name, ok := splitGangKey(gang.key)
+	if !ok {
+		return hasLivePods
+	}
+	facts, found := g.pgReader.get(namespace, name)
+	return found && facts.uid == gang.uid
+}
+
+// assignmentForOwner returns the current attempt if the same PodGroup still owns
+// the assignment. A scheduling callback can replace it during the PodGroup lookup.
+func (g *GangPack) assignmentForOwner(gang gangInfo) *assignmentState {
+	domain, token, found, ownerMatch := g.assignments.GetOwnedBy(gang.key, gang.uid)
+	if !found || !ownerMatch {
+		return nil
+	}
+	return &assignmentState{
+		domain: domain.Name, topologyKey: domain.TopologyKey,
+		gang: gang, commitment: token,
+	}
+}
+
+// releaseGoneGangAssignment clears the owner's failed domains only when it releases
+// this attempt. Another scheduling callback may have already replaced the assignment.
+func (g *GangPack) releaseGoneGangAssignment(assignment *assignmentState) {
+	if released, _ := g.releaseAttempt(assignment, nil, false); released {
+		g.clearFailedDomains(assignment.gang)
 	}
 }
 

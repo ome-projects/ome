@@ -64,17 +64,6 @@ func podNamesOf(view TickView) []string {
 	return names
 }
 
-// linesWith lists the trace lines of one tick that carry a text.
-func linesWith(trace, tick, text string) []string {
-	var out []string
-	for _, line := range strings.Split(trace, "\n") {
-		if strings.HasPrefix(line, tick+" ") && strings.Contains(line, text) {
-			out = append(out, line)
-		}
-	}
-	return out
-}
-
 // checkTheRollIsLeftAlone holds an edit at tick 3 to what a lifecycle edit
 // may move: the service's generation by one, and nothing of the roll. The
 // engine keeps its roll target, no revision is minted and no pod of either

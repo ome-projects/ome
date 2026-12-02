@@ -397,38 +397,75 @@ func servicePath(config admissionv1.WebhookClientConfig) (string, bool) {
 	return *config.Service.Path, true
 }
 
+// probeResource records one dry run's write, webhook calls and effect on the stored object.
 func probeResource(ctx context.Context, api client.Client, calls *trace, original *unstructured.Unstructured, webhookExpected bool) (result, error) {
-	obj := original.DeepCopy()
-	before := &unstructured.Unstructured{}
-	before.SetGroupVersionKind(obj.GroupVersionKind())
-	key := client.ObjectKeyFromObject(obj)
-	getErr := api.Get(ctx, key, before)
-	if getErr != nil && !apierrors.IsNotFound(getErr) {
-		return result{}, getErr
-	}
-	start := len(calls.snapshot())
-	var err error
-	if apierrors.IsNotFound(getErr) {
-		err = api.Create(ctx, obj, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
-	} else {
-		obj.SetResourceVersion(before.GetResourceVersion())
-		err = api.Update(ctx, obj, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
-	}
-	r := result{File: resourceKey(original), Allowed: err == nil, HookCalls: calls.snapshot()[start:]}
+	request, err := prepareResourceProbe(ctx, api, original)
 	if err != nil {
-		r.Error = err.Error()
+		return result{}, err
 	}
+	firstCall := len(calls.snapshot())
+	writeError := request.sendDryRun(ctx, api)
+	answer := recordProbeWrite(resourceKey(original), writeError, calls.snapshot()[firstCall:])
+	answer.Unchanged = request.storedObjectUnchanged(ctx, api)
+	answer.Passed = answer.Allowed && answer.Unchanged && webhookCallsMatch(answer.HookCalls, webhookExpected)
+	return answer, nil
+}
+
+// Both reads use the submitted key, even when the API fills in the proposed object during the write.
+type resourceProbeRequest struct {
+	key      client.ObjectKey
+	proposed *unstructured.Unstructured
+	stored   *unstructured.Unstructured
+}
+
+// prepareResourceProbe copies the document for the write and reads the object to compare after the dry run.
+func prepareResourceProbe(ctx context.Context, api client.Client, original *unstructured.Unstructured) (resourceProbeRequest, error) {
+	proposed := original.DeepCopy()
+	key := client.ObjectKeyFromObject(proposed)
+	stored, err := readStoredDependency(ctx, api, proposed)
+	return resourceProbeRequest{key: key, proposed: proposed, stored: stored}, err
+}
+
+// sendDryRun tries a strict create for a missing object or a strict update at the stored version.
+func (request resourceProbeRequest) sendDryRun(ctx context.Context, api client.Client) error {
+	if request.stored == nil {
+		return api.Create(ctx, request.proposed, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
+	}
+	request.proposed.SetResourceVersion(request.stored.GetResourceVersion())
+	return api.Update(ctx, request.proposed, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
+}
+
+// recordProbeWrite includes every write error in the report so the reader sees what the API returned.
+func recordProbeWrite(file string, writeError error, calls []hookCall) result {
+	answer := result{File: file, Allowed: writeError == nil, HookCalls: calls}
+	if writeError != nil {
+		answer.Error = writeError.Error()
+	}
+	return answer
+}
+
+// storedObjectUnchanged requires a missing object to stay absent and an existing object to match in full.
+func (request resourceProbeRequest) storedObjectUnchanged(ctx context.Context, api client.Client) bool {
 	after := &unstructured.Unstructured{}
-	after.SetGroupVersionKind(obj.GroupVersionKind())
-	afterErr := api.Get(ctx, key, after)
-	r.Unchanged = apierrors.IsNotFound(getErr) && apierrors.IsNotFound(afterErr) || getErr == nil && afterErr == nil && reflect.DeepEqual(before.Object, after.Object)
-	r.Passed = r.Allowed && r.Unchanged && webhookExpected == (len(r.HookCalls) > 0)
-	for _, call := range r.HookCalls {
+	after.SetGroupVersionKind(request.proposed.GroupVersionKind())
+	readError := api.Get(ctx, request.key, after)
+	if request.stored == nil {
+		return apierrors.IsNotFound(readError)
+	}
+	return readError == nil && reflect.DeepEqual(request.stored.Object, after.Object)
+}
+
+// webhookCallsMatch requires calls exactly when a webhook is expected. Every call must be a dry run.
+func webhookCallsMatch(calls []hookCall, expected bool) bool {
+	if expected != (len(calls) > 0) {
+		return false
+	}
+	for _, call := range calls {
 		if !call.DryRun {
-			r.Passed = false
+			return false
 		}
 	}
-	return r, nil
+	return true
 }
 
 func managerIdentity(ctx context.Context, api client.Client, cfg *rest.Config, dir, namespace, identityName string, duration time.Duration) (string, error) {

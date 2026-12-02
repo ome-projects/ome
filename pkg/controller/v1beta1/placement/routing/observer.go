@@ -160,50 +160,67 @@ func (e *ObserverExecutor) Start(ctx context.Context) error {
 // process-wide avoids startup ordering races with those observers.
 func (e *ObserverExecutor) NeedLeaderElection() bool { return false }
 
-// Submit queues one observation. It blocks only while the configured queue is
-// full and stops waiting when ctx is cancelled or executor shutdown begins.
-// The timeout is created by the worker, so time spent queued does not consume
-// the request's execution budget.
-func (e *ObserverExecutor) Submit(ctx context.Context, timeout time.Duration, run ObserverJob) (*ObserverFuture, error) {
-	if ctx == nil {
-		return nil, errors.New("observer job context is nil")
+// Submit queues one observation and returns a future for its result. Caller
+// cancellation or shutdown can end the wait for space. The worker starts
+// the timeout when it takes the job.
+func (executor *ObserverExecutor) Submit(callerContext context.Context, timeout time.Duration, run ObserverJob) (*ObserverFuture, error) {
+	if submissionError := validateObserverJob(callerContext, timeout, run); submissionError != nil {
+		return nil, submissionError
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	executorContext, submissionError := executor.registerSubmitter()
+	if submissionError != nil {
+		return nil, submissionError
 	}
-	if timeout <= 0 {
-		return nil, fmt.Errorf("observer job timeout must be positive, got %s", timeout)
-	}
-	if run == nil {
-		return nil, errors.New("observer job is nil")
-	}
+	defer executor.submitters.Done()
 
-	e.mu.Lock()
-	switch e.state {
-	case observerExecutorCreated:
-		e.mu.Unlock()
-		return nil, ErrObserverExecutorNotRunning
-	case observerExecutorStopping, observerExecutorStopped:
-		e.mu.Unlock()
-		return nil, ErrObserverExecutorStopped
-	}
-	runCtx := e.runCtx
-	e.submitters.Add(1)
-	e.mu.Unlock()
-	defer e.submitters.Done()
-
-	task := &observerTask{
-		ctx:     ctx,
+	return executor.enqueue(executorContext, &observerTask{
+		ctx:     callerContext,
 		timeout: timeout,
 		run:     run,
 		done:    make(chan struct{}),
+	})
+}
+
+// validateObserverJob checks the caller's context before the timeout and callback.
+func validateObserverJob(callerContext context.Context, timeout time.Duration, run ObserverJob) error {
+	if callerContext == nil {
+		return errors.New("observer job context is nil")
 	}
+	if contextError := callerContext.Err(); contextError != nil {
+		return contextError
+	}
+	if timeout <= 0 {
+		return fmt.Errorf("observer job timeout must be positive, got %s", timeout)
+	}
+	if run == nil {
+		return errors.New("observer job is nil")
+	}
+	return nil
+}
+
+// registerSubmitter counts each caller under the state lock so shutdown can
+// wait for everyone who may still send before closing the queue.
+func (executor *ObserverExecutor) registerSubmitter() (context.Context, error) {
+	executor.mu.Lock()
+	defer executor.mu.Unlock()
+	switch executor.state {
+	case observerExecutorCreated:
+		return nil, ErrObserverExecutorNotRunning
+	case observerExecutorStopping, observerExecutorStopped:
+		return nil, ErrObserverExecutorStopped
+	}
+	executor.submitters.Add(1)
+	return executor.runCtx, nil
+}
+
+// A ready send may win even when cancellation or shutdown is also ready.
+func (executor *ObserverExecutor) enqueue(executorContext context.Context, task *observerTask) (*ObserverFuture, error) {
 	select {
-	case e.queue <- task:
+	case executor.queue <- task:
 		return &ObserverFuture{task: task}, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-runCtx.Done():
+	case <-task.ctx.Done():
+		return nil, task.ctx.Err()
+	case <-executorContext.Done():
 		return nil, ErrObserverExecutorStopped
 	}
 }

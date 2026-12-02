@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,91 +27,76 @@ const RunnerExitUnobservedReason = "RunnerExitUnobserved"
 // RunnerExitUnobservedMessage is the message that record carries.
 const RunnerExitUnobservedMessage = "the runner restarted after the Instance entered Ready; the kubelet showed no termination for the run that ended"
 
-// PodTermination extracts the most operator-relevant container failure
-// diagnostics from pod into an *InstanceTermination. Returns nil only when
-// pod is nil.
-//
-// Time records WHEN THE FAILURE HAPPENED, taken from kubelet's FinishedAt,
-// and NOT when this function ran. `now` is only a fallback for the cases
-// where no container-level termination timestamp survived (branch 4 below,
-// and a zero FinishedAt). This matters beyond cosmetics: InstanceTermination
-// is stored on InstanceStatus.LastFailure, which is part of the status the
-// no-op write guard DeepEquals before writing (see inferencereplica/
-// status.go). Stamping `now` made a permanently-failed Instance produce a
-// differing status on EVERY reconcile, defeating that guard and driving a
-// self-sustaining write -> watch -> reconcile loop.
-//
-// Selection precedence (the failure operators most want to see first):
-//
-//  1. A container terminated with a non-zero exit code — the canonical
-//     crash signal (OOMKilled exit 137, generic Error exit 1, ...). Both
-//     the live State and the LastTerminationState are consulted, since a
-//     CrashLoopBackOff pod shows the crash in LastTerminationState while
-//     its live State is Waiting.
-//  2. A container stuck in a terminal waiting state (CrashLoopBackOff,
-//     ImagePullBackOff, a CreateContainerError the runtime refused, ...;
-//     IsTerminalWaiting) — the wedge signal the stuck-pod escalator fires
-//     on. ExitCode is left nil (no process ran).
-//  3. Any terminated container at all (exit 0 but the pod is Failed — rare,
-//     e.g. a restartPolicy=Never sidecar exiting).
-//  4. Pod-level fallback: Reason="PodFailed" with the pod's status message,
-//     when the pod phase is Failed but no per-container detail survived.
-//
-// Init containers are consulted with the same precedence after regular
-// containers so an init-stage crash is still captured.
+// PodTermination prefers a nonzero exit, a terminal wait, any exit, then a failed pod's message.
+// Each container rule reads regular containers before init containers. Without a match it returns nil.
+// The recorded finish time takes precedence over the observation time.
 func PodTermination(pod *corev1.Pod, now metav1.Time) *InstanceTermination {
 	if pod == nil {
 		return nil
 	}
+	statuses := slices.Concat(pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses)
+	if crash := firstContainerCrash(pod, statuses, now); crash != nil {
+		return crash
+	}
+	if wait := firstTerminalWait(pod, statuses, now); wait != nil {
+		return wait
+	}
+	if exit := firstContainerExit(pod, statuses, now); exit != nil {
+		return exit
+	}
+	return failedPodTermination(pod, now)
+}
 
-	allStatuses := func() []corev1.ContainerStatus {
-		out := make([]corev1.ContainerStatus, 0, len(pod.Status.ContainerStatuses)+len(pod.Status.InitContainerStatuses))
-		out = append(out, pod.Status.ContainerStatuses...)
-		out = append(out, pod.Status.InitContainerStatuses...)
-		return out
-	}()
-
-	// 1. Non-zero terminated exit code (live or last-termination).
-	for _, cs := range allStatuses {
-		if t := nonZeroTerminated(cs); t != nil {
-			return terminationFromTerminated(pod, cs.Name, t, now)
-		}
-	}
-	// 2. Terminal waiting-state wedge. The waiting state itself carries no
-	// timestamp, but a backoff-looping container (CrashLoopBackOff) records
-	// the prior crash in LastTerminationState — prefer that over `now` so
-	// the record is stable across observations.
-	for _, cs := range allStatuses {
-		if IsTerminalWaiting(cs.State.Waiting) {
-			return &InstanceTermination{
-				PodName:       pod.Name,
-				ContainerName: cs.Name,
-				Reason:        cs.State.Waiting.Reason,
-				Message:       cs.State.Waiting.Message,
-				Time:          lastTerminationTimeOr(cs, now),
-			}
-		}
-	}
-	// 3. Any terminated container (exit 0 but pod Failed).
-	for _, cs := range allStatuses {
-		if cs.State.Terminated != nil {
-			return terminationFromTerminated(pod, cs.Name, cs.State.Terminated, now)
-		}
-		if cs.LastTerminationState.Terminated != nil {
-			return terminationFromTerminated(pod, cs.Name, cs.LastTerminationState.Terminated, now)
-		}
-	}
-	// 4. Pod-level fallback. No container-level FinishedAt survived, so `now`
-	// is the only timestamp available here.
-	if pod.Status.Phase == corev1.PodFailed {
-		return &InstanceTermination{
-			PodName: pod.Name,
-			Reason:  "PodFailed",
-			Message: pod.Status.Message,
-			Time:    now,
+// firstContainerCrash reports a nonzero exit even when the container is already waiting to restart.
+func firstContainerCrash(pod *corev1.Pod, statuses []corev1.ContainerStatus, now metav1.Time) *InstanceTermination {
+	for _, status := range statuses {
+		if exit := nonZeroTerminated(status); exit != nil {
+			return terminationFromTerminated(pod, status.Name, exit, now)
 		}
 	}
 	return nil
+}
+
+// firstTerminalWait records why a container cannot start. Its previous finish time can date the wait.
+func firstTerminalWait(pod *corev1.Pod, statuses []corev1.ContainerStatus, now metav1.Time) *InstanceTermination {
+	for _, status := range statuses {
+		if waiting := status.State.Waiting; IsTerminalWaiting(waiting) {
+			return &InstanceTermination{
+				PodName:       pod.Name,
+				ContainerName: status.Name,
+				Reason:        waiting.Reason,
+				Message:       waiting.Message,
+				Time:          lastTerminationTimeOr(status, now),
+			}
+		}
+	}
+	return nil
+}
+
+// firstContainerExit reports even a successful exit, preferring the current exit to the previous one.
+func firstContainerExit(pod *corev1.Pod, statuses []corev1.ContainerStatus, now metav1.Time) *InstanceTermination {
+	for _, status := range statuses {
+		if exit := status.State.Terminated; exit != nil {
+			return terminationFromTerminated(pod, status.Name, exit, now)
+		}
+		if exit := status.LastTerminationState.Terminated; exit != nil {
+			return terminationFromTerminated(pod, status.Name, exit, now)
+		}
+	}
+	return nil
+}
+
+// failedPodTermination uses the pod's failure message when no container explains the failure.
+func failedPodTermination(pod *corev1.Pod, now metav1.Time) *InstanceTermination {
+	if pod.Status.Phase != corev1.PodFailed {
+		return nil
+	}
+	return &InstanceTermination{
+		PodName: pod.Name,
+		Reason:  "PodFailed",
+		Message: pod.Status.Message,
+		Time:    now,
+	}
 }
 
 // PodTerminationWithReason is PodTermination with an explicit reason

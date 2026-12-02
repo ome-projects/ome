@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,63 +32,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	placementendpoint "sigs.k8s.io/ome/pkg/controller/v1beta1/placement/endpoint"
+	"sigs.k8s.io/ome/pkg/trafficdrain"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
+	"sigs.k8s.io/ome/pkg/validation"
 )
-
-// splitISVC builds a Placed, Split-mode ISVC with the given per-cluster admitted
-// and ready replica counts. clusters, admitted, and ready are index-aligned.
-func splitISVC(clusters []string, admitted, ready []int32) *v1beta1.InferenceService {
-	cands := make([]v1beta1.CandidatePlacement, len(clusters))
-	for i, c := range clusters {
-		cands[i] = v1beta1.CandidatePlacement{
-			Cluster:          c,
-			Phase:            v1beta1.CandidatePhaseAdmitted,
-			Endpoint:         apis.HTTPS(c + ".example"),
-			AdmittedReplicas: admitted[i],
-			ReadyReplicas:    ready[i],
-		}
-	}
-	return &v1beta1.InferenceService{
-		ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNS, UID: "uid-1", Generation: 7},
-		Spec: v1beta1.InferenceServiceSpec{
-			Placement: &v1beta1.PlacementSpec{Policy: v1beta1.PlacementPolicyClusterAffinity,
-				Mode: v1beta1.PlacementModeSplit,
-			},
-		},
-		Status: v1beta1.InferenceServiceStatus{
-			Placement: &v1beta1.PlacementStatus{
-				Phase:      v1beta1.PlacementPhasePlaced,
-				Candidates: cands,
-			},
-		},
-	}
-}
-
-func controllerTestConfig() Config {
-	return Config{
-		Enabled:  true,
-		Observer: validObserverConfig(),
-	}
-}
-
-// newRoutingClient is the fake client every routing test reconciles against:
-// the ome.io and core schemes, the status subresources the controller writes,
-// the row's objects, and the behaviours a row asks of the client.
-func newRoutingClient(t *testing.T, objs []client.Object, opts ...fakeclient.Option) client.WithWatch {
-	t.Helper()
-	all := append([]fakeclient.Option{
-		fakeclient.WithStatusSubresource(&v1beta1.InferenceService{}, &v1beta1.TrafficMap{}),
-		fakeclient.WithObjects(objs...),
-	}, opts...)
-	return fakeclient.New(t, all...)
-}
-
-func newReconciler(t *testing.T, cfg Config, objs ...client.Object) (*Reconciler, client.WithWatch) {
-	t.Helper()
-	c := newRoutingClient(t, objs)
-	return &Reconciler{Client: c, APIReader: c, Log: log.Log, Config: cfg}, c
-}
 
 // trafficMapReadsFail makes every TrafficMap read through a view fail with
 // err while other kinds read from the store: a cache that has not seen the
@@ -100,15 +52,6 @@ func trafficMapNotFound() error {
 	return apierrors.NewNotFound(schema.GroupResource{
 		Group: v1beta1.SchemeGroupVersion.Group, Resource: "trafficmaps",
 	}, testName)
-}
-
-func reconcile(t *testing.T, r *Reconciler) ctrl.Result {
-	t.Helper()
-	result, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: testName, Namespace: testNS},
-	})
-	require.NoError(t, err)
-	return result
 }
 
 func testCapacityState(t *testing.T) (*CapacityPoller, ResolvedCapacityPolicy) {
@@ -202,21 +145,6 @@ func controllerProbeSpec(config ProbeConfig) *v1beta1.RoutingProbeSpec {
 	}
 }
 
-func controllerCapacitySpec(config CapacityConfig) *v1beta1.RoutingCapacitySpec {
-	return &v1beta1.RoutingCapacitySpec{
-		Mode:    config.Mode,
-		Path:    config.Path,
-		Method:  config.Method,
-		Format:  string(config.Format),
-		Options: config.Options,
-		Period:  &metav1.Duration{Duration: config.Period},
-		Timeout: &metav1.Duration{Duration: config.Timeout},
-		Samples: int32(config.Samples),
-		Quorum:  int32(config.Quorum),
-		MaxAge:  &metav1.Duration{Duration: config.MaxAge},
-	}
-}
-
 func controllerTestCapacityConfig() CapacityConfig {
 	return CapacityConfig{
 		Path:    "/capacity",
@@ -240,17 +168,6 @@ func newControllerCapacityPoller(
 	poller, err := NewCapacityPoller(executor, client, clk, 1<<10)
 	require.NoError(t, err)
 	return poller
-}
-
-func getTrafficMap(t *testing.T, c client.Client) (*v1beta1.TrafficMap, bool) {
-	t.Helper()
-	tm := &v1beta1.TrafficMap{}
-	err := c.Get(context.Background(), types.NamespacedName{Name: testName, Namespace: testNS}, tm)
-	if apierrors.IsNotFound(err) {
-		return nil, false
-	}
-	require.NoError(t, err)
-	return tm, true
 }
 
 // routableCond returns the Routable condition, or nil when absent.
@@ -1963,11 +1880,6 @@ func unownedTrafficMap() *v1beta1.TrafficMap {
 	}
 }
 
-const (
-	testName = "svc"
-	testNS   = "prod"
-)
-
 func TestReap_MapReplacedBeforeDelete_ReturnsConflictLeavingReplacement(t *testing.T) {
 	isvc := splitISVC([]string{"a"}, []int32{3}, []int32{3})
 	tm := &v1beta1.TrafficMap{ObjectMeta: metav1.ObjectMeta{
@@ -2391,4 +2303,1721 @@ func TestRoutingTableChange_RelevantISVCChanges_PassUnrelatedDrop(t *testing.T) 
 		nw.Spec.Placement = nil
 		assert.True(t, routingTableChange.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: nw}))
 	})
+}
+
+// The controller updates the traffic map and observations for each source state.
+
+// Reconcile is one pass of the routing controller over an InferenceService.
+// A service that is gone, on its way out, switched off or outside placement
+// is forgotten by the prober and the capacity poller, its metric series are
+// removed, and its map is reaped. An accepted plan without ClusterAffinity,
+// an obsolete placement annotation, a bad routing policy, an unreadable
+// drain annotation, an operator block that fails validation, a map the
+// service does not control, and an enabled observer with nothing to run it
+// each stop the pass with their own error. Otherwise the observers run in
+// order, the table is written, the routing conditions follow, the fallback
+// series is recorded and the earliest observation deadline requeues the
+// pass. One row per rule: the world the pass finds and everything it left.
+
+var (
+	ruleKey = types.NamespacedName{Name: testName, Namespace: testNS}
+
+	errReadRefused   = errors.New("read refused")
+	errWriteRefused  = errors.New("write refused")
+	errStatusRefused = errors.New("status write refused")
+
+	// staleProbeIdentity and staleCapacityKey are state of this map the
+	// observers hold before the pass, for a target the service does not have.
+	staleProbeIdentity = probeIdentity{OwnerUID: "uid-1", Map: ruleKey, Cluster: "stale", Endpoint: "https://stale.example", PolicyDigest: "stale"}
+	staleCapacityKey   = capacityKey{ownerUID: "uid-1", mapKey: ruleKey, cluster: "stale", url: "https://stale.example", policyDigest: "stale"}
+)
+
+// reconcileRuleWorld is what one pass finds: the operator's config, the
+// objects in the cluster, the client's behaviours and the observers wired.
+type reconcileRuleWorld struct {
+	config  Config
+	objects []client.Object
+	options []fakeclient.Option
+	prober  *Prober
+	poller  *CapacityPoller
+}
+
+// reconcileOutcome is everything one pass leaves behind.
+type reconcileOutcome struct {
+	Result ctrl.Result
+	Err    string
+	// Map is the map at the key: absent, or its entries and source.
+	Map            string
+	Routable       string
+	OverrideActive string
+	// ProbeForgotten and PollerForgotten report whether the stale state the
+	// observers held for this map is gone; false with no such observer.
+	ProbeForgotten  bool
+	PollerForgotten bool
+	// FallbackSeries and EntrySeries count the metric series after the pass;
+	// one of each is seeded for the map before it.
+	FallbackSeries int
+	EntrySeries    int
+}
+
+type reconcileRule struct {
+	name     string
+	world    func(t *testing.T) reconcileRuleWorld
+	want     reconcileOutcome
+	checkMap func(*testing.T, *v1beta1.TrafficMap)
+}
+
+func placedService() *v1beta1.InferenceService {
+	return splitISVC([]string{"a"}, []int32{3}, []int32{3})
+}
+
+// sourceAbsentMap is a generated map whose source is gone: no owner, the
+// source's UID recorded, no publisher claim.
+func sourceAbsentMap() *v1beta1.TrafficMap {
+	return &v1beta1.TrafficMap{
+		ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNS, UID: "traffic-map-uid", ResourceVersion: "1"},
+		Spec:       v1beta1.TrafficMapSpec{Service: testName},
+		Status:     v1beta1.TrafficMapStatus{SourceUID: "deleted-source-uid"},
+	}
+}
+
+// anotherSourcesMap is a map at the key that records another source and no controller.
+func anotherSourcesMap() *v1beta1.TrafficMap {
+	tm := sourceAbsentMap()
+	tm.Status.SourceUID = "another-source-uid"
+	return tm
+}
+
+func bareProber() *Prober {
+	return &Prober{state: map[probeIdentity]*targetProbeState{}}
+}
+
+func barePoller() *CapacityPoller {
+	return &CapacityPoller{Clock: clocktesting.NewFakeClock(capacityTestNow), state: map[capacityKey]*capacityState{}}
+}
+
+func seedObservers(prober *Prober, poller *CapacityPoller) {
+	if prober != nil {
+		prober.mu.Lock()
+		if prober.state == nil {
+			prober.state = map[probeIdentity]*targetProbeState{}
+		}
+		prober.state[staleProbeIdentity] = &targetProbeState{identity: staleProbeIdentity}
+		prober.mu.Unlock()
+	}
+	if poller != nil {
+		poller.mu.Lock()
+		if poller.state == nil {
+			poller.state = map[capacityKey]*capacityState{}
+		}
+		poller.state[staleCapacityKey] = &capacityState{}
+		poller.mu.Unlock()
+	}
+}
+
+func probeStateHeld(prober *Prober) bool {
+	prober.mu.RLock()
+	defer prober.mu.RUnlock()
+	_, held := prober.state[staleProbeIdentity]
+	return held
+}
+
+func capacityStateHeld(poller *CapacityPoller) bool {
+	poller.mu.RLock()
+	defer poller.mu.RUnlock()
+	_, held := poller.state[staleCapacityKey]
+	return held
+}
+
+func resetRoutingSeries() {
+	capacityFallbackClusters.Reset()
+	trafficMapEntryWeight.Reset()
+	trafficMapEntryHealthy.Reset()
+}
+
+func describeMap(tm *v1beta1.TrafficMap) string {
+	entries := make([]string, 0, len(tm.Spec.Entries))
+	for _, entry := range tm.Spec.Entries {
+		entries = append(entries, fmt.Sprintf("%s:%d", entry.Cluster, entry.Weight))
+	}
+	listed := "none"
+	if len(entries) > 0 {
+		listed = strings.Join(entries, " ")
+	}
+	return fmt.Sprintf("entries %s, source %q", listed, tm.Status.SourceUID)
+}
+
+func describeCondition(tm *v1beta1.TrafficMap, conditionType string) string {
+	condition := apimeta.FindStatusCondition(tm.Status.Conditions, conditionType)
+	if condition == nil {
+		return "none"
+	}
+	return string(condition.Status) + "/" + condition.Reason
+}
+
+// runReconcileRule seeds the observers and the series, runs one pass and
+// reads what it left.
+func runReconcileRule(t *testing.T, rule reconcileRule) reconcileOutcome {
+	t.Helper()
+	w := rule.world(t)
+	resetRoutingSeries()
+	t.Cleanup(resetRoutingSeries)
+	capacityFallbackClusters.WithLabelValues(testNS, testName).Set(1)
+	trafficMapEntryWeight.WithLabelValues(testNS, testName, "stale").Set(1)
+	trafficMapEntryHealthy.WithLabelValues(testNS, testName, "stale").Set(1)
+	seedObservers(w.prober, w.poller)
+	c := newRoutingClient(t, w.objects, w.options...)
+	r := &Reconciler{Client: c, APIReader: c, Log: log.Log, Config: w.config, Prober: w.prober, Capacity: w.poller}
+	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: ruleKey})
+	out := reconcileOutcome{Result: result, Map: "absent", Routable: "none", OverrideActive: "none"}
+	if err != nil {
+		out.Err = err.Error()
+	}
+	if tm, ok := getTrafficMap(t, c); ok {
+		out.Map = describeMap(tm)
+		out.Routable = describeCondition(tm, v1beta1.TrafficMapRoutable)
+		out.OverrideActive = describeCondition(tm, v1beta1.TrafficMapOverrideActive)
+		if rule.checkMap != nil {
+			rule.checkMap(t, tm)
+		}
+	}
+	out.ProbeForgotten = w.prober != nil && !probeStateHeld(w.prober)
+	out.PollerForgotten = w.poller != nil && !capacityStateHeld(w.poller)
+	out.FallbackSeries = testutil.CollectAndCount(capacityFallbackClusters)
+	out.EntrySeries = testutil.CollectAndCount(trafficMapEntryWeight)
+	return out
+}
+
+// leftAlone is a pass that stopped with err before it forgot or wrote anything.
+func leftAlone(err string) reconcileOutcome {
+	return reconcileOutcome{Err: err, Map: "absent", Routable: "none", OverrideActive: "none", FallbackSeries: 1, EntrySeries: 1}
+}
+
+// forgotten is a pass that forgot the service and reaped its map.
+func forgotten() reconcileOutcome {
+	return reconcileOutcome{Map: "absent", Routable: "none", OverrideActive: "none", ProbeForgotten: true, PollerForgotten: true}
+}
+
+func outcome(base reconcileOutcome, edit func(*reconcileOutcome)) reconcileOutcome {
+	edit(&base)
+	return base
+}
+
+// earlyWorld is a placed service with bare observers holding stale state,
+// for the rows that end before the observers run.
+func earlyWorld(isvc *v1beta1.InferenceService, objects ...client.Object) reconcileRuleWorld {
+	return reconcileRuleWorld{
+		config:  controllerTestConfig(),
+		objects: append([]client.Object{isvc}, objects...),
+		prober:  bareProber(),
+		poller:  barePoller(),
+	}
+}
+
+// observedWorld is a placed service whose endpoint answers probes with 503
+// and capacity polls with a report of one servable replica, under the
+// operator blocks given, the observers wired with fake clocks.
+func observedWorld(t *testing.T, probe ProbeConfig, capacity CapacityConfig, withProber, withPoller bool) reconcileRuleWorld {
+	t.Helper()
+	report, err := json.Marshal(CapacityReport{Servable: k8sptr.To(int32(1)), ObservedAt: capacityTestNow})
+	require.NoError(t, err)
+	server := endpointServer(t, func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == capacity.Path {
+			_, _ = w.Write(report)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	isvc := placedService()
+	isvc.Status.Placement.Candidates[0].Endpoint = mustAPISURL(t, server.URL)
+	cfg := controllerTestConfig()
+	cfg.Probe = probe
+	cfg.Capacity = capacity
+	world := reconcileRuleWorld{config: cfg, objects: []client.Object{isvc}}
+	if withProber {
+		world.prober = newTestProber(t, NewObserverClient(), clocktesting.NewFakeClock(testProbeNow), 1, 1, testProbeResponseBytes)
+	}
+	if withPoller {
+		world.poller = newControllerCapacityPoller(t, NewObserverClient(), clocktesting.NewFakeClock(capacityTestNow))
+	}
+	return world
+}
+
+// unreadableDrain is how the pass names an annotation it cannot parse.
+var unreadableDrain = "parse " + constants.TrafficDrainAnnotation + ": "
+
+var reconcileRules = []reconcileRule{
+	{
+		name: "a source read that fails is returned as it is and forgets nothing",
+		world: func(t *testing.T) reconcileRuleWorld {
+			w := earlyWorld(placedService())
+			w.options = []fakeclient.Option{fakeclient.FailingVerb(fakeclient.Get, fakeclient.EveryCall, errReadRefused).OnKind(&v1beta1.InferenceService{})}
+			return w
+		},
+		want: leftAlone("read refused"),
+	},
+	{
+		name: "a source the cache and the reader both miss is forgotten and its ownerless map removed",
+		world: func(t *testing.T) reconcileRuleWorld {
+			return reconcileRuleWorld{config: controllerTestConfig(), objects: []client.Object{sourceAbsentMap()}, prober: bareProber(), poller: barePoller()}
+		},
+		want: forgotten(),
+	},
+	{
+		name: "a removal that loses the race is retried without an error",
+		world: func(t *testing.T) reconcileRuleWorld {
+			tm := sourceAbsentMap()
+			return reconcileRuleWorld{
+				config:  controllerTestConfig(),
+				objects: []client.Object{tm},
+				options: []fakeclient.Option{fakeclient.FailingVerb(fakeclient.Delete, fakeclient.EveryCall, conflictOnDelete(tm))},
+				prober:  bareProber(),
+				poller:  barePoller(),
+			}
+		},
+		want: outcome(forgotten(), func(o *reconcileOutcome) {
+			o.Result = ctrl.Result{Requeue: true}
+			o.Map = `entries none, source "deleted-source-uid"`
+		}),
+	},
+	{
+		name: "a source on its way out is forgotten and its map removed",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := deletingISVC()
+			return earlyWorld(isvc, ownedTrafficMap(isvc))
+		},
+		want: forgotten(),
+	},
+	{
+		name: "an accepted plan without ClusterAffinity is refused before anything is forgotten",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.Status.Placement.Plan = &v1beta1.PlacementPlanStatus{}
+			isvc.Spec.Placement.Policy = ""
+			w := earlyWorld(isvc, ownedTrafficMap(isvc))
+			w.config.Enabled = false
+			return w
+		},
+		want: outcome(leftAlone(validation.ErrAcceptedPlanRequiresClusterAffinity.Error()), func(o *reconcileOutcome) {
+			o.Map = `entries none, source ""`
+		}),
+	},
+	{
+		name: "routing switched off forgets the service and removes its map",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			w := earlyWorld(isvc, ownedTrafficMap(isvc))
+			w.config.Enabled = false
+			return w
+		},
+		want: forgotten(),
+	},
+	{
+		name: "a service that opted out of routing is forgotten",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.Spec.Routing = &v1beta1.RoutingSpec{Enabled: k8sptr.To(false)}
+			return earlyWorld(isvc, ownedTrafficMap(isvc))
+		},
+		want: forgotten(),
+	},
+	{
+		name: "a service outside placement is forgotten",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.Spec.Placement = nil
+			return earlyWorld(isvc, ownedTrafficMap(isvc))
+		},
+		want: forgotten(),
+	},
+	{
+		name: "an obsolete placement annotation is refused",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.Annotations = map[string]string{constants.AcceleratorRequirements: "gpu"}
+			return earlyWorld(isvc)
+		},
+		want: leftAlone("validate placement intent: annotation " + constants.AcceleratorRequirements + " is unsupported; declare spec.placement.mode and migrate restrictions to clusterAffinity"),
+	},
+	{
+		name: "a routing policy with a non-positive capacity factor is refused",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.Spec.Routing = &v1beta1.RoutingSpec{CapacityFactors: map[string]resource.Quantity{"a": resource.MustParse("0")}}
+			return earlyWorld(isvc)
+		},
+		want: leftAlone(`validate routing policy: spec.routing.capacityFactors["a"] must be positive, got "0"`),
+	},
+	{
+		name: "an unreadable drain annotation keeps the last map and reports it there",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.Annotations = map[string]string{constants.TrafficDrainAnnotation: "{"}
+			return earlyWorld(isvc, ownedTrafficMap(isvc))
+		},
+		want: outcome(leftAlone(unreadableDrain+"close top-level object: EOF"), func(o *reconcileOutcome) {
+			o.Map = `entries none, source "uid-1"`
+			o.OverrideActive = "Unknown/" + v1beta1.TrafficMapReasonOverridesInvalid
+		}),
+	},
+	{
+		name: "the report of an unreadable drain annotation failing to write is joined to the parse error",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.Annotations = map[string]string{constants.TrafficDrainAnnotation: "{"}
+			w := earlyWorld(isvc, ownedTrafficMap(isvc))
+			w.options = []fakeclient.Option{fakeclient.FailingVerb(fakeclient.StatusApply, fakeclient.EveryCall, errStatusRefused)}
+			return w
+		},
+		want: outcome(leftAlone(unreadableDrain+"close top-level object: EOF\nstatus write refused"), func(o *reconcileOutcome) {
+			o.Map = `entries none, source ""`
+		}),
+	},
+	{
+		name: "an unreadable drain annotation without a map is only an error",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.Annotations = map[string]string{constants.TrafficDrainAnnotation: "{"}
+			return earlyWorld(isvc)
+		},
+		want: leftAlone(unreadableDrain + "close top-level object: EOF"),
+	},
+	{
+		name: "an operator probe block that fails validation is refused",
+		world: func(t *testing.T) reconcileRuleWorld {
+			w := earlyWorld(placedService())
+			w.config.Probe = ProbeConfig{Path: "healthz"}
+			return w
+		},
+		want: leftAlone(`resolve probe policy: routing.probe.path "healthz" must begin with "/"`),
+	},
+	{
+		name: "an operator capacity block that fails validation is refused",
+		world: func(t *testing.T) reconcileRuleWorld {
+			w := earlyWorld(placedService())
+			w.config.Capacity = CapacityConfig{Mode: "Bogus"}
+			return w
+		},
+		want: leftAlone(`resolve capacity policy: routing.capacity.mode "Bogus" must be Ceiling, Reported, or StaticWeights`),
+	},
+	{
+		name: "a map at the key the service does not control is refused before the observers run",
+		world: func(t *testing.T) reconcileRuleWorld {
+			return earlyWorld(placedService(), anotherSourcesMap())
+		},
+		want: outcome(leftAlone(fmt.Sprintf("TrafficMap %s exists but is not controlled by InferenceService UID %q", ruleKey, "uid-1")), func(o *reconcileOutcome) {
+			o.Map = `entries none, source "another-source-uid"`
+		}),
+	},
+	{
+		name: "an enabled probe policy without a prober is refused",
+		world: func(t *testing.T) reconcileRuleWorld {
+			w := earlyWorld(placedService())
+			w.config.Probe = testProbeConfig()
+			w.prober = nil
+			return w
+		},
+		want: leftAlone("endpoint probing is enabled but no prober is configured"),
+	},
+	{
+		name: "an enabled capacity policy without a poller is refused",
+		world: func(t *testing.T) reconcileRuleWorld {
+			w := earlyWorld(placedService())
+			w.config.Capacity = controllerTestCapacityConfig()
+			w.poller = nil
+			return w
+		},
+		want: leftAlone("capacity polling is enabled but no poller is configured"),
+	},
+	{
+		name: "a prober that refuses the request stops the pass before the poller runs",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.UID = ""
+			return earlyWorld(isvc)
+		},
+		want: leftAlone("reconcile endpoint probes: probe reconcile owner UID is empty"),
+	},
+	{
+		name: "a poller that refuses the request stops the pass",
+		world: func(t *testing.T) reconcileRuleWorld {
+			isvc := placedService()
+			isvc.UID = ""
+			w := earlyWorld(isvc)
+			w.prober = nil
+			return w
+		},
+		want: leftAlone("reconcile endpoint capacity: capacity reconcile owner UID is empty"),
+	},
+	{
+		name: "a map write that fails stops the pass before the conditions",
+		world: func(t *testing.T) reconcileRuleWorld {
+			w := earlyWorld(placedService())
+			w.options = []fakeclient.Option{fakeclient.FailingVerb(fakeclient.Create, fakeclient.EveryCall, errWriteRefused).OnKind(&v1beta1.TrafficMap{})}
+			return w
+		},
+		want: outcome(leftAlone("write refused"), func(o *reconcileOutcome) {
+			o.ProbeForgotten = true
+			o.PollerForgotten = true
+		}),
+	},
+	{
+		name: "a condition write that fails returns the error after the map is written",
+		world: func(t *testing.T) reconcileRuleWorld {
+			w := earlyWorld(placedService())
+			w.options = []fakeclient.Option{fakeclient.FailingVerb(fakeclient.StatusApply, fakeclient.EveryCall, errStatusRefused)}
+			return w
+		},
+		want: outcome(leftAlone("status write refused"), func(o *reconcileOutcome) {
+			o.Map = `entries a:1, source ""`
+			o.ProbeForgotten = true
+			o.PollerForgotten = true
+		}),
+	},
+	{
+		name: "a placed service gets its table and its conditions, the observers forget it with their policies off, and nothing requeues",
+		world: func(t *testing.T) reconcileRuleWorld {
+			return earlyWorld(placedService())
+		},
+		want: reconcileOutcome{
+			Map: `entries a:1, source "uid-1"`, Routable: "True/Routable", OverrideActive: "False/NoOverrides",
+			ProbeForgotten: true, PollerForgotten: true, FallbackSeries: 0, EntrySeries: 1,
+		},
+	},
+	{
+		name: "an enabled probe schedules the next pass at its period",
+		world: func(t *testing.T) reconcileRuleWorld {
+			return observedWorld(t, testProbeConfig(), CapacityConfig{}, true, false)
+		},
+		want: reconcileOutcome{
+			Result: ctrl.Result{RequeueAfter: testProbeConfig().Period},
+			Map:    `entries a:1, source "uid-1"`, Routable: "True/Routable", OverrideActive: "False/NoOverrides",
+			ProbeForgotten: true, FallbackSeries: 0, EntrySeries: 1,
+		},
+	},
+	{
+		name: "a probe that expires against a slow server is a failed probe, not a failed pass",
+		world: func(t *testing.T) reconcileRuleWorld {
+			probe := testProbeConfig()
+			probe.Timeout = 100 * time.Millisecond
+			w := observedWorld(t, probe, CapacityConfig{}, true, false)
+			slow := endpointServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(600 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+			})
+			w.objects[0].(*v1beta1.InferenceService).Status.Placement.Candidates[0].Endpoint = mustAPISURL(t, slow.URL)
+			return w
+		},
+		want: reconcileOutcome{
+			Result: ctrl.Result{RequeueAfter: testProbeConfig().Period},
+			Map:    `entries a:1, source "uid-1"`, Routable: "True/Routable", OverrideActive: "False/NoOverrides",
+			ProbeForgotten: true, FallbackSeries: 0, EntrySeries: 1,
+		},
+		checkMap: func(t *testing.T, tm *v1beta1.TrafficMap) {
+			require.Len(t, tm.Spec.Entries, 1)
+			probe := tm.Spec.Entries[0].Probe
+			require.NotNil(t, probe)
+			require.Equal(t, v1beta1.ProbeResultFailing, probe.Result)
+			require.Equal(t, int32(1), probe.ConsecutiveFailures)
+			require.False(t, probe.Gated)
+			require.Contains(t, probe.Message, context.DeadlineExceeded.Error())
+		},
+	},
+	{
+		name: "an enabled capacity poll schedules the next pass at its period and records the fallback series",
+		world: func(t *testing.T) reconcileRuleWorld {
+			return observedWorld(t, ProbeConfig{}, controllerTestCapacityConfig(), false, true)
+		},
+		want: reconcileOutcome{
+			Result: ctrl.Result{RequeueAfter: controllerTestCapacityConfig().Period},
+			Map:    `entries a:1, source "uid-1"`, Routable: "True/Routable", OverrideActive: "False/NoOverrides",
+			PollerForgotten: true, FallbackSeries: 1, EntrySeries: 1,
+		},
+	},
+	{
+		name: "with both observers the earlier deadline requeues the pass",
+		world: func(t *testing.T) reconcileRuleWorld {
+			return observedWorld(t, testProbeConfig(), controllerTestCapacityConfig(), true, true)
+		},
+		want: reconcileOutcome{
+			Result: ctrl.Result{RequeueAfter: testProbeConfig().Period},
+			Map:    `entries a:1, source "uid-1"`, Routable: "True/Routable", OverrideActive: "False/NoOverrides",
+			ProbeForgotten: true, PollerForgotten: true, FallbackSeries: 1, EntrySeries: 1,
+		},
+	},
+	{
+		name: "a probe policy with no target to probe schedules nothing",
+		world: func(t *testing.T) reconcileRuleWorld {
+			w := observedWorld(t, testProbeConfig(), CapacityConfig{}, true, false)
+			w.objects[0].(*v1beta1.InferenceService).Status.Placement.Candidates[0].Endpoint = nil
+			return w
+		},
+		want: reconcileOutcome{
+			Map: `entries none, source "uid-1"`, Routable: "False/NoAddressableHome", OverrideActive: "False/NoOverrides",
+			ProbeForgotten: true, FallbackSeries: 0, EntrySeries: 0,
+		},
+	},
+}
+
+func TestReconcileRules(t *testing.T) {
+	for _, rule := range reconcileRules {
+		t.Run(rule.name, func(t *testing.T) {
+			got := runReconcileRule(t, rule)
+			if diff := cmp.Diff(rule.want, got); diff != "" {
+				t.Fatalf("what the pass left (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// The controller reports invalid drain requests and retries failed status writes.
+
+const validDrain = `{"drain":{"cluster":"a","reason":"mitigation"}}`
+
+// parseError is the error a pass returns for raw when its status write succeeds.
+func parseError(t *testing.T, raw string) string {
+	t.Helper()
+	_, err := trafficdrain.Parse(raw)
+	require.Error(t, err)
+	return "parse " + constants.TrafficDrainAnnotation + ": " + err.Error()
+}
+
+func reconcileOnce(r *Reconciler) error {
+	_, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: testName, Namespace: testNS},
+	})
+	return err
+}
+
+// heldSplitReconciler builds a two-cluster Split source holding cluster a, runs
+// one valid pass, and counts the status applies made after it.
+func heldSplitReconciler(t *testing.T) (*Reconciler, client.WithWatch, *fakeclient.Calls) {
+	t.Helper()
+	isvc := splitISVC([]string{"a", "b"}, []int32{7, 3}, []int32{7, 3})
+	isvc.Annotations = map[string]string{constants.TrafficDrainAnnotation: validDrain}
+	applies := fakeclient.CountingVerb(fakeclient.StatusApply)
+	c := newRoutingClient(t, []client.Object{isvc}, applies)
+	r := &Reconciler{Client: c, APIReader: c, Log: log.Log, Config: controllerTestConfig()}
+	reconcile(t, r)
+	return r, c, applies
+}
+
+func TestReconcile_InvalidTrafficDrain_ReportsOverridesInvalid(t *testing.T) {
+	r, c, _ := heldSplitReconciler(t)
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	generation := tm.Generation
+	routable := routableCond(tm).DeepCopy()
+	capacity := capacityFallbackCond(tm).DeepCopy()
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "missing reason", raw: `{"drain":{"cluster":"a"}}`},
+		{name: "unknown field", raw: `{"drain":{"cluster":"a","reason":"mitigation","weight":"0"}}`},
+		{name: "trailing space", raw: `{"drain":{"cluster":"a ","reason":"mitigation"}}`},
+		{name: "list instead of object", raw: `[{"cluster":"a","reason":"mitigation"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updateDrainAnnotation(t, c, tc.raw)
+			err := reconcileOnce(r)
+			require.EqualError(t, err, parseError(t, tc.raw))
+
+			tm, ok := getTrafficMap(t, c)
+			require.True(t, ok)
+			assert.Equal(t, generation, tm.Generation, "the last valid table is kept")
+			assert.Equal(t, []string{"drain"}, tm.Spec.Entries[0].DrainRefs)
+			override := overrideActiveCond(tm)
+			require.NotNil(t, override)
+			assert.Equal(t, metav1.ConditionUnknown, override.Status)
+			assert.Equal(t, v1beta1.TrafficMapReasonOverridesInvalid, override.Reason)
+			assert.Contains(t, override.Message, err.Error())
+			assert.Equal(t, generation, override.ObservedGeneration)
+			gotRoutable := routableCond(tm)
+			require.NotNil(t, gotRoutable)
+			assert.Equal(t, routable.Status, gotRoutable.Status, "Routable still describes the kept table")
+			assert.Equal(t, routable.Reason, gotRoutable.Reason)
+			gotCapacity := capacityFallbackCond(tm)
+			require.NotNil(t, gotCapacity)
+			assert.Equal(t, capacity.Reason, gotCapacity.Reason)
+		})
+	}
+}
+
+func TestReconcile_TrafficDrainFixedAfterInvalid_ReportsOverridesApplied(t *testing.T) {
+	r, c, _ := heldSplitReconciler(t)
+
+	updateDrainAnnotation(t, c, `{"drain":{"cluster":"b"}}`)
+	require.Error(t, reconcileOnce(r))
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	require.NotNil(t, overrideActiveCond(tm))
+	require.Equal(t, v1beta1.TrafficMapReasonOverridesInvalid, overrideActiveCond(tm).Reason)
+
+	updateDrainAnnotation(t, c, `{"drain":{"cluster":"b","reason":"mitigation"}}`)
+	reconcile(t, r)
+
+	tm, ok = getTrafficMap(t, c)
+	require.True(t, ok)
+	assert.Equal(t, int32(7), tm.Spec.Entries[0].Weight)
+	assert.Equal(t, int32(0), tm.Spec.Entries[1].Weight)
+	assert.Equal(t, []string{"drain"}, tm.Spec.Entries[1].DrainRefs)
+	override := overrideActiveCond(tm)
+	require.NotNil(t, override)
+	assert.Equal(t, metav1.ConditionTrue, override.Status)
+	assert.Equal(t, v1beta1.TrafficMapReasonOverridesApplied, override.Reason)
+}
+
+func TestReconcile_InvalidTrafficDrainUnchanged_WritesStatusOnce(t *testing.T) {
+	r, c, applies := heldSplitReconciler(t)
+	before := applies.Count()
+
+	first := `{"drain":{"cluster":"a"}}`
+	updateDrainAnnotation(t, c, first)
+	for range 3 {
+		require.EqualError(t, reconcileOnce(r), parseError(t, first))
+	}
+	assert.Equal(t, before+1, applies.Count(), "repeated passes over the same value write once")
+
+	second := `{"drain":{"cluster":"a","reason":"mitigation","weight":"0"}}`
+	updateDrainAnnotation(t, c, second)
+	require.EqualError(t, reconcileOnce(r), parseError(t, second))
+	assert.Equal(t, before+2, applies.Count(), "a different error is written again")
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	assert.Contains(t, overrideActiveCond(tm).Message, parseError(t, second))
+}
+
+func TestReconcile_OversizedInvalidTrafficDrain_BoundsMessage(t *testing.T) {
+	r, c, _ := heldSplitReconciler(t)
+
+	raw := `{"` + strings.Repeat("é", 20000) + `":{"cluster":"a"}}`
+	updateDrainAnnotation(t, c, raw)
+	require.Error(t, reconcileOnce(r))
+
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	override := overrideActiveCond(tm)
+	require.NotNil(t, override)
+	assert.Equal(t, v1beta1.TrafficMapReasonOverridesInvalid, override.Reason)
+	assert.LessOrEqual(t, len(override.Message), maxConditionMessageBytes)
+	assert.True(t, strings.HasPrefix(override.Message, "parse "+constants.TrafficDrainAnnotation))
+	assert.Contains(t, override.Message, "...; the last valid route table is kept")
+	assert.NotContains(t, override.Message, "�", "the cut keeps whole characters")
+}
+
+func TestReconcile_InvalidTrafficDrainBeforeFirstMap_CreatesNoTrafficMap(t *testing.T) {
+	raw := `{"drain":{"cluster":"a"}}`
+	isvc := splitISVC([]string{"a", "b"}, []int32{7, 3}, []int32{7, 3})
+	isvc.Annotations = map[string]string{constants.TrafficDrainAnnotation: raw}
+	applies := fakeclient.CountingVerb(fakeclient.StatusApply)
+	c := newRoutingClient(t, []client.Object{isvc}, applies)
+	r := &Reconciler{Client: c, APIReader: c, Log: log.Log, Config: controllerTestConfig()}
+
+	require.EqualError(t, reconcileOnce(r), parseError(t, raw))
+	_, exists := getTrafficMap(t, c)
+	assert.False(t, exists)
+	assert.Zero(t, applies.Count())
+}
+
+func TestReconcile_InvalidTrafficDrainOnUnownedMap_LeavesMapUntouched(t *testing.T) {
+	raw := `{"drain":{"cluster":"a"}}`
+	isvc := splitISVC([]string{"a"}, []int32{3}, []int32{3})
+	isvc.Annotations = map[string]string{constants.TrafficDrainAnnotation: raw}
+	applies := fakeclient.CountingVerb(fakeclient.StatusApply)
+	c := newRoutingClient(t, []client.Object{isvc, unownedTrafficMap()}, applies)
+	r := &Reconciler{Client: c, APIReader: c, Log: log.Log, Config: controllerTestConfig()}
+
+	require.EqualError(t, reconcileOnce(r), parseError(t, raw))
+	tm, exists := getTrafficMap(t, c)
+	require.True(t, exists)
+	assert.Empty(t, tm.Status.Conditions)
+	assert.Empty(t, tm.Status.SourceUID)
+	assert.Zero(t, applies.Count())
+}
+
+func TestReconcile_InvalidTrafficDrainWithMismatchedSourceUID_ReturnsSourceUIDError(t *testing.T) {
+	isvc := splitISVC([]string{"a"}, []int32{3}, []int32{3})
+	isvc.Annotations = map[string]string{constants.TrafficDrainAnnotation: `{"drain":{"cluster":"a"}}`}
+	tm := &v1beta1.TrafficMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testName,
+			Namespace: testNS,
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService")),
+			},
+		},
+		Spec:   v1beta1.TrafficMapSpec{Service: "existing-service"},
+		Status: v1beta1.TrafficMapStatus{SourceUID: "other-source-uid"},
+	}
+	applies := fakeclient.CountingVerb(fakeclient.StatusApply)
+	c := newRoutingClient(t, []client.Object{isvc, tm}, applies)
+	r := &Reconciler{Client: c, APIReader: c, Log: log.Log, Config: controllerTestConfig()}
+
+	err := reconcileOnce(r)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "source UID")
+	current, exists := getTrafficMap(t, c)
+	require.True(t, exists)
+	assert.Equal(t, types.UID("other-source-uid"), current.Status.SourceUID)
+	assert.Empty(t, current.Status.Conditions)
+	assert.Zero(t, applies.Count())
+}
+
+func TestReconcile_InvalidTrafficDrainStatusConflict_RetriesWrite(t *testing.T) {
+	r, c, _ := heldSplitReconciler(t)
+	raw := `{"drain":{"cluster":"a"}}`
+	updateDrainAnnotation(t, c, raw)
+	r.Client = fakeclient.Wrap(t, c, fakeclient.FailingVerb(fakeclient.StatusApply, 1, conflictOnDelete(unownedTrafficMap())))
+
+	require.EqualError(t, reconcileOnce(r), parseError(t, raw), "a conflict is retried, not reported")
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	assert.Equal(t, v1beta1.TrafficMapReasonOverridesInvalid, overrideActiveCond(tm).Reason)
+}
+
+func TestReconcile_InvalidTrafficDrainStatusRefused_ReturnsBothErrors(t *testing.T) {
+	r, c, _ := heldSplitReconciler(t)
+	raw := `{"drain":{"cluster":"a"}}`
+	updateDrainAnnotation(t, c, raw)
+	refused := apierrors.NewForbidden(v1beta1.Resource("trafficmaps"), testName, errors.New("status writes refused"))
+	r.Client = fakeclient.Wrap(t, c, fakeclient.FailingVerb(fakeclient.StatusApply, fakeclient.EveryCall, refused))
+
+	err := reconcileOnce(r)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, refused)
+	assert.ErrorContains(t, err, parseError(t, raw))
+}
+
+// A drain annotation changes the weights of individual clusters.
+
+func overrideActiveCond(tm *v1beta1.TrafficMap) *metav1.Condition {
+	return apimeta.FindStatusCondition(tm.Status.Conditions, v1beta1.TrafficMapOverrideActive)
+}
+
+func TestRoutingTableChange_ManualDrainAnnotation(t *testing.T) {
+	first := `{"drain":{"cluster":"a","reason":"maintenance"}}`
+	second := `{"drain":{"cluster":"b","reason":"maintenance"}}`
+	for _, tc := range []struct {
+		name   string
+		before map[string]string
+		after  map[string]string
+		want   bool
+	}{
+		{name: "add", after: map[string]string{constants.TrafficDrainAnnotation: first}, want: true},
+		{name: "change", before: map[string]string{constants.TrafficDrainAnnotation: first}, after: map[string]string{constants.TrafficDrainAnnotation: second}, want: true},
+		{name: "remove", before: map[string]string{constants.TrafficDrainAnnotation: first}, want: true},
+		{name: "add empty value", after: map[string]string{constants.TrafficDrainAnnotation: ""}, want: true},
+		{name: "unchanged", before: map[string]string{constants.TrafficDrainAnnotation: first}, after: map[string]string{constants.TrafficDrainAnnotation: first}},
+		{name: "unrelated", after: map[string]string{"unrelated": "value"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := splitISVC([]string{"a", "b"}, []int32{5, 5}, []int32{5, 5})
+			after := before.DeepCopy()
+			before.Annotations = tc.before
+			after.Annotations = tc.after
+			assert.Equal(t, before.Generation, after.Generation)
+			assert.Equal(t, tc.want, routingTableChange.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}))
+		})
+	}
+}
+
+func TestReconcile_TrafficDrainAnnotationComposesAndRemovalRestoresComputedWeight(t *testing.T) {
+	isvc := splitISVC([]string{"a", "b"}, []int32{7, 3}, []int32{7, 3})
+	isvc.Annotations = map[string]string{
+		constants.TrafficDrainAnnotation: `{
+			"drain-b":{"cluster":"a","reason":"second operator hold"},
+			"drain-a":{"cluster":"a","reason":"first operator hold"}
+		}`,
+	}
+	r, c := newReconciler(t, controllerTestConfig(), isvc)
+
+	reconcile(t, r)
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	require.Len(t, tm.Spec.Entries, 2)
+	assert.Equal(t, int32(0), tm.Spec.Entries[0].Weight)
+	assert.True(t, tm.Spec.Entries[0].Healthy, "manual drain must not rewrite automatic health")
+	assert.Equal(t, []string{"drain-a", "drain-b"}, tm.Spec.Entries[0].DrainRefs)
+	assert.Equal(t, int32(3), tm.Spec.Entries[1].Weight)
+	override := overrideActiveCond(tm)
+	require.NotNil(t, override)
+	assert.Equal(t, metav1.ConditionTrue, override.Status)
+	assert.Equal(t, v1beta1.TrafficMapReasonOverridesApplied, override.Reason)
+	assert.Contains(t, override.Message, "2 of 2")
+
+	updateDrainAnnotation(t, c, `{"drain-b":{"cluster":"a","reason":"second operator hold"}}`)
+	reconcile(t, r)
+	tm, ok = getTrafficMap(t, c)
+	require.True(t, ok)
+	assert.Equal(t, int32(0), tm.Spec.Entries[0].Weight,
+		"one remaining override must keep the arm drained")
+	assert.Equal(t, []string{"drain-b"}, tm.Spec.Entries[0].DrainRefs)
+
+	cur := &v1beta1.InferenceService{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: testName, Namespace: testNS}, cur))
+	cur.Status.Placement.Candidates[0].AdmittedReplicas = 8
+	cur.Status.Placement.Candidates[0].ReadyReplicas = 8
+	cur.Status.Placement.Candidates[1].AdmittedReplicas = 2
+	cur.Status.Placement.Candidates[1].ReadyReplicas = 2
+	require.NoError(t, c.Status().Update(context.Background(), cur))
+	reconcile(t, r)
+	tm, ok = getTrafficMap(t, c)
+	require.True(t, ok)
+	assert.Equal(t, int32(0), tm.Spec.Entries[0].Weight,
+		"capacity changes cannot raise a manually drained arm")
+	assert.Equal(t, int32(1), tm.Spec.Entries[1].Weight)
+
+	updateDrainAnnotation(t, c, "")
+	reconcile(t, r)
+	tm, ok = getTrafficMap(t, c)
+	require.True(t, ok)
+	assert.Equal(t, int32(4), tm.Spec.Entries[0].Weight,
+		"removing the final override recomputes the current automatic weight")
+	assert.Empty(t, tm.Spec.Entries[0].DrainRefs)
+	assert.Equal(t, int32(1), tm.Spec.Entries[1].Weight)
+	override = overrideActiveCond(tm)
+	require.NotNil(t, override)
+	assert.Equal(t, metav1.ConditionFalse, override.Status)
+	assert.Equal(t, v1beta1.TrafficMapReasonNoOverrides, override.Reason)
+}
+
+func updateDrainAnnotation(t *testing.T, c client.Client, raw string) {
+	t.Helper()
+	cur := &v1beta1.InferenceService{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: testName, Namespace: testNS}, cur))
+	if raw == "" {
+		delete(cur.Annotations, constants.TrafficDrainAnnotation)
+	} else {
+		if cur.Annotations == nil {
+			cur.Annotations = make(map[string]string)
+		}
+		cur.Annotations[constants.TrafficDrainAnnotation] = raw
+	}
+	require.NoError(t, c.Update(context.Background(), cur))
+}
+
+func TestReconcile_DrainAnnotationNamesEveryCluster_ZeroWeightsReasonTrafficDrain(t *testing.T) {
+	isvc := splitISVC([]string{"a", "b"}, []int32{7, 3}, []int32{7, 3})
+	isvc.Annotations = map[string]string{
+		constants.TrafficDrainAnnotation: `{
+			"drain-a":{"cluster":"a","reason":"regional mitigation"},
+			"drain-b":{"cluster":"b","reason":"regional mitigation"}
+		}`,
+	}
+	r, c := newReconciler(t, controllerTestConfig(), isvc)
+
+	reconcile(t, r)
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	require.Len(t, tm.Spec.Entries, 2)
+	assert.Equal(t, int32(0), tm.Spec.Entries[0].Weight)
+	assert.Equal(t, []string{"drain-a"}, tm.Spec.Entries[0].DrainRefs)
+	assert.Equal(t, int32(0), tm.Spec.Entries[1].Weight)
+	assert.Equal(t, []string{"drain-b"}, tm.Spec.Entries[1].DrainRefs)
+	cond := routableCond(tm)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Equal(t, v1beta1.TrafficMapReasonTrafficDrain, cond.Reason)
+}
+
+func TestReconcile_DrainNamesAClusterNotYetPlaced_AppliesWhenItJoins(t *testing.T) {
+	isvc := splitISVC([]string{"a"}, []int32{7}, []int32{7})
+	isvc.Annotations = map[string]string{
+		constants.TrafficDrainAnnotation: `{"turnup-hold":{"cluster":"b","reason":"hold new cluster until verified"}}`,
+	}
+	r, c := newReconciler(t, controllerTestConfig(), isvc)
+
+	reconcile(t, r)
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	require.Len(t, tm.Spec.Entries, 1)
+	assert.Equal(t, int32(1), tm.Spec.Entries[0].Weight)
+	pending := overrideActiveCond(tm)
+	require.NotNil(t, pending)
+	assert.Equal(t, metav1.ConditionFalse, pending.Status)
+	assert.Equal(t, v1beta1.TrafficMapReasonOverridesPending, pending.Reason)
+
+	cur := &v1beta1.InferenceService{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: testName, Namespace: testNS}, cur))
+	cur.Status.Placement.Candidates = append(cur.Status.Placement.Candidates, v1beta1.CandidatePlacement{
+		Cluster: "b", Phase: v1beta1.CandidatePhaseAdmitted, Endpoint: apis.HTTPS("b.example"),
+		AdmittedReplicas: 3, ReadyReplicas: 3,
+	})
+	require.NoError(t, c.Status().Update(context.Background(), cur))
+
+	reconcile(t, r)
+	tm, ok = getTrafficMap(t, c)
+	require.True(t, ok)
+	require.Len(t, tm.Spec.Entries, 2)
+	assert.Equal(t, "b", tm.Spec.Entries[1].Cluster)
+	assert.Equal(t, int32(0), tm.Spec.Entries[1].Weight,
+		"a pre-armed cluster must enter its first TrafficMap at zero")
+	assert.Equal(t, []string{"turnup-hold"}, tm.Spec.Entries[1].DrainRefs)
+	active := overrideActiveCond(tm)
+	require.NotNil(t, active)
+	assert.Equal(t, metav1.ConditionTrue, active.Status)
+	assert.Equal(t, v1beta1.TrafficMapReasonOverridesApplied, active.Reason)
+}
+
+func TestReconcile_InvalidTrafficDrainPreservesLastValidTrafficMap(t *testing.T) {
+	isvc := splitISVC([]string{"a", "b"}, []int32{7, 3}, []int32{7, 3})
+	isvc.Annotations = map[string]string{
+		constants.TrafficDrainAnnotation: `{"drain":{"cluster":"a","reason":"mitigation"}}`,
+	}
+	r, c := newReconciler(t, controllerTestConfig(), isvc)
+	reconcile(t, r)
+
+	tm, ok := getTrafficMap(t, c)
+	require.True(t, ok)
+	assert.Equal(t, int32(0), tm.Spec.Entries[0].Weight)
+	oldGeneration := tm.Generation
+
+	updateDrainAnnotation(t, c, `{"drain":`)
+	_, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: testName, Namespace: testNS},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), constants.TrafficDrainAnnotation)
+
+	tm, ok = getTrafficMap(t, c)
+	require.True(t, ok)
+	assert.Equal(t, oldGeneration, tm.Generation)
+	assert.Equal(t, int32(0), tm.Spec.Entries[0].Weight,
+		"malformed intent must never be treated as an absent drain")
+	assert.Equal(t, []string{"drain"}, tm.Spec.Entries[0].DrainRefs)
+}
+
+func TestBuildSpec_ManualDrainsComposeWithProbePolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		failing         [2]bool
+		allFailedPolicy AllFailedPolicy
+		manualHold      bool
+		weights         [2]int32
+		status          metav1.ConditionStatus
+		reason          string
+	}{
+		{
+			name:    "all-failed PreserveTraffic cannot clear a manual hold",
+			failing: [2]bool{true, true}, allFailedPolicy: AllFailedPolicyPreserveTraffic, manualHold: true,
+			weights: [2]int32{7, 0}, status: metav1.ConditionTrue, reason: v1beta1.TrafficMapReasonAllHomesProbeFailed,
+		},
+		{
+			name:    "all probes failing remains the cause while a manual hold is active",
+			failing: [2]bool{true, true}, manualHold: true,
+			weights: [2]int32{0, 0}, status: metav1.ConditionFalse,
+			reason: v1beta1.TrafficMapReasonAllHomesProbeFailed,
+		},
+		{
+			name:       "probe recovery cannot clear a manual hold",
+			manualHold: true, weights: [2]int32{7, 0}, status: metav1.ConditionTrue,
+			reason: v1beta1.TrafficMapReasonRoutable,
+		},
+		{
+			name:    "removing a manual hold cannot restore probe-failed clusters",
+			failing: [2]bool{true, true}, weights: [2]int32{0, 0}, status: metav1.ConditionFalse,
+			reason: v1beta1.TrafficMapReasonAllHomesProbeFailed,
+		},
+		{
+			name:    "recovered clusters without manual holds use current capacity",
+			weights: [2]int32{7, 3}, status: metav1.ConditionTrue,
+			reason: v1beta1.TrafficMapReasonRoutable,
+		},
+		{
+			name:    "a manual hold drains the only probe-healthy cluster",
+			failing: [2]bool{true, false}, manualHold: true,
+			weights: [2]int32{0, 0}, status: metav1.ConditionFalse,
+			reason: v1beta1.TrafficMapReasonTrafficDrain,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			isvc := splitISVC([]string{"a", "b"}, []int32{7, 3}, []int32{7, 3})
+			var failing []string
+			for i, cluster := range []string{"a", "b"} {
+				if tt.failing[i] {
+					failing = append(failing, cluster)
+				}
+			}
+			allFailedPolicy := tt.allFailedPolicy
+			if allFailedPolicy == "" {
+				allFailedPolicy = AllFailedPolicyDrain
+			}
+			p, policy := failingProbeState(t, isvc, allFailedPolicy, failing...)
+			var overrides []trafficdrain.Override
+			if tt.manualHold {
+				overrides = []trafficdrain.Override{{ID: "hold-b", Cluster: "b", Reason: "maintenance"}}
+			}
+
+			spec, status, reason := buildSpec(isvc, policy, ResolvedCapacityPolicy{}, p, nil, overrides...)
+			require.Len(t, spec.Entries, 2)
+			assert.Equal(t, tt.status, status)
+			assert.Equal(t, tt.reason, reason)
+			for i := range spec.Entries {
+				assert.Equal(t, tt.weights[i], spec.Entries[i].Weight)
+				assert.Equal(t, !tt.failing[i], spec.Entries[i].Healthy)
+			}
+			assert.Empty(t, spec.Entries[0].DrainRefs)
+			if tt.manualHold {
+				assert.Equal(t, []string{"hold-b"}, spec.Entries[1].DrainRefs)
+			} else {
+				assert.Empty(t, spec.Entries[1].DrainRefs)
+			}
+		})
+	}
+}
+
+// A committed placement plan controls which targets can receive traffic.
+
+func plannedRoutingSource() *v1beta1.InferenceService {
+	source := splitISVC([]string{"a", "b"}, []int32{3, 3}, []int32{3, 3})
+	source.Status.Placement.Plan = &v1beta1.PlacementPlanStatus{ID: "plan-a", Revision: 1, SourceUID: source.UID, ObservedGeneration: source.Generation}
+	for i := range source.Status.Placement.Candidates {
+		source.Status.Placement.Candidates[i].Allocation = &v1beta1.CandidateAllocationStatus{CurrentReplicas: 3, DesiredReplicas: 3}
+	}
+	return source
+}
+
+func TestBuildSpec_DrainRequestedOnCandidates_ZerosThemAndSetsRoutable(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		drain  []bool
+		want   []int32
+		status metav1.ConditionStatus
+	}{
+		{name: "both standing clusters retain traffic", drain: []bool{false, false}, want: []int32{1, 1}, status: metav1.ConditionTrue},
+		{name: "retiring cluster withdraws before deletion", drain: []bool{true, false}, want: []int32{0, 1}, status: metav1.ConditionTrue},
+		{name: "whole placement can publish empty capacity", drain: []bool{true, true}, want: []int32{0, 0}, status: metav1.ConditionFalse},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := plannedRoutingSource()
+			for i, drain := range tt.drain {
+				source.Status.Placement.Candidates[i].Allocation.DrainRequested = drain
+			}
+			spec, status, _ := buildSpec(source, ResolvedProbePolicy{}, ResolvedCapacityPolicy{}, nil, nil)
+			got := make([]int32, len(spec.Entries))
+			for i := range spec.Entries {
+				got[i] = spec.Entries[i].Weight
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("weights (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tt.status, status); diff != "" {
+				t.Errorf("routable status (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(source.Status.Placement.Plan.ID, spec.PlacementPlanID); diff != "" {
+				t.Errorf("allocation identity (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestApply_SourceMovedOnOrNoLiveReader_WritesNoMap(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		edit     func(*v1beta1.InferenceService)
+		noReader bool
+		wantErr  bool
+	}{
+		{name: "current plan can publish"},
+		{name: "newer plan blocks stale routing", edit: func(s *v1beta1.InferenceService) {
+			s.Status.Placement.Plan.ID = "plan-b"
+			s.Status.Placement.Plan.Revision++
+		}, wantErr: true},
+		{name: "same digest newer revision blocks stale routing", edit: func(s *v1beta1.InferenceService) { s.Status.Placement.Plan.Revision++ }, wantErr: true},
+		{name: "newer intent blocks stale routing", edit: func(s *v1beta1.InferenceService) { s.Generation++ }, wantErr: true},
+		{name: "new source incarnation blocks stale routing", edit: func(s *v1beta1.InferenceService) { s.UID = "replacement-source" }, wantErr: true},
+		{name: "direct reader is required", noReader: true, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := plannedRoutingSource()
+			live := source.DeepCopy()
+			if tt.edit != nil {
+				tt.edit(live)
+			}
+			r, cl := newReconciler(t, controllerTestConfig(), live)
+			if tt.noReader {
+				r.APIReader = nil
+			}
+			spec, _, _ := buildSpec(source, ResolvedProbePolicy{}, ResolvedCapacityPolicy{}, nil, nil)
+			err := r.apply(t.Context(), source, spec)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("apply error = %v, want error %t", err, tt.wantErr)
+			}
+			stored := &v1beta1.TrafficMap{}
+			found := cl.Get(t.Context(), client.ObjectKeyFromObject(source), stored) == nil
+			if diff := cmp.Diff(!tt.wantErr, found); diff != "" {
+				t.Errorf("traffic map existence (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Capacity reports determine routing weights while the reports are fresh.
+
+func TestBuildSpec_ReportedCapacityMode_WeightsByReportNotReplicas(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values []float64
+		want   []int32
+	}{
+		{"equal bottleneck", []float64{30, 30}, []int32{1, 1}},
+		{"fractional capacities", []float64{0.25, 0.75}, []int32{1, 3}},
+		{"zero capacity", []float64{0, 30}, []int32{0, 1}},
+		{"all zero", []float64{0, 0}, []int32{0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// One ready replica on a lets its report apply without capping it.
+			isvc := splitISVC([]string{"a", "b"}, []int32{60, 80}, []int32{1, 80})
+			isvc.Spec.Routing = &v1beta1.RoutingSpec{CapacityFactors: map[string]resource.Quantity{
+				"a": resource.MustParse("100"), "b": resource.MustParse("0.01"),
+			}}
+			poller := newTestPoller(t)
+			policy := reportedCapacityPolicy(t)
+			for i := range tc.values {
+				target := targetForCandidate(isvc, &isvc.Status.Placement.Candidates[i], "")
+				require.True(t, poller.record(target, policy, &tc.values[i], ""))
+			}
+			spec, status, reason := buildSpec(isvc, ResolvedProbePolicy{}, policy, nil, poller)
+			require.Len(t, spec.Entries, 2)
+			for i, entry := range spec.Entries {
+				assert.Equal(t, tc.want[i], entry.Weight)
+				assert.Equal(t, v1beta1.RoutingCapacityModeReported, spec.CapacityMode)
+				require.NotNil(t, entry.Capacity.ReportedWeight)
+				assert.InDelta(t, tc.values[i], entry.Capacity.ReportedWeight.AsApproximateFloat64(), 1e-9)
+				assert.Nil(t, entry.Capacity.Reported)
+				assert.Nil(t, entry.Capacity.Factor, "the report already weights the hardware")
+				assert.Equal(t, v1beta1.CapacitySourceEndpoint, entry.Capacity.Source)
+			}
+			if tc.want[0] == 0 && tc.want[1] == 0 {
+				assert.Equal(t, metav1.ConditionFalse, status)
+				assert.Equal(t, v1beta1.TrafficMapReasonNoRoutableCapacity, reason)
+			} else {
+				assert.Equal(t, metav1.ConditionTrue, status)
+			}
+		})
+	}
+}
+
+func TestBuildSpec_SomeClustersWithoutReports_FallBackPerCluster(t *testing.T) {
+	// a reports more than its replicas; b and c have no report, and c has no
+	// ready replicas either.
+	isvc := splitISVC([]string{"a", "b", "c"}, []int32{60, 80, 40}, []int32{60, 50, 0})
+	isvc.Spec.Routing = &v1beta1.RoutingSpec{CapacityFactors: map[string]resource.Quantity{
+		"a": resource.MustParse("3"), "b": resource.MustParse("2"),
+	}}
+	poller := newTestPoller(t)
+	policy := reportedCapacityPolicy(t)
+	target := targetForCandidate(isvc, &isvc.Status.Placement.Candidates[0], "")
+	require.True(t, poller.record(target, policy, k8sptr.To(90.0), ""))
+
+	spec, status, reason := buildSpec(isvc, ResolvedProbePolicy{}, policy, nil, poller)
+	require.Len(t, spec.Entries, 3)
+	// a weighs its report, neither capped by its replicas nor scaled by its
+	// factor; b weighs min(80, 50) * 2 = 100; c weighs zero.
+	assert.Equal(t, int32(9), spec.Entries[0].Weight)
+	assert.Equal(t, int32(10), spec.Entries[1].Weight)
+	assert.Zero(t, spec.Entries[2].Weight)
+	assert.Equal(t, metav1.ConditionTrue, status)
+	assert.Equal(t, v1beta1.TrafficMapReasonRoutable, reason)
+
+	reported := spec.Entries[0].Capacity
+	assert.Equal(t, v1beta1.CapacitySourceEndpoint, reported.Source)
+	require.NotNil(t, reported.ReportedWeight)
+	assert.Nil(t, reported.Factor)
+	assert.Empty(t, reported.FallbackReason)
+	assert.True(t, spec.Entries[0].Healthy)
+	for i, healthy := range []bool{true, false} {
+		fallback := spec.Entries[i+1].Capacity
+		assert.Equal(t, v1beta1.CapacitySourceControlPlane, fallback.Source)
+		assert.Nil(t, fallback.ReportedWeight)
+		assert.NotEmpty(t, fallback.FallbackReason)
+		assert.Equal(t, healthy, spec.Entries[i+1].Healthy)
+	}
+	require.NotNil(t, spec.Entries[1].Capacity.Factor)
+	assert.Equal(t, "2", spec.Entries[1].Capacity.Factor.String())
+	assert.Equal(t, 2, capacityFallbackCount(spec))
+}
+
+func TestBuildSpec_ReportedModeNoReportsNoReadyReplicas_AllHomesUnready(t *testing.T) {
+	isvc := splitISVC([]string{"a", "b"}, []int32{60, 80}, []int32{0, 0})
+	spec, status, reason := buildSpec(isvc, ResolvedProbePolicy{}, reportedCapacityPolicy(t), nil, newTestPoller(t))
+	require.Len(t, spec.Entries, 2)
+	assert.Equal(t, metav1.ConditionFalse, status)
+	assert.Equal(t, v1beta1.TrafficMapReasonAllHomesUnready, reason)
+}
+
+func TestBuildSpec_ReportedModeWithProbeAndDrainGates_ZerosGatedClusters(t *testing.T) {
+	isvc := splitISVC([]string{"a", "b"}, []int32{60, 60}, []int32{60, 60})
+	poller := newTestPoller(t)
+	policy := reportedCapacityPolicy(t)
+	for i := range isvc.Status.Placement.Candidates {
+		target := targetForCandidate(isvc, &isvc.Status.Placement.Candidates[i], "")
+		require.True(t, poller.record(target, policy, k8sptr.To(30.0), ""))
+	}
+	prober, probePolicy := failingProbeState(t, isvc, AllFailedPolicyDrain, "a")
+	spec, _, _ := buildSpec(isvc, probePolicy, policy, prober, poller)
+	assert.Zero(t, spec.Entries[0].Weight)
+	assert.Positive(t, spec.Entries[1].Weight)
+
+	isvc.Status.Placement.Plan = &v1beta1.PlacementPlanStatus{Mode: v1beta1.PlacementModeSplit}
+	isvc.Status.Placement.Candidates[1].Allocation = &v1beta1.CandidateAllocationStatus{CurrentReplicas: 60, DrainRequested: true}
+	spec, _, _ = buildSpec(isvc, probePolicy, policy, prober, poller)
+	assert.Zero(t, spec.Entries[0].Weight)
+	assert.Zero(t, spec.Entries[1].Weight)
+}
+
+func TestBuildSpec_ReportedModeSourceNotPlacedOrNoEndpoint_EmptyWithReason(t *testing.T) {
+	for _, missingPlacement := range []bool{false, true} {
+		isvc := splitISVC([]string{"a"}, []int32{60}, []int32{60})
+		wantReason := v1beta1.TrafficMapReasonNoAddressableHome
+		if missingPlacement {
+			isvc.Status.Placement = nil
+			wantReason = v1beta1.TrafficMapReasonNotPlaced
+		} else {
+			isvc.Status.Placement.Candidates[0].Endpoint = nil
+		}
+		spec, status, reason := buildSpec(isvc, ResolvedProbePolicy{}, reportedCapacityPolicy(t), nil, nil)
+		assert.Empty(t, spec.Entries)
+		assert.Equal(t, v1beta1.RoutingCapacityModeReported, spec.CapacityMode)
+		assert.Equal(t, metav1.ConditionFalse, status)
+		assert.Equal(t, wantReason, reason)
+	}
+}
+
+func TestBuildSpec_ReportedModeZeroReplicas_AdmittedPhaseDecidesNotCounts(t *testing.T) {
+	// A ready replica lets the report apply, and a zero admitted count does not cap it.
+	isvc := splitISVC([]string{"a"}, []int32{0}, []int32{1})
+	poller := newTestPoller(t)
+	policy := reportedCapacityPolicy(t)
+	candidate := &isvc.Status.Placement.Candidates[0]
+	target := targetForCandidate(isvc, candidate, "")
+	require.True(t, poller.record(target, policy, k8sptr.To(30.0), ""))
+	spec, _, _ := buildSpec(isvc, ResolvedProbePolicy{}, policy, nil, poller)
+	require.Len(t, spec.Entries, 1)
+	assert.Positive(t, spec.Entries[0].Weight, "replica counts do not override the router's capacity")
+
+	candidate.Phase = v1beta1.CandidatePhaseAdmitting
+	spec, _, _ = buildSpec(isvc, ResolvedProbePolicy{}, policy, nil, poller)
+	assert.Empty(t, spec.Entries, "only admitted candidates can receive traffic")
+
+	candidate.Phase = v1beta1.CandidatePhaseAdmitted
+	isvc.Status.Placement.Plan = &v1beta1.PlacementPlanStatus{Mode: v1beta1.PlacementModeSplit}
+	candidate.Allocation = &v1beta1.CandidateAllocationStatus{}
+	spec, _, _ = buildSpec(isvc, ResolvedProbePolicy{}, policy, nil, poller)
+	assert.Empty(t, spec.Entries, "retired allocations cannot reuse an old report")
+}
+
+func TestReconcile_ReportedCapacityOverHTTP_WeightsFollowReportsThenExpire(t *testing.T) {
+	var unavailable [2]atomic.Bool
+	var zeroFirst atomic.Bool
+	clk := clocktesting.NewFakeClock(capacityTestNow)
+	isvc := splitISVC([]string{"a", "b"}, []int32{60, 80}, []int32{0, 80})
+	for i := range isvc.Status.Placement.Candidates {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if unavailable[i].Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			weight := 30.5
+			if i == 1 {
+				weight = 15.25
+			} else if zeroFirst.Load() {
+				weight = 0
+			}
+			_ = json.NewEncoder(w).Encode(CapacityReport{Weight: &weight, ObservedAt: clk.Now()})
+		}))
+		t.Cleanup(server.Close)
+		endpoint, err := apis.ParseURL(server.URL)
+		require.NoError(t, err)
+		isvc.Status.Placement.Candidates[i].Endpoint = endpoint
+	}
+	config := controllerTestCapacityConfig()
+	config.Mode = v1beta1.RoutingCapacityModeReported
+	isvc.Spec.Routing = &v1beta1.RoutingSpec{Capacity: controllerCapacitySpec(config)}
+	r, client := newReconciler(t, controllerTestConfig(), isvc)
+	r.Capacity = newControllerCapacityPoller(t, NewObserverClient(), clk)
+	setUnavailable := func(v bool) {
+		for i := range unavailable {
+			unavailable[i].Store(v)
+		}
+	}
+	routableReason := func(tm *v1beta1.TrafficMap) string {
+		for _, condition := range tm.Status.Conditions {
+			if condition.Type == v1beta1.TrafficMapRoutable {
+				return condition.Reason
+			}
+		}
+		return ""
+	}
+
+	setUnavailable(true)
+	reconcile(t, r)
+	tm, exists := getTrafficMap(t, client)
+	require.True(t, exists)
+	require.Len(t, tm.Spec.Entries, 2)
+	assert.Zero(t, tm.Spec.Entries[0].Weight, "no report and no ready replicas")
+	assert.Positive(t, tm.Spec.Entries[1].Weight, "a cluster without a report keeps its replica count")
+	assert.Nil(t, tm.Spec.Entries[1].Capacity.ReportedWeight)
+	assert.Equal(t, v1beta1.CapacitySourceControlPlane, tm.Spec.Entries[1].Capacity.Source)
+
+	setUnavailable(false)
+	clk.Step(config.Period)
+	reconcile(t, r)
+	tm, exists = getTrafficMap(t, client)
+	require.True(t, exists)
+	require.Len(t, tm.Spec.Entries, 2)
+	unready := tm.Spec.Entries[0]
+	assert.Zero(t, unready.Weight, "a report cannot route to a cluster without ready replicas")
+	assert.False(t, unready.Healthy)
+	assert.Nil(t, unready.Capacity.ReportedWeight)
+	assert.Equal(t, v1beta1.CapacitySourceControlPlane, unready.Capacity.Source)
+	assert.Equal(t, reportedCapacityNotReadyReason, unready.Capacity.FallbackReason)
+	assert.Positive(t, tm.Spec.Entries[1].Weight)
+	assert.Equal(t, v1beta1.TrafficMapReasonRoutable, routableReason(tm))
+
+	// One ready replica applies a's accepted report at once, uncapped by that count.
+	setCandidateReady(t, r, 0, 1)
+	reconcile(t, r)
+	tm, _ = getTrafficMap(t, client)
+	assert.Equal(t, int32(2), tm.Spec.Entries[0].Weight)
+	assert.Equal(t, int32(1), tm.Spec.Entries[1].Weight)
+	assert.True(t, tm.Spec.Entries[0].Healthy)
+	assert.Equal(t, v1beta1.CapacitySourceEndpoint, tm.Spec.Entries[0].Capacity.Source)
+
+	zeroFirst.Store(true)
+	clk.Step(config.Period)
+	reconcile(t, r)
+	tm, _ = getTrafficMap(t, client)
+	assert.Zero(t, tm.Spec.Entries[0].Weight)
+	require.NotNil(t, tm.Spec.Entries[0].Capacity.ReportedWeight, "a ready cluster's zero report applies")
+	assert.True(t, tm.Spec.Entries[0].Capacity.ReportedWeight.IsZero())
+	assert.False(t, tm.Spec.Entries[0].Healthy)
+	assert.Positive(t, tm.Spec.Entries[1].Weight)
+
+	setCandidateReady(t, r, 0, 0)
+	setUnavailable(true)
+	clk.Step(config.Period)
+	reconcile(t, r)
+	tm, _ = getTrafficMap(t, client)
+	assert.Zero(t, tm.Spec.Entries[0].Weight)
+	require.NotNil(t, tm.Spec.Entries[0].Capacity.ReportedWeight, "a zero report applies without a ready replica")
+	assert.True(t, tm.Spec.Entries[0].Capacity.ReportedWeight.IsZero())
+	assert.Positive(t, tm.Spec.Entries[1].Weight)
+	assert.NotNil(t, tm.Spec.Entries[1].Capacity.ReportedWeight, "a fresh report survives a failed poll")
+	assert.NotEmpty(t, tm.Spec.Entries[1].Capacity.FallbackReason)
+
+	clk.Step(config.MaxAge)
+	reconcile(t, r)
+	tm, _ = getTrafficMap(t, client)
+	for _, entry := range tm.Spec.Entries {
+		assert.Nil(t, entry.Capacity.ReportedWeight)
+	}
+	assert.Zero(t, tm.Spec.Entries[0].Weight)
+	assert.Positive(t, tm.Spec.Entries[1].Weight, "expired reports fall back to the replica count")
+	assert.Equal(t, v1beta1.TrafficMapReasonRoutable, routableReason(tm))
+
+	// a reports again with one ready replica; b still cannot report.
+	zeroFirst.Store(false)
+	unavailable[0].Store(false)
+	setCandidateReady(t, r, 0, 1)
+	clk.Step(config.Period)
+	reconcile(t, r)
+	tm, _ = getTrafficMap(t, client)
+	// 30.5 reported against 80 replicas.
+	assert.Equal(t, int32(61), tm.Spec.Entries[0].Weight)
+	assert.Equal(t, int32(160), tm.Spec.Entries[1].Weight)
+	assert.Equal(t, v1beta1.CapacitySourceEndpoint, tm.Spec.Entries[0].Capacity.Source)
+	assert.Equal(t, v1beta1.CapacitySourceControlPlane, tm.Spec.Entries[1].Capacity.Source)
+	assert.Equal(t, v1beta1.TrafficMapReasonRoutable, routableReason(tm))
+}
+
+// setCandidateReady stores one candidate's ready count in the source status.
+func setCandidateReady(t *testing.T, r *Reconciler, index int, ready int32) {
+	t.Helper()
+	isvc := &v1beta1.InferenceService{}
+	key := types.NamespacedName{Name: testName, Namespace: testNS}
+	require.NoError(t, r.Get(context.Background(), key, isvc))
+	isvc.Status.Placement.Candidates[index].ReadyReplicas = ready
+	require.NoError(t, r.Status().Update(context.Background(), isvc))
+}
+
+// entryWeights lists the table's weights in entry order.
+func entryWeights(spec v1beta1.TrafficMapSpec) []int32 {
+	weights := make([]int32, len(spec.Entries))
+	for i := range spec.Entries {
+		weights[i] = spec.Entries[i].Weight
+	}
+	return weights
+}
+
+// A gateway can forward the capacity poll to routers that are not ready, so a
+// report alone cannot make a cluster without ready replicas routable.
+func TestBuildSpec_PositiveReportWithoutReadyReplica_DoesNotApply(t *testing.T) {
+	isvc := splitISVC([]string{"a", "b", "c"}, []int32{9, 9, 6}, []int32{9, 9, 0})
+	poller := newTestPoller(t)
+	policy := reportedCapacityPolicy(t)
+	for i, value := range []float64{9, 9, 6} {
+		target := targetForCandidate(isvc, &isvc.Status.Placement.Candidates[i], "")
+		require.True(t, poller.record(target, policy, k8sptr.To(value), ""))
+	}
+	spec, status, reason := buildSpec(isvc, ResolvedProbePolicy{}, policy, nil, poller)
+	require.Len(t, spec.Entries, 3)
+	assert.Equal(t, []int32{1, 1, 0}, entryWeights(spec))
+	assert.Equal(t, metav1.ConditionTrue, status)
+	assert.Equal(t, v1beta1.TrafficMapReasonRoutable, reason)
+	unready := spec.Entries[2]
+	assert.False(t, unready.Healthy)
+	assert.Nil(t, unready.Capacity.ReportedWeight, "a report that does not apply is not published")
+	assert.Equal(t, v1beta1.CapacitySourceControlPlane, unready.Capacity.Source)
+	assert.Equal(t, reportedCapacityNotReadyReason, unready.Capacity.FallbackReason)
+	assert.Equal(t, int32(6), unready.Capacity.Allocated)
+	assert.Zero(t, unready.Capacity.Ready)
+	assert.Zero(t, capacityFallbackCount(spec), "a current report that waits for a ready replica is not a fallback")
+	for _, entry := range spec.Entries[:2] {
+		assert.True(t, entry.Healthy)
+		assert.Equal(t, v1beta1.CapacitySourceEndpoint, entry.Capacity.Source)
+	}
+
+	// PreserveTraffic ignores only failed probes, so it cannot route to c either.
+	prober, probePolicy := failingProbeState(t, isvc, AllFailedPolicyPreserveTraffic, "a", "b", "c")
+	spec, status, reason = buildSpec(isvc, probePolicy, policy, prober, poller)
+	assert.Equal(t, []int32{1, 1, 0}, entryWeights(spec))
+	assert.Equal(t, metav1.ConditionTrue, status)
+	assert.Equal(t, v1beta1.TrafficMapReasonAllHomesProbeFailed, reason)
+
+	// One ready replica applies the full report, not a weight capped at one replica.
+	isvc.Status.Placement.Candidates[2].ReadyReplicas = 1
+	spec, _, _ = buildSpec(isvc, ResolvedProbePolicy{}, policy, nil, poller)
+	assert.Equal(t, []int32{3, 3, 2}, entryWeights(spec))
+	assert.True(t, spec.Entries[2].Healthy)
+	require.NotNil(t, spec.Entries[2].Capacity.ReportedWeight)
+	assert.Equal(t, v1beta1.CapacitySourceEndpoint, spec.Entries[2].Capacity.Source)
+	assert.Empty(t, spec.Entries[2].Capacity.FallbackReason)
+
+	// After a failed poll c keeps its cached report and the poll's reason. Without
+	// a ready replica the report waits, and the fallback count includes c.
+	isvc.Status.Placement.Candidates[2].ReadyReplicas = 0
+	target := targetForCandidate(isvc, &isvc.Status.Placement.Candidates[2], "")
+	require.True(t, poller.record(target, policy, nil, "capacity report unavailable"))
+	spec, _, _ = buildSpec(isvc, ResolvedProbePolicy{}, policy, nil, poller)
+	assert.Equal(t, []int32{1, 1, 0}, entryWeights(spec))
+	assert.Nil(t, spec.Entries[2].Capacity.ReportedWeight)
+	assert.Equal(t, "capacity report unavailable", spec.Entries[2].Capacity.FallbackReason)
+	assert.Equal(t, 1, capacityFallbackCount(spec))
+}
+
+// With no ready replica on any cluster every positive report waits, so the table
+// carries no report. It gets the Ceiling table's weights and Routable reason, and
+// both tables keep positive allocations, so a publisher may replay either one.
+func TestBuildSpec_NoClusterReadyWithPositiveReports_MatchesCeiling(t *testing.T) {
+	isvc := splitISVC([]string{"a", "b"}, []int32{9, 6}, []int32{0, 0})
+	poller := newTestPoller(t)
+	reported := reportedCapacityPolicy(t)
+	ceiling := testCapacityPolicy(t, singleSampleConfig())
+	for i := range isvc.Status.Placement.Candidates {
+		target := targetForCandidate(isvc, &isvc.Status.Placement.Candidates[i], "")
+		require.True(t, poller.record(target, reported, k8sptr.To(6.0), ""))
+		require.True(t, poller.record(target, ceiling, k8sptr.To(6.0), ""))
+	}
+	spec, status, reason := buildSpec(isvc, ResolvedProbePolicy{}, reported, nil, poller)
+	require.Len(t, spec.Entries, 2)
+	assert.Equal(t, metav1.ConditionFalse, status)
+	assert.Equal(t, v1beta1.TrafficMapReasonAllHomesUnready, reason)
+	for i, entry := range spec.Entries {
+		assert.Zero(t, entry.Weight)
+		assert.False(t, entry.Healthy)
+		assert.Nil(t, entry.Capacity.ReportedWeight)
+		assert.Equal(t, reportedCapacityNotReadyReason, entry.Capacity.FallbackReason)
+		assert.Equal(t, isvc.Status.Placement.Candidates[i].AdmittedReplicas, entry.Capacity.Allocated)
+	}
+
+	want, wantStatus, wantReason := buildSpec(isvc, ResolvedProbePolicy{}, ceiling, nil, poller)
+	assert.Equal(t, wantStatus, status)
+	assert.Equal(t, wantReason, reason)
+	assert.Equal(t, entryWeights(want), entryWeights(spec))
+	for i := range want.Entries {
+		assert.Equal(t, want.Entries[i].Healthy, spec.Entries[i].Healthy)
+		assert.Positive(t, want.Entries[i].Capacity.Allocated)
+	}
+}
+
+// A zero report adds no weight or health, so it applies without a ready replica.
+// The table carries it and is published at once. The Ceiling table for the same
+// reports allocates zero to that cluster, so no publisher replays it either.
+func TestBuildSpec_ZeroReportWithoutReadyReplica_StillApplies(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reports []float64
+	}{
+		{"every cluster reports zero", []float64{0, 0}},
+		{"one cluster reports zero and one waits", []float64{0, 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc := splitISVC([]string{"a", "b"}, []int32{9, 6}, []int32{0, 0})
+			poller := newTestPoller(t)
+			reported := reportedCapacityPolicy(t)
+			ceiling := testCapacityPolicy(t, singleSampleConfig())
+			for i, value := range tc.reports {
+				target := targetForCandidate(isvc, &isvc.Status.Placement.Candidates[i], "")
+				require.True(t, poller.record(target, reported, k8sptr.To(value), ""))
+				require.True(t, poller.record(target, ceiling, k8sptr.To(value), ""))
+			}
+			spec, status, reason := buildSpec(isvc, ResolvedProbePolicy{}, reported, nil, poller)
+			require.Len(t, spec.Entries, 2)
+			assert.Equal(t, metav1.ConditionFalse, status)
+			assert.Equal(t, v1beta1.TrafficMapReasonNoRoutableCapacity, reason)
+			assert.Equal(t, []int32{0, 0}, entryWeights(spec))
+			for i, value := range tc.reports {
+				capacity := spec.Entries[i].Capacity
+				assert.False(t, spec.Entries[i].Healthy)
+				if value > 0 {
+					assert.Nil(t, capacity.ReportedWeight)
+					assert.Equal(t, reportedCapacityNotReadyReason, capacity.FallbackReason)
+					continue
+				}
+				require.NotNil(t, capacity.ReportedWeight)
+				assert.True(t, capacity.ReportedWeight.IsZero())
+				assert.Equal(t, v1beta1.CapacitySourceEndpoint, capacity.Source)
+				assert.Empty(t, capacity.FallbackReason)
+			}
+			assert.Zero(t, capacityFallbackCount(spec))
+
+			want, _, _ := buildSpec(isvc, ResolvedProbePolicy{}, ceiling, nil, poller)
+			assert.Equal(t, entryWeights(want), entryWeights(spec))
+			assert.Zero(t, want.Entries[0].Capacity.Allocated)
+			for i := range want.Entries {
+				assert.Equal(t, want.Entries[i].Healthy, spec.Entries[i].Healthy)
+			}
+		})
+	}
+}
+
+// A drained cluster can receive traffic only when it can scale.
+
+func TestBuildSpec_DrainedToZeroButStillAdmitted_ExcludedUnlessAutoscalable(t *testing.T) {
+	for _, mode := range []v1beta1.PlacementMode{v1beta1.PlacementModeAll, v1beta1.PlacementModeSplit} {
+		t.Run(string(mode), func(t *testing.T) {
+			source := splitISVC([]string{"member-a", "member-b"}, []int32{1, 1}, []int32{1, 1})
+			source.Spec.Placement.Mode = mode
+			source.Status.Placement.Plan = &v1beta1.PlacementPlanStatus{Mode: mode}
+			a := &source.Status.Placement.Candidates[0]
+			a.Allocation = &v1beta1.CandidateAllocationStatus{CurrentReplicas: 0, DesiredReplicas: 0, DrainRequested: true}
+			source.Status.Placement.Candidates[1].Allocation = &v1beta1.CandidateAllocationStatus{CurrentReplicas: 1, DesiredReplicas: 1}
+
+			// Completion clears drain intent before the member observation is refreshed.
+			a.Allocation.DrainRequested = false
+			spec, _, _ := buildSpec(source, ResolvedProbePolicy{}, ResolvedCapacityPolicy{}, nil, nil)
+			require.Len(t, spec.Entries, 1)
+			require.Equal(t, "member-b", spec.Entries[0].Cluster)
+			require.Positive(t, spec.Entries[0].Weight)
+
+			// A retained cluster can autoscale above a zero floor and must stay addressable.
+			a.Allocation.CurrentHome = &v1beta1.PlacementHomePolicy{ReplicaFloors: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent}}}
+			spec, _, _ = buildSpec(source, ResolvedProbePolicy{}, ResolvedCapacityPolicy{}, nil, nil)
+			require.Len(t, spec.Entries, 2)
+			require.Positive(t, spec.Entries[0].Weight)
+		})
+	}
+}
+
+// Single-cluster placement serves the committed cluster during a move.
+
+func TestServingCandidates_SingleModeMoves_PublishOnlyCommittedClusters(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		winner string
+		move   *v1beta1.PlacementSingleMoveStatus
+		want   []string
+	}{
+		{name: "race candidates are not published"},
+		{name: "selection without serving authority is held", move: &v1beta1.PlacementSingleMoveStatus{Selected: "member-b"}},
+		{name: "bounded probes stay unpublished", winner: "member-a", move: &v1beta1.PlacementSingleMoveStatus{}, want: []string{"member-a"}},
+		{name: "selected replacement can serve alongside winner", winner: "member-a", move: &v1beta1.PlacementSingleMoveStatus{Selected: "member-b"}, want: []string{"member-a", "member-b"}},
+		{name: "committed handoff excludes original", winner: "member-b", move: &v1beta1.PlacementSingleMoveStatus{Selected: "member-b"}, want: []string{"member-b"}},
+		{name: "cancelled selection excludes replacement", winner: "member-a", move: &v1beta1.PlacementSingleMoveStatus{Selected: "member-a"}, want: []string{"member-a"}},
+		{name: "only retained cluster is published", winner: "member-b", want: []string{"member-b"}},
+		{name: "absent winner does not publish loser", winner: "member-c"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := splitISVC([]string{"member-a", "member-b"}, []int32{3, 1}, []int32{3, 1})
+			source.Spec.Placement.Mode = v1beta1.PlacementModeSingle
+			source.Status.Placement.Cluster = "member-a"
+			source.Status.Placement.Plan = &v1beta1.PlacementPlanStatus{Mode: v1beta1.PlacementModeSingle, Winner: tt.winner, SingleMove: tt.move}
+			var got []string
+			for _, c := range servingCandidates(source) {
+				got = append(got, c.Cluster)
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+func TestServingCandidates_SingleModeMinimumZero_RoutesOnlyTheChosenWithReplicas(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		winner   string
+		admitted int32
+		want     []string
+	}{
+		{name: "idle nominees have no route"},
+		{name: "uncommitted admitted nominee has no route", admitted: 1},
+		{name: "idle winner has no route", winner: "member-a"},
+		{name: "autoscaled winner can serve above its zero floor", winner: "member-a", admitted: 2, want: []string{"member-a"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := splitISVC([]string{"member-a", "member-b"}, []int32{tt.admitted, tt.admitted}, []int32{tt.admitted, tt.admitted})
+			source.Spec.Placement.Mode = v1beta1.PlacementModeSingle
+			source.Status.Placement.Plan = &v1beta1.PlacementPlanStatus{Mode: v1beta1.PlacementModeSingle, Winner: tt.winner}
+			for i := range source.Status.Placement.Candidates {
+				c := &source.Status.Placement.Candidates[i]
+				c.Allocation = &v1beta1.CandidateAllocationStatus{CurrentHome: &v1beta1.PlacementHomePolicy{ReplicaFloors: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent}}}}
+				if tt.admitted == 0 {
+					c.Phase = v1beta1.CandidatePhaseAdmitting
+				}
+			}
+			var got []string
+			for _, c := range servingCandidates(source) {
+				got = append(got, c.Cluster)
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+func TestServingCandidates_SingleMoveCancelled_OldSelectionServesUntilDrained(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		pending    bool
+		allocation v1beta1.CandidateAllocationStatus
+		want       []string
+	}{
+		{name: "selected cluster can still back the floor", allocation: v1beta1.CandidateAllocationStatus{CurrentReplicas: 1}, want: []string{"member-a", "member-b"}},
+		{name: "allocator authorizes retiring selected cluster", allocation: v1beta1.CandidateAllocationStatus{CurrentReplicas: 1, DrainRequested: true}, want: []string{"member-a"}},
+		{name: "unselected race probe never receives traffic", allocation: v1beta1.CandidateAllocationStatus{CurrentReplicas: 1, RaceCandidate: true}, want: []string{"member-a"}},
+		{name: "missing selection cannot publish a retained copy", pending: true, allocation: v1beta1.CandidateAllocationStatus{CurrentReplicas: 1}, want: []string{"member-a"}},
+		{name: "retired selection has no positive authority", want: []string{"member-a"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := splitISVC([]string{"member-a", "member-b"}, []int32{1, 1}, []int32{1, 1})
+			source.Spec.Placement.Mode = v1beta1.PlacementModeSingle
+			source.Status.Placement.Plan = &v1beta1.PlacementPlanStatus{Mode: v1beta1.PlacementModeSingle, Winner: "member-a", SingleMove: &v1beta1.PlacementSingleMoveStatus{Selected: "member-a"}}
+			if tt.pending {
+				source.Status.Placement.Plan.SingleMove.Selected = ""
+			}
+			source.Status.Placement.Candidates[1].Allocation = tt.allocation.DeepCopy()
+			var got []string
+			for _, c := range servingCandidates(source) {
+				got = append(got, c.Cluster)
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
 }

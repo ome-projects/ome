@@ -276,62 +276,15 @@ type ComponentCounters struct {
 	NextAvailableIn time.Duration
 }
 
-// TakeInlineV1Publication consumes the owned rows, overlays the publication
-// observation, and computes Component counters from that same observation.
-// Only durable identity and revision fields participate from the stored rows.
-//
-// The one lifecycle field the publication writes is the phase of a settled
-// row, read against the pods of its own pass so the phase never
-// contradicts the counters published beside it.
-//
-// A settled Ready row (status.DemotableReady) the observation finds no
-// pod left that could back (status.PodSetBacksRow: none, or only pods in
-// a terminal phase) publishes Pending, the phase the truth pass moves such
-// a row to; the running revision stays on the row for the pass that
-// rebuilds it. One whose pods are present but serve nothing publishes Restarting: no
-// live pod of the set is ContainersReady with the serving gate, the bar
-// the promote path read when the row entered Ready, so the set is down and
-// the kubelet or the restart policy is bringing it back. The row's revision
-// and ReadySince stay, the engine keeps reading the row as Ready
-// (v1beta1convert.InstanceStatusToWorkload), and the row publishes Ready
-// again on its own once the set serves. A pod serving on its containers
-// before the kubelet folds the gate into PodReady serves.
-//
-// A Failed row that still runs a revision and records an attempt at
-// another publishes Ready while the pods on the revision it runs serve at
-// the desired count: the replacement failed, the Instance did not. That
-// holds for a settled row whose attempt is spent
-// (types.FailedOffRunningRevision) and for a row that still keeps the
-// surge attempt it failed at (types.FailedKeepingSurgeOffRunningRevision),
-// the shape a gang surge's source has until its replacement gang is
-// retired, so the row reads the same at every moment of the attempt. The
-// failure stays on the row, its record, the attempt, the revision it was
-// for and the ReadySince anchor, the retry ladder and the budgets read the
-// row as the engine does, Failed (v1beta1convert.InstanceStatusToWorkload),
-// and the row publishes Failed again once the pods it runs stop serving.
-// Pods on any other revision, a replacement crash-looping or serving
-// between two crashes, are not read.
+// TakeInlineV1Publication consumes the stored rows and counts instances from their observed pods.
+// A failed replacement can leave an instance Ready while its running pod set fully serves.
+// The attempt must have ended or still record the step that starts extra pods. The row keeps the failure details.
 func (o *ComponentObservation) TakeInlineV1Publication(plan types.ComponentPlan, targetRevName string) ([]types.InstanceStatus, ComponentCounters, error) {
 	var counters ComponentCounters
 	target := query.RevisionFromName(targetRevName)
 	statuses, err := o.takeInlineV1Statuses(func(row *types.InstanceStatus, current status.InstanceCounters) {
 		health := o.gangHealth(plan, row, current)
-		if health.ready {
-			counters.ReadyReplicas++
-		}
-		if health.serving {
-			counters.ServingReplicas++
-		}
-		if health.available {
-			counters.AvailableReplicas++
-		}
-		counters.NextAvailableIn = types.EarliestPositive(counters.NextAvailableIn, current.NextAvailableIn)
-		if targetRevName != "" && status.RowOnRevision(row, target) {
-			counters.UpdatedReplicas++
-			if health.runningReady {
-				counters.UpdatedReadyReplicas++
-			}
-		}
+		counters.countInstance(health, status.RowOnRevision(row, target), current.NextAvailableIn)
 	})
 	if err != nil {
 		return nil, ComponentCounters{}, err
@@ -342,20 +295,61 @@ func (o *ComponentObservation) TakeInlineV1Publication(plan types.ComponentPlan,
 		desired := plan.DesiredPodsFor(row.Index, row.PodCount)
 		switch {
 		case status.DemotableReady(row):
-			switch {
-			case !status.PodSetBacksRow(pods):
-				row.Phase = types.InstancePhasePending
-			case !query.PodSetFullyServing(podsOnReportingNodes(pods), desired):
-				row.Phase = types.InstancePhaseRestarting
-			}
-		case types.FailedOffRunningRevision(row), types.FailedKeepingSurgeOffRunningRevision(row):
-			if query.PodSetFullyServing(podsOnReportingNodes(podsOnRevision(pods, row.RunningRevision)), desired) {
-				row.Phase = types.InstancePhaseReady
-			}
+			publishSettledReadyPhase(row, pods, desired)
+		case runningPodsServeAfterFailedReplacement(row, pods, desired):
+			row.Phase = types.InstancePhaseReady
 		}
 	}
-	counters.Replicas = int32(len(statuses))
 	return statuses, counters, nil
+}
+
+// countInstance counts each kind of health independently. Only an instance on the
+// requested revision can count as updated and ready on that revision.
+func (c *ComponentCounters) countInstance(health gangHealth, onTarget bool, nextAvailableIn time.Duration) {
+	c.Replicas++
+	if health.ready {
+		c.ReadyReplicas++
+	}
+	if health.serving {
+		c.ServingReplicas++
+	}
+	if health.available {
+		c.AvailableReplicas++
+	}
+	c.NextAvailableIn = types.EarliestPositive(c.NextAvailableIn, nextAvailableIn)
+	if !onTarget {
+		return
+	}
+	c.UpdatedReplicas++
+	if health.runningReady {
+		c.UpdatedReadyReplicas++
+	}
+}
+
+// publishSettledReadyPhase reports Pending when every pod is gone or finished.
+// It reports Restarting while live pods remain but the set cannot serve.
+func publishSettledReadyPhase(row *types.InstanceStatus, pods []*corev1.Pod, desired int32) {
+	if !status.PodSetBacksRow(pods) {
+		row.Phase = types.InstancePhasePending
+		return
+	}
+	if !reportingPodsFullyServe(pods, desired) {
+		row.Phase = types.InstancePhaseRestarting
+	}
+}
+
+// The replacement can serve between crashes, so its pods cannot show whether the old set still serves.
+func runningPodsServeAfterFailedReplacement(row *types.InstanceStatus, pods []*corev1.Pod, desired int32) bool {
+	if !types.FailedOffRunningRevision(row) && !types.FailedKeepingSurgeOffRunningRevision(row) {
+		return false
+	}
+	return reportingPodsFullyServe(podsOnRevision(pods, row.RunningRevision), desired)
+}
+
+// reportingPodsFullyServe leaves out stale conditions from nodes that stopped reporting.
+// The remaining pods must meet the desired count and pass the container and serving checks.
+func reportingPodsFullyServe(pods []*corev1.Pod, desired int32) bool {
+	return query.PodSetFullyServing(podsOnReportingNodes(pods), desired)
 }
 
 type gangHealth struct {

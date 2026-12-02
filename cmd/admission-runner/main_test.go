@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -38,6 +39,20 @@ func testRepository(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return root
+}
+
+func admissionTestEnvironment(t *testing.T, root string) *envtest.Environment {
+	t.Helper()
+	env, err := loadEnvironment(root, os.Getenv("KUBEBUILDER_ASSETS"), "127.0.0.1", time.Minute, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkgtest.ForBusyHosts(env)
+}
+
+func TestAdmissionTestEnvironmentUsesSharedHostEtcdTimings(t *testing.T) {
+	env := admissionTestEnvironment(t, policyTestRoot(t))
+	pkgtest.CheckSharedHostEtcdTimings(t, env.ControlPlane.Etcd)
 }
 
 func TestLoadEnvironmentRuntimePresetHooks(t *testing.T) {
@@ -136,11 +151,11 @@ func TestRuntimePresetAdmissionAndDependencyStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = env.Stop() })
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)

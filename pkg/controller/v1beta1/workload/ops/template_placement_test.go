@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/audit"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	fixture "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -377,5 +378,48 @@ func TestRebuildKeepsAWorkerNodeWhenAnotherSizeRuleCannotMatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMoveChecksTheWorkersLiveNodesBeforeChoosingItsVersion(t *testing.T) {
+	cached, _, _ := sourceNodeFixture(t)
+	live, _, _ := sourceNodeFixture(t)
+	reader := &countingPodReader{Reader: live.Client}
+	cached.APIReader = reader
+	move := migrationPass{deps: cached, req: &audit.MigrationRequest{FromNode: "node-a"}, gang: true}
+	worker := &corev1.PodSpec{NodeSelector: map[string]string{corev1.LabelHostname: "compute-host"}}
+	addNode := func(c client.Client, name string) {
+		t.Helper()
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: worker.NodeSelector}}
+		if err := c.Create(t.Context(), node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(wantBlocked bool, wantLists int) {
+		t.Helper()
+		blocked, err := move.templateRequiresSource(t.Context(), &corev1.PodSpec{}, worker)
+		if err != nil || blocked != wantBlocked || reader.lists != wantLists {
+			t.Fatalf("retry blocked=%t, live lists=%d, error=%v, want blocked=%t and %d live lists", blocked, reader.lists, err, wantBlocked, wantLists)
+		}
+	}
+	addNode(cached.Client, "node-a")
+	addNode(live.Client, "node-a")
+	check(true, 0)
+	addNode(cached.Client, "node-b")
+	check(true, 1)
+	addNode(live.Client, "node-b")
+	check(false, 2)
+}
+
+func TestMoveLeavesTheSourceWhenTwoNodesShareAHostname(t *testing.T) {
+	labels := map[string]string{corev1.LabelHostname: "compute-host"}
+	pod := &corev1.Pod{Spec: corev1.PodSpec{NodeSelector: labels}}
+	applyMigrationOverlay(pod, &workload.MigrationOverlay{FromNode: "node-a"})
+	required := nodeaffinity.GetRequiredNodeAffinity(pod)
+	for _, name := range []string{"node-a", "node-b"} {
+		allowed, err := required.Match(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})
+		if err != nil || allowed != (name == "node-b") {
+			t.Fatalf("the move must leave node-a and allow node-b, got %s allowed=%t, error=%v", name, allowed, err)
+		}
 	}
 }

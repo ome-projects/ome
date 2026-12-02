@@ -22,48 +22,6 @@ import (
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
-type memberResourceFixture struct {
-	ir        *v1beta1.InferenceReplica
-	pods      []corev1.Pod
-	gangSizes map[string]int32
-}
-
-func resourceFixture() memberResourceFixture {
-	ir := &v1beta1.InferenceReplica{
-		ObjectMeta: metav1.ObjectMeta{Name: "service-engine", UID: "engine-uid"},
-		Spec:       v1beta1.InferenceReplicaSpec{Runners: []v1beta1.Runner{{Name: "default", Size: 1}}},
-		Status: v1beta1.InferenceReplicaStatus{
-			ReadyReplicas:    1,
-			InstanceStatuses: []v1beta1.OMENativeInstanceStatus{readyMemberRow()},
-		},
-	}
-	pod := readyMemberLivePod("engine-0")
-	pod.UID = "pod-a"
-	pod.OwnerReferences = []metav1.OwnerReference{{
-		APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: "InferenceReplica", Name: ir.Name, UID: ir.UID, Controller: ptr.To(true),
-	}}
-	return memberResourceFixture{ir: ir, pods: []corev1.Pod{*pod}}
-}
-
-func (f *memberResourceFixture) addSurge() {
-	f.ir.Status.InstanceStatuses[0].Operation = &v1beta1.InstanceOperation{
-		Type: v1beta1.InstanceOperationUpdate, Step: workloadtypes.UpdateStepSurge, TargetRevision: "service-engine-b",
-	}
-}
-
-func (f *memberResourceFixture) addGang() {
-	f.gangSizes = map[string]int32{"engine-0-a": 2}
-	f.ir.Spec.Runners = []v1beta1.Runner{{Name: "leader", Size: 1}, {Name: "worker", Size: 1}}
-	f.ir.Status.InstanceStatuses[0].PodCount = 2
-	f.ir.Status.InstanceStatuses[0].ServingPodCount = 2
-	f.pods[0].Labels[query.LabelPodGroup] = "engine-0-a"
-	f.pods[0].Labels[query.LabelRunner] = "leader"
-	worker := *f.pods[0].DeepCopy()
-	worker.UID, worker.Name = "pod-worker", "engine-worker-0"
-	worker.Labels[query.LabelRunner] = "worker"
-	f.pods = append(f.pods, worker)
-}
-
 func TestCountMemberResources(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -234,16 +192,6 @@ func TestMemberSlotRejectsUnresolvedLabels(t *testing.T) {
 	}
 }
 
-func testMemberPodGroup(ir *v1beta1.InferenceReplica) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "scheduling.x-k8s.io/v1alpha1", "kind": "PodGroup",
-		"metadata": map[string]interface{}{"name": "engine-0-a", "namespace": ir.Namespace, "uid": "group-a", "ownerReferences": []interface{}{map[string]interface{}{
-			"apiVersion": v1beta1.SchemeGroupVersion.String(), "kind": "InferenceReplica", "name": ir.Name, "uid": string(ir.UID), "controller": true,
-		}}},
-		"spec": map[string]interface{}{"minMember": int64(2)},
-	}}
-}
-
 // labelMemberPodGroup stamps the service and component labels the gang creator
 // writes, which make the group visible to a selector list.
 func labelMemberPodGroup(group *unstructured.Unstructured, ir *v1beta1.InferenceReplica) {
@@ -398,25 +346,6 @@ func TestMemberGangSizes(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func readyMemberRow() v1beta1.OMENativeInstanceStatus {
-	return v1beta1.OMENativeInstanceStatus{
-		Phase: v1beta1.OMENativeInstanceReady, Admitted: true,
-		RunningRevision: "service-engine-a", PodCount: 1, ServingPodCount: 1,
-	}
-}
-
-func readyMemberLivePod(name string) *corev1.Pod {
-	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("pod-" + name), Labels: map[string]string{
-			query.LabelInstanceIdx: "0", query.LabelRevisionHash: "a",
-		}},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
-			{Type: corev1.PodReady, Status: corev1.ConditionTrue},
-			{Type: query.ServingConditionType, Status: corev1.ConditionTrue},
-		}},
 	}
 }
 

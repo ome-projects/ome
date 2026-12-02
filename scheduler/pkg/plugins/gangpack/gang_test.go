@@ -2,42 +2,7 @@ package gangpack
 
 import (
 	"testing"
-	"time"
-
-	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
-
-const (
-	topologyKeyAnnotation = "testing.example/topology-key"
-	placementGroupLabel   = "testing.example/placement-group"
-)
-
-// fakeReader stands in for the live PodGroup informer: key "ns/name" -> facts.
-// inGroup marks a PodGroup that carries the placement-group label.
-type fakeReader map[string]struct {
-	min     int
-	topo    string
-	to      time.Duration
-	uid     string
-	inGroup bool
-}
-
-func (f fakeReader) get(namespace, name string) (gangFacts, bool) {
-	v, ok := f[namespace+"/"+name]
-	if !ok {
-		return gangFacts{}, false
-	}
-	return gangFacts{minMember: v.min, topologyKey: v.topo, timeout: v.to, uid: v.uid, inPlacementGroup: v.inGroup}, true
-}
-
-func gangPod(namespace, pg string) *v1.Pod {
-	labels := map[string]string{}
-	if pg != "" {
-		labels[podGroupLabel] = pg
-	}
-	return &v1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Labels: labels}}
-}
 
 func TestPodGroupNameOf_LabelledOrUnlabelledPod_ReturnsNameOnlyWhenLabelled(t *testing.T) {
 	ns, name, ok := podGroupNameOf(gangPod("team", "svc-a-prefill"))

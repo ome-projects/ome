@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -365,7 +366,7 @@ func checkInPlaceProtocol(t *testing.T, token string) {
 		t.Fatal(err)
 	}
 	pod.Labels[query.LabelPairingProtocol] = "pair-v1"
-	if why := templateDisagreement(&pod, templates[pod.Labels[query.LabelRevisionHash]]); !strings.Contains(why, "pairing") {
+	if why := PodTemplateDisagreement(&pod, templates[pod.Labels[query.LabelRevisionHash]]); !strings.Contains(why, "pairing") {
 		t.Fatalf("a pod with its old protocol escaped the revision check: %q", why)
 	}
 }
@@ -413,4 +414,204 @@ func TestPairingProtocolRollbackKeepsItsStoredTemplate(t *testing.T) {
 		t.Fatalf("rollback selected %s, spec selected %s, revisions %d", d.rollTarget, d.recordedTarget, len(objects.revisions.Items))
 	}
 	checkProtocolRevision(t, objects, d.rollTarget, "pair-v1", old)
+}
+
+// A protocol edit can change annotations on one component.
+
+func TestProtocolChangeWithEncoderAnnotations(t *testing.T) {
+	d := mustDriver(t, protocolReplica)
+	before := readProtocolObjects(t, d)
+	err := applyProtocolEvent(t, d, "spec.pairingProtocol: {protocol: pair-v2, annotations: {encoder: {stage: next}}}")
+	if err == nil || !strings.Contains(err.Error(), "encoder") {
+		t.Fatalf("changing the token while patching an encoder returned %v", err)
+	}
+	if !reflect.DeepEqual(before, readProtocolObjects(t, d)) {
+		t.Fatal("the refused event wrote a replica, pod or revision")
+	}
+
+	t.Run("keep then clear", func(t *testing.T) {
+		d := mustDriver(t, protocolReplica)
+		before := readProtocolObjects(t, d)
+		const keep = "spec.pairingProtocol: {protocol: pair-v1, annotations: {encoder: {stage: next}}}"
+		require.NoError(t, applyProtocolEvent(t, d, keep))
+		require.Equal(t, before, readProtocolObjects(t, d))
+		clear := strings.Replace(keep, "pair-v1", "null", 1)
+		require.NoError(t, applyProtocolEvent(t, d, clear))
+		after := readProtocolObjects(t, d)
+		require.Nil(t, after.replica.Spec.PairingProtocol)
+		require.Equal(t, before.replica.Generation+1, after.replica.Generation)
+		require.Equal(t, before.replica.Spec.Runners, after.replica.Spec.Runners)
+	})
+}
+
+func TestProtocolEditCanChangeOnlyTheRouterAnnotations(t *testing.T) {
+	walk := strings.Replace(minimalScenario, "    replicas:", "    component: router\n    replicas:", 1)
+	d := mustDriver(t, walk)
+	before := readProtocolObjects(t, d)
+	err := applyProtocolEvent(t, d, "spec.pairingProtocol: {protocol: pair-v2, annotations: {router: {stage: next}}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := readProtocolObjects(t, d)
+	runner := after.replica.Spec.Runners[0].Template
+	if after.replica.Spec.PairingProtocol != nil || runner.Annotations["stage"] != "next" || after.replica.Generation != before.replica.Generation+1 {
+		t.Fatalf("router has protocol %v, annotations %v and generation %d", after.replica.Spec.PairingProtocol, runner.Annotations, after.replica.Generation)
+	}
+}
+
+// A rollback needs a stored revision.
+
+func TestRollbackNeedsAStoredRevision(t *testing.T) {
+	d := mustDriver(t, protocolReplica)
+	before := readProtocolObjects(t, d)
+	for _, ref := range []string{before.revisions.Items[0].Name + "-missing", "registry.example.com/runtime:missing"} {
+		err := applyProtocolEvent(t, d, "spec.rollbackTarget[set]: {image: "+ref+"}")
+		if err == nil || !strings.Contains(err.Error(), "no stored revision") {
+			t.Errorf("rollback to %q returned %v", ref, err)
+		}
+		if got := readProtocolObjects(t, d); !reflect.DeepEqual(before, got) {
+			t.Fatalf("rollback to %q changed the replica or its history from %d revisions to %d", ref, len(before.revisions.Items), len(got.revisions.Items))
+		}
+	}
+}
+
+// Protocol edits use the fields supplied by the event and preserve other runner settings.
+
+func TestProtocolArgumentsBelongToTheirEvent(t *testing.T) {
+	check := func(id, key, args string) {
+		t.Helper()
+		_, err := Parse([]byte(minimalScenario+"    events:\n      - "+id+": {"+args+"}\n"), Vocabulary{})
+		if err == nil || !strings.Contains(err.Error(), key) {
+			t.Fatalf("%s with %s: %v", id, args, err)
+		}
+	}
+	for id := range eventAppliers {
+		if id != PairingProtocolEdit {
+			check(id, "argument \"protocol\"", "protocol: pair-v1")
+		}
+	}
+	check(ClockAdvance, "argument \"protocol\"", "duration: 1s, protocol: pair-v1")
+	check(PairingProtocolEdit, "explicit null", "annotations: {engine: {stage: next}}")
+	check(PairingProtocolEdit, "uid", "protocol: pair-v1, uid: pod-1")
+}
+
+func TestProtocolAnnotationEditOnTheSameRevisionImage(t *testing.T) {
+	walk := strings.Replace(protocolReplica, "    replicas:", "    component: decoder\n    replicas:", 1)
+	d := mustDriver(t, walk)
+	before := readProtocolObjects(t, d)
+	if err := applyProtocolEvent(t, d, "spec.pairingProtocol: {protocol: pair-v1, annotations: {decoder: {stage: next}, engine: {stage: peer}}}"); err != nil {
+		t.Fatal(err)
+	}
+	after := readProtocolObjects(t, d)
+	if after.replica.Generation != before.replica.Generation+1 || after.replica.Spec.Runners[0].Template.Annotations["stage"] != "next" {
+		t.Fatalf("decoder generation %d, annotations %v", after.replica.Generation, after.replica.Spec.Runners[0].Template.Annotations)
+	}
+}
+
+func TestProtocolObserverReadsTheStoredLabel(t *testing.T) {
+	d := mustDriver(t, protocolReplica)
+	p := readProtocolObjects(t, d).pods.Items[0]
+	templates, err := d.revisionTemplates(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := templates[p.Labels[query.LabelRevisionHash]]
+	if template.PairingProtocol != "pair-v1" || PodTemplateDisagreement(&p, template) != "" {
+		t.Fatalf("the pod carries %q and its stored revision reports %q", p.Labels[query.LabelPairingProtocol], template.PairingProtocol)
+	}
+	template.PairingProtocol = ""
+	p.Labels[query.LabelPairingProtocol] = ""
+	if why := PodTemplateDisagreement(&p, template); why == "" {
+		t.Fatal("an empty protocol label passed for an absent label")
+	}
+}
+
+func TestProtocolWriteKeepsTheLatestRunnerTemplates(t *testing.T) {
+	walk := strings.Replace(protocolReplica, "    replicas:", "    workers: 1\n    replicas:", 1)
+	walk = strings.Replace(walk, "index: 0, ready: true", "index: 0, runner: leader, ready: true", 1)
+	d := mustDriver(t, walk)
+	const image = "registry.example.com/runtime:v2"
+	for _, change := range []struct {
+		step, event, queue string
+		workers            int32
+	}{
+		{"image", "spec.revision: {image: " + image + "}", "", 1},
+		{"queue", "spec.annotationOnly: {labels: {kueue.x-k8s.io/queue-name: queue-a}}", "queue-a", 1},
+		{"width", "spec.gangWidth: {to: 2}", "queue-a", 2},
+	} {
+		if err := applyProtocolEvent(t, d, change.event); err != nil {
+			t.Fatal(err)
+		}
+		patch := fmt.Sprintf("spec.pairingProtocol: {protocol: pair-v2, annotations: {engine: {step: %s}}}", change.step)
+		if err := applyProtocolEvent(t, d, patch); err != nil {
+			t.Fatal(err)
+		}
+		runners := readProtocolObjects(t, d).replica.Spec.Runners
+		if len(runners) != 2 || runners[1].Size != change.workers {
+			t.Fatalf("%s: got runners %+v", change.event, runners)
+		}
+		for _, r := range runners {
+			if r.Template.Spec.Containers[0].Image != image || r.Template.Labels[constants.KueueQueueLabelKey] != change.queue {
+				t.Fatalf("%s: %s has image %s and labels %v", change.event, r.Name, r.Template.Spec.Containers[0].Image, r.Template.Labels)
+			}
+			if r.Template.Annotations["step"] != change.step {
+				t.Fatalf("%s: %s has annotations %v", change.event, r.Name, r.Template.Annotations)
+			}
+		}
+	}
+}
+
+// A pod keeps its current queue during rollback.
+
+func TestRollbackPodKeepsTheCurrentQueue(t *testing.T) {
+	walk := strings.Replace(protocolReplica, "    podAnnotations:", "    podLabels: {kueue.x-k8s.io/queue-name: queue-a}\n    podAnnotations:", 1)
+	walk += `  - tick: 2
+    events:
+      - spec.pairingProtocol: {protocol: pair-v2, annotations: {engine: {keep: second, extra: new}}}
+  - tick: 3
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+`
+	s, err := Parse([]byte(walk), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := mustDriver(t, walk)
+	first := readProtocolObjects(t, d).revisions.Items[0].Name
+	for _, tick := range s.Timeline {
+		if err := d.runTick(t.Context(), tick); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := applyProtocolEvent(t, d, "spec.annotationOnly: {labels: {kueue.x-k8s.io/queue-name: queue-b}}"); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyProtocolEvent(t, d, fmt.Sprintf("spec.rollbackTarget[set]: {image: %s}", first)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.runTick(t.Context(), Tick{Tick: 6}); err != nil {
+		t.Fatal(err)
+	}
+	objects := readProtocolObjects(t, d)
+	for _, p := range objects.pods.Items {
+		if p.Labels[query.LabelRevisionHash] != query.RevisionHashFromControllerRevisionName(first) {
+			continue
+		}
+		checkProtocolPod(t, p, first, "pair-v1")
+		if queue := p.Labels[constants.KueueQueueLabelKey]; queue != "queue-b" {
+			t.Fatalf("rollback pod %s has queue %q, want queue-b", p.Name, queue)
+		}
+		if _, extra := p.Annotations["extra"]; extra || p.Annotations["keep"] != "first" {
+			t.Fatalf("rollback pod %s has annotations %v", p.Name, p.Annotations)
+		}
+		return
+	}
+	t.Fatalf("no replacement on stored revision %s among %d pods", first, len(objects.pods.Items))
 }

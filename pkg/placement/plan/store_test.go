@@ -1,64 +1,25 @@
 package plan
 
 import (
+	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/go-cmp/cmp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-func sourceFixture() *v1beta1.InferenceService {
-	return &v1beta1.InferenceService{
-		ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "team-a", UID: "source-a", Generation: 1},
-		Spec:       v1beta1.InferenceServiceSpec{Placement: &v1beta1.PlacementSpec{Policy: v1beta1.PlacementPolicyClusterAffinity, Mode: v1beta1.PlacementModeSplit}},
-	}
-}
-
-func proposalFixture() Proposal {
-	return Proposal{InputDigest: "intent-a", Assignments: map[string]v1beta1.CandidateAllocationStatus{
-		"member-b": {ClusterUID: "registration-b", OriginalReplicas: 0, CurrentReplicas: 1, DesiredReplicas: 3, MatchingTerms: []int32{2, 0}, Weight: ptr.To(int64(1))},
-		"member-a": {ClusterUID: "registration-a", OriginalReplicas: 6, CurrentReplicas: 6, DesiredReplicas: 3, Weight: ptr.To(int64(1))},
-	}}
-}
-
-func capacityFixture() *v1beta1.PlacementCapacitySample {
-	return &v1beta1.PlacementCapacitySample{DemandFingerprint: strings.Repeat("a", 64), DemandContract: &v1beta1.PlacementDemandContract{
-		Fingerprint: strings.Repeat("a", 64), Components: []v1beta1.PlacementComponentDemand{
-			{Component: v1beta1.EngineComponent, RenderingHash: strings.Repeat("b", 64)},
-			{Component: v1beta1.DecoderComponent, RenderingHash: strings.Repeat("c", 64)},
-		},
-	}, Replicas: 4, Pools: []v1beta1.PlacementCapacityPool{{
-		ResourceName: "nvidia.com/gpu", ResourceFlavor: "gpu-a", Demand: 2, Allocatable: 8,
-		ObservedAt: metav1.NewTime(time.Unix(100, 0).UTC()), ReportUID: "report-a", ReportResourceVersion: "1",
-		Attribution: v1beta1.AcceleratorCapacityAttribution{FlavorUID: "flavor-a", FlavorSetHash: "mapping-a", Complete: true},
-	}}}
-}
-
-func storeFixture(t *testing.T, source *v1beta1.InferenceService, opts ...fakeclient.Option) Store {
-	t.Helper()
-	cl := fakeclient.New(t, append([]fakeclient.Option{fakeclient.WithStatusSubresource(&v1beta1.InferenceService{}), fakeclient.WithObjects(source)}, opts...)...)
-	return Store{Client: cl, Reader: cl}
-}
-
-func mustPersist(t *testing.T, store Store, source *v1beta1.InferenceService, proposal Proposal) *v1beta1.InferenceService {
-	t.Helper()
-	got, err := store.Persist(t.Context(), source, proposal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
 
 func TestPersistPlanAcrossRestartAndRetarget(t *testing.T) {
 	source := sourceFixture()
@@ -391,5 +352,382 @@ func TestPersistMinWeightKeepsPlanIdentity(t *testing.T) {
 		if c.Allocation.MinWeight == nil || *c.Allocation.MinWeight != *c.Allocation.Weight {
 			t.Fatalf("%s: minWeight %v not stored", c.Cluster, c.Allocation.MinWeight)
 		}
+	}
+}
+
+// Capacity assignments require a complete specification of component demand.
+
+func TestSameAllocation(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*v1beta1.InferenceService)
+		want bool
+	}{
+		{name: "identical allocation", want: true},
+		{name: "observation changes", edit: func(s *v1beta1.InferenceService) {
+			s.ResourceVersion = "changed"
+			s.Status.Placement.Candidates[0].ReadyReplicas++
+			s.Status.Placement.Candidates[0].AppliedPlanID = "observed"
+		}, want: true},
+		{name: "candidate ordering", edit: func(s *v1beta1.InferenceService) { slices.Reverse(s.Status.Placement.Candidates) }, want: true},
+		{name: "pruned contract", edit: func(s *v1beta1.InferenceService) {
+			s.Status.Placement.Candidates[0].Allocation.Capacity.DemandContract = nil
+		}},
+		{name: "changed contract", edit: func(s *v1beta1.InferenceService) {
+			s.Status.Placement.Candidates[0].Allocation.Capacity.DemandContract.Components[0].RenderingHash = strings.Repeat("e", 64)
+		}},
+		{name: "pruned pool", edit: func(s *v1beta1.InferenceService) { s.Status.Placement.Candidates[0].Allocation.Capacity.Pools = nil }},
+		{name: "changed floor", edit: func(s *v1beta1.InferenceService) { s.Status.Placement.Candidates[0].Allocation.CurrentReplicas++ }},
+		{name: "changed pause", edit: func(s *v1beta1.InferenceService) {
+			s.Status.Placement.Plan.PauseSurge = !s.Status.Placement.Plan.PauseSurge
+		}},
+		{name: "duplicate candidate", edit: func(s *v1beta1.InferenceService) {
+			s.Status.Placement.Candidates[1] = *s.Status.Placement.Candidates[0].DeepCopy()
+		}},
+		{name: "missing allocation", edit: func(s *v1beta1.InferenceService) { s.Status.Placement.Candidates[0].Allocation = nil }},
+		{name: "missing plan", edit: func(s *v1beta1.InferenceService) { s.Status.Placement.Plan = nil }},
+		{name: "missing status", edit: func(s *v1beta1.InferenceService) { s.Status.Placement = nil }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := sourceFixture()
+			proposal := proposalFixture()
+			a := proposal.Assignments["member-a"]
+			a.Weight, a.Capacity = nil, capacityFixture()
+			proposal.Assignments["member-a"] = a
+			status, err := prepare(source, proposal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source.Status.Placement = status
+			live := source.DeepCopy()
+			if tt.edit != nil {
+				tt.edit(live)
+			}
+			if diff := cmp.Diff(tt.want, SameAllocation(source, live)); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := cmp.Diff(tt.want, SameAllocation(live, source)); diff != "" {
+				t.Fatalf("reverse: %s", diff)
+			}
+			if SameAllocation(nil, live) || SameAllocation(source, nil) {
+				t.Fatal("nil source authorized")
+			}
+		})
+	}
+}
+
+// Each assigned cluster retains the replica counts its components require.
+
+func TestFullHomeAuthoritySurvivesStorage(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		prune func(*v1beta1.PlacementStatus)
+	}{
+		{name: "complete authority"},
+		{name: "current home pruned", prune: func(s *v1beta1.PlacementStatus) { s.Candidates[0].Allocation.CurrentHome = nil }},
+		{name: "desired home pruned", prune: func(s *v1beta1.PlacementStatus) { s.Candidates[0].Allocation.DesiredHome = nil }},
+		{name: "matched intent pruned", prune: func(s *v1beta1.PlacementStatus) { s.Candidates[0].Allocation.Matched = false }},
+		{name: "bootstrap intent pruned", prune: func(s *v1beta1.PlacementStatus) { s.Plan.AdoptionDigest = "" }},
+		{name: "mode pruned", prune: func(s *v1beta1.PlacementStatus) { s.Plan.Mode = "" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := sourceFixture()
+			source.Spec.Placement.Mode = v1beta1.PlacementModeAll
+			hooks := interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if tt.prune != nil {
+					tt.prune(obj.(*v1beta1.InferenceService).Status.Placement)
+				}
+				return cl.SubResource(sub).Update(ctx, obj, opts...)
+			}}
+			store := storeFixture(t, source, fakeclient.WithInterceptors(hooks))
+			got, err := store.Persist(t.Context(), source, fullHomeProposal())
+			if tt.prune != nil {
+				if !errors.Is(err, ErrSchemaUnsupported) {
+					t.Fatalf("pruned authority accepted: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(fullHomeProposal().Assignments["member-a"], *got.Status.Placement.Candidates[0].Allocation); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+// A single-cluster plan records which cluster can serve during selection and replacement.
+
+func chooseSingleWinner(p *Proposal, name string) {
+	p.Winner = name
+	for cluster, a := range p.Assignments {
+		if cluster == name {
+			a.RaceCandidate = false
+			a.OriginalReplicas = a.DesiredReplicas
+		} else {
+			a.CurrentReplicas, a.DesiredReplicas = 0, 0
+			a.DesiredHome = nil
+			a.DrainRequested = true
+		}
+		p.Assignments[cluster] = a
+	}
+}
+
+func TestSinglePlanAuthority(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		edit    func(*Proposal)
+		wantErr bool
+	}{
+		{name: "distributed race"},
+		{name: "committed winner", edit: func(p *Proposal) { chooseSingleWinner(p, "member-b") }},
+		{name: "missing winner", edit: func(p *Proposal) { p.Winner = "member-c" }, wantErr: true},
+		{name: "race loser cannot be winner", edit: func(p *Proposal) { p.Winner = "member-a" }, wantErr: true},
+		{name: "only winner retains desired authority", edit: func(p *Proposal) {
+			p.Winner = "member-a"
+			a := p.Assignments["member-a"]
+			a.RaceCandidate = false
+			p.Assignments["member-a"] = a
+		}, wantErr: true},
+		{name: "unnominated positive authority", edit: func(p *Proposal) {
+			a := p.Assignments["member-a"]
+			a.RaceCandidate = false
+			p.Assignments["member-a"] = a
+		}, wantErr: true},
+		{name: "winner cannot belong to All", edit: func(p *Proposal) { chooseSingleWinner(p, "member-a"); p.Mode = v1beta1.PlacementModeAll }, wantErr: true},
+		{name: "full floor requires resolved policy", edit: func(p *Proposal) { a := p.Assignments["member-a"]; a.CurrentHome = nil; p.Assignments["member-a"] = a }, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := singleProposalFixture()
+			if tt.edit != nil {
+				tt.edit(&p)
+			}
+			source := sourceFixture()
+			source.Spec.Placement.Mode = p.Mode
+			store := storeFixture(t, source)
+			got, err := store.Persist(t.Context(), source, p)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("error %v: %s", err, diff)
+			}
+			if tt.wantErr {
+				return
+			}
+			if diff := cmp.Diff(p.Winner, got.Status.Placement.Cluster); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := cmp.Diff(p.Winner, got.Status.Placement.Plan.Winner); diff != "" {
+				t.Fatal(diff)
+			}
+			before := got.DeepCopy()
+			got = mustPersist(t, store, got, p)
+			if diff := cmp.Diff(before, got); diff != "" {
+				t.Fatalf("restart changed authority: %s", diff)
+			}
+		})
+	}
+}
+
+func TestSingleWinnerPersistenceReadback(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		prune func(*v1beta1.InferenceService)
+	}{
+		{name: "winner retained"},
+		{name: "winner pruned", prune: func(s *v1beta1.InferenceService) { s.Status.Placement.Plan.Winner = "" }},
+		{name: "race permission pruned", prune: func(s *v1beta1.InferenceService) { s.Status.Placement.Candidates[1].Allocation.RaceCandidate = false }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := sourceFixture()
+			source.Spec.Placement.Mode = v1beta1.PlacementModeSingle
+			store := storeFixture(t, source)
+			p := singleProposalFixture()
+			race := mustPersist(t, store, source, p)
+			chooseSingleWinner(&p, "member-a")
+			base := store.Client.(client.WithWatch)
+			store.Client = interceptor.NewClient(base, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				copy := obj.(*v1beta1.InferenceService).DeepCopy()
+				if tt.prune != nil {
+					tt.prune(copy)
+				}
+				return cl.SubResource(sub).Update(ctx, copy, opts...)
+			}})
+			got, err := store.Persist(t.Context(), race, p)
+			if tt.prune != nil {
+				if !errors.Is(err, ErrSchemaUnsupported) || got != nil {
+					t.Fatalf("pruned authority accepted: %v, %v", got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(race.Status.Placement.Plan.Revision+1, got.Status.Placement.Plan.Revision); diff != "" {
+				t.Fatal(diff)
+			}
+			if race.Status.Placement.Plan.ID == got.Status.Placement.Plan.ID {
+				t.Fatal("winner reused race authority")
+			}
+			if diff := cmp.Diff(int64(3), got.Status.Placement.Plan.AssignedReplicas); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+func TestZeroFloorSingleAuthority(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		edit    func(*Proposal)
+		wantErr bool
+	}{
+		{name: "zero nominations"},
+		{name: "retained zero winner", edit: func(p *Proposal) { chooseSingleWinner(p, "member-a") }},
+		{name: "zero home needs nomination", wantErr: true, edit: func(p *Proposal) {
+			a := p.Assignments["member-a"]
+			a.RaceCandidate = false
+			p.Assignments["member-a"] = a
+		}},
+		{name: "zero loser cannot retain desired home", wantErr: true, edit: func(p *Proposal) {
+			chooseSingleWinner(p, "member-a")
+			a := p.Assignments["member-b"]
+			a.DesiredHome = a.CurrentHome.DeepCopy()
+			p.Assignments["member-b"] = a
+		}},
+		{name: "zero winner needs home authority", wantErr: true, edit: func(p *Proposal) {
+			chooseSingleWinner(p, "member-a")
+			a := p.Assignments["member-a"]
+			a.DesiredHome = nil
+			p.Assignments["member-a"] = a
+		}},
+		{name: "zero cannot reserve movement", wantErr: true, edit: func(p *Proposal) {
+			chooseSingleWinner(p, "member-a")
+			p.PauseSurge = true
+			p.SingleMove = &v1beta1.PlacementSingleMoveStatus{}
+		}},
+		{name: "zero router cannot reserve movement", wantErr: true, edit: func(p *Proposal) {
+			*p = singleProposalFixture()
+			chooseSingleWinner(p, "member-a")
+			a := p.Assignments["member-a"]
+			a.CurrentHome.ReplicaFloors = append(a.CurrentHome.ReplicaFloors, v1beta1.PlacementComponentFloor{Component: v1beta1.RouterComponent})
+			p.Assignments["member-a"] = a
+			p.PauseSurge = true
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := singleProposalFixture()
+			for name, a := range p.Assignments {
+				a.CurrentReplicas, a.DesiredReplicas = 0, 0
+				a.CurrentHome.ReplicaFloors[0].Replicas, a.DesiredHome.ReplicaFloors[0].Replicas = 0, 0
+				p.Assignments[name] = a
+			}
+			if tt.edit != nil {
+				tt.edit(&p)
+			}
+			source := sourceFixture()
+			source.Spec.Placement.Mode = v1beta1.PlacementModeSingle
+			store := storeFixture(t, source)
+			got, err := store.Persist(t.Context(), source, p)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("%s: %v", diff, err)
+			}
+			if tt.wantErr {
+				return
+			}
+			if diff := cmp.Diff(int64(0), got.Status.Placement.Plan.AssignedReplicas); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := cmp.Diff(p.Winner, got.Status.Placement.Plan.Winner); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := cmp.Diff(got, mustPersist(t, store, got, p)); diff != "" {
+				t.Fatalf("restart changed authority: %s", diff)
+			}
+		})
+	}
+}
+
+func TestSingleMoveAuthority(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		edit    func(*Proposal)
+		wantErr bool
+	}{
+		{name: "bounded replacement race"},
+		{name: "selected replacement retains serving winner", edit: func(p *Proposal) {
+			p.SingleMove.Selected = "member-b"
+			a := p.Assignments["member-b"]
+			a.RaceCandidate = false
+			p.Assignments["member-b"] = a
+		}},
+		{name: "movement needs pause", edit: func(p *Proposal) { p.PauseSurge = false }, wantErr: true},
+		{name: "movement needs winner", edit: func(p *Proposal) { p.Winner = "" }, wantErr: true},
+		{name: "movement is Single only", edit: func(p *Proposal) { p.Mode = v1beta1.PlacementModeAll }, wantErr: true},
+		{name: "missing selection has no authority", edit: func(p *Proposal) { p.SingleMove.Selected = "member-c" }, wantErr: true},
+		{name: "selection cannot retain race deletion permission", edit: func(p *Proposal) { p.SingleMove.Selected = "member-b" }, wantErr: true},
+		{name: "unmaterialized selection has no authority", edit: func(p *Proposal) {
+			p.SingleMove.Selected = "member-b"
+			a := p.Assignments["member-b"]
+			a.RaceCandidate = false
+			a.CurrentReplicas = 0
+			a.CurrentHome = nil
+			p.Assignments["member-b"] = a
+		}, wantErr: true},
+		{name: "absent original retains identity until handoff", edit: func(p *Proposal) {
+			a := p.Assignments["member-a"]
+			a.CurrentReplicas = 0
+			a.CurrentHome = nil
+			p.Assignments["member-a"] = a
+		}},
+		{name: "cancelled move can restore absent original", edit: func(p *Proposal) {
+			p.SingleMove.Selected = p.Winner
+			a := p.Assignments["member-a"]
+			a.DesiredReplicas, a.DesiredHome = a.CurrentReplicas, a.CurrentHome.DeepCopy()
+			a.CurrentReplicas, a.CurrentHome = 0, nil
+			p.Assignments["member-a"] = a
+			b := p.Assignments["member-b"]
+			b.DesiredReplicas, b.DesiredHome = 0, nil
+			p.Assignments["member-b"] = b
+		}},
+		{name: "absent winner without original authority cannot restore", wantErr: true, edit: func(p *Proposal) {
+			p.SingleMove.Selected = p.Winner
+			a := p.Assignments["member-a"]
+			a.DesiredReplicas, a.DesiredHome = a.CurrentReplicas, a.CurrentHome.DeepCopy()
+			a.OriginalReplicas, a.CurrentReplicas, a.CurrentHome = 0, 0, nil
+			p.Assignments["member-a"] = a
+			b := p.Assignments["member-b"]
+			b.DesiredReplicas, b.DesiredHome = 0, nil
+			p.Assignments["member-b"] = b
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := singleProposalFixture()
+			p.Winner, p.PauseSurge, p.SingleMove = "member-a", true, &v1beta1.PlacementSingleMoveStatus{Cursor: "member-b"}
+			a := p.Assignments["member-a"]
+			a.RaceCandidate, a.OriginalReplicas, a.DesiredReplicas, a.DesiredHome = false, a.CurrentReplicas, 0, nil
+			p.Assignments["member-a"] = a
+			if tt.edit != nil {
+				tt.edit(&p)
+			}
+			source := sourceFixture()
+			source.Spec.Placement.Mode = p.Mode
+			store := storeFixture(t, source)
+			got, err := store.Persist(t.Context(), source, p)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("error %v: %s", err, diff)
+			}
+			if tt.wantErr {
+				return
+			}
+			if diff := cmp.Diff(p.SingleMove, got.Status.Placement.Plan.SingleMove); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := cmp.Diff(p.Winner, got.Status.Placement.Plan.Winner); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := cmp.Diff(got, mustPersist(t, store, got, p)); diff != "" {
+				t.Fatalf("restart changed movement: %s", diff)
+			}
+		})
 	}
 }

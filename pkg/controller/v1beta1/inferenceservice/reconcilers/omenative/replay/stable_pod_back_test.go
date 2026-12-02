@@ -9,54 +9,6 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
 
-// stablePodBackWalk is three engines that serve version 1 with nothing
-// rolling. Each test adds its own ticks.
-const stablePodBackWalk = `scenario: stable-pod-back
-cells: ["run/example-cell"]
-initial:
-  service:
-    components:
-      engine: {replicas: 3, image: registry.example.com/runtime:v1}
-  config: {requeue: 10s}
-timeline:
-  - tick: 1
-`
-
-// brokenEnginePod is the pod of engine Instance 1, the one the tests break.
-const brokenEnginePod = "svc-a-engine-1-default-0"
-
-// runStablePodBack plays the walk with the given ticks after its first one.
-// It returns the view of every tick and the trace.
-func runStablePodBack(t *testing.T, walk, ticks string) ([]TickView, string) {
-	t.Helper()
-	s, err := Parse([]byte(walk+ticks), Vocabulary{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var views []TickView
-	trace, err := Run(context.Background(), s, Options{Observer: func(view TickView) { views = append(views, view) }})
-	if err != nil {
-		t.Fatalf("run: %v\n%s", err, trace)
-	}
-	return views, trace
-}
-
-// engineRow is the row the engine replica publishes for one Instance.
-func engineRow(t *testing.T, view TickView, index int32) v1beta1.OMENativeInstanceStatus {
-	t.Helper()
-	ir := view.Replicas[v1beta1.EngineComponent]
-	if ir == nil {
-		t.Fatal("the view holds no engine replica")
-	}
-	for _, row := range ir.Status.InstanceStatuses {
-		if row.Index == index {
-			return row
-		}
-	}
-	t.Fatalf("the engine replica publishes no row %d", index)
-	return v1beta1.OMENativeInstanceStatus{}
-}
-
 // A broken pod leaves its Instance Restarting with no Ready pod. The event
 // stands the Instance Ready again on version 1 under the same pod name, and
 // the row's Ready time moves to the event. The pod is a new object with no

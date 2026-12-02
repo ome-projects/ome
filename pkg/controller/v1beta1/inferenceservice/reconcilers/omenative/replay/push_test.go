@@ -19,31 +19,6 @@ import (
 	"sigs.k8s.io/ome/pkg/constants"
 )
 
-const pushWalk = `scenario: push-that-carries-a-runner-and-annotations
-cells: ["run/example-cell"]
-initial:
-  service:
-    runtime: {image: registry.example.com/runtime:v1, autoSync: true}
-    components:
-      engine: {replicas: 2}
-      decoder: {replicas: 2}
-      router: {replicas: 2}
-  config: {requeue: 10s}
-timeline:
-  - tick: 1
-  - tick: 2
-    events:
-`
-
-func pushViews(t *testing.T, events string) []TickView {
-	t.Helper()
-	var views []TickView
-	if _, err := runWalk(t, pushWalk+events, func(v TickView) { views = append(views, v) }); err != nil {
-		t.Fatal(err)
-	}
-	return views
-}
-
 func engineContainers(view TickView) []string {
 	var out []string
 	spec := v1beta1.SpecOf(&view.Service.Spec, v1beta1.EngineComponent)

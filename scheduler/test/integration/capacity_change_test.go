@@ -8,8 +8,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // setNodeGPU updates a node's allocatable+capacity for gpuResource, mimicking a
@@ -87,7 +85,7 @@ func TestBurstUnderPartialCapacityThenRestore(t *testing.T) {
 			for m := 0; m < gangSize; m++ {
 				_, _ = tc.ClientSet.CoreV1().Pods(ns).Create(tc.Ctx, makeGangPod(podName(gi, m), ns, gangName(gi)), metav1.CreateOptions{})
 			}
-			pg := schedutil.MakePG(gangName(gi), ns, int32(gangSize), nil, nil)
+			pg := testPodGroup(gangName(gi), ns, int32(gangSize))
 			pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 			pg.Spec.ScheduleTimeoutSeconds = &pgTimeout
 			_, _ = tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{})

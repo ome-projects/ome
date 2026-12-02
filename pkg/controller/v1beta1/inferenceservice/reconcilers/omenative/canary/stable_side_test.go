@@ -226,3 +226,202 @@ func TestStableSideShort(t *testing.T) {
 		})
 	}
 }
+
+// Both members of a group share the traffic change when one loses its stable pods.
+
+// The fixtures, events and readers of the cases about the stable side of
+// a split: a stable pod retired by the staging or lost, a pod lost while the
+// operator's pause holds the unit, a resume while the fleet already stands
+// past the first step (it continues at the final step, whose next pass
+// opens the drain), and a push landing before the cutover. The unit has
+// one stable side: a member whose stable revision has no serving pod left
+// moves the whole unit's remainder onto the canary revision, the other
+// member's with it, while the canary revision serves on every member.
+// Whether a split's weight should move with the capacity that serves it
+// while a stable pod still serves is left open; those rows record the
+// current behaviour.
+
+func init() {
+	for id, reader := range map[string]func(t *testing.T, isvc *v1beta1.InferenceService){
+		"canary/Staging/stableGone":                                noSplitWritten,
+		"canary/Staging[serving]/stableGone":                       splitStandsAtQuarter,
+		"canary/Staging[serving]/stableGone[last]":                 splitAllOnCanary,
+		"canary/Staging[final,serving]/stableGone":                 splitStandsAtHalf,
+		"canary/Staging[final,serving]/stableGone[last]":           splitAllOnCanary,
+		"canary/Staging[final,pd]/stableGone":                      splitKeeps,
+		"canary/Staging[final,pd]/stableGone[last]":                unitAllOnCanary,
+		"canary/Staging[final,pd12]/stableGone":                    splitStandsAtSixtyForty,
+		"canary/Staging[final,pd12]/stableGone[last]":              unitAllOnCanary,
+		"canary/Staging[final,pd12]/stableGone[decoderLast]":       unitAllOnCanary,
+		"canary/Serving/stableGone":                                splitStandsAtHalf,
+		"canary/Serving/stableGone[last]":                          splitAllOnCanary,
+		"canary/Serving[T]/stableGone":                             splitStandsAtHalf,
+		"canary/Serving[T]/stableGone[last]":                       splitAllOnCanary,
+		"canary/Serving[A]/stableGone":                             splitStandsAtHalf,
+		"canary/Serving[A]/stableGone[last]":                       splitAllOnCanary,
+		"canary/Serving[pd]/stableGone[last]":                      unitAllOnCanary,
+		"canary/Serving[pd]/stableGone[decoderLast]":               unitAllOnCanary,
+		"canary/PreHold/stableGone":                                splitStandsAtHalf,
+		"canary/PreHold/stableGone[last]":                          splitAllOnCanary,
+		"canary/Draining[retiring]/stableGone":                     splitAllOnCanary,
+		"canary/Draining/stableGone[last]":                         splitAllOnCanary,
+		"canary/Draining[M,retiring]/stableGone":                   splitAllOnCanary,
+		"canary/Draining[M]/stableGone[last]":                      splitAllOnCanary,
+		"canary/RollingBack/stableGone":                            splitAllOnStable,
+		"canary/RollingBack/stableGone[last]":                      splitAllOnCanary,
+		"canary/RolledBack/stableGone":                             splitAllOnStable,
+		"canary/Failed/stableGone[last]":                           splitAllOnCanary,
+		"canary/Failed[stableMissing]/stableGone[last]":            splitAllOnCanary,
+		"canary/Serving[paused]/capacityDropped":                   splitStandsAtHalfUnclocked,
+		"canary/Serving[T,paused]/capacityDropped":                 splitStandsAtHalfUnclocked,
+		"canary/Serving[A,paused]/capacityDropped":                 splitStandsAtHalfUnclocked,
+		"canary/PreHold[paused]/capacityDropped":                   splitStandsAtHalfUnclocked,
+		"canary/Staging[final,paused]/capacityDropped":             splitStandsAtHalf,
+		"canary/Serving[pd,paused]/capacityDropped":                splitKeeps,
+		"canary/Draining[paused]/capacityDropped":                  splitAllOnCanaryUnclocked,
+		"canary/Draining[M,paused]/capacityDropped":                splitAllOnCanaryUnclocked,
+		"canary/Failed[fleetAhead]/resume[nextPass]":               splitAllOnCanary,
+		"canary/Failed[stableMissing,fleetAhead]/resume[nextPass]": splitAllOnCanary,
+		"canary/Draining[pd]/newTarget":                            splitsOnTheHeldStable,
+	} {
+		cellAlso[id] = reader
+	}
+}
+
+func evRolledBackStablePodsGone(_ *v1beta1.InferenceService, in *ReconcileInputs) {
+	in.PerRevisionPods = map[string]int32{}
+}
+
+func noSplitWritten(t *testing.T, isvc *v1beta1.InferenceService) {
+	t.Helper()
+	if traffic := isvc.Status.Components[v1beta1.EngineComponent].Traffic; len(traffic) != 0 {
+		t.Errorf("step 0 has written no split yet, got %+v", traffic)
+	}
+}
+
+// splitStandsAtQuarter reads the widening step list's first split standing.
+func splitStandsAtQuarter(t *testing.T, isvc *v1beta1.InferenceService) {
+	t.Helper()
+	expectTargets(t, isvc, v1beta1.EngineComponent, map[string]trafficWant{
+		"new": {percent: 25, latest: true},
+		"old": {percent: 75},
+	})
+}
+
+// splitAllOnCanary reads the whole split on the canary revision: a stable
+// revision with no serving pod carries no weight.
+func splitAllOnCanary(t *testing.T, isvc *v1beta1.InferenceService) {
+	t.Helper()
+	expectTargets(t, isvc, v1beta1.EngineComponent, map[string]trafficWant{"new": {percent: 100, latest: true}})
+}
+
+func splitStandsAtHalfUnclocked(t *testing.T, isvc *v1beta1.InferenceService) {
+	splitStandsAtHalf(t, isvc)
+	waitCleared(t, isvc)
+}
+
+func splitAllOnCanaryUnclocked(t *testing.T, isvc *v1beta1.InferenceService) {
+	splitAllOnCanary(t, isvc)
+	waitCleared(t, isvc)
+}
+
+// splitsOnTheHeldStable reads both members' splits wholly on their stable
+// revision after a push before the cutover: version 1 is still the stable
+// identity, so each member's one version 1 pod carries everything while the
+// three version 2 pods beside it carry nothing.
+func splitsOnTheHeldStable(t *testing.T, isvc *v1beta1.InferenceService) {
+	t.Helper()
+	expectTargets(t, isvc, v1beta1.EngineComponent, map[string]trafficWant{"old": {percent: 100, protocol: pdStableProtocol}})
+	expectTargets(t, isvc, v1beta1.DecoderComponent, map[string]trafficWant{"decold": {percent: 100, protocol: pdStableProtocol}})
+}
+
+// noServingPodCase is one grid row about a split and a revision with no
+// serving pod: the fixture and event that make the picture, the member and
+// revision that must serve no pod, the percent the member's traffic names
+// for that revision after the pass, and the percent on readOn when the row
+// names one.
+type noServingPodCase struct {
+	id      string
+	fixture func(t *testing.T) (*v1beta1.InferenceService, ReconcileInputs)
+	event   func(isvc *v1beta1.InferenceService, in *ReconcileInputs)
+	state   rollout.CanaryState
+	comp    v1beta1.ComponentType
+	hash    string
+	weight  int32
+	why     string
+	readOn  string
+	readsAs int32
+}
+
+func runNoServingPodCase(t *testing.T, c noServingPodCase) {
+	t.Helper()
+	isvc, in := c.fixture(t)
+	c.event(isvc, &in)
+	mustReconcile(t, isvc, in)
+	cs := rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent)
+	steps := len(isvc.Spec.Rollout.Groups[0].Canary.Steps)
+	if got := rollout.StateOf(cs, phaseOf(isvc), steps); got != c.state {
+		t.Fatalf("state %q, want %q", got, c.state)
+	}
+	serving := in.PerRevisionPods
+	if c.comp != v1beta1.EngineComponent {
+		serving = in.GroupReadyPerRevisionPods[c.comp]
+	}
+	if serving[c.hash] != 0 {
+		t.Fatalf("the picture is wrong: %s must serve no pod of %q, got %v", c.comp, c.hash, serving)
+	}
+	if got := weightOn(isvc, c.comp, c.hash); got != c.weight {
+		t.Fatalf("%s sends %d percent to %q, which has no serving pod; the decided reading is %d: %s", c.comp, got, c.hash, c.weight, c.why)
+	}
+	if c.readOn != "" {
+		if got := weightOn(isvc, c.comp, c.readOn); got != c.readsAs {
+			t.Fatalf("%s sends %d percent to %q, want %d: %s", c.comp, got, c.readOn, c.readsAs, c.why)
+		}
+	}
+}
+
+// TestTheSplitStandsOnARevisionWithNoServingPod reads the cells where the
+// executor leaves a weighted target on a revision none of the member's pods
+// serve, which the grid's own pass check refuses: a step's split under the
+// operator's pause with every canary pod lost, where the paused pass writes
+// nothing and whether the share should move is left open, and a
+// settled revert with nothing serving on either side, where there is
+// nothing to move the traffic onto. The paused cases record the current
+// behaviour.
+func TestTheSplitStandsOnARevisionWithNoServingPod(t *testing.T) {
+	cases := []noServingPodCase{
+		{id: "Serving[paused]/capacityDropped[allLost]", fixture: fixtureServingManualPaused, event: evCanaryPodsAllLost, state: rollout.CanaryStateServing,
+			comp: v1beta1.EngineComponent, hash: "new", weight: 50, why: "the paused pass writes nothing, so the step's share stays on the canary revision while no pod of it serves"},
+		{id: "Serving[pd,paused]/capacityDropped[allLost]", fixture: fixtureServingManualPDPaused, event: evDecoderCapacityLost, state: rollout.CanaryStateServing,
+			comp: v1beta1.DecoderComponent, hash: "decnew", weight: 50, why: "the paused pass writes nothing, so the decoder's share stays on its canary revision while no pod of it serves"},
+		{id: "RolledBack/stableGone[last]", fixture: fixtureRolledBack, event: evRolledBackStablePodsGone, state: rollout.CanaryStateRolledBack,
+			comp: v1beta1.EngineComponent, hash: "old", weight: 100, why: "nothing serves on either side after the revert, so the settled hold has nothing to move the traffic onto and the 100 percent stands until a stable pod serves again"},
+	}
+	for _, c := range cases {
+		t.Run(c.id, func(t *testing.T) { runNoServingPodCase(t, c) })
+	}
+}
+
+// TestTheSplitFollowsTheServingPods reads the cells where a stable revision
+// loses its last serving pod while the other revision serves, under a stop
+// and under a revert: the member's traffic goes to the revision that
+// serves, so no share names a revision with nothing behind it.
+func TestTheSplitFollowsTheServingPods(t *testing.T) {
+	cases := []noServingPodCase{
+		{id: "Failed[release]/stableGone[last]", fixture: fixtureFailedAtTheRelease, event: evStablePodsGone, state: rollout.CanaryStateFailed,
+			comp: v1beta1.EngineComponent, hash: "old", weight: 0, readOn: "new", readsAs: 100, why: "the stopped unit's traffic goes to the canary pods that serve when the last stable pod leaves"},
+		{id: "RollingBack/stableGone[last]", fixture: fixtureRollingBack, event: evStablePodsGone, state: rollout.CanaryStateRollingBack,
+			comp: v1beta1.EngineComponent, hash: "old", weight: 0, readOn: "new", readsAs: 100, why: "the revert rests the traffic on the rejected pods that serve while the stable revision has none"},
+		{id: "Failed[stableMissing]/stableGone[last]", fixture: fixtureFailedStableMissing, event: evStablePodsGone, state: rollout.CanaryStateFailed,
+			comp: v1beta1.EngineComponent, hash: "old", weight: 0, readOn: "new", readsAs: 100, why: "the stopped unit's traffic goes to the rejected pods that serve when the last stable pod leaves"},
+	}
+	for _, c := range cases {
+		t.Run(c.id, func(t *testing.T) { runNoServingPodCase(t, c) })
+	}
+}
+
+// evCanaryPodsAllLost: every canary pod of the step is lost at once while the
+// stable pods serve.
+func evCanaryPodsAllLost(_ *v1beta1.InferenceService, in *ReconcileInputs) {
+	in.PerRevisionPods = map[string]int32{"new": 0, "old": 2}
+}

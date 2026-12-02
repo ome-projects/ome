@@ -23,7 +23,6 @@ import (
 	fwkruntime "k8s.io/kubernetes/pkg/scheduler/framework/runtime"
 
 	schedclientset "sigs.k8s.io/scheduler-plugins/pkg/generated/clientset/versioned"
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 
 	"sigs.k8s.io/ome/scheduler/pkg/plugins/gangpack"
 )
@@ -51,7 +50,7 @@ func gangPackOptions(t *testing.T) []scheduler.Option {
 // release of gangs that have no pod left running every gcIntervalSeconds.
 func gangPackOptionsCollectingEvery(t *testing.T, gcIntervalSeconds int) []scheduler.Option {
 	t.Helper()
-	cfg, err := schedutil.NewDefaultSchedulerComponentConfig()
+	cfg, err := defaultSchedulerConfig()
 	if err != nil {
 		t.Fatalf("default scheduler config: %v", err)
 	}
@@ -68,7 +67,7 @@ func gangPackOptionsCollectingEvery(t *testing.T, gcIntervalSeconds int) []sched
 	})
 	return []scheduler.Option{
 		scheduler.WithProfiles(cfg.Profiles...),
-		scheduler.WithFrameworkOutOfTreeRegistry(fwkruntime.Registry{gangpack.Name: gangpack.New}),
+		scheduler.WithFrameworkOutOfTreeRegistry(fwkruntime.Registry{gangpack.Name: newGangPack}),
 	}
 }
 
@@ -102,7 +101,7 @@ func TestGangLandsInOneDomain(t *testing.T) {
 	}
 
 	// PodGroup declares the gang: 2 members, domain = the domainLabelKey label.
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)
@@ -152,9 +151,9 @@ func TestGangGateHoldsUntilComplete(t *testing.T) {
 		}
 	}
 
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
-	// Override MakePG's 10s default so the hold window below can't race the gate
+	// Give the test more than ten seconds so the hold window below can't race the gate
 	// timeout (which would unwind the lone member and mask the property).
 	longTimeout := int32(120)
 	pg.Spec.ScheduleTimeoutSeconds = &longTimeout
@@ -189,7 +188,7 @@ func TestLabeledGangWithMissingTopologyStaysPending(t *testing.T) {
 	if _, err := tc.ClientSet.CoreV1().Nodes().Create(tc.Ctx, makeGPUNode("it1", "a", 1), metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	pg := schedutil.MakePG("gang", ns, 1, nil, nil) // deliberately no topology annotation
+	pg := testPodGroup("gang", ns, 1) // deliberately no topology annotation
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)
 	}
@@ -225,7 +224,7 @@ func TestHeterogeneousGangChoosesDomainForEveryMember(t *testing.T) {
 			t.Fatalf("create node %s: %v", node.name, err)
 		}
 	}
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)
@@ -259,7 +258,7 @@ func TestHeterogeneousGangPreservesConstrainedSiblingNode(t *testing.T) {
 			t.Fatalf("create node %s: %v", name, err)
 		}
 	}
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)
@@ -297,7 +296,7 @@ func TestSplitBoundGangFailsClosed(t *testing.T) {
 			t.Fatalf("create node %s: %v", node.Name, err)
 		}
 	}
-	pg := schedutil.MakePG("gang", ns, 3, nil, nil)
+	pg := testPodGroup("gang", ns, 3)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)
@@ -330,7 +329,7 @@ func TestAssumedWaitersDoNotOpenPermitGate(t *testing.T) {
 			t.Fatalf("create node %s: %v", name, err)
 		}
 	}
-	pg := schedutil.MakePG("gang", ns, 4, nil, nil)
+	pg := testPodGroup("gang", ns, 4)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	timeout := int32(60)
 	pg.Spec.ScheduleTimeoutSeconds = &timeout
@@ -371,7 +370,7 @@ func TestIncompleteGangTimesOutThenRecovers(t *testing.T) {
 		}
 	}
 
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	// Short gate timeout: the hold window below spans several of them.
 	shortTimeout := int32(3)
@@ -445,7 +444,7 @@ func TestTwoGangsDoNotOverCommitDomain(t *testing.T) {
 	// timeout, is what we observe.
 	longTimeout := int32(60)
 	for _, name := range []string{"ga", "gb"} {
-		pg := schedutil.MakePG(name, ns, 3, nil, nil)
+		pg := testPodGroup(name, ns, 3)
 		pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 		pg.Spec.ScheduleTimeoutSeconds = &longTimeout
 		if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
@@ -514,7 +513,7 @@ func TestGangRecoversAfterSchedulerRestart(t *testing.T) {
 		}
 	}
 	// A 3-member PodGroup, generous timeout.
-	pg := schedutil.MakePG("gang", ns, 3, nil, nil)
+	pg := testPodGroup("gang", ns, 3)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	to := int32(120)
 	pg.Spec.ScheduleTimeoutSeconds = &to
@@ -563,7 +562,7 @@ func TestSurplusPodJoinsCompletedGang(t *testing.T) {
 			t.Fatalf("create node %s: %v", n, err)
 		}
 	}
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	to := int32(120)
 	pg.Spec.ScheduleTimeoutSeconds = &to
@@ -626,7 +625,7 @@ func TestNoFitGangReschedulesWhenCapacityFrees(t *testing.T) {
 			t.Fatalf("create blocker %s: %v", b.pod, err)
 		}
 	}
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	to := int32(600)
 	pg.Spec.ScheduleTimeoutSeconds = &to
@@ -691,7 +690,7 @@ func createGPUNodes(t *testing.T, tc *testContext, prefix, domain string, count 
 // domain, and timeout as the longest a member waits at the gate.
 func createPodGroupOf(t *testing.T, tc *testContext, ns, name string, members int32, timeout time.Duration) {
 	t.Helper()
-	pg := schedutil.MakePG(name, ns, members, nil, nil)
+	pg := testPodGroup(name, ns, members)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	seconds := int32(timeout.Seconds())
 	pg.Spec.ScheduleTimeoutSeconds = &seconds
@@ -1036,7 +1035,7 @@ const preemptionGateTimeout = 120 * time.Second
 // chart's default: gang preemption off.
 func gangPreemptionOptions(t *testing.T, maxInFlight int) []scheduler.Option {
 	t.Helper()
-	cfg, err := schedutil.NewDefaultSchedulerComponentConfig()
+	cfg, err := defaultSchedulerConfig()
 	if err != nil {
 		t.Fatalf("default scheduler config: %v", err)
 	}
@@ -1058,7 +1057,7 @@ func gangPreemptionOptions(t *testing.T, maxInFlight int) []scheduler.Option {
 	})
 	return []scheduler.Option{
 		scheduler.WithProfiles(cfg.Profiles...),
-		scheduler.WithFrameworkOutOfTreeRegistry(fwkruntime.Registry{gangpack.Name: gangpack.New}),
+		scheduler.WithFrameworkOutOfTreeRegistry(fwkruntime.Registry{gangpack.Name: newGangPack}),
 	}
 }
 
@@ -1231,12 +1230,57 @@ func preemptionDecisions(t *testing.T, result string) float64 {
 }
 
 // waitForPreemptionDecision polls until the counter for result is above before.
-func waitForPreemptionDecision(t *testing.T, tc *testContext, result string, before float64, timeout time.Duration) {
+func waitForPreemptionDecision(t *testing.T, tc *testContext, ns, result string, before float64, timeout time.Duration) {
 	t.Helper()
 	err := wait.PollUntilContextTimeout(tc.Ctx, 100*time.Millisecond, timeout, true,
 		func(context.Context) (bool, error) { return preemptionDecisions(t, result) > before, nil })
 	if err != nil {
-		t.Fatalf("no %q preemption decision within %s: %v", result, timeout, err)
+		logPreemptionState(t, tc, ns)
+		t.Fatalf("no %q preemption decision within %s: %v (counter %.0f, baseline %.0f)", result, timeout, err, preemptionDecisions(t, result), before)
+	}
+}
+
+// logPreemptionState captures API and queue state before teardown cancels the scheduler.
+func logPreemptionState(t *testing.T, tc *testContext, ns string) {
+	t.Helper()
+	q := tc.Scheduler.SchedulingQueue
+	_, summary := q.PendingPods()
+	t.Logf("scheduler queue after initial handler sync: %s", summary)
+	queues := map[string][]string{}
+	for _, profile := range tc.Scheduler.Profiles {
+		profile.IterateOverWaitingPods(func(w fwk.WaitingPod) {
+			if p := w.GetPod(); p.Namespace == ns {
+				queues[string(p.UID)] = append(queues[string(p.UID)], "permit@"+p.Spec.NodeName)
+			}
+		})
+	}
+	for name, pods := range map[string][]*v1.Pod{
+		"active": q.PodsInActiveQ(), "backoff": q.PodsInBackoffQ(),
+		"unschedulable": q.UnschedulablePods(), "in-flight": q.InFlightPods(),
+	} {
+		for _, p := range pods {
+			if p.Namespace == ns {
+				queues[string(p.UID)] = append(queues[string(p.UID)], name)
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(tc.Ctx, 5*time.Second)
+	defer cancel()
+	pods, err := tc.ClientSet.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Logf("list Pods: %v", err)
+	} else {
+		for _, p := range pods.Items {
+			t.Logf("pod %s uid=%s node=%q nominated=%q deleting=%v gates=%v queues=%v conditions=%v", p.Name, p.UID, p.Spec.NodeName, p.Status.NominatedNodeName, p.DeletionTimestamp, p.Spec.SchedulingGates, queues[string(p.UID)], p.Status.Conditions)
+		}
+	}
+	groups, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Logf("list PodGroups: %v", err)
+		return
+	}
+	for _, group := range groups.Items {
+		t.Logf("PodGroup %s uid=%s minMember=%d status=%+v", group.Name, group.UID, group.Spec.MinMember, group.Status)
 	}
 }
 
@@ -1385,7 +1429,7 @@ func TestGangPreemptionSurvivesASchedulerRestart(t *testing.T) {
 	heldBefore := preemptionDecisions(t, "held")
 	second := startPreemptionScheduler(t, 1)
 	defer second.teardown(t)
-	waitForPreemptionDecision(t, second, "held", heldBefore, 30*time.Second)
+	waitForPreemptionDecision(t, second, ns, "held", heldBefore, 30*time.Second)
 
 	createStandalonePod(t, second, ns, "intruder", lowPriority)
 	waitForPodRejected(t, second, ns, "intruder", "reserved for a forming gang", 30*time.Second)

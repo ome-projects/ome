@@ -7,11 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
@@ -232,5 +235,185 @@ func TestRepairInstanceStatusRepairsUndecodableObject(t *testing.T) {
 	}
 	if !equality.Semantic.DeepEqual(decoded.Status.InstanceStatuses, rows) || len(decoded.Status.Conditions) != 1 {
 		t.Fatalf("repaired object differs from the replacement or lost unrelated status: %+v", decoded.Status)
+	}
+}
+
+// A status repair reports whether its requested write succeeded.
+
+func TestRepairInstanceStatusCancelsInFlightWrite(t *testing.T) {
+	request, _ := repairWriteRequest(t)
+	requestContext, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts := 0
+	statusClient := interceptor.NewClient(nil, interceptor.Funcs{
+		SubResourceUpdate: func(writeContext context.Context, _ client.Client, _ string, _ client.Object, _ ...client.SubResourceUpdateOption) error {
+			attempts++
+			cancel()
+			return writeContext.Err()
+		},
+	})
+
+	outcome, err := RepairInstanceStatus(requestContext, statusClient, irstatus.EncodingDenseV1, 2, request, true)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, outcome)
+	require.Equal(t, 1, attempts)
+}
+
+// TestRepairInstanceStatusRefusals checks which error the operator sees first when several inputs are invalid.
+func TestRepairInstanceStatusRefusals(t *testing.T) {
+	live := fixtureIRWithRows("example", uniformFixtureRows(1))
+	columns := columnarTwin(t, live).Status
+	mixed := &v1beta1.InferenceReplicaStatus{InstanceStatuses: uniformFixtureRows(1), InstanceStatusColumns: columns.InstanceStatusColumns}
+	withCounts := &v1beta1.InferenceReplicaStatus{InstanceStatuses: uniformFixtureRows(1), Replicas: 1}
+	cases := []struct {
+		name        string
+		live        *v1beta1.InferenceReplica
+		version     string
+		replacement *v1beta1.InferenceReplicaStatus
+		want        string
+	}{
+		{"live object before version", nil, "", nil, "the live object is required"},
+		{"version before rows", live, "", nil, "a live resourceVersion precondition is required"},
+		{"missing replacement", live, "7", nil, "a replacement is required"},
+		{"rows with columns", live, "7", mixed, "the replacement is not a valid per-Instance representation: instance status representation is invalid"},
+		{"valid columns", live, "7", &columns, "the replacement is stored as ColumnarV2; the repair accepts a DenseV1 row set only"},
+		{"empty rows", live, "7", replacementOf(nil), "the replacement carries no rows; the repair never clears the per-Instance representation"},
+		{"above the bound", live, "7", replacementOf(uniformFixtureRows(2)), "the replacement carries 2 rows, above the configured maxDecodedInstances 1"},
+		{"rows with replica count", live, "7", withCounts, "the replacement must carry only instanceStatuses; every other status field is preserved from the live object"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			outcome, err := RepairInstanceStatus(t.Context(), nil, "", 1, InstanceStatusRepair{Live: testCase.live, ResourceVersion: testCase.version, Replacement: testCase.replacement}, true)
+			require.Nil(t, outcome)
+			require.EqualError(t, err, "InferenceReplica status repair refused: "+testCase.want)
+			require.ErrorIs(t, err, ErrInstanceStatusRepairRefused)
+		})
+	}
+}
+
+// TestRepairInstanceStatusRequiresTargetBeforeClient checks both refusals after the rows pass validation.
+func TestRepairInstanceStatusRequiresTargetBeforeClient(t *testing.T) {
+	request, _ := repairWriteRequest(t)
+	cases := []struct {
+		name   string
+		target irstatus.Encoding
+		cause  error
+		want   string
+	}{
+		{"missing target", "", ErrInstanceStatusTargetUnset, `default/example (target ""): InferenceReplica status write refused: no per-Instance status write target is configured`},
+		{"missing client", irstatus.EncodingDenseV1, ErrInstanceStatusRepairRefused, "InferenceReplica status repair refused: a client is required to apply"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			outcome, err := RepairInstanceStatus(t.Context(), nil, testCase.target, 0, request, true)
+			require.Nil(t, outcome)
+			require.EqualError(t, err, testCase.want)
+			require.ErrorIs(t, err, testCase.cause)
+		})
+	}
+}
+
+// repairWriteRequest uses different versions for the supplied precondition and the live copy.
+// The live object has three stored rows and the request supplies two replacements.
+func repairWriteRequest(t *testing.T) (InstanceStatusRepair, *v1beta1.InferenceReplica) {
+	t.Helper()
+	live := columnarTwin(t, fixtureIRWithRows("example", uniformFixtureRows(3)))
+	live.ResourceVersion = "11"
+	request := InstanceStatusRepair{Live: live, ResourceVersion: "7", Replacement: replacementOf(uniformFixtureRows(2))}
+	written := live.DeepCopy()
+	written.ResourceVersion = request.ResourceVersion
+	written.Status.InstanceStatusEncoding = nil
+	written.Status.InstanceStatusColumns = nil
+	written.Status.InstanceStatuses = uniformFixtureRows(2)
+	request.Replacement.InstanceStatuses[0].ReadyPodCount = 1
+	return request, written
+}
+
+func TestRepairInstanceStatusCountsStoredRowsAtLimit(t *testing.T) {
+	request, _ := repairWriteRequest(t)
+	outcome, err := RepairInstanceStatus(t.Context(), nil, irstatus.EncodingDenseV1, 3, request, false)
+	require.NoError(t, err)
+	require.Equal(t, string(irstatus.EncodingColumnarV2), outcome.StoredEncoding)
+	require.Equal(t, 3, outcome.StoredRows)
+	require.Equal(t, 2, outcome.ReplacementRows)
+}
+
+// TestRepairInstanceStatusWriteOutcome checks the full report and the single attempt allowed on apply.
+func TestRepairInstanceStatusWriteOutcome(t *testing.T) {
+	request, written := repairWriteRequest(t)
+	storedBytes, err := json.Marshal(&request.Live.Status)
+	require.NoError(t, err)
+	selectedBytes, err := json.Marshal(&written.Status)
+	require.NoError(t, err)
+	preview := InstanceStatusRepairOutcome{
+		StoredEncoding: "undecodable (cardinality_limit)", StoredRows: -1, StoredBytes: len(storedBytes),
+		ReplacementRows: 2, SelectedEncoding: irstatus.EncodingDenseV1, SelectedBytes: len(selectedBytes), ResourceVersion: "7",
+	}
+	applied := preview
+	applied.Applied, applied.ResourceVersion = true, "12"
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "inferencereplicas"}, "example", errors.New("version changed"))
+	failed := errors.New("status update failed")
+	cases := []repairWriteCase{
+		{name: "dry run never calls the client", want: &preview},
+		{name: "successful write reports the returned version", writes: 1, want: &applied},
+		{name: "conflict refuses the repair after one write", writes: 1, writeError: conflict, refused: true,
+			wantError: `InferenceReplica status repair refused: default/example changed since resourceVersion 7 was read; repeat the repair from a fresh live read: Operation cannot be fulfilled on inferencereplicas "example": version changed`},
+		{name: "other write error passes through", writes: 1, writeError: failed, wantError: failed.Error()},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) { testCase.checkWriteOutcome(t, request, written) })
+	}
+}
+
+type repairWriteCase struct {
+	name       string
+	writes     int
+	writeError error
+	want       *InstanceStatusRepairOutcome
+	wantError  string
+	refused    bool
+}
+
+// clientForWrite checks the submitted object. A preview fails on any call to its client.
+func (testCase repairWriteCase) clientForWrite(t *testing.T, written *v1beta1.InferenceReplica, attempts *int) client.Client {
+	t.Helper()
+	if testCase.writes == 0 {
+		return interceptor.NewClient(nil, interceptor.Funcs{SubResource: func(_ client.WithWatch, name string) client.SubResourceClient {
+			t.Fatalf("preview requested subresource %q", name)
+			return nil
+		}})
+	}
+	return interceptor.NewClient(nil, interceptor.Funcs{
+		SubResourceUpdate: func(_ context.Context, _ client.Client, subresource string, object client.Object, _ ...client.SubResourceUpdateOption) error {
+			*attempts++
+			require.Equal(t, "status", subresource)
+			require.Equal(t, written, object)
+			object.SetResourceVersion("12")
+			return testCase.writeError
+		},
+	})
+}
+
+// checkWriteOutcome compares both caller-owned inputs, every report field and the error returned to the operator.
+func (testCase repairWriteCase) checkWriteOutcome(t *testing.T, request InstanceStatusRepair, written *v1beta1.InferenceReplica) {
+	t.Helper()
+	beforeLive, beforeRows := request.Live.DeepCopy(), request.Replacement.DeepCopy()
+	attempts := 0
+	statusClient := testCase.clientForWrite(t, written, &attempts)
+	outcome, err := RepairInstanceStatus(t.Context(), statusClient, irstatus.EncodingDenseV1, 2, request, testCase.writes != 0)
+	require.Equal(t, testCase.want, outcome)
+	require.Equal(t, testCase.writes, attempts)
+	require.Equal(t, beforeLive, request.Live)
+	require.Equal(t, beforeRows, request.Replacement)
+	if testCase.writeError == nil {
+		require.NoError(t, err)
+		return
+	}
+	require.EqualError(t, err, testCase.wantError)
+	require.ErrorIs(t, err, testCase.writeError)
+	if testCase.refused {
+		require.ErrorIs(t, err, ErrInstanceStatusRepairRefused)
+	} else {
+		require.Same(t, testCase.writeError, err)
 	}
 }

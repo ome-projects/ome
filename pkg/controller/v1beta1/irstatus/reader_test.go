@@ -238,6 +238,55 @@ func TestGetDecodedCopyKeepsTheStoredFormBesideTheDecodedCopy(t *testing.T) {
 	}
 }
 
+func TestGetValidatedExpandsTheRowsFromOneRead(t *testing.T) {
+	rows := readerRows()
+	for _, stored := range []*v1beta1.InferenceReplica{denseFixture(rows), columnarFixture(t, rows)} {
+		c := fake.NewClientBuilder().WithScheme(readerTestScheme(t)).WithObjects(stored).Build()
+		reads := NewReader(c, NewDecoder(uint64(len(rows))))
+		key := client.ObjectKeyFromObject(stored)
+		want := &v1beta1.InferenceReplica{}
+		source, err := GetDecoded(t.Context(), reads, key, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := &v1beta1.InferenceReplica{}
+		expand, err := GetValidated(t.Context(), reads, key, got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !equality.Semantic.DeepEqual(got.Status, stored.Status) {
+			t.Fatal("validating the status changed its stored form")
+		}
+		if err := c.Delete(t.Context(), stored); err != nil {
+			t.Fatal(err)
+		}
+		if expand() != source || !equality.Semantic.DeepEqual(got, want) {
+			t.Fatalf("the expanded replica differs from the full read of %s", source)
+		}
+	}
+}
+
+func TestGetValidatedRejectsInvalidRowsBeforeExpansion(t *testing.T) {
+	rows := readerRows()
+	stored := columnarFixture(t, rows)
+	c := fake.NewClientBuilder().WithScheme(readerTestScheme(t)).WithObjects(stored).Build()
+	key := client.ObjectKeyFromObject(stored)
+	if expand, err := GetValidated(t.Context(), c, key, &v1beta1.InferenceReplica{}); expand != nil || err == nil {
+		t.Fatal("validation accepted columns without a row limit")
+	}
+	stored.Status.InstanceStatusColumns.Members = "1-0"
+	c = fake.NewClientBuilder().WithScheme(readerTestScheme(t)).WithObjects(stored).Build()
+	reads := NewReader(c, NewDecoder(uint64(len(rows))))
+	expand, err := GetValidated(t.Context(), reads, key, &v1beta1.InferenceReplica{})
+	if reason, ok := ErrorReasonOf(err); expand != nil || !ok || reason != ErrorReasonRangeOrder {
+		t.Fatalf("invalid row range returned %v", err)
+	}
+	key.Name = "absent"
+	if expand, err := GetValidated(t.Context(), reads, key, &v1beta1.InferenceReplica{}); expand != nil || !apierrors.IsNotFound(err) {
+		t.Fatalf("missing replica returned %v", err)
+	}
+}
+
 func TestGetDecodedKeepsAPIErrorIdentity(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(readerTestScheme(t)).Build()
 	_, err := GetDecoded(context.Background(), NewReader(c, NewDecoder(1)), client.ObjectKey{Namespace: "default", Name: "absent"}, &v1beta1.InferenceReplica{})

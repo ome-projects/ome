@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -272,7 +273,7 @@ func TestExternalServiceReconciler_buildExternalService(t *testing.T) {
 			description:        "should create LoadBalancer type external service with port from internal router service",
 		},
 		{
-			name: "fallback to default port when internal service not found",
+			name: "waits for the engine Service before exposing a port",
 			isvc: &v1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-service",
@@ -282,9 +283,8 @@ func TestExternalServiceReconciler_buildExternalService(t *testing.T) {
 					Engine: &v1beta1.EngineSpec{},
 				},
 			},
-			internalService:    nil, // No internal service
-			expectedTargetPort: constants.CommonISVCPort,
-			description:        "should fallback to default port when internal service not found",
+			internalService: nil, // No internal service
+			description:     "the external Service waits for its target",
 		},
 	}
 
@@ -302,6 +302,11 @@ func TestExternalServiceReconciler_buildExternalService(t *testing.T) {
 			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), ingressConfig, nil)
 			service, err := reconciler.buildExternalService(context.TODO(), tt.isvc)
 
+			if tt.internalService == nil {
+				assert.True(t, apierrors.IsNotFound(err))
+				assert.Nil(t, service)
+				return
+			}
 			assert.NoError(t, err, "should not return error when building external service")
 			assert.NotNil(t, service, "external service should not be nil")
 			assert.Equal(t, tt.isvc.Name, service.Name, "service name should match InferenceService name")
@@ -522,4 +527,34 @@ func TestExternalServiceReconciler_Reconcile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The external service waits for the port of its target.
+
+func TestExternalServiceWaitsForTheTargetPort(t *testing.T) {
+	ctx := context.Background()
+	isvc := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "default"},
+		Spec:       v1beta1.InferenceServiceSpec{Engine: &v1beta1.EngineSpec{}},
+	}
+	internal := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "model-engine", Namespace: isvc.Namespace}}
+	c := fakeclient.New(t, fakeclient.WithObjects(internal))
+	r := NewExternalServiceReconciler(c, nil, c.Scheme(), &controllerconfig.IngressConfig{DisableIngressCreation: true}, nil)
+	require.ErrorContains(t, r.Reconcile(ctx, isvc), "declares no port")
+	external := &corev1.Service{}
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(isvc), external)))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(internal), internal))
+	internal.Spec.Ports = []corev1.ServicePort{{Port: 8000}}
+	require.NoError(t, c.Update(ctx, internal))
+	require.NoError(t, r.Reconcile(ctx, isvc))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(isvc), external))
+	require.Equal(t, int32(8000), external.Spec.Ports[0].Port)
+	require.Equal(t, int32(8000), external.Spec.Ports[0].TargetPort.IntVal)
+
+	version := external.ResourceVersion
+	require.NoError(t, c.Delete(ctx, internal))
+	require.True(t, apierrors.IsNotFound(r.Reconcile(ctx, isvc)))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(isvc), external))
+	require.Equal(t, version, external.ResourceVersion)
+	require.Equal(t, int32(8000), external.Spec.Ports[0].TargetPort.IntVal)
 }

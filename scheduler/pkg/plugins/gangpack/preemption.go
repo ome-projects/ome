@@ -2,8 +2,10 @@ package gangpack
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -12,7 +14,9 @@ import (
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/util/retry"
 	resourcehelper "k8s.io/component-helpers/resource"
 	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
 	"k8s.io/klog/v2"
@@ -21,6 +25,7 @@ import (
 	v1helper "k8s.io/kubernetes/pkg/apis/core/v1/helper"
 	schedutil "k8s.io/kubernetes/pkg/scheduler/util"
 
+	"sigs.k8s.io/ome/scheduler/pkg/placement"
 	"sigs.k8s.io/ome/scheduler/pkg/preemption"
 )
 
@@ -98,9 +103,12 @@ type candidate struct {
 // preemptionPlan is one decision: the gang, the domain held for it, and the
 // units evicted from the domain.
 type preemptionPlan struct {
-	gang   gangInfo
-	domain string
-	evict  []*candidate
+	gang                    gangInfo
+	domain                  string
+	evict                   []*candidate
+	id                      uint64
+	retry                   bool
+	highestSelectedPriority int32
 }
 
 // preempt frees one domain for the pod's gang when preemption is configured
@@ -127,9 +135,8 @@ func (g *GangPack) preempt(ctx context.Context, state framework.CycleState, pod 
 		return noNomination(), framework.NewStatus(framework.Success,
 			"holding domain "+plan.domain+" for gang "+plan.gang.key+" while pods there shut down")
 	}
-	evicted := g.evict(ctx, pod, plan)
+	evicted, _ := g.evict(ctx, pod, plan, g.podsToEvict(plan))
 	gangPreemptionTotal.WithLabelValues(preemptionEvicted).Inc()
-	gangPreemptionEvictedPods.Add(float64(evicted))
 	klog.FromContext(ctx).V(2).Info("gangpack.preempt", "gang", plan.gang.key, "domain", plan.domain,
 		"evictedUnits", unitKeys(plan.evict), "evictedPods", evicted)
 	return noNomination(), framework.NewStatus(framework.Success,
@@ -166,14 +173,16 @@ func (g *GangPack) planPreemption(state framework.CycleState, pod *v1.Pod) (*pre
 		return nil, refusal{result: preemptionNoDomain,
 			message: "no domain can be freed for gang " + gang.key + " by evicting lower-priority pods"}
 	}
-	plan := &preemptionPlan{gang: gang, domain: choice.Domain}
+	plan := &preemptionPlan{gang: gang, domain: choice.Domain, highestSelectedPriority: math.MinInt32}
 	for _, u := range choice.Evict {
 		plan.evict = append(plan.evict, units[u.Key])
 	}
 	until := g.clock().Add(g.holdDuration(plan, room))
-	if _, ok := g.assignments.Hold(gang.placementGang(), choice.Domain, room.need, room.view.names(choice.Domain), until); !ok {
+	id, ok := g.assignments.Hold(gang.placementGang(), choice.Domain, room.need, room.view.names(choice.Domain), until)
+	if !ok {
 		return nil, refusal{message: "domain " + choice.Domain + " was reserved by another gang"}
 	}
+	plan.id = id
 	return plan, refusal{}
 }
 
@@ -333,32 +342,72 @@ func (g *GangPack) holdDuration(plan *preemptionPlan, room *noRoomState) time.Du
 	return shutdown + plan.gang.timeout
 }
 
-// evict removes every pod of each evicted unit, in parallel, and returns how
-// many it removed. An evicted gang's members not yet on a node go too, so no
-// part of the gang is left behind. A pod waiting at a Permit gate is rejected
-// there; any other pod is marked with the scheduler's disruption condition,
-// then deleted under its UID, so a pod recreated under the same name is never
-// deleted in its place.
-func (g *GangPack) evict(ctx context.Context, preemptor *v1.Pod, plan *preemptionPlan) int {
-	pods := g.podsToEvict(plan)
+// The reservation keeps the original pods whose eviction failed.
+// The scheduler can retry those requests while the reservation lasts.
+func (g *GangPack) evict(ctx context.Context, preemptor *v1.Pod, plan *preemptionPlan, pods []*v1.Pod) (int, bool) {
 	var (
-		mu      sync.Mutex
 		evicted int
+		mu      sync.Mutex
+		pending []placement.EvictionPod
 		wg      sync.WaitGroup
 	)
+	highest := plan.highestSelectedPriority
 	for _, pod := range pods {
-		wg.Add(1)
-		go func(pod *v1.Pod) {
-			defer wg.Done()
-			if g.evictPod(ctx, preemptor, pod, plan) {
-				mu.Lock()
+		// A selected gang can include a member still waiting for a node.
+		highest = max(highest, corev1helpers.PodPriority(pod))
+		wg.Go(func() {
+			result := g.evictPod(ctx, preemptor, pod, plan)
+			mu.Lock()
+			defer mu.Unlock()
+			switch result {
+			case podEvictionAccepted:
 				evicted++
-				mu.Unlock()
+			case podEvictionFailed:
+				pending = append(pending, placement.EvictionPod{
+					ObjectReference: v1.ObjectReference{Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID},
+					Group:           pod.Labels[podGroupLabel],
+				})
 			}
-		}(pod)
+		})
 	}
 	wg.Wait()
-	return evicted
+	g.assignments.SetPendingEvictions(plan.id, placement.EvictionRequests{Pods: pending, HighestPriority: highest})
+	gangPreemptionEvictedPods.Add(float64(evicted))
+	return evicted, len(pending) == 0
+}
+
+func (g *GangPack) retryPendingEvictions(ctx context.Context, gang gangInfo, preemptor *v1.Pod, nodes []framework.NodeInfo) *framework.Status {
+	domain, id, pending := g.assignments.PendingEvictions(gang.placementGang(), g.clock())
+	if len(pending.Pods) == 0 || !slices.ContainsFunc(nodes, func(info framework.NodeInfo) bool {
+		return info != nil && domainOf(info.Node(), gang.topologyKey) == domain
+	}) {
+		return nil
+	}
+	lister := g.handle.SharedInformerFactory().Core().V1().Pods().Lister()
+	var pods []*v1.Pod
+	for _, ref := range pending.Pods {
+		pod, err := lister.Pods(ref.Namespace).Get(ref.Name)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return framework.AsStatus(err)
+		}
+		if pod.UID == ref.UID && pod.DeletionTimestamp == nil && pod.Labels[podGroupLabel] == ref.Group {
+			pods = append(pods, pod)
+		}
+	}
+	highest := pending.HighestPriority
+	never := preemptor.Spec.PreemptionPolicy != nil && *preemptor.Spec.PreemptionPolicy == v1.PreemptNever
+	if len(pods) > 0 && (never || corev1helpers.PodPriority(preemptor) <= highest) {
+		return framework.NewStatus(framework.Unschedulable,
+			"waiting for a member of gang "+gang.key+" that can retry the pod evictions in domain "+domain)
+	}
+	plan := &preemptionPlan{gang: gang, domain: domain, id: id, retry: true, highestSelectedPriority: highest}
+	if _, finished := g.evict(ctx, preemptor, plan, pods); !finished && g.evictionActive(plan) {
+		return framework.NewStatus(framework.Error, "the scheduler could not remove all selected pods for gang "+gang.key+" in domain "+domain+". It will retry. Check the scheduler log if this continues")
+	}
+	return nil
 }
 
 // podsToEvict lists every pod of the plan's evicted units once: the pods on
@@ -393,12 +442,27 @@ func (g *GangPack) podsToEvict(plan *preemptionPlan) []*v1.Pod {
 	return out
 }
 
-// evictPod removes one pod and reports whether it is gone or going.
-func (g *GangPack) evictPod(ctx context.Context, preemptor, pod *v1.Pod, plan *preemptionPlan) bool {
+func (g *GangPack) evictionActive(plan *preemptionPlan) bool {
+	return g.assignments.EvictionActive(plan.gang.key, plan.id, g.clock())
+}
+
+type podEvictionResult int
+
+const (
+	podEvictionFailed podEvictionResult = iota
+	podAlreadyGone
+	podEvictionAccepted
+)
+
+// A pod already gone needs no retry. Only an accepted eviction counts toward the scheduler's total.
+func (g *GangPack) evictPod(ctx context.Context, preemptor, pod *v1.Pod, plan *preemptionPlan) podEvictionResult {
+	if !g.evictionActive(plan) {
+		return podEvictionFailed
+	}
 	logger := klog.FromContext(ctx)
 	if wp := g.handle.GetWaitingPod(pod.UID); wp != nil {
 		wp.Reject(Name, "preempted by gang "+plan.gang.key)
-		return true
+		return podEvictionAccepted
 	}
 	cs := g.handle.ClientSet()
 	condition := &v1.PodCondition{
@@ -408,27 +472,62 @@ func (g *GangPack) evictPod(ctx context.Context, preemptor, pod *v1.Pod, plan *p
 		Reason:             v1.PodReasonPreemptionByScheduler,
 		Message:            fmt.Sprintf("%s: preempting to free domain %s for gang %s", preemptor.Spec.SchedulerName, plan.domain, plan.gang.key),
 	}
-	status := pod.Status.DeepCopy()
-	if apipod.UpdatePodCondition(status, condition) {
-		if err := schedutil.PatchPodStatus(ctx, cs, pod.Name, pod.Namespace, &pod.Status, status); err != nil {
+	pre := metav1.Preconditions{UID: &pod.UID}
+	if plan.retry && pod.ResourceVersion != "" {
+		pre.ResourceVersion = &pod.ResourceVersion
+	}
+	if apipod.UpdatePodCondition(pod.Status.DeepCopy(), condition) {
+		if err := g.markForEviction(ctx, pod, condition, plan, &pre); err != nil {
 			if apierrors.IsNotFound(err) {
-				return true
+				return podAlreadyGone
 			}
 			logger.Error(err, "Could not mark a pod for eviction by preemption", "pod", klog.KObj(pod), "gang", plan.gang.key)
-			return false
+			return podEvictionFailed
 		}
 	}
-	uid := pod.UID
-	err := cs.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if !g.evictionActive(plan) {
+		return podEvictionFailed
+	}
+	err := cs.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{Preconditions: &pre})
+	if apierrors.IsNotFound(err) {
+		return podAlreadyGone
+	}
+	if err != nil {
 		logger.Error(err, "Could not delete a pod evicted by preemption", "pod", klog.KObj(pod), "gang", plan.gang.key)
-		return false
+		return podEvictionFailed
 	}
 	if recorder := g.handle.EventRecorder(); recorder != nil {
 		recorder.Eventf(pod, preemptor, v1.EventTypeNormal, "Preempted", "Preempting",
 			"Preempted by gang %s to free domain %s", plan.gang.key, plan.domain)
 	}
-	return true
+	return podEvictionAccepted
+}
+
+// A name can pass to a replacement between the cache read and the write.
+// The API checks the selected UID on the disruption condition as well as the delete.
+func (g *GangPack) markForEviction(ctx context.Context, pod *v1.Pod, condition *v1.PodCondition, plan *preemptionPlan, pre *metav1.Preconditions) error {
+	metadata := map[string]string{"uid": string(pod.UID)}
+	if pre.ResourceVersion != nil {
+		metadata["resourceVersion"] = *pre.ResourceVersion
+	}
+	patch, err := json.Marshal(map[string]any{
+		"metadata": metadata,
+		"status":   map[string][]v1.PodCondition{"conditions": {*condition}},
+	})
+	if err != nil {
+		return err
+	}
+	pods := g.handle.ClientSet().CoreV1().Pods(pod.Namespace)
+	return retry.OnError(retry.DefaultBackoff, schedutil.Retriable, func() error {
+		if !g.evictionActive(plan) {
+			return nil
+		}
+		marked, err := pods.Patch(ctx, pod.Name, types.StrategicMergePatchType, patch, metav1.PatchOptions{}, "status")
+		if err == nil && pre.ResourceVersion != nil {
+			pre.ResourceVersion = &marked.ResourceVersion
+		}
+		return err
+	})
 }
 
 func unitKeys(units []*candidate) []string {

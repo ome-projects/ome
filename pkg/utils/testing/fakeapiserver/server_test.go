@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,9 +53,10 @@ func startCache(t *testing.T, server *fakeapiserver.Server, scheme *runtime.Sche
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() { _ = c.Start(ctx) }()
+	ctx := t.Context()
+	var running sync.WaitGroup
+	running.Go(func() { _ = c.Start(ctx) })
+	t.Cleanup(running.Wait)
 	for _, obj := range []client.Object{&corev1.Pod{}, &v1beta1.InferenceReplica{}} {
 		if _, err := c.GetInformer(ctx, obj); err != nil {
 			t.Fatal(err)
@@ -194,13 +197,23 @@ func TestForgetRefusesTheNextListUntilLoad(t *testing.T) {
 	if resp := get(t, host+"/api/v1/pods"); resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("list after Forget: status %d, want 500", resp.StatusCode)
 	}
+	// A discovery request shares the log with the two pod lists.
+	if resp := get(t, host+"/api"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /api returned %d, want 404", resp.StatusCode)
+	}
 	server.Load(pod("a"))
 	if resp := get(t, host+"/api/v1/pods"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("list after Load: status %d, want 200", resp.StatusCode)
 	}
-	requests := server.Requests()
-	if len(requests) != 2 || !requests[0].Refused || requests[1].Refused {
-		t.Fatalf("requests = %+v, want the refused list then the served one", requests)
+	podRequests := slices.DeleteFunc(server.Requests(), func(r fakeapiserver.Request) bool {
+		return r.Resource != "pods"
+	})
+	want := []fakeapiserver.Request{
+		{Verb: fakeapiserver.VerbList, Resource: "pods", Refused: true},
+		{Verb: fakeapiserver.VerbList, Resource: "pods"},
+	}
+	if !slices.Equal(podRequests, want) {
+		t.Fatalf("pod requests = %+v, want %+v", podRequests, want)
 	}
 }
 

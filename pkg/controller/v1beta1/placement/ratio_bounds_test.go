@@ -5,54 +5,11 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/placement/allocation"
 )
-
-type bounds = map[v1beta1.ComponentType]plannedBound
-
-// weightedTermsOn builds one term per named member with the given weights.
-func weightedTermsOn(weights map[string]v1beta1.ClusterAffinityWeights) []v1beta1.ClusterAffinityTerm {
-	var out []v1beta1.ClusterAffinityTerm
-	for _, name := range sortedKeys(weights) {
-		w := weights[name]
-		out = append(out, v1beta1.ClusterAffinityTerm{
-			Weights:     &w,
-			MatchFields: []v1beta1.ClusterSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{name}}},
-		})
-	}
-	return out
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	var out []string
-	for name := range m {
-		out = append(out, name)
-	}
-	slices.Sort(out)
-	return out
-}
-
-// engineRatios gives each named member the given engine ratio.
-func engineRatios(ratios map[string]*v1beta1.ReplicaRatio) []v1beta1.ClusterAffinityTerm {
-	weights := map[string]v1beta1.ClusterAffinityWeights{}
-	for name, r := range ratios {
-		weights[name] = v1beta1.ClusterAffinityWeights{Engine: r}
-	}
-	return weightedTermsOn(weights)
-}
-
-// engineRatioSource is an engine-only ratio-form Split source.
-func engineRatioSource(minimum, maximum int, terms []v1beta1.ClusterAffinityTerm) *v1beta1.InferenceService {
-	source := ratioSplitSource(minimum, nil)
-	source.Spec.Decoder = nil
-	source.Spec.Engine.MaxReplicas = maximum
-	source.Spec.Placement.ClusterAffinity = terms
-	return source
-}
 
 func membersNamed(names ...string) []v1beta1.WorkloadCluster {
 	var out []v1beta1.WorkloadCluster
@@ -60,47 +17,6 @@ func membersNamed(names ...string) []v1beta1.WorkloadCluster {
 		out = append(out, wc(name, true, map[string]string{"accelerator": "gpu-a"}))
 	}
 	return out
-}
-
-// settledOn plans the source over the clusters and settles every member at its
-// desired share.
-func settledOn(t *testing.T, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster) []v1beta1.CandidatePlacement {
-	t.Helper()
-	proposal, err := desiredSplitPlan(source, clusters, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []v1beta1.CandidatePlacement
-	for _, name := range sortedKeys(proposal.Assignments) {
-		a := proposal.Assignments[name]
-		a.CurrentReplicas = a.DesiredReplicas
-		out = append(out, v1beta1.CandidatePlacement{Cluster: name, Allocation: &a})
-	}
-	return out
-}
-
-// boundsOf returns the planned bounds of each named member.
-func boundsOf(t *testing.T, source *v1beta1.InferenceService, candidates []v1beta1.CandidatePlacement, names ...string) map[string]bounds {
-	t.Helper()
-	out := map[string]bounds{}
-	for _, candidate := range candidates {
-		if !slices.Contains(names, candidate.Cluster) {
-			continue
-		}
-		got, err := splitPlannedBounds(source, candidates, candidate, nil)
-		if err != nil {
-			t.Fatalf("%s: %v", candidate.Cluster, err)
-		}
-		out[candidate.Cluster] = got
-	}
-	return out
-}
-
-func checkBounds(t *testing.T, want, got map[string]bounds) {
-	t.Helper()
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Fatalf("bounds mismatch (-want +got):\n%s", diff)
-	}
 }
 
 func TestRatioBoundsSummaryExample(t *testing.T) {

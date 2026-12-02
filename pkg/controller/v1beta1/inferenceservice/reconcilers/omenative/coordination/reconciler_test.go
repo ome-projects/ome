@@ -1,24 +1,40 @@
 package coordination
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	gotypes "go/types"
+	"maps"
+	"math/rand/v2"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -27,11 +43,16 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus/irstatustest"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/rollout"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 func TestReconcile_NilISVCErrors(t *testing.T) {
@@ -325,31 +346,6 @@ func TestReconcile_GCsOrphanWhenRevisionSetLooksConverged(t *testing.T) {
 		if !apierrors.IsNotFound(err) {
 			t.Errorf("orphan Service %s must be deleted, Get returned %v", name, err)
 		}
-	}
-}
-
-// perRevisionServiceFixture builds a per-revision Service carrying the labels
-// gcOrphanedPerRevisionServices selects on, so the sweep can find it.
-func perRevisionServiceFixture(isvc *v1beta1.InferenceService, component v1beta1.ComponentType, revisionHash, name string) runtime.Object {
-	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: isvc.Namespace,
-			Labels: map[string]string{
-				constants.InferenceServicePodLabelKey: isvc.Name,
-				constants.OMEComponentLabel:           string(component),
-				query.LabelManagedBy:                  query.ManagedByOMENative,
-				query.LabelRevisionHash:               revisionHash,
-			},
-		},
-		Spec: corev1.ServiceSpec{
-			Selector: map[string]string{
-				constants.InferenceServicePodLabelKey: isvc.Name,
-				constants.OMEComponentLabel:           string(component),
-				query.LabelManagedBy:                  query.ManagedByOMENative,
-				query.LabelRevisionHash:               revisionHash,
-			},
-		},
 	}
 }
 
@@ -1059,60 +1055,6 @@ func TestReconcile_ClearsStaleCoordinationStatusWhenGroupsGone(t *testing.T) {
 	}
 }
 
-func testOMENativeISVC() *v1beta1.InferenceService {
-	isvc := testReconcilerISVC()
-	isvc.Spec.Engine = &v1beta1.EngineSpec{
-		ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
-			Annotations: map[string]string{
-				constants.DeploymentMode: string(constants.OMENative),
-			},
-		},
-	}
-	return isvc
-}
-
-func testReconcilerISVC() *v1beta1.InferenceService {
-	return &v1beta1.InferenceService{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "llama",
-			Namespace: "prod",
-			UID:       types.UID("llama-uid"),
-		},
-	}
-}
-
-func testOMENativeModes(components ...v1beta1.ComponentType) map[v1beta1.ComponentType]constants.DeploymentModeType {
-	modes := make(map[v1beta1.ComponentType]constants.DeploymentModeType, len(components))
-	for _, component := range components {
-		modes[component] = constants.OMENative
-	}
-	return modes
-}
-
-// buildPod returns a Running+Ready pod (the realistic steady state):
-// the traffic writer weighs only READY pods, so a status-less fixture
-// would carry zero weight.
-func buildPod(isvc *v1beta1.InferenceService, component v1beta1.ComponentType, revisionHash string, idx int) runtime.Object {
-	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName(isvc.Name, component, idx),
-			Namespace: isvc.Namespace,
-			Labels: map[string]string{
-				constants.InferenceServicePodLabelKey: isvc.Name,
-				constants.OMEComponentLabel:           string(component),
-				query.LabelManagedBy:                  query.ManagedByOMENative,
-				query.LabelRevisionHash:               revisionHash,
-			},
-		},
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			Conditions: []corev1.PodCondition{
-				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
-			},
-		},
-	}
-}
-
 func buildRunnerPod(isvc *v1beta1.InferenceService, component v1beta1.ComponentType, revisionHash string, idx int, runner v1beta1.RunnerName, ordinal string) *corev1.Pod {
 	pod := buildPod(isvc, component, revisionHash, idx).(*corev1.Pod)
 	pod.Labels[query.LabelRunner] = string(runner)
@@ -1120,27 +1062,6 @@ func buildRunnerPod(isvc *v1beta1.InferenceService, component v1beta1.ComponentT
 		pod.Labels[query.LabelPodOrdinal] = ordinal
 	}
 	return pod
-}
-
-func podName(isvc string, component v1beta1.ComponentType, idx int) string {
-	return isvc + "-" + string(component) + "-pod-" + strconv.Itoa(idx)
-}
-
-func testClient(objs ...runtime.Object) client.Client {
-	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		panic(err)
-	}
-	if err := appsv1.AddToScheme(scheme); err != nil {
-		panic(err)
-	}
-	if err := discoveryv1.AddToScheme(scheme); err != nil {
-		panic(err)
-	}
-	if err := v1beta1.AddToScheme(scheme); err != nil {
-		panic(err)
-	}
-	return fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objs...).Build()
 }
 
 // listCountingClient wraps a client.Client and counts Service LIST calls so
@@ -1682,18 +1603,6 @@ func TestCollectFailedInstanceIndices_EmptyOnNoFailures(t *testing.T) {
 	}
 }
 
-// ratioGroup is the two-member RatioBalanced group the reference tests read.
-func ratioGroup(components ...v1beta1.ComponentType) ResolvedGroup {
-	return ResolvedGroup{
-		Name:       "0",
-		Components: components,
-		Policy:     v1beta1.CoordinationPolicyBlueGreen,
-		Pacing: v1beta1.CoordinationPacing{
-			Type: v1beta1.CoordinationPacingRatioBalanced,
-		},
-	}
-}
-
 // replicaWithCounts is a member's replica whose spec asks for `desired`
 // Instances while its status reports `rows` of them.
 func replicaWithCounts(c v1beta1.ComponentType, desired, rows int32) *v1beta1.InferenceReplica {
@@ -2057,20 +1966,6 @@ func buildReadyPod(isvc *v1beta1.InferenceService, component v1beta1.ComponentTy
 		p.Status = corev1.PodStatus{Phase: corev1.PodPending}
 	}
 	return p
-}
-
-// failingIRClient wraps a client.Client and fails every InferenceReplica
-// Get with a non-NotFound error, modeling a flaky apiserver / cache read.
-// Everything else (pods, Services) passes through.
-type failingIRClient struct {
-	client.Client
-}
-
-func (c *failingIRClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*v1beta1.InferenceReplica); ok {
-		return errors.New("simulated apiserver failure")
-	}
-	return c.Client.Get(ctx, key, obj, opts...)
 }
 
 // TestReconcile_IRReadErrorFailsReconcile pins the fail-closed contract:
@@ -3230,93 +3125,6 @@ func TestReconcile_ARemovedGroupIsPrunedFromEveryPhase(t *testing.T) {
 	}
 }
 
-// chainMemberIR is one chain member's replica with two Instances on the
-// running revision, its current and update revisions by hash, and a Ready
-// condition in the given state since the given instant. The rows and the
-// counters follow the condition: Ready rows while it is True, Pending rows
-// and no Ready pod otherwise. The parent-generation annotation matches the
-// service, so the replica-side gate reads the replica as fresh.
-func chainMemberIR(isvc *v1beta1.InferenceService, c v1beta1.ComponentType, currentHash, updateHash, runningHash string, ready metav1.ConditionStatus, since time.Time) *v1beta1.InferenceReplica {
-	ir := &v1beta1.InferenceReplica{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: irprojector.InferenceReplicaName(isvc.Name, c), Namespace: isvc.Namespace,
-			Annotations: parentGenAnnotation(isvc.Generation),
-		},
-		Spec: v1beta1.InferenceReplicaSpec{Replicas: int32Ptr(2)},
-		Status: v1beta1.InferenceReplicaStatus{
-			Replicas:        2,
-			CurrentRevision: isvc.Name + "-" + string(c) + "-" + currentHash,
-			UpdateRevision:  isvc.Name + "-" + string(c) + "-" + updateHash,
-		},
-	}
-	setChainMemberRows(ir, runningHash, ready, since)
-	return ir
-}
-
-// setChainMemberRows writes a chain member's rows, counters and Ready
-// condition for the given readiness: every Instance Ready on the running
-// revision while the condition is True, Pending with no Ready pod otherwise.
-func setChainMemberRows(ir *v1beta1.InferenceReplica, runningHash string, ready metav1.ConditionStatus, since time.Time) {
-	running := ir.Name + "-" + runningHash
-	phase, n := v1beta1.OMENativeInstanceReady, int32(2)
-	if ready != metav1.ConditionTrue {
-		phase, n = v1beta1.OMENativeInstancePending, 0
-	}
-	ir.Status.ReadyReplicas, ir.Status.ServingReplicas, ir.Status.AvailableReplicas = n, n, n
-	ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = 0, 0
-	if running == ir.Status.UpdateRevision {
-		ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = 2, n
-	}
-	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
-		{Index: 0, Phase: phase, RunningRevision: running},
-		{Index: 1, Phase: phase, RunningRevision: running},
-	}
-	reason := "AllInstancesReady"
-	if ready != metav1.ConditionTrue {
-		reason = "NoInstanceReady"
-	}
-	ir.Status.Conditions = []metav1.Condition{{Type: conditionReady, Status: ready, Reason: reason, LastTransitionTime: metav1.NewTime(since)}}
-}
-
-// setChainMemberReadiness rewrites a stored chain member's readiness: its
-// rows, counters and Ready condition, as the replica controller publishes
-// them when every pod leaves rotation or serves again.
-func setChainMemberReadiness(ctx context.Context, t *testing.T, c client.Client, ir *v1beta1.InferenceReplica, runningHash string, ready metav1.ConditionStatus, since time.Time) {
-	t.Helper()
-	live := &v1beta1.InferenceReplica{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(ir), live); err != nil {
-		t.Fatalf("read replica %s: %v", ir.Name, err)
-	}
-	setChainMemberRows(live, runningHash, ready, since)
-	if err := c.Update(ctx, live); err != nil {
-		t.Fatalf("write replica %s: %v", ir.Name, err)
-	}
-}
-
-// chainPods are the two pods of each chain member on the given revision.
-func chainPods(isvc *v1beta1.InferenceService, decoderHash, engineHash string) []runtime.Object {
-	return []runtime.Object{
-		buildPod(isvc, v1beta1.DecoderComponent, decoderHash, 0), buildPod(isvc, v1beta1.DecoderComponent, decoderHash, 1),
-		buildPod(isvc, v1beta1.EngineComponent, engineHash, 0), buildPod(isvc, v1beta1.EngineComponent, engineHash, 1),
-	}
-}
-
-// sequentialChainPass runs one coordination pass over a chain at the given
-// offset from t0 and checks the composite phase the group writes.
-func sequentialChainPass(ctx context.Context, t *testing.T, isvc *v1beta1.InferenceService, c client.Client, t0 time.Time, at time.Duration, want string) {
-	t.Helper()
-	in := ReconcileInputs{ISVC: isvc, Client: c, Reader: c, Now: t0.Add(at), ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent, v1beta1.DecoderComponent)}
-	if _, err := Reconcile(ctx, in); err != nil {
-		t.Fatalf("pass at t+%s: %v", at, err)
-	}
-	if isvc.Status.RolloutCoordination == nil || len(isvc.Status.RolloutCoordination.Groups) != 1 {
-		t.Fatalf("pass at t+%s: expected one group entry; got %+v", at, isvc.Status.RolloutCoordination)
-	}
-	if got := isvc.Status.RolloutCoordination.Groups[0].CompositePhase; got != want {
-		t.Fatalf("at t+%s the group reads %q, want %q (message %q)", at, got, want, isvc.Status.RolloutCoordination.Groups[0].Message)
-	}
-}
-
 // A Sequential chain's wait after a finished member runs from the instant
 // that member first read done, and a readiness loss of the member afterwards
 // neither cuts the wait short nor starts it over. Decoder then engine, both
@@ -3539,4 +3347,1939 @@ func TestGroupPhase_AHeldMemberKeepsThePhaseItsRowsCompute(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Stored row formats give the same group observations and gate decisions.
+
+// columnarTwin stores the same logical rows as ir in the ColumnarV2
+// representation, exactly as a ColumnarV2-target writer would persist them.
+func columnarTwin(t *testing.T, ir *v1beta1.InferenceReplica) *v1beta1.InferenceReplica {
+	t.Helper()
+	twin := ir.DeepCopy()
+	columns, err := irstatus.EncodeColumns(twin.Status.InstanceStatuses, uint64(len(twin.Status.InstanceStatuses)))
+	if err != nil {
+		t.Fatalf("encode columns for %s: %v", ir.Name, err)
+	}
+	encoding := v1beta1.InstanceStatusEncodingColumnarV2
+	twin.Status.InstanceStatuses = nil
+	twin.Status.InstanceStatusEncoding = &encoding
+	twin.Status.InstanceStatusColumns = columns
+	return twin
+}
+
+// columnarClientFrom rebuilds a fake client whose InferenceReplicas are the
+// ColumnarV2 twins of those in dense, keeping every other object. The
+// returned reader carries a decoder bound large enough for the fixtures.
+func columnarClientFrom(t *testing.T, dense client.Client, extra ...client.Object) client.Reader {
+	t.Helper()
+	ctx := context.Background()
+	irs := &v1beta1.InferenceReplicaList{}
+	if err := dense.List(ctx, irs); err != nil {
+		t.Fatalf("list InferenceReplicas: %v", err)
+	}
+	objs := append([]client.Object{}, extra...)
+	for i := range irs.Items {
+		twin := columnarTwin(t, &irs.Items[i])
+		twin.ResourceVersion = ""
+		objs = append(objs, twin)
+	}
+	isvcs := &v1beta1.InferenceServiceList{}
+	if err := dense.List(ctx, isvcs); err == nil {
+		for i := range isvcs.Items {
+			isvc := isvcs.Items[i].DeepCopy()
+			isvc.ResourceVersion = ""
+			objs = append(objs, isvc)
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(dense.Scheme()).WithObjects(objs...).Build()
+	return irstatus.NewReader(c, irstatus.NewDecoder(64))
+}
+
+func withPhase(phase v1beta1.OMENativeInstancePhase, insts []v1beta1.OMENativeInstanceStatus) []v1beta1.OMENativeInstanceStatus {
+	for i := range insts {
+		insts[i].Phase = phase
+	}
+	return insts
+}
+
+type gateVerdict struct {
+	allowed bool
+	reason  string
+}
+
+// TestCoordinationGatesDecodeColumnarV2Identically runs the row-consuming
+// coordination readers through their production decoded accessors against
+// the same logical rows stored as DenseV1 and as ColumnarV2.
+func TestCoordinationGatesDecodeColumnarV2Identically(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("pairing gate", func(t *testing.T) {
+		isvc := pairingISVC("proto-b")
+		engine := pairingIR("prod", "llama", v1beta1.EngineComponent,
+			withPhase(v1beta1.OMENativeInstanceReady, servingInstances("llama", v1beta1.EngineComponent, "ea", "eb")))
+		decoder := pairingIR("prod", "llama", v1beta1.DecoderComponent,
+			withPhase(v1beta1.OMENativeInstanceReady, servingInstances("llama", v1beta1.DecoderComponent, "da")))
+		crs := []client.Object{
+			pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),
+			pairingCR("prod", "llama", v1beta1.EngineComponent, "eb", "proto-b"),
+			pairingCR("prod", "llama", v1beta1.DecoderComponent, "da", "proto-a"),
+		}
+		dense := fake.NewClientBuilder().WithScheme(pairingScheme(t)).WithObjects(append([]client.Object{engine, decoder}, crs...)...).Build()
+		columnar := columnarClientFrom(t, dense, crs...)
+
+		verdict := func(reads client.Reader) gateVerdict {
+			gate := ResolveGateContext(ctx, reads, isvc, v1beta1.EngineComponent)
+			gate.TargetRevision = forwardTarget(isvc, v1beta1.EngineComponent)
+			allowed, reason := gate.CheckPairing("", workloadtypes.UpdateStrategySurgeThenDrain, 0, 0)
+			return gateVerdict{allowed, reason}
+		}
+		want, got := verdict(dense), verdict(columnar)
+		if want != got {
+			t.Fatalf("pairing verdict differs by stored encoding:\n dense:    %+v\n columnar: %+v", want, got)
+		}
+		if want.allowed {
+			t.Fatalf("fixture must exercise a denial, got %+v", want)
+		}
+	})
+
+	t.Run("sequential gate", func(t *testing.T) {
+		const name = "seq"
+		isvc := mkSequentialFixture(name, 0)
+		engine := seqIR(name, v1beta1.EngineComponent, "OLD", "NEW", 2, []v1beta1.OMENativeInstanceStatus{
+			{Index: 0, Phase: v1beta1.OMENativeInstanceUpdating, RunningRevision: revName(name, v1beta1.EngineComponent, "OLD")},
+			{Index: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: revName(name, v1beta1.EngineComponent, "OLD")},
+		})
+		decoder := seqIR(name, v1beta1.DecoderComponent, "OLD", "NEW", 2, []v1beta1.OMENativeInstanceStatus{
+			{Index: 0, Phase: v1beta1.OMENativeInstanceUpdating, RunningRevision: revName(name, v1beta1.DecoderComponent, "OLD")},
+			{Index: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: revName(name, v1beta1.DecoderComponent, "OLD")},
+		})
+		dense := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(engine, decoder).Build()
+		columnar := columnarClientFrom(t, dense)
+
+		for _, component := range []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent} {
+			verdict := func(reads client.Reader) gateVerdict {
+				allowed, reason := CheckSequentialGate(ctx, reads, isvc, component)
+				return gateVerdict{allowed, reason}
+			}
+			if want, got := verdict(dense), verdict(columnar); want != got {
+				t.Fatalf("%s sequential verdict differs by stored encoding:\n dense:    %+v\n columnar: %+v", component, want, got)
+			}
+		}
+	})
+
+	t.Run("surge gate", func(t *testing.T) {
+		maxSurge := intstr.FromInt(1)
+		isvc := mkSurgeFixture(&maxSurge)
+		insts := []v1beta1.OMENativeInstanceStatus{
+			{Index: 0, Phase: v1beta1.OMENativeInstanceReady},
+			{Index: 1, Phase: v1beta1.OMENativeInstanceUpdating, Operation: &v1beta1.InstanceOperation{Type: v1beta1.InstanceOperationUpdate, Step: "WaitReady", SurgeIndex: new(int32)}},
+		}
+		dense := fakeClientForISVCWithInstances(isvc, map[v1beta1.ComponentType][]v1beta1.OMENativeInstanceStatus{v1beta1.EngineComponent: insts})
+		columnar := columnarClientFrom(t, dense)
+
+		verdict := func(reads client.Reader) gateVerdict {
+			allowed, reason := ResolveGateContext(ctx, reads, isvc, v1beta1.EngineComponent).CheckSurge(1)
+			return gateVerdict{allowed, reason}
+		}
+		if want, got := verdict(dense), verdict(columnar); want != got {
+			t.Fatalf("surge verdict differs by stored encoding:\n dense:    %+v\n columnar: %+v", want, got)
+		}
+	})
+
+	t.Run("group observation", func(t *testing.T) {
+		isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "isvc", Namespace: "default"}}
+		engine := &v1beta1.InferenceReplica{
+			ObjectMeta: metav1.ObjectMeta{Name: "isvc-engine", Namespace: "default"},
+			Status: v1beta1.InferenceReplicaStatus{
+				Replicas:        3,
+				ReadyReplicas:   2,
+				CurrentRevision: "isvc-engine-aaaaaaaa",
+				UpdateRevision:  "isvc-engine-bbbbbbbb",
+				InstanceStatuses: []v1beta1.OMENativeInstanceStatus{
+					{Index: 0, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: "isvc-engine-bbbbbbbb", Incarnation: 1},
+					{Index: 1, Phase: v1beta1.OMENativeInstanceFailed, RunningRevision: "isvc-engine-aaaaaaaa", Incarnation: 2, LastFailure: &v1beta1.InstanceTermination{PodName: "isvc-engine-1", Reason: "Error"}},
+					{Index: 2, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: "isvc-engine-aaaaaaaa", Incarnation: 1},
+				},
+			},
+		}
+		decoder := &v1beta1.InferenceReplica{
+			ObjectMeta: metav1.ObjectMeta{Name: "isvc-decoder", Namespace: "default"},
+			Status: v1beta1.InferenceReplicaStatus{
+				Replicas:         1,
+				InstanceStatuses: []v1beta1.OMENativeInstanceStatus{{Index: 0, Phase: v1beta1.OMENativeInstanceReady}},
+			},
+		}
+		g := ResolvedGroup{
+			Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+			Policy:     v1beta1.CoordinationPolicyBlueGreen,
+		}
+		dense := testClient(engine, decoder)
+		columnar := columnarClientFrom(t, dense)
+		pods := map[v1beta1.ComponentType]map[string]int32{}
+
+		want, err := buildGroupObservation(ctx, dense, isvc, g, pods)
+		if err != nil {
+			t.Fatalf("dense observation: %v", err)
+		}
+		got, err := buildGroupObservation(ctx, columnar, isvc, g, pods)
+		if err != nil {
+			t.Fatalf("columnar observation: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("group observation differs by stored encoding:\n dense:    %+v\n columnar: %+v", want, got)
+		}
+		if !want.Components[v1beta1.EngineComponent].Failed {
+			t.Fatalf("fixture must exercise the per-Instance failure rollup: %+v", want.Components[v1beta1.EngineComponent])
+		}
+	})
+}
+
+// TestCoordinationGatesFailClosedOnUndecodableColumnarV2 pins that a
+// malformed or unbounded ColumnarV2 payload denies every row-consuming gate
+// with a read failure instead of an empty observation.
+func TestCoordinationGatesFailClosedOnUndecodableColumnarV2(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const name = "seq"
+	isvc := mkSequentialFixture(name, 0)
+	engine := seqIR(name, v1beta1.EngineComponent, "OLD", "NEW", 1, []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: revName(name, v1beta1.EngineComponent, "OLD")},
+	})
+	decoder := seqIR(name, v1beta1.DecoderComponent, "OLD", "NEW", 1, []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: revName(name, v1beta1.DecoderComponent, "OLD")},
+	})
+	malformedEngine := columnarTwin(t, engine)
+	malformedEngine.Status.InstanceStatusColumns.Members = "0-0"
+	malformed := irstatus.NewReader(
+		fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(malformedEngine, columnarTwin(t, decoder)).Build(),
+		irstatus.NewDecoder(64))
+	unbounded := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(columnarTwin(t, engine), columnarTwin(t, decoder)).Build()
+
+	for _, tc := range []struct {
+		name  string
+		reads client.Reader
+		want  string
+	}{
+		{name: "malformed payload", reads: malformed, want: irstatus.ErrorReasonRangeOrder.Message()},
+		{name: "no bound configured", reads: unbounded, want: irstatus.ErrorReasonCardinalityLimit.Message()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			allowed, reason := CheckSequentialGate(ctx, tc.reads, isvc, v1beta1.DecoderComponent)
+			if allowed || !strings.Contains(reason, tc.want) {
+				t.Fatalf("sequential gate must deny with the codec reason %q, got allowed=%v reason=%q", tc.want, allowed, reason)
+			}
+			g := ResolvedGroup{Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
+			if _, err := buildGroupObservation(ctx, tc.reads, isvc, g, map[v1beta1.ComponentType]map[string]int32{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("group observation must fail with the codec reason %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// A coordination pass reads the service's pods from the cache.
+
+// TestObservePerRevisionPods_AsksTheCacheForItsOwnPods holds the cached
+// observation to the request the manager's cache answers without a copy,
+// and the live observation, the canary's, to a plain list.
+func TestObservePerRevisionPods_AsksTheCacheForItsOwnPods(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	engine := v1beta1.EngineComponent
+	lists := fakeclient.CountingVerb(fakeclient.List).OnKind(&corev1.PodList{})
+	c := fakeclient.New(t, lists,
+		fakeclient.WithIndex(&corev1.Pod{}, query.OMENativePodIndexField, query.OMENativePodIndexExtractor),
+		fakeclient.WithObjects(instancePod(isvc, engine, "v1", 0, 0)))
+	ctx := context.Background()
+	total, _, _, observed, err := observePerRevisionPods(ctx, c, isvc, []v1beta1.ComponentType{engine}, true)
+	if err != nil {
+		t.Fatalf("observe through the cache: %v", err)
+	}
+	if total[engine]["v1"] != 1 || len(observed[engine]) != 1 {
+		t.Fatalf("the cached observation saw %v and %d pods, want one pod on v1", total, len(observed[engine]))
+	}
+	if _, _, _, _, err := observePerRevisionPods(ctx, c, isvc, []v1beta1.ComponentType{engine}, false); err != nil {
+		t.Fatalf("observe through the live reader: %v", err)
+	}
+	options := fakeclient.OptionsOf[client.ListOptions](lists)
+	if len(options) != 2 {
+		t.Fatalf("recorded %d pod lists, want 2", len(options))
+	}
+	if cached := options[0]; cached.UnsafeDisableDeepCopy == nil || !*cached.UnsafeDisableDeepCopy {
+		t.Errorf("the cached observation asked for copies; want the cache's own pods (UnsafeDisableDeepCopy)")
+	}
+	if live := options[1]; live.UnsafeDisableDeepCopy != nil {
+		t.Errorf("the live observation set the deep-copy switch to %v; want a plain list", *live.UnsafeDisableDeepCopy)
+	}
+}
+
+// TestCoordinationPassCopiesNoPod runs the pass over the prefill/decode
+// service at rest: the cache hands out every pod of its three Components
+// and copies none of them, and the pass leaves the service and the pods as
+// they were.
+func TestCoordinationPassCopiesNoPod(t *testing.T) {
+	t.Parallel()
+	shapes := passFleetShapes()
+	f := buildPassFleet(t, shapes[len(shapes)-1])
+	f.pass(t)
+	if f.cache.podsListed != 44 || f.cache.podsCopied != 0 {
+		t.Fatalf("the pass listed %d pods and the cache copied %d; want 44 listed and none copied", f.cache.podsListed, f.cache.podsCopied)
+	}
+	f.checkAtRest(t)
+}
+
+// Group observations and rollout history use the stored instance rows.
+
+// TestReconcile_GroupObservationDecodesColumnarV2 checks the observation read
+// path at the reconcile level: the cached client carries no row decoder, so
+// the reconcile must pair it with the decoder the live reader carries. With a
+// ColumnarV2-stored InferenceReplica in a declared group, the pass succeeds
+// with a decoding reader and fails closed without one.
+func TestReconcile_GroupObservationDecodesColumnarV2(t *testing.T) {
+	t.Parallel()
+	newFixture := func() (*v1beta1.InferenceService, runtime.Object, runtime.Object) {
+		isvc := testOMENativeISVC()
+		isvc.Spec.Rollout = singleEngineGroup()
+		revision := isvc.Name + "-engine-engineHash"
+		pod := buildPod(isvc, v1beta1.EngineComponent, "engineHash", 0)
+		engineIR := &v1beta1.InferenceReplica{
+			ObjectMeta: metav1.ObjectMeta{Name: isvc.Name + "-engine", Namespace: isvc.Namespace},
+			Status: v1beta1.InferenceReplicaStatus{
+				Replicas:        1,
+				ReadyReplicas:   1,
+				CurrentRevision: revision,
+				UpdateRevision:  revision,
+				InstanceStatuses: []v1beta1.OMENativeInstanceStatus{
+					{Index: 0, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: revision},
+				},
+			},
+		}
+		return isvc, columnarTwin(t, engineIR), pod
+	}
+
+	t.Run("decodes through the live reader's decoder", func(t *testing.T) {
+		isvc, stored, pod := newFixture()
+		c := testClient(pod, stored)
+		if _, err := Reconcile(context.Background(), ReconcileInputs{
+			ISVC:                     isvc,
+			Client:                   c,
+			Reader:                   irstatus.NewReader(c, irstatus.NewDecoder(64)),
+			Now:                      time.Now(),
+			ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent),
+			ComponentRunnerPorts:     testComponentRunnerPorts(),
+		}); err != nil {
+			t.Fatalf("reconcile with a ColumnarV2-stored InferenceReplica: %v", err)
+		}
+		if isvc.Status.RolloutCoordination == nil || len(isvc.Status.RolloutCoordination.Groups) != 1 {
+			t.Fatalf("group observation must be recorded: %+v", isvc.Status.RolloutCoordination)
+		}
+	})
+
+	t.Run("fails closed without a decoder", func(t *testing.T) {
+		isvc, stored, pod := newFixture()
+		c := testClient(pod, stored)
+		_, err := Reconcile(context.Background(), ReconcileInputs{
+			ISVC:                     isvc,
+			Client:                   c,
+			Reader:                   c,
+			Now:                      time.Now(),
+			ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent),
+			ComponentRunnerPorts:     testComponentRunnerPorts(),
+		})
+		if err == nil || !strings.Contains(err.Error(), "cardinality limit") {
+			t.Fatalf("a reader without a decoder must fail the pass on a ColumnarV2 object, got %v", err)
+		}
+	})
+}
+
+func TestReconcile_RecordsAnEarlierVersionOnlyIfBothInstancesRunIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, unreadyVersion, want string
+	}{
+		{"both instances still run version 1", "v1", "v1"},
+		{"the unready instance runs version 2", "v2", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc := testOMENativeISVC()
+			prefix := isvc.Name + "-engine-"
+			ir := &v1beta1.InferenceReplica{
+				ObjectMeta: metav1.ObjectMeta{Name: isvc.Name + "-engine", Namespace: isvc.Namespace},
+				Status: v1beta1.InferenceReplicaStatus{
+					Replicas: 2, ReadyReplicas: 1, ServingReplicas: 1, UpdateRevision: prefix + "v3",
+					InstanceStatuses: []v1beta1.OMENativeInstanceStatus{
+						{Index: 0, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: prefix + "v1"},
+						{Index: 1, Phase: v1beta1.OMENativeInstanceRestarting, RunningRevision: prefix + tc.unreadyVersion},
+					},
+				},
+			}
+			pod := buildPod(isvc, v1beta1.EngineComponent, "v1", 0)
+			for _, stored := range []*v1beta1.InferenceReplica{ir, columnarTwin(t, ir)} {
+				svc := isvc.DeepCopy()
+				c := testClient(endpointsListed(svc, pod, stored)...)
+				_, err := Reconcile(context.Background(), ReconcileInputs{
+					ISVC: svc, Client: c, Reader: irstatus.NewReader(c, irstatus.NewDecoder(2)),
+					ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cs := svc.Status.Components[v1beta1.EngineComponent]
+				if len(cs.Traffic) != 1 || cs.Traffic[0].RevisionName != prefix+"rev-v1" || cs.Traffic[0].Percent != 100 {
+					t.Fatalf("version 1 should serve all traffic, got %+v", cs.Traffic)
+				}
+				if got := query.RevisionFromName(cs.LatestRolledoutRevision).Hash(); got != tc.want {
+					t.Errorf("recorded %q, want %q", got, tc.want)
+				}
+				if cs.LatestReadyRevision != "" || cs.PreviousRolledoutRevision != "" {
+					t.Errorf("want empty Ready and previous versions, got %q and %q", cs.LatestReadyRevision, cs.PreviousRolledoutRevision)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestedVersionWaitsForEveryRunningInstance(t *testing.T) {
+	t.Parallel()
+	const engine = v1beta1.EngineComponent
+	first := settledRow("example", engine, 0, "v2")
+	pending := v1beta1.OMENativeInstanceStatus{Index: 1, Phase: v1beta1.OMENativeInstanceCreating}
+	earlier := settledRow("example", engine, 1, "v1")
+	updated := settledRow("example", engine, 1, "v2")
+
+	for _, tc := range []struct {
+		name              string
+		second            v1beta1.OMENativeInstanceStatus
+		replicas, updated int32
+		want              bool
+	}{
+		{"the second engine has no pods yet", pending, 1, 1, false},
+		{"the counts include an engine on version 1", earlier, 2, 2, false},
+		{"both run version 2 before the total catches up", updated, 1, 1, false},
+		{"both run version 2 before the updated count catches up", updated, 2, 1, false},
+		{"both engines and counts agree", updated, 2, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ir := &v1beta1.InferenceReplica{Status: v1beta1.InferenceReplicaStatus{
+				UpdateRevision: first.RunningRevision, Replicas: tc.replicas, UpdatedReplicas: tc.updated,
+				InstanceStatuses: []v1beta1.OMENativeInstanceStatus{first, tc.second},
+			}}
+			for _, stored := range []*v1beta1.InferenceReplica{ir, columnarTwin(t, ir)} {
+				got, err := allInstancesRunRevision(&stored.Status, "v2", irstatus.NewDecoder(2))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != tc.want {
+					t.Errorf("all engines reported on version 2 = %t, want %t", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// Configuration tests run in groups of a bounded size.
+
+func TestConfigurationGroupSize(t *testing.T) {
+	t.Parallel()
+	for _, full := range []bool{false, true} {
+		t.Run("full="+strconv.FormatBool(full), func(t *testing.T) {
+			checkConfigurationGroupSize(t, full)
+		})
+	}
+}
+
+func checkConfigurationGroupSize(t *testing.T, full bool) {
+	t.Helper()
+	size := 4
+	if full {
+		size = 16
+	}
+	configs := make([]int, size+1)
+	for i := range configs {
+		configs[i] = i
+	}
+
+	// Go starts the parallel children after their parent has named every child in the group.
+	namedThrough, recorded, previous := 0, 0, -1
+	RunConfigurations(t, configs, full, func(i int) string {
+		namedThrough = i + 1
+		return strconv.Itoa(i)
+	}, func(_ *testing.T, _, _ int) int {
+		return namedThrough
+	}, func(i, named int) {
+		want := size
+		if i == size {
+			want = len(configs)
+		}
+		if i <= previous || named != want {
+			t.Errorf("read configuration %d after %d with %d named, want %d named", i, previous, named, want)
+		}
+		previous = i
+		recorded++
+	})
+	// A subtest filter can select part of a group.
+	filtered := strings.Contains(flag.Lookup("test.run").Value.String(), "/") || strings.Contains(flag.Lookup("test.skip").Value.String(), "/")
+	if !filtered && recorded != len(configs) {
+		t.Errorf("read %d configurations, want %d", recorded, len(configs))
+	}
+}
+
+// Traffic follows the endpoints listed for each revision.
+
+// trafficEndpointsCondition is the status condition that names the wait
+// for the endpoints controller, spelled as an operator reads it.
+const trafficEndpointsCondition = "TrafficEndpointsReady"
+
+// endpointsListed mirrors the endpoints controller over a fixed set of
+// objects: for every revision with a pod among objs it adds the
+// EndpointSlice of the revision's routed Service, listing the routed pods
+// that report PodReady as Ready endpoints. The controller reads PodReady
+// alone, so a pod whose serving gate is off but whose PodReady still
+// stands is listed, as it is in a cluster until the kubelet folds the gate.
+func endpointsListed(isvc *v1beta1.InferenceService, objs ...runtime.Object) []runtime.Object {
+	type revision struct {
+		component v1beta1.ComponentType
+		hash      string
+	}
+	var order []revision
+	listed := map[revision][]*corev1.Pod{}
+	for _, obj := range objs {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok || pod.Labels[query.LabelRevisionHash] == "" {
+			continue
+		}
+		key := revision{component: v1beta1.ComponentType(pod.Labels[constants.OMEComponentLabel]), hash: pod.Labels[query.LabelRevisionHash]}
+		if _, seen := listed[key]; !seen {
+			order = append(order, key)
+			listed[key] = nil
+		}
+		if query.RoutedRunner(pod) && podReady(pod) {
+			listed[key] = append(listed[key], pod)
+		}
+	}
+	out := append([]runtime.Object(nil), objs...)
+	for _, key := range order {
+		out = append(out, listedEndpoints(isvc, key.component, key.hash, listed[key]...))
+	}
+	return out
+}
+
+func podReady(pod *corev1.Pod) bool {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodReady {
+			return cond.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// gateOff holds a pod out of rotation under the controller's serving gate,
+// the way a surge drain leaves its source before the pod is deleted.
+func gateOff(pod *corev1.Pod) *corev1.Pod {
+	pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{Type: query.ServingConditionType, Status: corev1.ConditionFalse})
+	return pod
+}
+
+func trafficPercent(t *testing.T, isvc *v1beta1.InferenceService, component v1beta1.ComponentType, revisionHash string) int32 {
+	t.Helper()
+	service := PerRevisionServiceName(prefixFor(isvc, component), component, revisionHash)
+	for _, target := range isvc.Status.Components[component].Traffic {
+		if target.RevisionName == service {
+			return target.Percent
+		}
+	}
+	return 0
+}
+
+// TestReconcile_TrafficWaitsForTheReplacementToBeListed: 4 engines roll
+// under SurgeThenDrain at maxSurge 1. The replacement of Instance 0 turns
+// Ready at 26 s and the engine holds the old pod out of rotation at once;
+// the endpoints controller lists the replacement only at 73 s. The split
+// must stay on version 1 until the replacement is a Ready endpoint of its
+// routed Service, and the status must say what it waits for; at 73 s the
+// split moves to 75/25 and the wait clears.
+func TestReconcile_TrafficWaitsForTheReplacementToBeListed(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	isvc.Spec.Rollout = singleEngineGroup()
+	engine := v1beta1.EngineComponent
+	old := make([]*corev1.Pod, 0, 4)
+	for idx := 0; idx < 4; idx++ {
+		old = append(old, instancePod(isvc, engine, "v1", idx, 0))
+	}
+	gateOff(old[0])
+	replacement := instancePod(isvc, engine, "v2", 0, 1)
+	objs := []runtime.Object{listedEndpoints(isvc, engine, "v1", old...), replacement}
+	for _, pod := range old {
+		objs = append(objs, pod)
+	}
+	c := testClient(objs...)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reconcile := func(at time.Duration) {
+		t.Helper()
+		if _, err := Reconcile(context.Background(), ReconcileInputs{
+			ISVC: isvc, Client: c, Reader: c, Now: start.Add(at),
+			ComponentDeploymentModes: testOMENativeModes(engine),
+		}); err != nil {
+			t.Fatalf("reconcile at %s: %v", at, err)
+		}
+	}
+
+	reconcile(26 * time.Second)
+	if got := trafficPercent(t, isvc, engine, "v2"); got != 0 {
+		t.Fatalf("at 26 s the split sends %d%% to version 2 before the endpoints controller lists its pod; want 0 (traffic=%+v)", got, isvc.Status.Components[engine].Traffic)
+	}
+	if got := trafficPercent(t, isvc, engine, "v1"); got != 100 {
+		t.Fatalf("at 26 s version 1 carries %d%%; want 100", got)
+	}
+	cond := isvc.Status.GetCondition(apis.ConditionType(trafficEndpointsCondition))
+	if cond == nil || cond.Status != corev1.ConditionFalse {
+		t.Fatalf("at 26 s the status does not name the wait: %s=%v", trafficEndpointsCondition, cond)
+	}
+	if !strings.Contains(cond.Message, "waiting for endpoints: 1 pod Ready, 0 listed") {
+		t.Fatalf("condition message %q does not say what the split waits for", cond.Message)
+	}
+
+	// 73 s: the endpoints controller lists the replacement.
+	if err := c.Create(context.Background(), listedEndpoints(isvc, engine, "v2", replacement)); err != nil {
+		t.Fatalf("list the replacement: %v", err)
+	}
+	reconcile(73 * time.Second)
+	if got := trafficPercent(t, isvc, engine, "v2"); got != 25 {
+		t.Fatalf("at 73 s version 2 carries %d%%; want 25 (traffic=%+v)", got, isvc.Status.Components[engine].Traffic)
+	}
+	if got := trafficPercent(t, isvc, engine, "v1"); got != 75 {
+		t.Fatalf("at 73 s version 1 carries %d%%; want 75", got)
+	}
+	cond = isvc.Status.GetCondition(apis.ConditionType(trafficEndpointsCondition))
+	if cond == nil || cond.Status != corev1.ConditionTrue {
+		t.Fatalf("at 73 s the wait has not cleared: %s=%v", trafficEndpointsCondition, cond)
+	}
+	// The old pod of Instance 0 is still a listed endpoint while its gate is
+	// off: it is leaving, and carries no weight.
+	var slices discoveryv1.EndpointSliceList
+	if err := c.List(context.Background(), &slices, client.InNamespace(isvc.Namespace)); err != nil {
+		t.Fatalf("list slices: %v", err)
+	}
+	if len(slices.Items) != 2 {
+		t.Fatalf("expected the two revision slices, got %d", len(slices.Items))
+	}
+}
+
+// TestReconcile_TrafficCountsNothingBeforeTheFirstEndpoint: a fresh
+// revision whose only pod is Ready but not yet a Ready endpoint of its
+// routed Service carries no weight, and the status names the wait with
+// the pod count.
+func TestReconcile_TrafficCountsNothingBeforeTheFirstEndpoint(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	engine := v1beta1.EngineComponent
+	served := []*corev1.Pod{instancePod(isvc, engine, "v1", 0, 0), instancePod(isvc, engine, "v1", 1, 0)}
+	coming := []*corev1.Pod{instancePod(isvc, engine, "v2", 0, 1), instancePod(isvc, engine, "v2", 1, 1)}
+	objs := []runtime.Object{listedEndpoints(isvc, engine, "v1", served...), listedEndpoints(isvc, engine, "v2")}
+	for _, pod := range append(served, coming...) {
+		objs = append(objs, pod)
+	}
+	c := testClient(objs...)
+	if _, err := Reconcile(context.Background(), ReconcileInputs{
+		ISVC: isvc, Client: c, Reader: c, Now: time.Now(),
+		ComponentDeploymentModes: testOMENativeModes(engine),
+	}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if got := trafficPercent(t, isvc, engine, "v2"); got != 0 {
+		t.Fatalf("version 2 carries %d%% with an empty slice; want 0", got)
+	}
+	cond := isvc.Status.GetCondition(apis.ConditionType(trafficEndpointsCondition))
+	if cond == nil || cond.Status != corev1.ConditionFalse || !strings.Contains(cond.Message, "waiting for endpoints: 2 pods Ready, 0 listed") {
+		t.Fatalf("the status does not name the wait for both pods: %v", cond)
+	}
+}
+
+// An idle coordination pass has an allocation budget.
+
+// The controller runs the coordination layer on every pass of every service
+// with an OMENative Component, whether a roll is open or not: it lists each
+// Component's pods from the manager's cache, keeps the per-revision
+// Services, reads the endpoints behind the traffic split live, writes the
+// split, and drives the group machine of a declared group. Its cost is what
+// the manager pays for a service at rest, once per pass, for as long as the
+// service exists. The shapes here are the reference ones: engine units of
+// 1,000 and 4,000 single-pod Instances and of 160 gangs of eight, and
+// prefill/decode units of 12:8 and 30:10 behind four routers, the two sides
+// under one rollingUpdate group that keeps their ratio.
+
+var updateCoordinationPassAllocations = flag.Bool("update-coordination-pass", false, "re-record testdata/coordination_pass_allocations.json from this run")
+
+// passFleetShape is one reference shape: the Components of the service
+// and whether the prefill and decode sides are declared under one
+// rollingUpdate group, as the reference prefill/decode services declare them.
+type passFleetShape struct {
+	name    string
+	members []passFleetMember
+	grouped bool
+}
+
+func passFleetShapes() []passFleetShape {
+	engine, decoder, router := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
+	return []passFleetShape{
+		{name: "engine/1000x1", members: []passFleetMember{{engine, 1000, 0}}},
+		{name: "engine/4000x1", members: []passFleetMember{{engine, 4000, 0}}},
+		{name: "engine/160x8", members: []passFleetMember{{engine, 160, 7}}},
+		{name: "prefill-decode/12:8", members: []passFleetMember{{engine, 12, 0}, {decoder, 8, 0}, {router, 4, 0}}, grouped: true},
+		{name: "prefill-decode/30:10", members: []passFleetMember{{engine, 30, 0}, {decoder, 10, 0}, {router, 4, 0}}, grouped: true},
+	}
+}
+
+// passFleet is one service at rest, ready for passes: the inputs a pass
+// takes and the counting stand-ins behind them.
+type passFleet struct {
+	ctx   context.Context
+	in    ReconcileInputs
+	cache *passCache
+	live  *passLive
+	shape passFleetShape
+	// held is a copy of every pod as the cache holds it, taken before the
+	// first pass: a pass reads the cache's pods and writes nothing through
+	// them, so they read the same after any number of passes.
+	held []*corev1.Pod
+}
+
+// buildPassFleet stands the service up at rest: each Component's replica
+// with its rows stored in the form the writer selects for them, its pods,
+// its ControllerRevision and the endpoints of its routed Service; then it
+// runs passes until a pass writes nothing, and checks the service rests.
+func buildPassFleet(tb testing.TB, shape passFleetShape) *passFleet {
+	tb.Helper()
+	isvc := passFleetService(shape)
+	cache := newPassCache()
+	live := &passLive{replicas: map[types.NamespacedName]*v1beta1.InferenceReplica{}}
+	modes := map[v1beta1.ComponentType]constants.DeploymentModeType{}
+	ports := map[v1beta1.ComponentType][]corev1.ContainerPort{}
+	for _, member := range shape.members {
+		replica := passFleetReplica(tb, isvc, member)
+		live.replicas[client.ObjectKeyFromObject(replica)] = replica
+		cache.put(replica)
+		cache.put(passFleetRevision(isvc, replica))
+		pods := passFleetPods(isvc, replica, member)
+		cache.putPods(query.OMENativePodIndexValue(isvc.Name, v1beta1convert.ComponentTypeToWorkload(member.component)), pods)
+		live.slices = append(live.slices, passFleetEndpointSlices(isvc, member.component, pods)...)
+		modes[member.component] = constants.OMENative
+		ports[member.component] = []corev1.ContainerPort{{Name: servingPortName, ContainerPort: 8000, Protocol: corev1.ProtocolTCP}}
+	}
+	f := &passFleet{
+		// The context carries a logger, as a pass's does: the root logger's
+		// own bookkeeping before the manager sets it is not part of the cost.
+		ctx:   logr.NewContext(context.Background(), logr.Discard()),
+		cache: cache,
+		live:  live,
+		shape: shape,
+		held:  cache.podCopies(),
+		in: ReconcileInputs{
+			ISVC:                         isvc,
+			Policies:                     rollout.Policies{},
+			Client:                       cache,
+			Reader:                       irstatus.NewReader(live, irstatus.NewDecoder(passFleetDecodedRows)),
+			Recorder:                     &record.FakeRecorder{},
+			ComponentDeploymentModes:     modes,
+			ComponentRunnerPorts:         ports,
+			Now:                          irstatustest.TimePlus(24 * time.Hour).Time,
+			DefaultRatioTolerancePercent: ptr.To(int32(20)),
+		},
+	}
+	// The first pass creates the per-revision Services; the service is at
+	// rest once a pass writes nothing, and the pass after that is read.
+	for pass := 0; ; pass++ {
+		f.resetCounts()
+		f.pass(tb)
+		if cache.writes == 0 {
+			break
+		}
+		if pass == 4 {
+			tb.Fatalf("%s: five passes and the service still writes", shape.name)
+		}
+	}
+	f.checkAtRest(tb)
+	f.resetCounts()
+	return f
+}
+
+// passFleetService is the service: one OMENative Component per member at
+// its Instance count, and for a prefill/decode shape an example group,
+// a rollingUpdate over the two sides at maxSurge 10 percent that keeps
+// their ratio within 20 percent; the routers roll on their own.
+func passFleetService(shape passFleetShape) *v1beta1.InferenceService {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{
+		Namespace: passFleetNamespace, Name: passFleetServiceName, UID: types.UID(passFleetServiceName + "-uid"), Generation: 1,
+	}}
+	for _, member := range shape.members {
+		ext := v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(member.instances)}
+		switch member.component {
+		case v1beta1.EngineComponent:
+			isvc.Spec.Engine = &v1beta1.EngineSpec{ComponentExtensionSpec: ext}
+		case v1beta1.DecoderComponent:
+			isvc.Spec.Decoder = &v1beta1.DecoderSpec{ComponentExtensionSpec: ext}
+		case v1beta1.RouterComponent:
+			isvc.Spec.Router = &v1beta1.RouterSpec{ComponentExtensionSpec: ext}
+		}
+	}
+	if shape.grouped {
+		tenPercent := intstr.FromString("10%")
+		isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+			Components:    []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+			RollingUpdate: &v1beta1.GroupRollingUpdate{MaxSurge: &tenPercent},
+			MaintainRatio: &v1beta1.MaintainRatio{Tolerance: ptr.To(int32(20))},
+		}}}
+	}
+	return isvc
+}
+
+// passFleetReplica is a member's replica as the replica controller
+// publishes it at rest: every Instance Ready on the one revision with its
+// readySince, the Ready condition True, the rows stored in the form the
+// writer selects for them (the column form at fleet size).
+func passFleetReplica(tb testing.TB, isvc *v1beta1.InferenceService, member passFleetMember) *v1beta1.InferenceReplica {
+	tb.Helper()
+	name := irprojector.InferenceReplicaName(isvc.Name, member.component)
+	count, pods := int32(member.instances), member.podsPerInstance()
+	revision := ControllerRevisionName(isvc.Name, member.component, passFleetHash)
+	replica := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{
+		Namespace: isvc.Namespace, Name: name, UID: types.UID(name + "-uid"), Generation: 1, ResourceVersion: "1",
+	}}
+	replica.Spec.Component = member.component
+	replica.Spec.Replicas = ptr.To(count)
+	replica.Spec.Runners = member.runners()
+	rows := make([]v1beta1.OMENativeInstanceStatus, member.instances)
+	for i := range rows {
+		readySince := irstatustest.TimePlus(time.Duration(i) * irstatustest.ReadySinceSpacing)
+		rows[i] = v1beta1.OMENativeInstanceStatus{
+			Index:             int32(i),
+			Incarnation:       1,
+			Phase:             v1beta1.OMENativeInstanceReady,
+			RunningRevision:   revision,
+			PodCount:          pods,
+			ServingPodCount:   pods,
+			AvailablePodCount: pods,
+			Admitted:          true,
+			ReadySince:        &readySince,
+		}
+	}
+	logical := v1beta1.InferenceReplicaStatus{
+		ObservedGeneration:   1,
+		CurrentRevision:      revision,
+		UpdateRevision:       revision,
+		Replicas:             count,
+		ReadyReplicas:        count,
+		ServingReplicas:      count,
+		AvailableReplicas:    count,
+		UpdatedReplicas:      count,
+		UpdatedReadyReplicas: count,
+		Conditions: []metav1.Condition{{
+			Type: conditionReady, Status: metav1.ConditionTrue, Reason: "InstancesReady",
+			LastTransitionTime: irstatustest.TimePlus(time.Duration(member.instances) * irstatustest.ReadySinceSpacing),
+		}},
+		InstanceStatuses: rows,
+	}
+	selection, err := irstatus.SelectCandidate(&logical, passFleetDecodedRows)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	replica.Status = *selection.SelectedCandidate().Status
+	return replica
+}
+
+// passFleetRevision is the member's ControllerRevision for the revision,
+// named and labelled as the replica controller writes it and controlled by
+// the replica.
+func passFleetRevision(isvc *v1beta1.InferenceService, replica *v1beta1.InferenceReplica) *appsv1.ControllerRevision {
+	return &appsv1.ControllerRevision{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: isvc.Namespace,
+			Name:      ControllerRevisionName(isvc.Name, replica.Spec.Component, passFleetHash),
+			Labels: map[string]string{
+				constants.InferenceServicePodLabelKey: isvc.Name,
+				constants.OMEComponentLabel:           string(replica.Spec.Component),
+				query.LabelManagedBy:                  query.ManagedByOMENative,
+				query.LabelRevisionHash:               passFleetHash,
+			},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(replica, v1beta1.SchemeGroupVersion.WithKind("InferenceReplica"))},
+		},
+		Revision: 1,
+	}
+}
+
+// passFleetEndpointSlices is the EndpointSlices the endpoints controller
+// keeps for the routed Service of the member's one revision: every routed
+// pod (a gang's leader, a single pod itself) a Ready endpoint, at the
+// controller's slice size.
+func passFleetEndpointSlices(isvc *v1beta1.InferenceService, component v1beta1.ComponentType, pods []*corev1.Pod) []*discoveryv1.EndpointSlice {
+	service := PerRevisionServiceName(prefixFor(isvc, component), component, passFleetHash)
+	routed := make([]*corev1.Pod, 0, len(pods))
+	for _, pod := range pods {
+		if query.RoutedRunner(pod) {
+			routed = append(routed, pod)
+		}
+	}
+	var out []*discoveryv1.EndpointSlice
+	for start := 0; start < len(routed); start += passFleetEndpointsPerSlice {
+		slice := &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: fmt.Sprintf("%s-%d", service, start/passFleetEndpointsPerSlice), Namespace: isvc.Namespace,
+				Labels: map[string]string{discoveryv1.LabelServiceName: service},
+			},
+			AddressType: discoveryv1.AddressTypeIPv4,
+			Ports:       []discoveryv1.EndpointPort{{Name: ptr.To(servingPortName), Port: ptr.To(int32(8000)), Protocol: ptr.To(corev1.ProtocolTCP)}},
+		}
+		for _, pod := range routed[start:min(start+passFleetEndpointsPerSlice, len(routed))] {
+			slice.Endpoints = append(slice.Endpoints, discoveryv1.Endpoint{
+				Addresses:  []string{pod.Status.PodIP},
+				Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true), Serving: ptr.To(true), Terminating: ptr.To(false)},
+				NodeName:   ptr.To(pod.Spec.NodeName),
+				TargetRef:  &corev1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID},
+			})
+		}
+		out = append(out, slice)
+	}
+	return out
+}
+
+// pass runs one coordination pass of the service, as the controller runs
+// one per pass of the service.
+func (f *passFleet) pass(tb testing.TB) {
+	if _, err := Reconcile(f.ctx, f.in); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func (f *passFleet) resetCounts() {
+	f.cache.reads, f.cache.writes, f.cache.podsListed, f.cache.podsCopied = 0, 0, 0, 0
+	f.live.reads = 0
+}
+
+// checkAtRest holds the service where a service at rest stands: every
+// Component sends all its traffic to its one revision and records it rolled
+// out, no revision waits for its endpoints, a declared group is Idle, the
+// pass wrote nothing, and the cache's pods read as they did before the
+// first pass.
+func (f *passFleet) checkAtRest(tb testing.TB) {
+	tb.Helper()
+	isvc := f.in.ISVC
+	if f.cache.writes != 0 {
+		tb.Fatalf("%s: a pass at rest wrote %d objects", f.shape.name, f.cache.writes)
+	}
+	for _, member := range f.shape.members {
+		want := PerRevisionServiceName(prefixFor(isvc, member.component), member.component, passFleetHash)
+		status := isvc.Status.Components[member.component]
+		if len(status.Traffic) != 1 || status.Traffic[0].RevisionName != want || status.Traffic[0].Percent != 100 {
+			tb.Fatalf("%s: %s should send all its traffic to %s, recorded %+v", f.shape.name, member.component, want, status.Traffic)
+		}
+		if status.LatestRolledoutRevision != want {
+			tb.Fatalf("%s: %s should rest on %s, recorded %q", f.shape.name, member.component, want, status.LatestRolledoutRevision)
+		}
+	}
+	if cond := isvc.Status.GetCondition(apis.ConditionType(v1beta1.TrafficEndpointsReady)); cond != nil && cond.Status != corev1.ConditionTrue {
+		tb.Fatalf("%s: the split waits for endpoints: %s", f.shape.name, cond.Message)
+	}
+	if f.shape.grouped {
+		groups := isvc.Status.RolloutCoordination
+		if groups == nil || len(groups.Groups) != 1 || groups.Groups[0].Phase != v1beta1.CoordinationPhaseIdle {
+			tb.Fatalf("%s: the group should rest Idle, recorded %+v", f.shape.name, groups)
+		}
+	}
+	f.cache.checkPodsUnchanged(tb, f.held)
+}
+
+// passFleetCases is every shape at rest.
+func passFleetCases(tb testing.TB) []*passFleet {
+	var fleets []*passFleet
+	for _, shape := range passFleetShapes() {
+		fleets = append(fleets, buildPassFleet(tb, shape))
+	}
+	return fleets
+}
+
+// TestCoordinationPassAtRestStaysWithinBudget holds one coordination pass
+// of a service at rest to the recorded golden, per shape: its allocations
+// and bytes, the pods the cache handed it and how many of them it copied,
+// its reads of the cache and of the live reader; a pass at rest writes
+// nothing and leaves the cache's pods as they were.
+func TestCoordinationPassAtRestStaysWithinBudget(t *testing.T) {
+	// Allocation samples read process-wide counters and temporarily set GOMAXPROCS to one.
+	golden := allocbudget.Open(t, filepath.Join("testdata", "coordination_pass_allocations.json"), *updateCoordinationPassAllocations)
+	defer golden.Close()
+	for _, f := range passFleetCases(t) {
+		golden.Check(f.shape.name+"/allocations", func() { f.pass(t) })
+		golden.CheckBytes(f.shape.name+"/bytes", func() { f.pass(t) })
+		f.resetCounts()
+		f.pass(t)
+		golden.CheckCount(f.shape.name+"/pods-listed", f.cache.podsListed)
+		golden.CheckCount(f.shape.name+"/pods-copied", f.cache.podsCopied)
+		golden.CheckCount(f.shape.name+"/cache-reads", f.cache.reads)
+		golden.CheckCount(f.shape.name+"/live-reads", f.live.reads)
+		f.checkAtRest(t)
+	}
+}
+
+// BenchmarkCoordinationPassAtRest is the time of one coordination pass per
+// shape, with the pods the cache copied for it and its reads beside it.
+func BenchmarkCoordinationPassAtRest(b *testing.B) {
+	for _, f := range passFleetCases(b) {
+		b.Run(f.shape.name, func(b *testing.B) {
+			f.resetCounts()
+			b.ReportAllocs()
+			for b.Loop() {
+				f.pass(b)
+			}
+			passes := float64(b.N)
+			b.ReportMetric(float64(f.cache.podsCopied)/passes, "pods-copied/op")
+			b.ReportMetric(float64(f.cache.reads)/passes, "cache-reads/op")
+			b.ReportMetric(float64(f.live.reads)/passes, "live-reads/op")
+		})
+	}
+}
+
+func (c *passCache) putPods(indexValue string, pods []*corev1.Pod) {
+	c.pods[indexValue] = append(c.pods[indexValue], pods...)
+}
+
+// podCopies is a deep copy of every held pod, Components in index order.
+func (c *passCache) podCopies() []*corev1.Pod {
+	var copies []*corev1.Pod
+	for _, value := range slices.Sorted(maps.Keys(c.pods)) {
+		for _, pod := range c.pods[value] {
+			copies = append(copies, pod.DeepCopy())
+		}
+	}
+	return copies
+}
+
+// checkPodsUnchanged holds every held pod equal to its copy in held.
+func (c *passCache) checkPodsUnchanged(tb testing.TB, held []*corev1.Pod) {
+	tb.Helper()
+	i := 0
+	for _, value := range slices.Sorted(maps.Keys(c.pods)) {
+		for _, pod := range c.pods[value] {
+			if i >= len(held) || !apiequality.Semantic.DeepEqual(pod, held[i]) {
+				tb.Fatalf("the cache's pod %s changed under a pass", pod.Name)
+			}
+			i++
+		}
+	}
+}
+
+// passLive stands in for the live API reader and counts what a pass asks
+// of it. It hands out a Component's replica by copy, because the decoder
+// rewrites the object it reads, and the EndpointSlices of a routed Service
+// themselves, in a fresh list; the decode of the apiserver's bytes is the
+// client's own cost and is not in the count. It serves nothing else: a pass
+// that reads another kind live is a finding, not a fixture gap.
+type passLive struct {
+	replicas map[types.NamespacedName]*v1beta1.InferenceReplica
+	slices   []*discoveryv1.EndpointSlice
+	reads    int64
+}
+
+func (r *passLive) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	replica, ok := obj.(*v1beta1.InferenceReplica)
+	if !ok {
+		return fmt.Errorf("the live stand-in serves InferenceReplica reads only, not %T", obj)
+	}
+	r.reads++
+	stored, ok := r.replicas[key]
+	if !ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: v1beta1.SchemeGroupVersion.Group, Resource: "inferencereplicas"}, key.Name)
+	}
+	stored.DeepCopyInto(replica)
+	return nil
+}
+
+func (r *passLive) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	out, ok := list.(*discoveryv1.EndpointSliceList)
+	if !ok {
+		return fmt.Errorf("the live stand-in serves EndpointSlice lists only, not %T", list)
+	}
+	var options client.ListOptions
+	options.ApplyOptions(opts)
+	r.reads++
+	out.Items = out.Items[:0]
+	for _, slice := range r.slices {
+		if options.Namespace != "" && slice.Namespace != options.Namespace {
+			continue
+		}
+		if options.LabelSelector != nil && !options.LabelSelector.Matches(labels.Set(slice.Labels)) {
+			continue
+		}
+		out.Items = append(out.Items, *slice)
+	}
+	return nil
+}
+
+// The controller records events and conditions as group observations change.
+
+// mixedPairingService is an engine and a decoder under one RollingUpdate
+// group, mid-roll: the engine's Instance already serves version 2 while the
+// decoder's still serves version 1, each side's replica mid-update.
+func mixedPairingService() (*v1beta1.InferenceService, []runtime.Object) {
+	isvc := testOMENativeISVC()
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{
+		ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+			Annotations: map[string]string{constants.DeploymentMode: string(constants.OMENative)},
+		},
+	}
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{
+		Groups: []v1beta1.RolloutGroup{{
+			Components:    []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+			RollingUpdate: &v1beta1.GroupRollingUpdate{},
+		}},
+	}
+	replica := func(component v1beta1.ComponentType) *v1beta1.InferenceReplica {
+		name := isvc.Name + "-" + string(component)
+		return &v1beta1.InferenceReplica{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: isvc.Namespace},
+			Spec:       v1beta1.InferenceReplicaSpec{Replicas: int32Ptr(1)},
+			Status: v1beta1.InferenceReplicaStatus{
+				Replicas: 1, ServingReplicas: 1,
+				CurrentRevision: name + "-v1", UpdateRevision: name + "-v2",
+			},
+		}
+	}
+	objs := []runtime.Object{
+		buildPod(isvc, v1beta1.EngineComponent, "v2", 0),
+		buildPod(isvc, v1beta1.DecoderComponent, "v1", 0),
+		replica(v1beta1.EngineComponent), replica(v1beta1.DecoderComponent),
+	}
+	return isvc, objs
+}
+
+// countEvents is how many of the recorder's events carry the reason.
+func countEvents(events []string, reason string) int {
+	n := 0
+	for _, e := range events {
+		if strings.Contains(e, " "+reason+" ") {
+			n++
+		}
+	}
+	return n
+}
+
+// An engine and a decoder roll under a RollingUpdate group; the engine's
+// Instance serves version 2 while the decoder's still serves version 1.
+// The pass that first sees the two revisions side by side records one
+// MixedPairingObserved event. The passes after it see the same picture
+// and record nothing more: a roll that keeps the picture for ten
+// minutes writes one event, not one per pass, so the events that follow
+// (the run's close among them) keep their share of the service's event
+// budget.
+func TestReconcile_MixedPairingRecordedOncePerRoll(t *testing.T) {
+	t.Parallel()
+	isvc, objs := mixedPairingService()
+	c := testClient(objs...)
+	rec := record.NewFakeRecorder(64)
+	for pass := 1; pass <= 3; pass++ {
+		if _, err := Reconcile(context.Background(), ReconcileInputs{
+			ISVC: isvc, Client: c, Reader: c, Recorder: rec, Now: time.Now(),
+			ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent, v1beta1.DecoderComponent),
+			ComponentRunnerPorts:     testComponentRunnerPorts(),
+		}); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+	}
+	events := drainEvents(rec)
+	if got := countEvents(events, EventReasonMixedPairingObserved); got != 1 {
+		t.Fatalf("three passes over one mixed picture recorded %s %d time(s), want 1: %v", EventReasonMixedPairingObserved, got, events)
+	}
+	group := isvc.Status.RolloutCoordination.Groups[0]
+	if !group.MixedPairing {
+		t.Fatalf("the status must carry the picture while it holds; got %+v", group)
+	}
+
+	// The decoder reaches version 2: the picture is uniform again and the
+	// status says so. A later push that splits the sides again is a new
+	// observation and its event is recorded again.
+	pass := func(label string) {
+		t.Helper()
+		if _, err := Reconcile(context.Background(), ReconcileInputs{
+			ISVC: isvc, Client: c, Reader: c, Recorder: rec, Now: time.Now(),
+			ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent, v1beta1.DecoderComponent),
+			ComponentRunnerPorts:     testComponentRunnerPorts(),
+		}); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+	}
+	relabel := func(component v1beta1.ComponentType, revision string) {
+		t.Helper()
+		pod := &corev1.Pod{}
+		key := client.ObjectKey{Namespace: isvc.Namespace, Name: podName(isvc.Name, component, 0)}
+		if err := c.Get(context.Background(), key, pod); err != nil {
+			t.Fatalf("get %s: %v", key.Name, err)
+		}
+		pod.Labels[query.LabelRevisionHash] = revision
+		if err := c.Update(context.Background(), pod); err != nil {
+			t.Fatalf("update %s: %v", key.Name, err)
+		}
+	}
+	relabel(v1beta1.DecoderComponent, "v2")
+	pass("uniform picture")
+	if group := isvc.Status.RolloutCoordination.Groups[0]; group.MixedPairing {
+		t.Fatalf("both sides on version 2 must clear the picture; got %+v", group)
+	}
+	relabel(v1beta1.EngineComponent, "v3")
+	pass("second roll")
+	pass("second roll, next pass")
+	if got := countEvents(drainEvents(rec), EventReasonMixedPairingObserved); got != 1 {
+		t.Fatalf("the second roll's split must be recorded once more, got %d", got)
+	}
+}
+
+// recordObservations records each observation's event on the pass it begins
+// and counts it on every pass it holds; a pass that finds it already on the
+// previous status, or finds it gone, records no event.
+func TestRecordObservations_RecordsTheEventOnTheFirstPassOnly(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	g := ResolvedGroup{Name: "0", Policy: v1beta1.CoordinationPolicyRollingUpdate}
+	type status = v1beta1.RolloutCoordinationGroupStatus
+	for _, tc := range []struct {
+		name           string
+		previous, next status
+		want           []string
+	}{
+		{"both begin", status{}, status{MixedPairing: true, SurgeHeldByRatio: true},
+			[]string{EventReasonMixedPairingObserved, EventReasonRatioSkewRejected}},
+		{"both hold", status{MixedPairing: true, SurgeHeldByRatio: true}, status{MixedPairing: true, SurgeHeldByRatio: true}, nil},
+		{"both end", status{MixedPairing: true, SurgeHeldByRatio: true}, status{}, nil},
+		{"the refusal begins under a held picture", status{MixedPairing: true}, status{MixedPairing: true, SurgeHeldByRatio: true},
+			[]string{EventReasonRatioSkewRejected}},
+		{"the refusal returns after a pass without it", status{MixedPairing: true}, status{MixedPairing: true, SurgeHeldByRatio: true},
+			[]string{EventReasonRatioSkewRejected}},
+		{"nothing observed", status{}, status{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := record.NewFakeRecorder(8)
+			recordObservations(rec, isvc, g, tc.previous, tc.next, nil)
+			var got []string
+			for _, e := range drainEvents(rec) {
+				got = append(got, strings.Fields(e)[1])
+			}
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("events %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// A nil recorder records nothing, as with every emitter here.
+	recordObservations(nil, isvc, g, status{}, status{MixedPairing: true, SurgeHeldByRatio: true}, nil)
+}
+
+// RatioBalanced pacing holds a member's next start while the member runs
+// ahead of its peer by more than the tolerance: 12 engines with 4 already on
+// version 2 beside 8 decoders with none, at tolerance 20. The event names the
+// move that was held by the member's strategy: a recreate or an in-place
+// restart under a drain-first strategy, a surge start under SurgeThenDrain.
+func TestReconcile_RatioHoldEventNamesTheHeldMove(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	for _, tc := range []struct {
+		name     string
+		strategy v1beta1.UpdateStrategyType
+		want     string
+	}{
+		{"recreate", v1beta1.UpdateStrategyRecreatePod, "held the next recreate of engine in group 0"},
+		{"in-place restart", v1beta1.UpdateStrategyInPlaceIfPossible, "held the next in-place restart of engine in group 0"},
+		{"surge start", v1beta1.UpdateStrategySurgeThenDrain, "held the next surge start of engine in group 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			members := map[v1beta1.ComponentType]batchMemberFixture{
+				eng: {desired: 12, strategy: tc.strategy, promoted: 4},
+				dec: {desired: 8, strategy: tc.strategy},
+			}
+			isvc := batchService(batchGroupFixture{tolerance: int32Ptr(20)}, members)
+			c := testClient(batchReplica(eng, members[eng]), batchReplica(dec, members[dec]))
+			rec := record.NewFakeRecorder(16)
+			if _, err := Reconcile(context.Background(), ReconcileInputs{
+				ISVC: isvc, Client: c, Reader: c, Recorder: rec, Now: time.Now(),
+				ComponentDeploymentModes: testOMENativeModes(eng, dec),
+				ComponentRunnerPorts:     testComponentRunnerPorts(),
+			}); err != nil {
+				t.Fatalf("pass: %v", err)
+			}
+			var got []string
+			for _, e := range drainEvents(rec) {
+				if strings.Contains(e, " "+EventReasonRatioSkewRejected+" ") {
+					got = append(got, e)
+				}
+			}
+			if len(got) != 1 || !strings.Contains(got[0], tc.want) {
+				t.Fatalf("%s events %q, want one naming %q", EventReasonRatioSkewRejected, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReconcile_ReportsTheEngineWaitingForRecovery(t *testing.T) {
+	t.Parallel()
+	eng, router := v1beta1.EngineComponent, v1beta1.RouterComponent
+	surge := v1beta1.UpdateStrategySurgeThenDrain
+	members := map[v1beta1.ComponentType]batchMemberFixture{
+		eng: {desired: 8, strategy: surge, surging: 1}, router: {desired: 8, strategy: surge, promoted: 8},
+	}
+	isvc := batchService(batchGroupFixture{components: []v1beta1.ComponentType{eng, router}, tolerance: int32Ptr(25)}, members)
+	engine, peer := batchReplica(eng, members[eng]), batchReplica(router, members[router])
+	peer.Status.CurrentRevision = peer.Status.UpdateRevision
+	for range 3 {
+		oldPodGone(engine)
+	}
+	allowed, gate, why := batchGate(t, isvc, testClient(engine, peer), eng, workloadtypes.UpdateStrategySurgeThenDrain, 0)
+	if allowed || gate != v1beta1.RolloutHoldGateRatio {
+		t.Fatalf("with five engines serving, the second replacement must wait: allowed=%v, gate=%s, reason=%q", allowed, gate, why)
+	}
+	engine.Status.RolloutHold = &v1beta1.RolloutHold{Gate: gate, Target: engine.Status.UpdateRevision, Reason: why}
+	c := testClient(engine, peer)
+	rec := record.NewFakeRecorder(16)
+	if _, err := Reconcile(context.Background(), ReconcileInputs{
+		ISVC: isvc, Client: c, Reader: c, Recorder: rec,
+		ComponentDeploymentModes: testOMENativeModes(eng, router), ComponentRunnerPorts: testComponentRunnerPorts(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events := drainEvents(rec)
+	if !isvc.Status.RolloutCoordination.Groups[0].SurgeHeldByRatio || countEvents(events, EventReasonRatioSkewRejected) != 1 ||
+		!strings.Contains(strings.Join(events, "\n"), "held the next surge start of engine") {
+		t.Fatalf("the service must report the engine waiting for its first replacement, got %v", events)
+	}
+}
+
+// stageEngineRefusal writes the replica's hold for a refused engine start,
+// with the case's target, template and return request staged on it first.
+func stageEngineRefusal(t *testing.T, ctx context.Context, c client.Client, gate v1beta1.RolloutHoldGate, why, target, template string, rollback bool) {
+	t.Helper()
+	eng := v1beta1.EngineComponent
+	ir := &v1beta1.InferenceReplica{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: batchNamespace, Name: batchServiceName + "-engine"}, ir); err != nil {
+		t.Fatal(err)
+	}
+	if template != "" {
+		ir.Generation++
+		ir.Annotations = map[string]string{constants.InferenceReplicaTemplateHashAnnotationKey: template}
+		ir.Status.ObservedTemplateHash = "version-two"
+	}
+	if rollback {
+		ir.Spec.Pacing = &v1beta1.InferenceReplicaPacing{RollbackToRevision: &ir.Status.CurrentRevision}
+	}
+	ir.Status.RolloutHold = &v1beta1.RolloutHold{Gate: gate, Target: batchRevision(eng, target), Reason: why}
+	if err := c.Update(ctx, ir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// decideGroupHold builds the group's observation from the staged replicas
+// and returns what the group decides about held starts.
+func decideGroupHold(t *testing.T, ctx context.Context, c client.Client, isvc *v1beta1.InferenceService, comp v1beta1.ComponentType) GroupTransition {
+	t.Helper()
+	group := ResolveGateContextWithDefaults(ctx, c, isvc, comp, GroupDefaults{}).Group
+	obs, err := buildGroupObservation(ctx, c, isvc, group, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs.OriginalReplicas = isvc.Status.RolloutCoordination.Groups[0].ObservedRatio.Original
+	return ComputeTransition(obs)
+}
+
+func TestReconcile_TheGroupReportsTheFourthEngineWaiting(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng := v1beta1.EngineComponent
+	for _, tc := range []struct {
+		name     string
+		open     int32
+		promoted int32
+		target   string
+		template string
+		rollback bool
+		want     bool
+	}{
+		{"room for the third replacement", 2, 0, "", "", false, false},
+		{"the fourth replacement waits", 3, 0, "target", "", false, true},
+		{"a refusal on the old version", 3, 0, "old", "", false, false},
+		{"the preceding batch still has three replacements to finish", 3, 1, "target", "", false, false},
+		{"new templates await their first status", 3, 0, "target", "version-three", false, false},
+		{"the same templates have a later generation", 3, 0, "target", "version-two", false, true},
+		{"the replica now requests a return", 3, 0, "target", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc, c := standingPeerFiveDecoderPicture(t, batchMemberFixture{desired: 15, strategy: v1beta1.UpdateStrategySurgeThenDrain, surging: tc.open, promoted: tc.promoted})
+			allowed, gate, why := batchGate(t, isvc, c, eng, workloadtypes.UpdateStrategySurgeThenDrain, 0)
+			if allowed != (tc.open == 2) {
+				t.Fatalf("%d open replacements: allowed=%v gate=%q reason=%q", tc.open, allowed, gate, why)
+			}
+			if !allowed {
+				stageEngineRefusal(t, ctx, c, gate, why, tc.target, tc.template, tc.rollback)
+			}
+			decision := decideGroupHold(t, ctx, c, isvc, eng)
+			if decision.RatioSkewRejected != tc.want {
+				t.Errorf("%d open replacements: replica allowed=%v, group held=%v", tc.open, allowed, decision.RatioHeldStarts)
+			}
+			if tc.want && (len(decision.RatioHeldStarts) != 1 || decision.RatioHeldStarts[0].Component != eng) {
+				t.Errorf("the group must name the engine: %v", decision.RatioHeldStarts)
+			}
+		})
+	}
+}
+
+func TestReconcile_ChecksTheCurrentReplicaBeforeReportingARatioWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		cachedParent string
+		liveParent   string
+		liveHash     string
+		wantEvents   int
+	}{
+		{"the service edit has not reached the replica", "1", "1", "version-two", 0},
+		{"the cache has the earlier template", "2", "2", "version-three", 0},
+		{"the current service keeps the template and the refusal", "1", "2", "version-two", 1},
+		{"both readers have the current refusal", "2", "2", "version-two", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc, cached, engine := serviceWithEngineRefusal(t, tc.cachedParent)
+			decoder := &v1beta1.InferenceReplica{}
+			key := client.ObjectKey{Namespace: batchNamespace, Name: batchServiceName + "-decoder"}
+			if err := cached.Get(context.Background(), key, decoder); err != nil {
+				t.Fatal(err)
+			}
+			engine.Annotations[constants.InferenceReplicaParentGenerationAnnotationKey] = tc.liveParent
+			engine.Annotations[constants.InferenceReplicaTemplateHashAnnotationKey] = tc.liveHash
+			rec := record.NewFakeRecorder(16)
+			_, err := Reconcile(context.Background(), ReconcileInputs{
+				ISVC: isvc, Client: cached, Reader: testClient(engine, decoder), Recorder: rec,
+				ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent, v1beta1.DecoderComponent),
+				ComponentRunnerPorts:     testComponentRunnerPorts(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := drainEvents(rec)
+			held := isvc.Status.RolloutCoordination.Groups[0].SurgeHeldByRatio
+			if n := countEvents(events, EventReasonRatioSkewRejected); n != tc.wantEvents || held != (tc.wantEvents == 1) {
+				t.Fatalf("service ratio wait=%t, ratio events=%d, want %d", held, n, tc.wantEvents)
+			}
+			if tc.wantEvents == 1 && !strings.Contains(strings.Join(events, "\n"), "held the next surge start of engine") {
+				t.Errorf("expected an event naming the engine in %v", events)
+			}
+		})
+	}
+}
+
+func serviceWithEngineRefusal(t *testing.T, parent string) (*v1beta1.InferenceService, client.Client, *v1beta1.InferenceReplica) {
+	t.Helper()
+	eng := v1beta1.EngineComponent
+	isvc, c := standingPeerFiveDecoderPicture(t, batchMemberFixture{desired: 15, strategy: v1beta1.UpdateStrategySurgeThenDrain, surging: 3})
+	allowed, gate, why := batchGate(t, isvc, c, eng, workloadtypes.UpdateStrategySurgeThenDrain, 0)
+	if allowed || gate != v1beta1.RolloutHoldGateRatio || !strings.Contains(why, "3 replacements open") {
+		t.Fatalf("fourth engine replacement allowed=%t, gate=%s, reason=%q", allowed, gate, why)
+	}
+	isvc.Generation = 2
+	engine := &v1beta1.InferenceReplica{}
+	key := client.ObjectKey{Namespace: batchNamespace, Name: batchServiceName + "-engine"}
+	if err := c.Get(context.Background(), key, engine); err != nil {
+		t.Fatal(err)
+	}
+	engine.Annotations = map[string]string{
+		constants.InferenceReplicaParentGenerationAnnotationKey: parent,
+		constants.InferenceReplicaTemplateHashAnnotationKey:     "version-two",
+	}
+	engine.Status.ObservedTemplateHash = "version-two"
+	engine.Status.RolloutHold = &v1beta1.RolloutHold{Gate: gate, Target: engine.Status.UpdateRevision, Reason: why}
+	if err := c.Update(context.Background(), engine); err != nil {
+		t.Fatal(err)
+	}
+	return isvc, c, engine.DeepCopy()
+}
+
+// A gang's serving leader identifies its rolled-out revision.
+
+// Each gang serves through its leader. One serving version can replace a stale
+// record once both gangs run that version.
+func TestRolledOutRecordReadsGangsByTheirServingLeader(t *testing.T) {
+	t.Parallel()
+	leader, worker := v1beta1.RunnerNameLeader, v1beta1.RunnerNameWorker
+	const writtenBack = "llama-engine-rev-v1"
+	for _, row := range []struct {
+		name string
+		// pods are the gang pods the pass lists.
+		pods []countedPod
+		// target is the version the replica is headed for.
+		target  string
+		updated int32
+		serving map[string]int32
+		// latest is the version the record names as rolled out after the pass.
+		latest string
+	}{
+		{
+			name:    "two gangs serve version 2, so the pass records version 2",
+			pods:    []countedPod{{"v2", 0, leader, podServing}, {"v2", 0, worker, podServing}, {"v2", 1, leader, podServing}, {"v2", 1, worker, podServing}},
+			target:  "v2",
+			updated: 2,
+			serving: map[string]int32{"v2": 4},
+			latest:  "llama-engine-rev-v2",
+		},
+		{
+			name:    "a gang of version 2 and a gang of version 3 serve through their leaders, so the pass leaves the record alone",
+			pods:    []countedPod{{"v2", 0, leader, podServing}, {"v2", 0, worker, podServing}, {"v3", 1, leader, podServing}, {"v3", 1, worker, podServing}},
+			target:  "v3",
+			updated: 1,
+			serving: map[string]int32{"v2": 2, "v3": 2},
+			latest:  writtenBack,
+		},
+		{
+			name:    "one gang still runs version 2 with its leader out of rotation",
+			pods:    []countedPod{{"v2", 0, leader, podHeldOut}, {"v2", 0, worker, podServing}, {"v3", 1, leader, podServing}, {"v3", 1, worker, podServing}},
+			target:  "v3",
+			updated: 1,
+			serving: map[string]int32{"v3": 2},
+			latest:  writtenBack,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			isvc := testOMENativeISVC()
+			isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+				v1beta1.EngineComponent: {LatestRolledoutRevision: writtenBack},
+			}
+			replica := &v1beta1.InferenceReplica{
+				ObjectMeta: metav1.ObjectMeta{Name: isvc.Name + "-engine", Namespace: isvc.Namespace},
+				Status:     v1beta1.InferenceReplicaStatus{UpdateRevision: isvc.Name + "-engine-" + row.target, Replicas: 2, UpdatedReplicas: row.updated},
+			}
+			for _, pod := range row.pods {
+				if pod.runner == leader {
+					replica.Status.InstanceStatuses = append(replica.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+						Index: int32(pod.index), RunningRevision: replica.Name + "-" + pod.hash,
+					})
+				}
+			}
+			counts := servingPodsByRevision(servingCountPods(isvc, row.pods))
+			if !maps.Equal(counts, row.serving) {
+				t.Errorf("serving pods by version = %v, want %v", counts, row.serving)
+			}
+			err := updateTrafficStatus(context.Background(), testClient(replica), isvc,
+				[]v1beta1.ComponentType{v1beta1.EngineComponent},
+				map[v1beta1.ComponentType]map[string]int32{v1beta1.EngineComponent: counts}, 1)
+			if err != nil {
+				t.Fatalf("the pass failed: %v", err)
+			}
+			if got := isvc.Status.Components[v1beta1.EngineComponent].LatestRolledoutRevision; got != row.latest {
+				t.Errorf("the record names %q as rolled out, want %q (the pass counted %v)", got, row.latest, counts)
+			}
+		})
+	}
+}
+
+// Counting serving instances has an allocation budget.
+
+// updateServingCountAllocations re-records the serving count's golden.
+var updateServingCountAllocations = flag.Bool("update-serving-count", false, "re-record testdata/serving_count_allocations.json from this run")
+
+// servingCountOrder is the order a Component's pods are listed in: as the
+// fixture renders them (a gang's leader before its workers), every worker
+// before every leader, or shuffled, as the cache lists them.
+type servingCountOrder string
+
+const (
+	orderRendered     servingCountOrder = "rendered"
+	orderWorkersFirst servingCountOrder = "workers-first"
+	orderShuffled     servingCountOrder = "shuffled"
+)
+
+// servingCountMember is one Component at rest in one list order: every pod
+// serving on the one revision, the list the coordination pass and the
+// canary dispatch count.
+type servingCountMember struct {
+	// name is <shape>/<component>/<order>.
+	name string
+	pods []*corev1.Pod
+}
+
+// servingCountShapes is every reference shape of the pass fixture and the
+// fleet of 1,725 gangs of two.
+func servingCountShapes() []passFleetShape {
+	return append(passFleetShapes(), passFleetShape{name: "engine/1725x2", members: []passFleetMember{{v1beta1.EngineComponent, 1725, 1}}})
+}
+
+// servingCountOrders is the list orders a member is counted in: one for a
+// Component of single pods, whose order carries no leader or worker, three
+// for a Component of gangs.
+func servingCountOrders(member passFleetMember) []servingCountOrder {
+	if member.workers == 0 {
+		return []servingCountOrder{orderRendered}
+	}
+	return []servingCountOrder{orderRendered, orderWorkersFirst, orderShuffled}
+}
+
+// podsInOrder is a copy of pods in the order named.
+func podsInOrder(pods []*corev1.Pod, order servingCountOrder) []*corev1.Pod {
+	out := slices.Clone(pods)
+	switch order {
+	case orderWorkersFirst:
+		slices.SortStableFunc(out, func(a, b *corev1.Pod) int { return cmp.Compare(leaderRank(a), leaderRank(b)) })
+	case orderShuffled:
+		rand.New(rand.NewPCG(44, uint64(len(out)))).Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+	case orderRendered:
+	}
+	return out
+}
+
+// leaderRank sorts a gang's workers ahead of every other pod.
+func leaderRank(pod *corev1.Pod) int {
+	if pod.Labels[query.LabelRunner] == string(v1beta1.RunnerNameWorker) {
+		return 0
+	}
+	return 1
+}
+
+// servingCountMembers builds each shape's Components with the pods the pass
+// fixture renders (the engine's labels, Running, Ready and serving, a gang's
+// leader and workers under one index), in each order they are counted in.
+func servingCountMembers() []servingCountMember {
+	var members []servingCountMember
+	for _, shape := range servingCountShapes() {
+		isvc := passFleetService(shape)
+		for _, member := range shape.members {
+			name := irprojector.InferenceReplicaName(isvc.Name, member.component)
+			replica := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Namespace: isvc.Namespace, Name: name, UID: types.UID(name + "-uid")}}
+			pods := passFleetPods(isvc, replica, member)
+			for _, order := range servingCountOrders(member) {
+				members = append(members, servingCountMember{name: shape.name + "/" + string(member.component) + "/" + string(order), pods: podsInOrder(pods, order)})
+			}
+		}
+	}
+	return members
+}
+
+// count runs the serving count over the member and holds its answer: every
+// pod serves under the one revision, a gang's workers with their leader.
+func (m servingCountMember) count(tb testing.TB) {
+	counts := servingPodsByRevision(m.pods)
+	if want := int32(len(m.pods)); len(counts) != 1 || counts[passFleetHash] != want {
+		tb.Fatalf("%s: the serving count reads %v over %d serving pods; want %d on %s alone", m.name, counts, len(m.pods), want, passFleetHash)
+	}
+}
+
+// TestServingCountAtRestStaysWithinBudget holds what one serving count costs
+// per Component at rest, in every order the list may come in. The count runs
+// twice per Component on every coordination pass (the observation and the
+// endpoint reading) and once per member on every canary dispatch, over every
+// pod of the Component.
+func TestServingCountAtRestStaysWithinBudget(t *testing.T) {
+	// Allocation samples read process-wide counters and temporarily set GOMAXPROCS to one.
+	golden := allocbudget.Open(t, filepath.Join("testdata", "serving_count_allocations.json"), *updateServingCountAllocations)
+	defer golden.Close()
+	for _, m := range servingCountMembers() {
+		allocations, bytes := allocbudget.Smallest(func() { m.count(t) })
+		golden.CheckCount(m.name+"/allocations", allocations)
+		golden.CheckCount(m.name+"/bytes", bytes)
+	}
+}
+
+// BenchmarkServingCountAtRest prints the time of one serving count per
+// Component and order, with its pods beside it.
+func BenchmarkServingCountAtRest(b *testing.B) {
+	for _, m := range servingCountMembers() {
+		b.Run(m.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				m.count(b)
+			}
+			b.ReportMetric(float64(len(m.pods)), "pods/op")
+		})
+	}
+}
+
+// An instance counts when its routed pod serves.
+
+// podState is the state one pod of the serving count's table is in.
+type podState int
+
+const (
+	// podServing is Running, Ready and in rotation.
+	podServing podState = iota
+	// podNotReady is Running with PodReady False.
+	podNotReady
+	// podPending has not started running.
+	podPending
+	// podDeleting is Running and Ready with a deletion timestamp.
+	podDeleting
+	// podHeldOut is Running and Ready, held out of rotation by the serving gate.
+	podHeldOut
+	// podWithoutRevision serves and carries no revision hash.
+	podWithoutRevision
+)
+
+// countedPod is one pod of the table: its revision, Instance index, runner
+// and state.
+type countedPod struct {
+	hash   string
+	index  int
+	runner v1beta1.RunnerName
+	state  podState
+}
+
+// servingCountPods builds the table's pods; pods of one Instance get
+// distinct names.
+func servingCountPods(isvc *v1beta1.InferenceService, specs []countedPod) []*corev1.Pod {
+	pods := make([]*corev1.Pod, 0, len(specs))
+	for serial, spec := range specs {
+		pod := gangMemberPod(isvc, v1beta1.EngineComponent, spec.hash, spec.index, spec.runner, spec.state != podNotReady)
+		pod.Name += "-" + strconv.Itoa(serial)
+		switch spec.state {
+		case podPending:
+			pod.Status.Phase = corev1.PodPending
+		case podDeleting:
+			now := metav1.Now()
+			pod.DeletionTimestamp = &now
+		case podHeldOut:
+			for i := range pod.Status.Conditions {
+				if pod.Status.Conditions[i].Type == podreadiness.ConditionType {
+					pod.Status.Conditions[i].Status = corev1.ConditionFalse
+				}
+			}
+		case podWithoutRevision:
+			delete(pod.Labels, query.LabelRevisionHash)
+		case podServing, podNotReady:
+		}
+		pods = append(pods, pod)
+	}
+	return pods
+}
+
+// servingCountByTheRule is the count's rule written out: a pod with a
+// revision that serves counts for that revision when a routed pod of its
+// Instance under the same revision serves.
+func servingCountByTheRule(pods []*corev1.Pod) map[string]int32 {
+	out := map[string]int32{}
+	for _, pod := range pods {
+		hash := pod.Labels[query.LabelRevisionHash]
+		if hash == "" || !podReadyAndServing(pod) {
+			continue
+		}
+		for _, routed := range pods {
+			if query.RoutedRunner(routed) && podReadyAndServing(routed) &&
+				routed.Labels[query.LabelRevisionHash] == hash &&
+				routed.Labels[query.LabelInstanceIdx] == pod.Labels[query.LabelInstanceIdx] {
+				out[hash]++
+				break
+			}
+		}
+	}
+	return out
+}
+
+// servingCountRows is the table: what each picture of a Component counts
+// per revision.
+func servingCountRows() []struct {
+	name string
+	pods []countedPod
+	want map[string]int32
+} {
+	single, leader, worker := v1beta1.RunnerNameDefault, v1beta1.RunnerNameLeader, v1beta1.RunnerNameWorker
+	return []struct {
+		name string
+		pods []countedPod
+		want map[string]int32
+	}{
+		{"a single pod that serves counts for its revision", []countedPod{{"a", 0, single, podServing}}, map[string]int32{"a": 1}},
+		{"a single pod that is not Ready counts for nothing", []countedPod{{"a", 0, single, podNotReady}}, map[string]int32{}},
+		{"a pod that has not started counts for nothing", []countedPod{{"a", 0, single, podPending}}, map[string]int32{}},
+		{"a pod being deleted counts for nothing", []countedPod{{"a", 0, single, podDeleting}}, map[string]int32{}},
+		{"a pod held out of rotation by the serving gate counts for nothing", []countedPod{{"a", 0, single, podHeldOut}}, map[string]int32{}},
+		{"a pod without a revision counts for nothing", []countedPod{{"a", 0, single, podWithoutRevision}}, map[string]int32{}},
+		{"a revision with no serving pod has no entry", []countedPod{{"a", 0, single, podServing}, {"b", 1, single, podNotReady}}, map[string]int32{"a": 1}},
+		{"each revision counts its own serving pods", []countedPod{{"a", 0, single, podServing}, {"a", 1, single, podServing}, {"b", 2, single, podServing}, {"b", 3, single, podServing}, {"b", 4, single, podServing}, {"b", 5, single, podNotReady}}, map[string]int32{"a": 2, "b": 3}},
+		{"a replacement serving beside its source counts for its own revision", []countedPod{{"a", 0, single, podServing}, {"b", 0, single, podServing}}, map[string]int32{"a": 1, "b": 1}},
+		{"two routed pods of one Instance both count while both serve", []countedPod{{"a", 0, single, podServing}, {"a", 0, single, podServing}}, map[string]int32{"a": 2}},
+		{"a gang whose leader serves counts every serving member", []countedPod{{"a", 0, leader, podServing}, {"a", 0, worker, podServing}, {"a", 0, worker, podServing}, {"a", 0, worker, podServing}}, map[string]int32{"a": 4}},
+		{"a gang whose leader serves counts the workers that serve", []countedPod{{"a", 0, leader, podServing}, {"a", 0, worker, podServing}, {"a", 0, worker, podNotReady}}, map[string]int32{"a": 2}},
+		{"a leader that serves counts without its workers", []countedPod{{"a", 0, leader, podServing}, {"a", 0, worker, podPending}, {"a", 0, worker, podPending}}, map[string]int32{"a": 1}},
+		{"a gang whose leader is not Ready counts nothing, whatever its workers report", []countedPod{{"a", 0, leader, podNotReady}, {"a", 0, worker, podServing}, {"a", 0, worker, podServing}}, map[string]int32{}},
+		{"a gang whose leader is held out of rotation counts nothing", []countedPod{{"a", 0, leader, podHeldOut}, {"a", 0, worker, podServing}}, map[string]int32{}},
+		{"a gang whose leader is being deleted counts nothing", []countedPod{{"a", 0, leader, podDeleting}, {"a", 0, worker, podServing}}, map[string]int32{}},
+		{"a worker whose leader pod is gone counts for nothing", []countedPod{{"a", 0, worker, podServing}}, map[string]int32{}},
+		{"a worker counts with a leader of its own revision, never with another revision's", []countedPod{{"a", 0, worker, podServing}, {"b", 0, leader, podServing}}, map[string]int32{"b": 1}},
+		{"a worker counts with a leader of its own Instance, never with a neighbour's", []countedPod{{"a", 0, worker, podServing}, {"a", 1, leader, podServing}}, map[string]int32{"a": 1}},
+		{"two gangs under one index count with their own leaders", []countedPod{{"a", 0, leader, podServing}, {"a", 0, worker, podServing}, {"b", 0, leader, podServing}, {"b", 0, worker, podNotReady}}, map[string]int32{"a": 2, "b": 1}},
+		{"a worker listed before its leader counts once the list is read", []countedPod{{"a", 0, worker, podServing}, {"a", 0, leader, podServing}}, map[string]int32{"a": 2}},
+		{"a worker listed before a leader that is not Ready counts for nothing", []countedPod{{"a", 0, worker, podServing}, {"a", 0, leader, podNotReady}}, map[string]int32{}},
+		{"workers of two gangs listed before their leaders count with their own", []countedPod{{"a", 0, worker, podServing}, {"b", 0, worker, podServing}, {"a", 0, leader, podServing}, {"b", 0, leader, podNotReady}}, map[string]int32{"a": 2}},
+		{"gangs and single pods count side by side", []countedPod{{"a", 0, leader, podServing}, {"a", 0, worker, podServing}, {"a", 1, single, podServing}, {"a", 2, leader, podNotReady}, {"a", 2, worker, podServing}}, map[string]int32{"a": 3}},
+		{"no pods count for nothing", nil, map[string]int32{}},
+	}
+}
+
+// TestServingPodsByRevision_CountsAPodWhenItsInstancesRoutedPodServes holds
+// the serving count's answer on every picture of the table, and the rule
+// written out beside it.
+func TestServingPodsByRevision_CountsAPodWhenItsInstancesRoutedPodServes(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	for _, row := range servingCountRows() {
+		t.Run(row.name, func(t *testing.T) {
+			pods := servingCountPods(isvc, row.pods)
+			got := servingPodsByRevision(pods)
+			if got == nil {
+				t.Fatal("the serving count returned no map; callers read it by revision")
+			}
+			if !maps.Equal(got, row.want) {
+				t.Errorf("the serving count reads %v, want %v", got, row.want)
+			}
+			if byTheRule := servingCountByTheRule(pods); !maps.Equal(byTheRule, row.want) {
+				t.Errorf("the rule written out reads %v, want %v: the table and the rule disagree", byTheRule, row.want)
+			}
+		})
+	}
+}
+
+// TestServingPodsByRevision_AgreesWithTheRuleOnRandomLists draws lists of
+// pods over two revisions, three Instances, the three runners and every
+// state, in any order, and holds the count to the rule written out.
+func TestServingPodsByRevision_AgreesWithTheRuleOnRandomLists(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	hashes := []string{"a", "b"}
+	runners := []v1beta1.RunnerName{v1beta1.RunnerNameDefault, v1beta1.RunnerNameLeader, v1beta1.RunnerNameWorker}
+	states := []podState{podServing, podNotReady, podPending, podDeleting, podHeldOut, podWithoutRevision}
+	r := rand.New(rand.NewPCG(44, 4000))
+	for round := 0; round < 3000; round++ {
+		specs := make([]countedPod, r.IntN(16))
+		for i := range specs {
+			specs[i] = countedPod{hash: hashes[r.IntN(len(hashes))], index: r.IntN(3), runner: runners[r.IntN(len(runners))], state: states[r.IntN(len(states))]}
+		}
+		pods := servingCountPods(isvc, specs)
+		got, want := servingPodsByRevision(pods), servingCountByTheRule(pods)
+		if !maps.Equal(got, want) {
+			t.Fatalf("round %d: the serving count reads %v over %+v, the rule written out %v", round, got, specs, want)
+		}
+	}
+}
+
+// A member that keeps its template can continue serving during a rollout.
+
+// TestReconcile_AMemberThatKeepsItsTemplateIsNeverHeldByTheRatio drives the
+// coordination pass over a one-member change of a maintainRatio pair: 12
+// prefill beside 8 decode, both SurgeThenDrain at tolerance 20, and one
+// side's image alone is pushed. The side that keeps its template rests with
+// every Instance on the revision it runs, so no replica will ask the ratio
+// gate about a start of it. The pass writes the group Surging with
+// surgeHeldByRatio off and records no RatioSkewRejected.
+func TestReconcile_AMemberThatKeepsItsTemplateIsNeverHeldByTheRatio(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	surge := v1beta1.UpdateStrategySurgeThenDrain
+	for _, tc := range []struct {
+		name     string
+		changed  v1beta1.ComponentType
+		standing v1beta1.ComponentType
+	}{
+		{"decoder changes alone", dec, eng},
+		{"engine changes alone", eng, dec},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			members := map[v1beta1.ComponentType]batchMemberFixture{
+				eng: {desired: 12, surge: "10%", strategy: surge},
+				dec: {desired: 8, surge: "10%", strategy: surge},
+			}
+			kept := members[tc.standing]
+			kept.promoted = kept.desired
+			members[tc.standing] = kept
+			isvc := batchService(batchGroupFixture{tolerance: int32Ptr(20)}, members)
+			resting := batchReplica(tc.standing, members[tc.standing])
+			resting.Status.CurrentRevision = resting.Status.UpdateRevision
+			c := testClient(resting, batchReplica(tc.changed, members[tc.changed]))
+			rec := record.NewFakeRecorder(16)
+			if _, err := Reconcile(context.Background(), ReconcileInputs{
+				ISVC: isvc, Client: c, Reader: c, Recorder: rec, Now: time.Now(),
+				ComponentDeploymentModes: testOMENativeModes(eng, dec),
+				ComponentRunnerPorts:     testComponentRunnerPorts(),
+			}); err != nil {
+				t.Fatalf("pass: %v", err)
+			}
+			group := isvc.Status.RolloutCoordination.Groups[0]
+			if group.Phase != v1beta1.CoordinationPhaseSurging {
+				t.Fatalf("the group reads %s, want Surging on the %s alone", group.Phase, tc.changed)
+			}
+			if group.SurgeHeldByRatio {
+				t.Errorf("surgeHeldByRatio is written while the %s keeps its template and the %s rolls alone; nothing is held", tc.standing, tc.changed)
+			}
+			for _, e := range drainEvents(rec) {
+				if strings.Contains(e, " "+EventReasonRatioSkewRejected+" ") {
+					t.Errorf("%s recorded on a one-member change: %q", EventReasonRatioSkewRejected, e)
+				}
+			}
+		})
+	}
+}
+
+// Allocation measurements run separately from parallel tests.
+
+// TestPackageTestScheduling keeps process-wide measurements separate and lets independent tests run together.
+func TestPackageTestScheduling(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range files {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+				checkTestSchedule(t, fn)
+			}
+		}
+	}
+}
+
+func checkTestSchedule(t *testing.T, fn *ast.FuncDecl) {
+	t.Helper()
+	name := fn.Name.Name
+	switch {
+	case name == "huntExplore" || name == "seqExplore":
+		grouped := callsInTest(fn, "RunConfigurations") || callsInTest(fn, "coordination.RunConfigurations") || (callsInTest(fn, "t.Run") && callsInTest(fn, "t.Parallel"))
+		if !grouped {
+			t.Errorf("%s runs its configurations serially", name)
+		}
+	case strings.HasPrefix(name, "Test") && name != "TestMain":
+		parallel := startsInParallel(fn)
+		if callsInTest(fn, "allocbudget.Open") {
+			if parallel {
+				t.Errorf("%s measures process-wide allocations in parallel", name)
+			}
+		} else if !parallel {
+			t.Errorf("%s runs serially", name)
+		}
+	}
+}
+
+func callsInTest(fn *ast.FuncDecl, name string) bool {
+	found := false
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok && gotypes.ExprString(call.Fun) == name {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+func startsInParallel(fn *ast.FuncDecl) bool {
+	if len(fn.Body.List) == 0 {
+		return false
+	}
+	expr, ok := fn.Body.List[0].(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := expr.X.(*ast.CallExpr)
+	if !ok || len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) != 1 {
+		return false
+	}
+	return gotypes.ExprString(call.Fun) == fn.Type.Params.List[0].Names[0].Name+".Parallel"
 }

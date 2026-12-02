@@ -667,7 +667,7 @@ func closedOutcome(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, t
 						continue
 					}
 					obs := targets[comp]
-					if obs.current != pinnedRev || obs.target != pinnedRev || (obs.replicas > 0 && obs.updated < obs.replicas) {
+					if obs.waitingForScale(isvc, comp) || !obs.converged(pinnedRev) {
 						return "", false
 					}
 				}
@@ -700,7 +700,8 @@ func closedOutcome(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, t
 				if left[comp] {
 					continue
 				}
-				if trailsRecordedRevision(targets[comp], pinnedFor[comp]) {
+				obs := targets[comp]
+				if obs.waitingForScale(isvc, comp) || trailsRecordedRevision(obs, pinnedFor[comp]) {
 					return "", false
 				}
 			}
@@ -712,7 +713,10 @@ func closedOutcome(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, t
 				continue
 			}
 			obs := targets[comp]
-			if obs.current == pinnedRev && obs.target == pinnedRev && (obs.replicas == 0 || obs.updated >= obs.replicas) {
+			if obs.waitingForScale(isvc, comp) {
+				return "", false
+			}
+			if obs.converged(pinnedRev) {
 				continue
 			}
 			if !obs.stagedByPartition() || !groupStaged(isvc, resolved, comp) {

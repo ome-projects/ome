@@ -8,32 +8,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
-
-// isvcWithInstances builds a derived ISVC declaring `component` with an empty
-// Lifecycle summary. Used by the controller reconcile tests that seed a derived
-// ISVC on a worker cluster; the per-instance data lives on the paired
-// InferenceReplica (see irWithInstances), which the predicates read via
-// DecodedComponentIRFor. The variadic arg exists only for call-site symmetry with
-// irWithInstances; it does not populate the ISVC.
-func isvcWithInstances(component v1beta1.ComponentType, _ ...bool) *v1beta1.InferenceService {
-	isvc := &v1beta1.InferenceService{
-		Status: v1beta1.InferenceServiceStatus{
-			Components: map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
-				component: {Lifecycle: &v1beta1.LifecycleStatus{}},
-			},
-		},
-	}
-	declareComponent(isvc, component)
-	return isvc
-}
 
 // admittedStatusMap builds the authoritative per-component IR status map the
 // placement predicates now consume, mirroring what the reconcile assembles from
@@ -45,34 +29,6 @@ func admittedStatusMap(component v1beta1.ComponentType, admitted ...bool) map[v1
 	}
 	return map[v1beta1.ComponentType]*v1beta1.InferenceReplicaStatus{
 		component: {InstanceStatuses: insts},
-	}
-}
-
-// irWithInstances builds an InferenceReplica named "svc-<component>" in "prod"
-// (matching the derived ISVC the reconcile tests use) whose status carries the
-// given admitted instances, for seeding on a worker fake client so the reconcile
-// reads it via DecodedComponentIRFor.
-func irWithInstances(component v1beta1.ComponentType, admitted ...bool) *v1beta1.InferenceReplica {
-	insts := make([]v1beta1.OMENativeInstanceStatus, len(admitted))
-	for i, a := range admitted {
-		insts[i] = v1beta1.OMENativeInstanceStatus{Index: int32(i), Admitted: a}
-	}
-	return &v1beta1.InferenceReplica{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-" + string(component)},
-		Status:     v1beta1.InferenceReplicaStatus{InstanceStatuses: insts},
-	}
-}
-
-// declareComponent adds a minimal spec block for component so AllComponentsAdmitted
-// (which reads declared components off the spec) sees it as declared.
-func declareComponent(isvc *v1beta1.InferenceService, component v1beta1.ComponentType) {
-	switch component {
-	case v1beta1.EngineComponent:
-		isvc.Spec.Engine = &v1beta1.EngineSpec{}
-	case v1beta1.DecoderComponent:
-		isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
-	case v1beta1.RouterComponent:
-		isvc.Spec.Router = &v1beta1.RouterSpec{}
 	}
 }
 
@@ -233,5 +189,97 @@ func TestComponentIRStatusesVerifiesEveryAdmissionClaim(t *testing.T) {
 				t.Fatalf("verified statuses (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func columnarScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add scheme: %v", err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add core scheme: %v", err)
+	}
+	return scheme
+}
+
+type placementDecisions struct {
+	allAdmitted      bool
+	admittedReplicas int32
+	terminallyFailed bool
+	engineRows       []v1beta1.OMENativeInstanceStatus
+	decoderRows      []v1beta1.OMENativeInstanceStatus
+}
+
+func placementDecisionsFor(t *testing.T, reads client.Reader, isvc *v1beta1.InferenceService) placementDecisions {
+	t.Helper()
+	statuses, err := componentIRStatuses(context.Background(), reads, isvc)
+	if err != nil {
+		t.Fatalf("componentIRStatuses: %v", err)
+	}
+	return placementDecisions{
+		allAdmitted:      AllComponentsAdmitted(isvc, statuses),
+		admittedReplicas: placementAdmittedReplicas(declaredComponents(isvc), statuses, nil),
+		terminallyFailed: IsTerminallyFailed(isvc, statuses),
+		engineRows:       statuses[v1beta1.EngineComponent].InstanceStatuses,
+		decoderRows:      statuses[v1beta1.DecoderComponent].InstanceStatuses,
+	}
+}
+
+// TestPlacementPredicatesDecodeColumnarV2Identically drives the placement
+// predicates through componentIRStatuses against the same logical rows stored
+// as DenseV1 and as ColumnarV2, through the production decoded accessor.
+func TestPlacementPredicatesDecodeColumnarV2Identically(t *testing.T) {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc", UID: "member-uid"}}
+	declareComponent(isvc, v1beta1.EngineComponent)
+	declareComponent(isvc, v1beta1.DecoderComponent)
+
+	engine := placementIR(v1beta1.EngineComponent, v1beta1.OMENativeInstanceReady, true, true, false)
+	decoder := placementIR(v1beta1.DecoderComponent, v1beta1.OMENativeInstanceReady, true, false)
+	decoder.Status.InstanceStatuses[1].Phase = v1beta1.OMENativeInstanceFailed
+
+	objects := observedWorkerObjects(isvc, engine, decoder)
+	dense := fake.NewClientBuilder().WithScheme(columnarScheme(t)).WithObjects(objects...).Build()
+	for i, obj := range objects {
+		if ir, ok := obj.(*v1beta1.InferenceReplica); ok {
+			objects[i] = columnarTwin(t, ir)
+		}
+	}
+	columnar := fake.NewClientBuilder().WithScheme(columnarScheme(t)).WithObjects(objects...).Build()
+	reconciler := &Reconciler{InstanceStatusDecoder: irstatus.NewDecoder(8)}
+
+	want := placementDecisionsFor(t, reconciler.instanceStatusReader(dense), isvc)
+	got := placementDecisionsFor(t, reconciler.instanceStatusReader(columnar), isvc)
+	if diff := cmp.Diff(want, got, cmp.AllowUnexported(placementDecisions{})); diff != "" {
+		t.Fatalf("placement decisions differ by stored encoding (-want +got):\n%s", diff)
+	}
+	if !want.allAdmitted || want.admittedReplicas != 1 || !want.terminallyFailed {
+		t.Fatalf("fixture does not exercise the predicates as intended: %+v", want)
+	}
+}
+
+func TestPlacementPredicatesFailClosedOnUndecodableColumnarV2(t *testing.T) {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc"}}
+	declareComponent(isvc, v1beta1.EngineComponent)
+	engine := columnarTwin(t, placementIR(v1beta1.EngineComponent, v1beta1.OMENativeInstanceReady, true, true))
+
+	// A bound is configured but the stored payload is malformed.
+	malformed := engine.DeepCopy()
+	malformed.Status.InstanceStatusColumns.Members = "0,0"
+	c := fake.NewClientBuilder().WithScheme(columnarScheme(t)).WithObjects(malformed).Build()
+	bounded := &Reconciler{InstanceStatusDecoder: irstatus.NewDecoder(8)}
+	if _, err := componentIRStatuses(context.Background(), bounded.instanceStatusReader(c), isvc); err == nil {
+		t.Fatal("malformed ColumnarV2 payload must be a read error, not an empty status")
+	} else if _, ok := irstatus.ErrorReasonOf(err); !ok {
+		t.Fatalf("malformed payload error must carry a codec reason: %v", err)
+	}
+
+	// No bound configured: a valid payload still fails closed.
+	c = fake.NewClientBuilder().WithScheme(columnarScheme(t)).WithObjects(engine).Build()
+	unbounded := &Reconciler{}
+	_, err := componentIRStatuses(context.Background(), unbounded.instanceStatusReader(c), isvc)
+	if reason, ok := irstatus.ErrorReasonOf(err); !ok || reason != irstatus.ErrorReasonCardinalityLimit {
+		t.Fatalf("unbounded decoder must fail closed with %s, got %v", irstatus.ErrorReasonCardinalityLimit, err)
 	}
 }

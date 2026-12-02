@@ -1,7 +1,7 @@
 package resolution
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -14,41 +14,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	"sigs.k8s.io/ome/pkg/placement/capacity"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-const unitGPU = "example.com/gpu"
-
-func unitResources(quantity string) corev1.ResourceRequirements {
-	values := corev1.ResourceList{unitGPU: resource.MustParse(quantity)}
-	return corev1.ResourceRequirements{Requests: values.DeepCopy(), Limits: values}
-}
-
-func unitRunner(quantity string) *v1beta1.RunnerSpec {
-	return &v1beta1.RunnerSpec{Container: corev1.Container{Name: "runner", Image: "example.com/serving:v1", Resources: unitResources(quantity)}}
-}
-
-func newUnitFixture() (runtimeFixture, *corev1.ConfigMap) {
-	f := newRuntimeFixture()
-	f.service.Spec.Decoder, f.service.Spec.Router = nil, nil
-	f.runtime.Spec.EngineConfig.Runner = unitRunner("2")
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: f.namespace, UID: "config-uid"}, Data: map[string]string{
-		controllerconfig.AcceleratorResourcesConfigName: `["example.com/gpu"]`,
-		controllerconfig.ModelPathsConfigName:           `{"modelMountPath": "/models", "servedModelNamePrefix": "/served"}`,
-	}}
-	f.extra = append(f.extra, cm)
-	return f, cm
-}
-
-func unitGang(f *runtimeFixture) {
-	f.runtime.Spec.EngineConfig.Leader = &v1beta1.LeaderSpec{Runner: unitRunner("2")}
-	f.runtime.Spec.EngineConfig.Worker = &v1beta1.WorkerSpec{Runner: unitRunner("3"), Size: ptr.To(4)}
-}
 
 func unitAccelerator(f *runtimeFixture) *v1beta1.AcceleratorClass {
 	ac := &v1beta1.AcceleratorClass{ObjectMeta: metav1.ObjectMeta{Name: "accelerator-a", UID: "accelerator-uid"}, Spec: v1beta1.AcceleratorClassSpec{
@@ -70,30 +43,6 @@ func unitFineTunedWeight(f *runtimeFixture) *v1beta1.FineTunedWeight {
 	}}
 	f.extra = append(f.extra, weight)
 	return weight
-}
-
-func unitClient(t *testing.T, f runtimeFixture, opts ...fakeclient.Option) client.WithWatch {
-	t.Helper()
-	objects := append([]client.Object{f.runtime}, f.extra...)
-	if f.standing != nil {
-		objects = append(objects, f.standing)
-	}
-	for i := range objects {
-		objects[i] = objects[i].DeepCopyObject().(client.Object)
-	}
-	return fakeclient.New(t, append([]fakeclient.Option{
-		fakeclient.WithTypes(nodev1.AddToScheme, kueuev1beta2.AddToScheme),
-		fakeclient.WithObjects(objects...),
-	}, opts...)...)
-}
-
-func unitJSON(t *testing.T, value any) string {
-	t.Helper()
-	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
 }
 
 func TestResolveRenderedUnit(t *testing.T) {
@@ -311,6 +260,231 @@ func TestResolveUnitRejectsUnknownRendering(t *testing.T) {
 			}
 			if diff := cmp.Diff(true, got == nil); diff != "" {
 				t.Fatalf("no partial result (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// A runtime class supplies scheduling constraints and resource overhead for a placement unit.
+
+func TestResolveRuntimeClass(t *testing.T) {
+	resources := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
+	toleration := corev1.Toleration{Key: "sandbox", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](30)}
+	for _, tt := range []struct {
+		name    string
+		pod     corev1.PodSpec
+		class   nodev1.RuntimeClass
+		want    corev1.PodSpec
+		wantErr bool
+	}{
+		{name: "no runtime class"},
+		{name: "class without scheduling or overhead", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox")}, want: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox")}},
+		{name: "class supplies overhead", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox")}, class: nodev1.RuntimeClass{Overhead: &nodev1.Overhead{PodFixed: resources}}, want: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), Overhead: resources}},
+		{name: "matching overhead retained", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), Overhead: resources}, class: nodev1.RuntimeClass{Overhead: &nodev1.Overhead{PodFixed: resources}}, want: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), Overhead: resources}},
+		{name: "overhead mismatch", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), Overhead: resources}, wantErr: true},
+		{name: "class selector merges", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), NodeSelector: map[string]string{"accelerator": "type-a"}}, class: nodev1.RuntimeClass{Scheduling: &nodev1.Scheduling{NodeSelector: map[string]string{"sandbox": "enabled"}}}, want: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), NodeSelector: map[string]string{"accelerator": "type-a", "sandbox": "enabled"}}},
+		{name: "matching selector retained", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), NodeSelector: map[string]string{"sandbox": "enabled"}}, class: nodev1.RuntimeClass{Scheduling: &nodev1.Scheduling{NodeSelector: map[string]string{"sandbox": "enabled"}}}, want: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), NodeSelector: map[string]string{"sandbox": "enabled"}}},
+		{name: "selector conflict", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), NodeSelector: map[string]string{"sandbox": "other"}}, class: nodev1.RuntimeClass{Scheduling: &nodev1.Scheduling{NodeSelector: map[string]string{"sandbox": "enabled"}}}, wantErr: true},
+		{name: "class toleration added", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox")}, class: nodev1.RuntimeClass{Scheduling: &nodev1.Scheduling{Tolerations: []corev1.Toleration{toleration}}}, want: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), Tolerations: []corev1.Toleration{toleration}}},
+		{name: "duplicate toleration retained once", pod: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), Tolerations: []corev1.Toleration{toleration}}, class: nodev1.RuntimeClass{Scheduling: &nodev1.Scheduling{Tolerations: []corev1.Toleration{toleration}}}, want: corev1.PodSpec{RuntimeClassName: ptr.To("sandbox"), Tolerations: []corev1.Toleration{toleration}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _ := newUnitFixture()
+			class := tt.class.DeepCopy()
+			class.ObjectMeta = metav1.ObjectMeta{Name: "sandbox", UID: "class-uid"}
+			class.Handler = "sandbox-handler"
+			f.extra = append(f.extra, class)
+			pod := tt.pod.DeepCopy()
+			observed, err := capacity.ApplyRuntimeClass(t.Context(), unitClient(t, f), pod)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("runtime class error (-want +got):\n%s\n%v", diff, err)
+			}
+			if tt.wantErr {
+				if observed != nil {
+					t.Fatal("invalid runtime class returned")
+				}
+				return
+			}
+			if diff := cmp.Diff(&tt.want, pod, cmp.Comparer(func(a, b resource.Quantity) bool { return a.Cmp(b) == 0 })); diff != "" {
+				t.Fatalf("runtime class defaults (-want +got):\n%s", diff)
+			}
+			before := unitJSON(t, pod)
+			if observed != nil {
+				if observed.Overhead != nil {
+					observed.Overhead.PodFixed[corev1.ResourceCPU] = resource.MustParse("1")
+				}
+				if observed.Scheduling != nil && len(observed.Scheduling.Tolerations) > 0 {
+					*observed.Scheduling.Tolerations[0].TolerationSeconds = 60
+				}
+			}
+			if diff := cmp.Diff(before, unitJSON(t, pod)); diff != "" {
+				t.Fatalf("aliased class inputs (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// A placement unit tracks changes to the inputs that affect its demand.
+
+func TestResolveUnitRejectsIncompleteReads(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		operation string
+	}{
+		{name: "config read fails", operation: "config-error"},
+		{name: "config changes during rendering", operation: "config-change"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, cm := newUnitFixture()
+			unitAccelerator(&f)
+			var faults []fakeclient.Option
+			switch tt.operation {
+			case "config-error":
+				faults = append(faults, fakeclient.FailingVerb(fakeclient.Get, fakeclient.EveryCall, errors.New("config read unavailable")).OnKind(&corev1.ConfigMap{}))
+			case "config-change":
+				changed := false
+				faults = append(faults, fakeclient.WithInterceptors(interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+					// The accelerator class is read while the engine's render inputs
+					// are built: after the rendering config, before the observation
+					// is checked.
+					if _, accelerator := object.(*v1beta1.AcceleratorClass); accelerator && !changed {
+						fresh := &corev1.ConfigMap{}
+						if err := cl.Get(ctx, client.ObjectKeyFromObject(cm), fresh); err != nil {
+							return err
+						}
+						fresh.Data[controllerconfig.AcceleratorResourcesConfigName] = `[]`
+						if err := cl.Update(ctx, fresh); err != nil {
+							return err
+						}
+						changed = true
+					}
+					return cl.Get(ctx, key, object, opts...)
+				}}))
+			}
+			cl := unitClient(t, f, faults...)
+			got, err := (Resolver{Client: cl, OperatorNamespace: f.namespace}).ResolveUnit(t.Context(), f.service, nil)
+			if err == nil {
+				t.Fatal("incomplete observation was accepted")
+			}
+			if diff := cmp.Diff(true, got == nil); diff != "" {
+				t.Fatalf("no partial result (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestResolvedUnitDependencyFences(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		mutate          func(*testing.T, runtimeFixture, client.Client)
+		wantInvalid     bool
+		wantFingerprint bool
+	}{
+		{name: "unchanged"},
+		{name: "status-only accelerator update", wantInvalid: true, mutate: func(t *testing.T, _ runtimeFixture, cl client.Client) {
+			ac := &v1beta1.AcceleratorClass{}
+			if err := cl.Get(t.Context(), client.ObjectKey{Name: "accelerator-a"}, ac); err != nil {
+				t.Fatal(err)
+			}
+			ac.Status.AvailableAccelerators = 7
+			if err := cl.Update(t.Context(), ac); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "accelerator resource shape changes", wantInvalid: true, wantFingerprint: true, mutate: func(t *testing.T, _ runtimeFixture, cl client.Client) {
+			ac := &v1beta1.AcceleratorClass{}
+			if err := cl.Get(t.Context(), client.ObjectKey{Name: "accelerator-a"}, ac); err != nil {
+				t.Fatal(err)
+			}
+			ac.Spec.Resources[0].Quantity = resource.MustParse("4")
+			if err := cl.Update(t.Context(), ac); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "configuration replaced", wantInvalid: true, wantFingerprint: true, mutate: func(t *testing.T, f runtimeFixture, cl client.Client) {
+			cm := f.extra[0].DeepCopyObject().(*corev1.ConfigMap)
+			if err := cl.Delete(t.Context(), cm); err != nil {
+				t.Fatal(err)
+			}
+			cm.UID, cm.ResourceVersion = "replacement-config", ""
+			if err := cl.Create(t.Context(), cm); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "runtime class changes", wantInvalid: true, wantFingerprint: true, mutate: func(t *testing.T, _ runtimeFixture, cl client.Client) {
+			class := &nodev1.RuntimeClass{}
+			if err := cl.Get(t.Context(), client.ObjectKey{Name: "sandbox"}, class); err != nil {
+				t.Fatal(err)
+			}
+			class.Scheduling = &nodev1.Scheduling{NodeSelector: map[string]string{"sandbox": "enabled"}}
+			if err := cl.Update(t.Context(), class); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "unrelated namespace config", mutate: func(t *testing.T, f runtimeFixture, cl client.Client) {
+			cm := f.extra[0].DeepCopyObject().(*corev1.ConfigMap)
+			cm.Namespace, cm.UID, cm.ResourceVersion = "other-system", "other-config", ""
+			if err := cl.Create(t.Context(), cm); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _ := newUnitFixture()
+			unitAccelerator(&f)
+			f.service.Spec.Engine.RuntimeClassName = ptr.To("sandbox")
+			f.extra = append(f.extra, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "sandbox", UID: "class-uid"}, Handler: "sandbox-handler"})
+			cl := unitClient(t, f)
+			resolver := Resolver{Client: cl, OperatorNamespace: f.namespace}
+			original, err := resolver.ResolveUnit(t.Context(), f.service, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.mutate != nil {
+				tt.mutate(t, f, cl)
+			}
+			if diff := cmp.Diff(tt.wantInvalid, original.Check(t.Context()) != nil); diff != "" {
+				t.Fatalf("invalid observation (-want +got):\n%s", diff)
+			}
+			fresh, err := resolver.ResolveUnit(t.Context(), f.service, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.wantFingerprint, original.Demand.Fingerprint != fresh.Demand.Fingerprint); diff != "" {
+				t.Fatalf("changed fingerprint (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestResolveUnitExcludesReplicaFloorsFromDemand(t *testing.T) {
+	f, _ := newUnitFixture()
+	resolver := Resolver{Client: unitClient(t, f), OperatorNamespace: f.namespace}
+	original, err := resolver.ResolveUnit(t.Context(), f.service, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.service.Spec.Engine.MinReplicas = ptr.To(9)
+	fresh, err := resolver.ResolveUnit(t.Context(), f.service, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(original.Demand.Fingerprint, fresh.Demand.Fingerprint); diff != "" {
+		t.Fatalf("per-replica demand fingerprint (-want +got):\n%s", diff)
+	}
+}
+
+func TestResolvedUnitCheckRequiresObservation(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		unit *ResolvedUnit
+	}{
+		{name: "nil"},
+		{name: "empty", unit: &ResolvedUnit{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.unit.Check(t.Context()); err == nil {
+				t.Fatal("unobserved unit was accepted")
 			}
 		})
 	}

@@ -9,8 +9,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/component-base/metrics/legacyregistry"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // holdGate is the scheduling gate that keeps a gang member out of the
@@ -99,7 +97,7 @@ func TestGangHeldOnReservedDomainRetriesWhenReservationDrains(t *testing.T) {
 	// from the holder timing out and unwinding.
 	longTimeout := int32(120)
 	for _, name := range []string{"holder", "held"} {
-		pg := schedutil.MakePG(name, ns, 2, nil, nil)
+		pg := testPodGroup(name, ns, 2)
 		pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 		pg.Spec.ScheduleTimeoutSeconds = &longTimeout
 		if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {

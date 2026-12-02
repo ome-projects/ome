@@ -48,6 +48,8 @@ type Options struct {
 	ObserveReplicaUpdates bool
 	// ObserveRevisionWrite receives the components whose requested templates changed in one service write.
 	ObserveRevisionWrite func([]v1beta1.ComponentType)
+	// ObserveRuntimeEdit reads the runners before and after one live runtime write, including roles with no pods.
+	ObserveRuntimeEdit func(before, after map[v1beta1.ComponentType]corev1.Container)
 	// UpdatePreview asks the replica controller which updates it would start after the service pass.
 	UpdatePreview *UpdatePreviewOptions
 	// ObservePairing receives each protocol edit and replica publication in write order.
@@ -223,6 +225,10 @@ func cloneService(in ServiceState) ServiceState {
 		cs.Annotations = copyMap(cs.Annotations)
 		cs.UpdateStrategy = cs.UpdateStrategy.DeepCopy()
 		cs.InstanceReadyTimeout = cs.InstanceReadyTimeout.DeepCopy()
+		if cs.MinReadySeconds != nil {
+			window := *cs.MinReadySeconds
+			cs.MinReadySeconds = &window
+		}
 		if cs.RestartPolicy != nil {
 			policy := *cs.RestartPolicy
 			cs.RestartPolicy = &policy
@@ -340,10 +346,14 @@ func (d *driver) componentExt(c v1beta1.ComponentType) *v1beta1.ComponentExtensi
 	if cs.ExternalScaler {
 		ext.Autoscaler = &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerExternal}
 	}
-	if cs.UpdateStrategy == nil && cs.Partition == nil && cs.RestartPolicy == nil && cs.InstanceReadyTimeout == nil {
+	if cs.UpdateStrategy == nil && cs.Partition == nil && cs.RestartPolicy == nil && cs.InstanceReadyTimeout == nil && cs.MinReadySeconds == nil {
 		return ext
 	}
 	ext.Lifecycle = &v1beta1.LifecycleSpec{InstanceReadyTimeout: cs.InstanceReadyTimeout.DeepCopy()}
+	if cs.MinReadySeconds != nil {
+		window := *cs.MinReadySeconds
+		ext.Lifecycle.MinReadySeconds = &window
+	}
 	if cs.RestartPolicy != nil {
 		policy := *cs.RestartPolicy
 		ext.Lifecycle.RestartPolicy = &policy
@@ -586,7 +596,7 @@ func (d *driver) seed(ctx context.Context, s *Scenario) error {
 			m.workerFromRuntime = cs.Image == ""
 		}
 		m.desired = m.version(image, isvc.Spec.RolloutPairingProtocol(), cs)
-		if d.runtime.hasRunnerFields(m.component) {
+		if d.runtime.rendersRunner(m.component, cs.Workers) {
 			m.desired, err = d.requestedRunnerVersion(isvc, m, image, isvc.Spec.RolloutPairingProtocol())
 			if err != nil {
 				return err
@@ -627,6 +637,7 @@ func (m *member) readPodObservations(s *Scenario) {
 	for _, step := range s.Timeline {
 		for _, ev := range step.Events {
 			if ev.Args.Component == string(m.component) {
+				m.waitForImageProjection = m.waitForImageProjection || ev.ID == inPlaceImageRoll
 				m.outageAvailability = m.outageAvailability || ev.Args.KubeletStopped
 				m.observesUnassignedPods = m.observesUnassignedPods || ev.Args.Unassigned
 			}

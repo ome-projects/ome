@@ -116,10 +116,11 @@ type QuotaSpec struct {
 	Pods int32 `json:"pods"`
 }
 
-// NodeSpec names a node and the taints it carries when the walk starts.
+// NodeSpec describes a node when the walk starts.
 type NodeSpec struct {
-	Name   string         `json:"name"`
-	Taints []corev1.Taint `json:"taints,omitempty"`
+	Name   string            `json:"name"`
+	Labels map[string]string `json:"labels,omitempty"`
+	Taints []corev1.Taint    `json:"taints,omitempty"`
 }
 
 // SpecState is the part of the owner spec a scenario edits. It is the
@@ -452,6 +453,9 @@ type TimelineEvent struct {
 // the subset it reads in eventArgKeys, and the parser rejects an event
 // carrying anything outside that subset.
 type EventArgs struct {
+	// Nodes lists one node per gang member, in pod name order.
+	Nodes                 []string `json:"nodes,omitempty"`
+	ExpectAffinityRefusal bool     `json:"expectAffinityRefusal,omitempty"`
 	// Pairing holds the protocol event's patch, including an explicit null.
 	Pairing  *PairingProtocolPatch `json:"-"`
 	Pod      *PodRef               `json:"pod,omitempty"`
@@ -626,7 +630,9 @@ func (e *TimelineEvent) UnmarshalJSON(data []byte) error {
 // eventArgKeys is the argument each event reads. An event absent from the
 // map takes no arguments.
 var eventArgKeys = map[string][]string{
+	placeGang:                  {"instance", "nodes", "expectAffinityRefusal"},
 	podimage.Event:             {"pod", "image", "uid"},
+	imageRestarted:             {"pod", "image", "uid"},
 	ClockAdvance:               {"duration"},
 	PairingProtocolEdit:        {"protocol", "annotations"},
 	NodeRecovered:              {"node"},
@@ -788,6 +794,15 @@ func (s *Scenario) validate(vocab Vocabulary) error {
 }
 
 func validateEvent(scenario string, tick int, ev TimelineEvent, vocab Vocabulary) error {
+	if ev.ID == imageRestarted {
+		return validateImageRestart(ev)
+	}
+	if ev.ID == placeGang {
+		if ev.Variant != "" || ev.Args.Instance == nil || *ev.Args.Instance < 0 || len(ev.Args.Nodes) < 2 {
+			return fmt.Errorf("%s tick %d: gang.place needs an instance and one node for each member", scenario, tick)
+		}
+		return nil
+	}
 	if ev.ID == podRefusalStatus {
 		if _, err := requirePod(ev); err != nil {
 			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)

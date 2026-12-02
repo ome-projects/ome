@@ -3,16 +3,23 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math/rand"
+	randv2 "math/rand/v2"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 type listSelectorReader struct {
@@ -690,5 +697,328 @@ func TestPodSetFullyServing_SkipsAPodTheSurgeDrained(t *testing.T) {
 				t.Fatalf("PodSetFullyServing = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Grouping pods by instance preserves their order within each group.
+
+// indexedPod is a pod whose Instance index label carries the raw value
+// given; "" leaves the label off.
+func indexedPod(name, index string) *corev1.Pod {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{}}}
+	if index != "" {
+		pod.Labels[LabelInstanceIdx] = index
+	}
+	return pod
+}
+
+// bucketNames is the names of a bucket's pods, in bucket order.
+func bucketNames(bucket []*corev1.Pod) []string {
+	names := make([]string, 0, len(bucket))
+	for _, pod := range bucket {
+		names = append(names, pod.Name)
+	}
+	return names
+}
+
+// indexLists are the two kinds of list the bucketing reads: one whose
+// indexes lie close together, as a Component's do, and one with an index
+// far from the rest.
+var indexLists = map[string]struct {
+	far string
+}{
+	"indexes close together":     {far: "3"},
+	"an index far from the rest": {far: "2147483647"},
+}
+
+// TestBucketPodsByInstanceIdx_KeepsEachInstancesPodsInListOrder: every pod
+// with a well-formed index label lands in its Instance's bucket in the
+// order the list gives, whatever order the Instances come in; a pod with
+// no label, one whose label is not an int32 and a nil entry are left out,
+// and an Instance with no pod has no bucket.
+func TestBucketPodsByInstanceIdx_KeepsEachInstancesPodsInListOrder(t *testing.T) {
+	for name, list := range indexLists {
+		t.Run(name, func(t *testing.T) {
+			pods := []*corev1.Pod{
+				indexedPod("a", "2"), indexedPod("b", "0"), indexedPod("c", "2"), nil,
+				indexedPod("d", "x"), indexedPod("e", ""), indexedPod("f", "0"), indexedPod("g", "-1"),
+				indexedPod("h", list.far), indexedPod("i", "2147483648"), indexedPod("j", "2"),
+			}
+			got := BucketPodsByInstanceIdx(pods)
+			want := map[string][]string{"2": {"a", "c", "j"}, "0": {"b", "f"}, "-1": {"g"}, list.far: {"h"}}
+			if len(got) != len(want) {
+				t.Errorf("%d buckets, want %d", len(got), len(want))
+			}
+			for index, names := range want {
+				idx, _ := InstanceIdxFromLabels(indexedPod("", index))
+				if diff := cmp.Diff(names, bucketNames(got[idx])); diff != "" {
+					t.Errorf("bucket %d (-want +got):\n%s", idx, diff)
+				}
+			}
+		})
+	}
+}
+
+// TestBucketPodsByInstanceIdx_ABucketGrownByACallerLeavesTheOthersWhole: a
+// caller that appends to one Instance's bucket changes no other bucket and
+// no entry of the list it bucketed, whichever bucket it grows.
+func TestBucketPodsByInstanceIdx_ABucketGrownByACallerLeavesTheOthersWhole(t *testing.T) {
+	for name, list := range indexLists {
+		t.Run(name, func(t *testing.T) {
+			indexes := []string{"0", "1", list.far}
+			var pods []*corev1.Pod
+			for round := 0; round < 2; round++ {
+				for _, index := range indexes {
+					pods = append(pods, indexedPod(fmt.Sprintf("pod-%s-%d", index, round), index))
+				}
+			}
+			listed := bucketNames(pods)
+			for _, grown := range indexes {
+				got := BucketPodsByInstanceIdx(pods)
+				grownIdx, _ := InstanceIdxFromLabels(indexedPod("", grown))
+				got[grownIdx] = append(got[grownIdx], indexedPod("extra", grown))
+				for _, index := range indexes {
+					if index == grown {
+						continue
+					}
+					idx, _ := InstanceIdxFromLabels(indexedPod("", index))
+					want := []string{fmt.Sprintf("pod-%s-0", index), fmt.Sprintf("pod-%s-1", index)}
+					if diff := cmp.Diff(want, bucketNames(got[idx])); diff != "" {
+						t.Errorf("bucket %s grown: bucket %s (-want +got):\n%s", grown, index, diff)
+					}
+				}
+				if diff := cmp.Diff(listed, bucketNames(pods)); diff != "" {
+					t.Errorf("bucket %s grown: the list (-want +got):\n%s", grown, diff)
+				}
+			}
+		})
+	}
+}
+
+// podsOneAtATime is the grouping as a reader would write it, one append
+// per pod: the reference the bucketing is held to.
+func podsOneAtATime(pods []*corev1.Pod) map[int32][]*corev1.Pod {
+	by := map[int32][]*corev1.Pod{}
+	for _, pod := range pods {
+		if idx, ok := InstanceIdxFromLabels(pod); ok {
+			by[idx] = append(by[idx], pod)
+		}
+	}
+	return by
+}
+
+// TestBucketPodsByInstanceIdx_AgreesWithTheOneAtATimeGroupingOnRandomLists:
+// over 300,000 random lists of up to 48 entries drawn from pods of eleven
+// index labels (well-formed, absent, not an int32, the int32 limits) and
+// nil entries, close together or with one far from the rest, the buckets
+// equal the grouping made one append at a time, bucket for bucket and pod
+// for pod.
+func TestBucketPodsByInstanceIdx_AgreesWithTheOneAtATimeGroupingOnRandomLists(t *testing.T) {
+	pool := []*corev1.Pod{nil}
+	for i, index := range []string{"0", "1", "2", "3", "7", "-1", "2147483647", "2147483648", "x", "", ""} {
+		pool = append(pool, indexedPod(fmt.Sprintf("pod-%d", i), index))
+	}
+	const cases = 300000
+	rng := rand.New(rand.NewSource(17))
+	var buckets, bucketed int
+	for n := 0; n < cases; n++ {
+		list := make([]*corev1.Pod, rng.Intn(49))
+		for i := range list {
+			list[i] = pool[rng.Intn(len(pool))]
+		}
+		want := podsOneAtATime(list)
+		got := BucketPodsByInstanceIdx(list)
+		if len(got) != len(want) {
+			t.Fatalf("case %d: %d buckets, want %d", n, len(got), len(want))
+		}
+		for idx, wantBucket := range want {
+			gotBucket := got[idx]
+			if len(gotBucket) != len(wantBucket) {
+				t.Fatalf("case %d: bucket %d has %d pods, want %d", n, idx, len(gotBucket), len(wantBucket))
+			}
+			for i := range wantBucket {
+				if gotBucket[i] != wantBucket[i] {
+					t.Fatalf("case %d: bucket %d position %d holds %v, want %v", n, idx, i, gotBucket[i], wantBucket[i])
+				}
+			}
+			buckets++
+			bucketed += len(wantBucket)
+		}
+	}
+	t.Logf("%d lists agreed over %d buckets and %d bucketed pods", cases, buckets, bucketed)
+}
+
+// Cached pod reads share the objects held by the cache.
+
+// TestListCachedOMENativePodsByName_AsksTheCacheForItsOwnPods holds the
+// cached list to the request the manager's cache answers without a copy:
+// the namespace, the Component's index value, and the deep copy switched
+// off. The plain list over the same reader leaves the switch unset.
+func TestListCachedOMENativePodsByName_AsksTheCacheForItsOwnPods(t *testing.T) {
+	lists := fakeclient.CountingVerb(fakeclient.List).OnKind(&corev1.PodList{})
+	reader := fakeclient.New(t, lists,
+		fakeclient.WithIndex(&corev1.Pod{}, OMENativePodIndexField, OMENativePodIndexExtractor),
+		fakeclient.WithObjects(
+			newDiscoverPodFor("eng-0", "isvc", workload.ComponentEngine),
+			newDiscoverPodFor("dec-0", "isvc", workload.ComponentDecoder)))
+	got, err := ListCachedOMENativePodsByName(context.Background(), reader, "ns", "isvc", workload.ComponentEngine)
+	if err != nil {
+		t.Fatalf("ListCachedOMENativePodsByName: %v", err)
+	}
+	assertPodSet(t, "cached", got, map[string]bool{"eng-0": true})
+	if _, err := ListOMENativePodsByName(context.Background(), reader, "ns", "isvc", workload.ComponentEngine, true); err != nil {
+		t.Fatalf("ListOMENativePodsByName: %v", err)
+	}
+	options := fakeclient.OptionsOf[client.ListOptions](lists)
+	if len(options) != 2 {
+		t.Fatalf("recorded %d pod lists, want 2", len(options))
+	}
+	cached, plain := options[0], options[1]
+	if cached.Namespace != "ns" {
+		t.Errorf("the cached list asked namespace %q, want ns", cached.Namespace)
+	}
+	want := OMENativePodIndexValue("isvc", workload.ComponentEngine)
+	if value, ok := cached.FieldSelector.RequiresExactMatch(OMENativePodIndexField); !ok || value != want {
+		t.Errorf("the cached list asked the field selector %v, want %s=%s", cached.FieldSelector, OMENativePodIndexField, want)
+	}
+	if cached.UnsafeDisableDeepCopy == nil || !*cached.UnsafeDisableDeepCopy {
+		t.Errorf("the cached list asked for copies; want the cache's own pods (UnsafeDisableDeepCopy)")
+	}
+	if plain.UnsafeDisableDeepCopy != nil {
+		t.Errorf("the plain list set the deep-copy switch to %v; want it unset", *plain.UnsafeDisableDeepCopy)
+	}
+}
+
+// TestListCachedOMENativePodsByName_HandsOutTheHeldPods holds the list over
+// a cache stand-in to no copy at all: the pods handed back carry the held
+// pods' own labels. The stand-in has no index, so the list takes the label
+// path, which asks for the cache's own pods as the index path does.
+func TestListCachedOMENativePodsByName_HandsOutTheHeldPods(t *testing.T) {
+	held := newDiscoverPodFor("eng-0", "isvc", workload.ComponentEngine)
+	reader := fakeclient.ReadFromMemory(held)
+	got, err := ListCachedOMENativePodsByName(context.Background(), reader, "ns", "isvc", workload.ComponentEngine)
+	if err != nil {
+		t.Fatalf("ListCachedOMENativePodsByName: %v", err)
+	}
+	if reader.Copies != 0 {
+		t.Errorf("the cache copied %d pods for the list, want none", reader.Copies)
+	}
+	if len(got) != 1 || reflect.ValueOf(got[0].Labels).Pointer() != reflect.ValueOf(held.Labels).Pointer() {
+		t.Errorf("the list handed back a copy of %s; want the held pod's own labels", held.Name)
+	}
+}
+
+func TestSharedPodListBorrowsOnlyOnTheCachedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		useIndex bool
+		copies   int
+	}{
+		{"cache without the index", true, 0},
+		{"live reader", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := newDiscoverPodFor("eng-0", "isvc", workload.ComponentEngine)
+			reader := fakeclient.ReadFromMemory(held)
+			list := workload.NewCachedPodList(fakeclient.New(t))
+			got, err := list.Pods(t.Context(), func(ctx context.Context) ([]*corev1.Pod, error) {
+				return ListOMENativePodsByName(ctx, reader, "ns", "isvc", workload.ComponentEngine, tc.useIndex)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertPodSet(t, tc.name, got, map[string]bool{held.Name: true})
+			if reader.Copies != tc.copies {
+				t.Errorf("reader copied %d pods, want %d", reader.Copies, tc.copies)
+			}
+		})
+	}
+}
+
+// The live pod count excludes pods that have finished.
+
+func phasePod(name string, phase corev1.PodPhase) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.PodStatus{Phase: phase}}
+}
+
+// TestLivePodCount_OnEveryPicture holds the count of pods outside a
+// terminal phase: Running and Pending pods count, Failed and Succeeded
+// pods and nil entries do not.
+func TestLivePodCount_OnEveryPicture(t *testing.T) {
+	pictures := []struct {
+		name string
+		pods []*corev1.Pod
+		want int
+	}{
+		{name: "no pod", want: 0},
+		{name: "an empty list", pods: []*corev1.Pod{}, want: 0},
+		{name: "a Running pod", pods: []*corev1.Pod{phasePod("a", corev1.PodRunning)}, want: 1},
+		{name: "a Pending pod", pods: []*corev1.Pod{phasePod("a", corev1.PodPending)}, want: 1},
+		{name: "a pod with no phase", pods: []*corev1.Pod{phasePod("a", "")}, want: 1},
+		{name: "a Failed pod", pods: []*corev1.Pod{phasePod("a", corev1.PodFailed)}, want: 0},
+		{name: "a Succeeded pod", pods: []*corev1.Pod{phasePod("a", corev1.PodSucceeded)}, want: 0},
+		{name: "a nil entry", pods: []*corev1.Pod{nil}, want: 0},
+		{name: "two live pods around a terminal one and a nil entry", pods: []*corev1.Pod{phasePod("a", corev1.PodRunning), phasePod("b", corev1.PodFailed), nil, phasePod("c", corev1.PodPending)}, want: 2},
+	}
+	for _, pic := range pictures {
+		t.Run(pic.name, func(t *testing.T) {
+			if got := LivePodCount(pic.pods); got != pic.want {
+				t.Errorf("LivePodCount = %d, want %d", got, pic.want)
+			}
+			if got := len(ExcludeTerminalPods(pic.pods)); got != pic.want {
+				t.Errorf("len(ExcludeTerminalPods) = %d, want %d", got, pic.want)
+			}
+		})
+	}
+}
+
+// TestLivePodCount_AgreesWithTheListOnRandomLists holds the count to the
+// length of the list ExcludeTerminalPods keeps, over random lists of pods
+// in every phase with nil entries among them.
+func TestLivePodCount_AgreesWithTheListOnRandomLists(t *testing.T) {
+	rng := randv2.New(randv2.NewPCG(30, 1107))
+	phases := []corev1.PodPhase{corev1.PodRunning, corev1.PodPending, corev1.PodFailed, corev1.PodSucceeded, corev1.PodUnknown, ""}
+	draws, live := 100000, 0
+	for i := 0; i < draws; i++ {
+		var pods []*corev1.Pod
+		for n := rng.IntN(10); n > 0; n-- {
+			if rng.IntN(8) == 0 {
+				pods = append(pods, nil)
+				continue
+			}
+			pods = append(pods, phasePod("p", phases[rng.IntN(len(phases))]))
+		}
+		got, want := LivePodCount(pods), len(ExcludeTerminalPods(pods))
+		if got != want {
+			t.Fatalf("draw %d: LivePodCount = %d, len(ExcludeTerminalPods) = %d", i, got, want)
+		}
+		live += got
+	}
+	t.Logf("%d draws, %d live pods counted", draws, live)
+}
+
+// Succeeded and failed pods have reached a terminal phase.
+
+// The presence rule and the serving predicate name the same phases. A pod
+// that IsTerminalPod reads as absent never reads as serving, whatever
+// conditions it still carries, and under every other phase a pod with
+// Ready and the serving gate True serves.
+func TestIsTerminalPod_NamesThePhasesThatServeNothing(t *testing.T) {
+	for _, phase := range []corev1.PodPhase{"", corev1.PodPending, corev1.PodRunning, corev1.PodUnknown, corev1.PodFailed, corev1.PodSucceeded} {
+		pod := &corev1.Pod{Status: corev1.PodStatus{
+			Phase: phase,
+			Conditions: []corev1.PodCondition{
+				{Type: corev1.ContainersReady, Status: corev1.ConditionTrue},
+				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+				{Type: podreadiness.ConditionType, Status: corev1.ConditionTrue},
+			},
+		}}
+		terminal := IsTerminalPod(pod)
+		if want := phase == corev1.PodFailed || phase == corev1.PodSucceeded; terminal != want {
+			t.Errorf("phase %q: IsTerminalPod = %t, want %t", phase, terminal, want)
+		}
+		if serves := podreadiness.ReadyAndServing(pod); serves == terminal {
+			t.Errorf("phase %q: ReadyAndServing = %t beside IsTerminalPod = %t, want exactly one of them true", phase, serves, terminal)
+		}
 	}
 }

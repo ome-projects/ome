@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	dto "github.com/prometheus/client_model/go"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -2091,10 +2092,24 @@ func overdueDrainEvents(rec *record.FakeRecorder) []string {
 	}
 }
 
-// An elapsed drain deadline announces itself once and changes nothing
-// else: the row keeps its Deleting phase, the delete operation and the
-// index, and the pod is not force-deleted. The second pass sees the
-// record and stays silent.
+func TestOverdueDrainReturnsTheWriteError(t *testing.T) {
+	deadline := time.Unix(10, 0)
+	row := overdueDrainStatus(1, deadline)
+	input := overdueDrainInput([]workload.InstanceStatus{row}, deadline.Add(time.Second))
+	refusal := errors.New("status write refused")
+	input.ApplyInstanceMutationsWithRetryBlock = func(context.Context, []workload.InstanceMutation, string, func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+		return refusal
+	}
+	pods := map[int32][]*corev1.Pod{1: {overdueDrainTerminatingPod(1, deadline)}}
+
+	writeError := announceOverdueDrains(t.Context(), workload.Deps{}, input, deleteBatchPlan(), pods)
+	if !errors.Is(writeError, refusal) || writeError.Error() != "DeleteBatch: announce overdue drain: status write refused" {
+		t.Fatalf("unexpected error from the refused write: %v", writeError)
+	}
+}
+
+// OME warns once and keeps the deleting Instance and its pod.
+// The next pass reads the saved record and stays silent.
 func TestDeleteBatchOverdueDrainAnnouncesOncePerEpisode(t *testing.T) {
 	t0 := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	deadline := t0.Add(time.Minute)
@@ -3179,4 +3194,234 @@ func TestServingMemberMatchesChecksAttemptAndRevision(t *testing.T) {
 			pod:  slotMemberPod, runner: "worker", ordinal: 2, attempt: 1,
 		},
 	})
+}
+
+// An overdue drain warning identifies the pod after the instance status is saved.
+
+type drainWarning struct {
+	index  int32
+	pod    string
+	detail string
+	event  string
+}
+
+type drainWarningCase struct {
+	name          string
+	rows          []workload.InstanceStatus
+	pods          map[int32][]*corev1.Pod
+	stored        []workload.InstanceStatus
+	want          []drainWarning
+	wantCalls     int
+	wantError     string
+	missingWriter bool
+	refuseFirst   bool
+}
+
+// drainWarningPods gives one Instance pods in two namespaces and another a single draining pod.
+func drainWarningPods(deadline time.Time) map[int32][]*corev1.Pod {
+	pod := func(namespace, name string, terminating bool) *corev1.Pod {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+		if terminating {
+			pod.DeletionTimestamp = ptr.To(metav1.NewTime(deadline))
+		}
+		return pod
+	}
+	return map[int32][]*corev1.Pod{
+		3: {pod("b", "worker-a", true), pod("a", "worker-c", true), nil, pod("a", "active", false), pod("a", "worker-b", true)},
+		1: {pod("a", "leader", false)},
+	}
+}
+
+// TestOverdueDrainWarningsFollowStatusWrites checks what each pass stores and what the operator hears when the write commits.
+func TestOverdueDrainWarningsFollowStatusWrites(t *testing.T) {
+	deadline := time.Unix(10, 0).In(time.FixedZone("east", 3600))
+	now := deadline.Add(1600 * time.Millisecond)
+	row := overdueDrainStatus(3, deadline)
+	row.Announced = []string{"DrainOverdue@earlier"}
+	peer := overdueDrainStatus(1, deadline.Add(-time.Second))
+	warned := status.Clone(row)
+	warned.Announced = []string{"DrainOverdue@delete-3"}
+	warned.LastFailure = &workload.InstanceTermination{PodName: "earlier-pod", Reason: "DrainOverdue", Time: row.Operation.Deadline}
+	updating := overdueDrainStatus(3, deadline)
+	updating.Operation.Type = workload.InstanceOperationUpdate
+	updating.Phase = workload.InstancePhaseUpdating
+	failed := status.Clone(row)
+	failed.Phase = workload.InstancePhaseFailed
+	pods := drainWarningPods(deadline)
+	const mixed = "3 pod(s) still Terminating (worker-b, worker-c, worker-a); 1 pod(s) still draining (active)"
+	const prefix = "Warning DrainOverdue OMENative component=decoder instance="
+	firstDeadline := time.Unix(10, 0).UTC().Format(time.RFC3339)
+	secondDeadline := time.Unix(9, 0).UTC().Format(time.RFC3339)
+	first := drainWarning{3, "worker-b", mixed, prefix + "3: drain overdue by 2s (deadline " + firstDeadline + "); " + mixed}
+	second := drainWarning{1, "leader", "1 pod(s) still draining (leader)", prefix + "1: drain overdue by 3s (deadline " + secondDeadline + "); 1 pod(s) still draining (leader)"}
+	unknown := drainWarning{3, "", "no pods observed", prefix + "3: drain overdue by 2s (deadline " + firstDeadline + "); no pods observed"}
+	rows := []workload.InstanceStatus{row}
+	cases := []drainWarningCase{
+		{name: "no drain", rows: []workload.InstanceStatus{{Index: 3, Phase: workload.InstancePhaseReady}}, pods: pods},
+		{name: "another operation owns the drain", rows: []workload.InstanceStatus{updating}, pods: pods},
+		{name: "a failed delete still has pods", rows: []workload.InstanceStatus{failed}, pods: pods},
+		{name: "no pods remain", rows: rows},
+		{name: "no deadline", rows: []workload.InstanceStatus{overdueDrainStatus(3, time.Time{})}, pods: pods},
+		{name: "inside deadline without a writer", rows: []workload.InstanceStatus{overdueDrainStatus(3, now.Add(time.Nanosecond))}, pods: pods, missingWriter: true},
+		{name: "exactly at deadline", rows: []workload.InstanceStatus{overdueDrainStatus(3, now)}, pods: pods},
+		{name: "first warning for this operation", rows: rows, pods: pods, want: []drainWarning{first}, wantCalls: 1},
+		{name: "already warned for this operation", rows: []workload.InstanceStatus{warned}, pods: pods},
+		{name: "selected row", rows: []workload.InstanceStatus{peer}, pods: pods, want: []drainWarning{second}, wantCalls: 1},
+		{name: "deferred and selected rows in observation order", rows: []workload.InstanceStatus{row, peer}, pods: pods, want: []drainWarning{first, second}, wantCalls: 1},
+		{name: "pod entry without an object", rows: rows, pods: map[int32][]*corev1.Pod{3: {nil}}, want: []drainWarning{unknown}, wantCalls: 1},
+		{name: "deadline changed before the write", rows: rows, pods: pods, stored: []workload.InstanceStatus{overdueDrainStatus(3, now)}, wantCalls: 1},
+		{name: "another pass recorded the warning first", rows: rows, pods: pods, stored: []workload.InstanceStatus{warned}, wantCalls: 1},
+		{name: "overdue without a writer", rows: rows, pods: pods, missingWriter: true, wantError: "DeleteBatch: owner-aware atomic status adapter is required"},
+		{name: "failed write then successful retry", rows: rows, pods: pods, want: []drainWarning{first}, wantCalls: 1, refuseFirst: true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) { test.check(t, now) })
+	}
+}
+
+func TestOverdueDrainsShareOneObservationTime(t *testing.T) {
+	now := time.Unix(10, 0)
+	rows := []workload.InstanceStatus{
+		overdueDrainStatus(1, now.Add(-time.Second)),
+		overdueDrainStatus(3, now.Add(500*time.Millisecond)),
+	}
+	input := overdueDrainInput(rows, now)
+	input.Clock = &fdSteppingClock{next: now, step: time.Second}
+	store := newDeleteMutationStore(input.OwnerObject, rows)
+	input.ApplyInstanceMutationsWithRetryBlock = store.apply
+	recorder := record.NewFakeRecorder(2)
+
+	err := announceOverdueDrains(t.Context(), workload.Deps{Recorder: recorder}, input, deleteBatchPlan(), drainWarningPods(now))
+	require.NoError(t, err)
+	require.NotNil(t, store.statuses[1].LastFailure)
+	require.Nil(t, store.statuses[3].LastFailure)
+	require.Len(t, overdueDrainEvents(recorder), 1)
+}
+
+// drainWarningWriter lets the test read the stored rows before delivering the commit callbacks.
+type drainWarningWriter struct {
+	store     *deleteMutationStore
+	calls     int
+	refusal   error
+	callbacks []func()
+}
+
+// apply saves callbacks only for rows the write actually changes.
+func (writer *drainWarningWriter) apply(writeContext context.Context, mutations []workload.InstanceMutation, revision string, retry func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+	writer.calls++
+	if revision != "" || retry != nil {
+		return errors.New("unexpected change to the revision retry record")
+	}
+	if writer.refusal != nil {
+		return writer.refusal
+	}
+	for i, mutation := range mutations {
+		if mutation.UnchangedOnCopy {
+			return errors.New("an overdue drain requires a live status read")
+		}
+		if mutation.OnCommit != nil {
+			mutations[i].OnCommit = func(before, after *workload.InstanceStatus) {
+				writer.callbacks = append(writer.callbacks, func() { mutation.OnCommit(before, after) })
+			}
+		}
+	}
+	return writer.store.apply(writeContext, mutations, revision, retry)
+}
+
+// check reports overdue drains for every observed Instance, including those waiting for room in the pod budget.
+func (test drainWarningCase) check(t *testing.T, now time.Time) {
+	t.Helper()
+	input := overdueDrainInput(test.rows, now)
+	input.ScaleDownPodBatchSize = ptr.To(intstr.FromInt(1))
+	live := test.rows
+	if test.stored != nil {
+		live = test.stored
+	}
+	writer := &drainWarningWriter{store: newDeleteMutationStore(input.OwnerObject, live)}
+	if !test.missingWriter {
+		input.ApplyInstanceMutationsWithRetryBlock = writer.apply
+	}
+	recorder := record.NewFakeRecorder(10)
+	plan := workload.ComponentPlan{Component: workload.ComponentDecoder}
+	wave, err := selectScaleDownWave(workload.Deps{Recorder: recorder}, input, plan, nil, test.pods)
+	require.NoError(t, err)
+	if len(test.rows) == 2 {
+		require.Equal(t, []int32{1}, selectedDeleteIndices(wave.selection))
+		require.Equal(t, 1, wave.selection.deferred)
+	}
+	if test.refuseFirst {
+		checkDrainWriteRefusal(t, wave, writer, recorder, live)
+	}
+	test.checkResult(t, wave, writer, recorder, live)
+}
+
+// checkDrainWriteRefusal requires the original error and leaves the same drain due on retry.
+func checkDrainWriteRefusal(t *testing.T, wave *scaleDownWave, writer *drainWarningWriter, recorder *record.FakeRecorder, live []workload.InstanceStatus) {
+	t.Helper()
+	writer.refusal = errors.New("status write refused")
+	_, err := wave.reportOverdueDrains(t.Context())
+	require.ErrorContains(t, err, "overdue drain: status write refused")
+	require.ErrorIs(t, err, writer.refusal)
+	require.Equal(t, 1, writer.calls)
+	require.Zero(t, writer.store.writes)
+	require.Equal(t, newDeleteMutationStore(wave.input.OwnerObject, live).statuses, writer.store.statuses)
+	require.Empty(t, writer.callbacks)
+	require.Empty(t, overdueDrainEvents(recorder))
+	writer.refusal = nil
+	writer.calls = 0
+}
+
+// checkResult reads the status before releasing any warning, then compares the warnings in delivery order.
+func (test drainWarningCase) checkResult(t *testing.T, wave *scaleDownWave, writer *drainWarningWriter, recorder *record.FakeRecorder, live []workload.InstanceStatus) {
+	t.Helper()
+	wantRows := newDeleteMutationStore(wave.input.OwnerObject, live).statuses
+	var events []string
+	for _, warning := range test.want {
+		row := wantRows[warning.index]
+		row.LastFailure = &workload.InstanceTermination{PodName: warning.pod, Reason: "DrainOverdue", Message: warning.detail, Time: row.Operation.Deadline}
+		row.Announced = []string{"DrainOverdue@" + row.Operation.ID}
+		wantRows[row.Index] = row
+		events = append(events, warning.event)
+	}
+	originalPods := slices.Clone(test.pods[3])
+	_, err := wave.reportOverdueDrains(t.Context())
+	if test.wantError != "" {
+		require.EqualError(t, err, test.wantError)
+	} else {
+		require.NoError(t, err)
+	}
+	require.Equal(t, test.wantCalls, writer.calls)
+	require.Equal(t, wantRows, writer.store.statuses)
+	require.Equal(t, originalPods, test.pods[3])
+	require.Empty(t, overdueDrainEvents(recorder), "warning delivered before the commit callback")
+	for _, deliver := range writer.callbacks {
+		deliver()
+	}
+	require.Equal(t, events, overdueDrainEvents(recorder))
+}
+
+func TestOverdueDrainWarningReachesItsRecipient(t *testing.T) {
+	now := time.Unix(10, 0)
+	rows := []workload.InstanceStatus{overdueDrainStatus(1, now.Add(-time.Second))}
+	owner := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Name: "engine", UID: "replica-id"}}
+	service := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service", UID: "service-id"}}
+	for _, recipient := range []struct {
+		name         string
+		target, want client.Object
+	}{
+		{"parent service", service, service},
+		{"owner when no target is set", nil, owner},
+	} {
+		t.Run(recipient.name, func(t *testing.T) {
+			input := overdueDrainInput(rows, now)
+			input.OwnerObject, input.EventTarget = owner, recipient.target
+			input.ApplyInstanceMutationsWithRetryBlock = newDeleteMutationStore(owner, rows).apply
+			events := &migrationEventRecipients{FakeRecorder: new(record.FakeRecorder)}
+
+			err := announceOverdueDrains(t.Context(), workload.Deps{Recorder: events}, input, deleteBatchPlan(), drainWarningPods(now))
+			require.NoError(t, err)
+			require.Len(t, events.recipients, 1)
+			require.Same(t, recipient.want, events.recipients[0])
+		})
+	}
 }

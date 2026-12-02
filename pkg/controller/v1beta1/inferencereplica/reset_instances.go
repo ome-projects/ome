@@ -34,42 +34,9 @@ type resetSkip struct {
 	reason string
 }
 
-// consumeResetInstancesRequest is the operator rebuild mailbox for
-// Failed Instances: the ome.io/reset-instances annotation on the IR
-// names the Instances — "all" or a comma-separated index list — whose
-// Failed materialization the operator wants torn down and rebuilt. It
-// is the manual exit for an Instance parked at Phase=Failed behind a
-// preserved repair attempt (a deadline-expired Restart or Create): its
-// pods are still present, so no Create/Restart trigger ever fires, and
-// the only other way out is a pod-template edit that rolls every
-// Instance.
-//
-// Two guards keep the verb from doing the rollout machinery's work. An
-// Instance any of whose live pods is still in the serving rotation
-// (podreadiness.IsServing — a gang-surge source whose replacement failed
-// keeps serving on its old pods) is skipped untouched: draining a
-// serving source is the rollout machinery's job, not this verb's. And
-// only repair-owned parked attempts are in scope (no Operation, Create,
-// Restart, and the recreate the gang verdict ended — status.ResetOwnsRow):
-// an Instance parked behind any other Update or a Migrate continuation is
-// skipped, because the gang abandon, wreckage cleanup, release-held, and
-// migration-expiry paths own those continuations and clearing one here
-// would orphan its surge marker or migration record.
-//
-// Every present request is answered. A candidate has every pod deleted
-// (live list, expectations recorded before each delete) and its
-// Operation cleared through the MutateInstance seam — Phase stays Failed
-// and LastFailure is preserved, which is exactly the fresh-start shape
-// the Create pass rebuilds (Failed with no Operation and no pods). A
-// target that is not Failed, does not exist, is guarded as above, or has
-// nothing left to tear down is skipped; a malformed value resets
-// nothing. Each outcome gets one event. The pod deletes and the status
-// write commit before acknowledgeRequest removes the annotation, so a
-// crash between the two re-delivers into the nothing-to-reset branch.
-//
-// A pod delete or status write error leaves the annotation in place and
-// returns the error; the request re-drives next pass. Events land on
-// the parent ISVC when resolvable (the user-facing stream), else the IR.
+// consumeResetInstancesRequest reads the rebuild request an operator leaves on the replica.
+// The annotation names individual instances or requests all eligible instances.
+// OME records the outcome before removing the annotation so an interrupted request can run again.
 func (r *Reconciler) consumeResetInstancesRequest(ctx context.Context, log logr.Logger, ir *v1beta1.InferenceReplica, parent *v1beta1.InferenceService) (requeue bool, err error) {
 	val, present := ir.Annotations[constants.ResetInstancesAnnotationKey]
 	if !present {
@@ -88,8 +55,7 @@ func (r *Reconciler) consumeResetInstancesRequest(ctx context.Context, log logr.
 	} else {
 		reset, skipped, rerr := r.resetInstances(ctx, log, ir, req)
 		if rerr != nil {
-			// Annotation NOT consumed: the request re-drives the reset
-			// next pass; every step above is idempotent on re-delivery.
+			// Keep the annotation so the next pass can finish the request.
 			return false, fmt.Errorf("reset instances (%s=%q): %w", constants.ResetInstancesAnnotationKey, val, rerr)
 		}
 		r.recordResetOutcome(eventTarget, ir, reset, skipped)
@@ -136,68 +102,73 @@ func (r *Reconciler) recordResetOutcome(target client.Object, ir *v1beta1.Infere
 	}
 }
 
-// resetInstances tears down every requested Instance that is Failed,
-// repair-owned, and out of the serving rotation, and reports the indices
-// reset plus the requested ones it skipped. Per candidate: live-list its
-// pods, skip it untouched if any pod is still serving, otherwise delete
-// each pod not already Terminating (ExpectDeletes before the Delete,
-// ObservedDelete on error, NotFound tolerated), then clear the preserved
-// Operation through MutateInstance, which mirrors the committed status
-// onto the caller's IR. LastFailure is untouched, and so is Phase, except
-// that a parked Update attempt read Updating reads Failed once its set is
-// deleted: the mailbox addresses a parked attempt in either phase. An Instance
-// with no pod to delete and no Operation to clear is already in the
-// rebuild shape and is skipped — the branch a re-delivered request lands
-// in. Stops at the first error; Instances already handled stay
-// consistent because every step is idempotent.
-func (r *Reconciler) resetInstances(ctx context.Context, log logr.Logger, ir *v1beta1.InferenceReplica, req resetInstancesRequest) (reset []int32, skipped []resetSkip, err error) {
-	var candidates []int32
-	candidates, skipped = resetCandidates(ir, req)
+// resetInstances reports which instances the operator's request reset or skipped.
+// If a later instance fails, the caller receives the results of the work already done.
+func (reconciler *Reconciler) resetInstances(requestContext context.Context, logger logr.Logger, ir *v1beta1.InferenceReplica, request resetInstancesRequest) (reset []int32, skipped []resetSkip, resetError error) {
+	candidates, skipped := resetCandidates(ir, request)
 	if len(candidates) == 0 {
 		return nil, skipped, nil
 	}
+	work := reconciler.prepareInstanceReset(ir)
+	for _, index := range candidates {
+		reason, resetError := reconciler.resetInstance(requestContext, logger, work, index)
+		if resetError != nil {
+			return reset, skipped, resetError
+		}
+		if reason != "" {
+			skipped = append(skipped, resetSkip{index: index, reason: reason})
+			continue
+		}
+		reset = append(reset, index)
+	}
+	return reset, skipped, nil
+}
 
+type instanceReset struct {
+	key            workloadtypes.Key
+	expectations   *workloadtypes.Expectations
+	mutateInstance func(context.Context, int32, func(*workloadtypes.InstanceStatus) bool) error
+}
+
+// All instances in the request share the replica identity, status writer and delete expectations.
+func (reconciler *Reconciler) prepareInstanceReset(ir *v1beta1.InferenceReplica) instanceReset {
 	key := buildKey(ir)
-	expectations := r.Expectations
+	expectations := reconciler.Expectations
 	if expectations == nil {
 		expectations = workloadtypes.DefaultExpectations
 	}
-	mutateInstance := buildMutateInstance(r.statusWriter(), r.liveReader(), ir)
-	for _, idx := range candidates {
-		// Live list: a stale cache view of "pods gone" must not skip a
-		// pod the apiserver still holds.
-		pods, lerr := query.LiveListPodsForInstance(ctx, r.APIReader, key.Namespace, key.OwnerName, key.Component, idx)
-		if lerr != nil {
-			return reset, skipped, fmt.Errorf("list pods (instance=%d): %w", idx, lerr)
-		}
-		// Serving capacity is never removed here: a Failed Instance still
-		// in rotation is the rollout machinery's to drain.
-		if anyPodServing(pods) {
-			skipped = append(skipped, resetSkip{index: idx, reason: "still serving"})
-			continue
-		}
-		deleted, derr := r.deleteInstancePods(ctx, expectations, key, idx, pods)
-		if derr != nil {
-			return reset, skipped, derr
-		}
-
-		// The transition write itself belongs to the workload layer; the
-		// seam re-checks Phase=Failed and the Operation owner on the
-		// fresh read.
-		cleared, merr := status.ClearFailedInstanceOperation(ctx, mutateInstance, idx)
-		if merr != nil {
-			return reset, skipped, fmt.Errorf("clear preserved operation (instance=%d): %w", idx, merr)
-		}
-
-		if deleted == 0 && !cleared {
-			skipped = append(skipped, resetSkip{index: idx, reason: "nothing to reset"})
-			continue
-		}
-		log.Info("Failed Instance reset at operator request",
-			"instance", idx, "podsDeleted", deleted, "operationCleared", cleared)
-		reset = append(reset, idx)
+	return instanceReset{
+		key:            key,
+		expectations:   expectations,
+		mutateInstance: buildMutateInstance(reconciler.statusWriter(), reconciler.liveReader(), ir),
 	}
-	return reset, skipped, nil
+}
+
+// resetInstance gives a skip reason if any pod still serves or there is nothing left to reset.
+// After the deletes, clearing an ended update sets its phase to Failed and keeps the last failure.
+func (reconciler *Reconciler) resetInstance(requestContext context.Context, logger logr.Logger, work instanceReset, index int32) (string, error) {
+	key := work.key
+	pods, resetError := query.LiveListPodsForInstance(requestContext, reconciler.APIReader, key.Namespace, key.OwnerName, key.Component, index)
+	if resetError != nil {
+		return "", fmt.Errorf("list pods (instance=%d): %w", index, resetError)
+	}
+	if anyPodServing(pods) {
+		return "still serving", nil
+	}
+	deleted, resetError := reconciler.deleteInstancePods(requestContext, work.expectations, key, index, pods)
+	if resetError != nil {
+		return "", resetError
+	}
+	cleared, resetError := status.ClearFailedInstanceOperation(requestContext, work.mutateInstance, index)
+	if resetError != nil {
+		return "", fmt.Errorf("clear preserved operation (instance=%d): %w", index, resetError)
+	}
+	if deleted == 0 && !cleared {
+		return "nothing to reset", nil
+	}
+	logger.Info("Failed Instance reset at operator request",
+		"instance", index, "podsDeleted", deleted, "operationCleared", cleared)
+	return "", nil
 }
 
 // resetCandidates considers Failed instances and instances whose Update has ended.

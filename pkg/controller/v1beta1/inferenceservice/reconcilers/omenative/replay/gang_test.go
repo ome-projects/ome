@@ -1,8 +1,8 @@
 package replay
 
 import (
+	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,45 +13,13 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
-	workloadstatus "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
-
-const gangWalk = `scenario: a-gang-loses-one-pod
-cells: [run/example-cell]
-initial:
-  service:
-    components:
-      engine: {replicas: 2, workers: 3, image: registry.example.com/runtime:v1, restartPolicy: None}
-      decoder: {replicas: 2, workers: 3, image: registry.example.com/runtime:v1, restartPolicy: None}
-  config: {requeue: 5s}
-timeline:
-  - tick: 1
-`
-
-const gangAnnotationWalk = `scenario: edit-the-engine-gangs
-cells: [run/example-cell]
-initial:
-  service:
-    components:
-      engine:
-        replicas: 2
-        workers: 3
-        image: registry.example.com/runtime:v1
-        annotations: {release: one}
-        updateStrategy: {type: InPlaceIfPossible}
-timeline:
-  - tick: 1
-  - tick: 2
-    events: [{spec.templateAnnotations: {annotations: {engine: {release: two}}}}]
-  - tick: 3
-`
 
 func TestGangTemplateAnnotationRoll(t *testing.T) {
 	const batches = `  - tick: 4
@@ -283,19 +251,6 @@ func checkGangLossTick(t *testing.T, d *driver, tick int, lostName string, lossS
 	return pods
 }
 
-func gangWalkPods(t *testing.T, d *driver) map[string]*corev1.Pod {
-	t.Helper()
-	list := &corev1.PodList{}
-	if err := d.cluster.cli.List(t.Context(), list, client.InNamespace(d.opts.Namespace)); err != nil {
-		t.Fatal(err)
-	}
-	pods := map[string]*corev1.Pod{}
-	for i := range list.Items {
-		pods[list.Items[i].Name] = &list.Items[i]
-	}
-	return pods
-}
-
 func checkGangNames(t *testing.T, pods map[string]*corev1.Pod) {
 	t.Helper()
 	if len(pods) != 16 {
@@ -346,119 +301,6 @@ func checkGangMember(t *testing.T, pods map[string]*corev1.Pod, uids, addresses 
 	}
 }
 
-func checkGangRow(t *testing.T, d *driver, total, ready, serving int32) {
-	t.Helper()
-	checkGangRowDuringRefill(t, d, total, ready, serving, false)
-}
-
-func checkGangRowDuringRefill(t *testing.T, d *driver, total, ready, serving int32, refilling bool) {
-	t.Helper()
-	ir, err := d.replica(t.Context(), v1beta1.EngineComponent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ir.Spec.Runners) != 2 || ir.Spec.Runners[0].Name != v1beta1.RunnerNameLeader || ir.Spec.Runners[0].Size != 1 ||
-		ir.Spec.Runners[1].Name != v1beta1.RunnerNameWorker || ir.Spec.Runners[1].Size != 3 {
-		t.Fatalf("projected runners = %+v", ir.Spec.Runners)
-	}
-	row := ir.Status.InstanceStatuses[1]
-	phase, whole := v1beta1.OMENativeInstanceReady, int32(2)
-	if serving < 4 {
-		phase, whole = v1beta1.OMENativeInstanceRestarting, 1
-	}
-	if refilling {
-		phase = v1beta1.OMENativeInstanceCreating
-		op := row.Operation
-		if op == nil || op.Type != v1beta1.InstanceOperationCreate || op.Step != workloadstatus.CreateStepCreatePods || op.TargetRevision != row.RunningRevision || op.ID == "" || op.StartedAt.IsZero() {
-			t.Fatalf("expected a Create on the running revision, got %+v", op)
-		}
-	}
-	if row.Index != 1 || !row.Admitted || row.PodCount != total || row.AvailablePodCount != ready || row.ServingPodCount != serving ||
-		row.Phase != phase || (row.Operation != nil) != refilling || row.TargetRevision != "" || row.RunningRevision != ir.Status.CurrentRevision ||
-		ir.Status.ReadyReplicas != whole || ir.Status.ServingReplicas != whole || ir.Status.AvailableReplicas != whole ||
-		ir.Status.UpdatedReadyReplicas != whole || ir.Status.UpdatedReplicas != 2 || ir.Status.Replicas != 2 {
-		t.Fatalf("expected %d present, %d Ready, %d serving and %d complete Instances: %+v", total, ready, serving, whole, ir.Status)
-	}
-}
-
-func checkGangEndpoints(t *testing.T, d *driver, pods map[string]*corev1.Pod) {
-	t.Helper()
-	list := &discoveryv1.EndpointSliceList{}
-	if err := d.cluster.cli.List(t.Context(), list); err != nil {
-		t.Fatal(err)
-	}
-	listed := map[string][]string{}
-	for _, slice := range list.Items {
-		service := &corev1.Service{}
-		key := client.ObjectKey{Namespace: slice.Namespace, Name: slice.Labels[discoveryv1.LabelServiceName]}
-		if err := d.cluster.cli.Get(t.Context(), key, service); err != nil {
-			t.Fatal(err)
-		}
-		headless := service.Spec.ClusterIP == corev1.ClusterIPNone
-		if service.Spec.PublishNotReadyAddresses != headless {
-			t.Errorf("%s publishes unready addresses = %v", service.Name, service.Spec.PublishNotReadyAddresses)
-		}
-		for _, endpoint := range slice.Endpoints {
-			ref := endpoint.TargetRef
-			if ref == nil || pods[ref.Name] == nil {
-				t.Fatalf("unexpected endpoint %+v", endpoint)
-			}
-			listed[service.Name] = append(listed[service.Name], ref.Name)
-			p := pods[ref.Name]
-			if !labels.SelectorFromSet(service.Spec.Selector).Matches(labels.Set(p.Labels)) {
-				t.Errorf("%s lists pod %s outside its selector", service.Name, p.Name)
-			}
-			c := endpoint.Conditions
-			if ref.UID != p.UID || ref.Namespace != p.Namespace || ref.Kind != "Pod" || !slices.Equal(endpoint.Addresses, []string{p.Status.PodIP}) ||
-				endpoint.NodeName == nil || *endpoint.NodeName != p.Spec.NodeName || c.Serving == nil || *c.Serving != isReady(p) ||
-				c.Terminating == nil || *c.Terminating != (p.DeletionTimestamp != nil) ||
-				c.Ready == nil || *c.Ready != (headless || (isReady(p) && p.DeletionTimestamp == nil)) {
-				t.Fatalf("%s endpoint does not identify its pod: %+v", ref.Name, endpoint)
-			}
-		}
-	}
-	want := expectedGangEndpoints(t, d, pods)
-	for _, names := range listed {
-		slices.Sort(names)
-	}
-	if !maps.EqualFunc(listed, want, slices.Equal) {
-		t.Fatalf("Services list %v, want %v", listed, want)
-	}
-}
-
-func expectedGangEndpoints(t *testing.T, d *driver, pods map[string]*corev1.Pod) map[string][]string {
-	t.Helper()
-	want := map[string][]string{}
-	for _, pod := range pods {
-		if len(pod.Status.ContainerStatuses) == 0 {
-			if pod.Status.Phase != corev1.PodPending || pod.Status.PodIP != "" || pod.Spec.NodeName != "" {
-				t.Fatalf("expected %s to be Pending without a node or address", pod.Name)
-			}
-			continue
-		}
-		if pod.Spec.NodeName == "" || pod.Status.PodIP == "" {
-			t.Fatalf("pod %s needs a node and address after its first kubelet report", pod.Name)
-		}
-		component := v1beta1.ComponentType(pod.Labels[constants.OMEComponentLabel])
-		role := d.workloadKey(component).Component
-		hash := pod.Labels[query.LabelRevisionHash]
-		headless := query.PerRevisionHeadlessServiceName(d.opts.ServiceName, role, hash)
-		want[headless] = append(want[headless], pod.Name)
-		if d.members[component].publishesHeadlessEndpoints() {
-			service := query.HeadlessServiceName(d.opts.ServiceName, role)
-			want[service] = append(want[service], pod.Name)
-		}
-		if pod.Labels[query.LabelRunner] == types.RunnerLeader {
-			service := query.PerRevisionServiceName(d.opts.ServiceName, role, hash)
-			want[service] = append(want[service], pod.Name)
-		}
-	}
-	for _, names := range want {
-		slices.Sort(names)
-	}
-	return want
-}
-
 func TestGangLossRefusesUnknownPods(t *testing.T) {
 	for _, tc := range []struct{ name, args, want string }{
 		{"missing index", "runner: leader", "needs an Instance index"},
@@ -479,17 +321,6 @@ func TestGangLossRefusesUnknownPods(t *testing.T) {
 	const loss = "member.capacityLost: {component: engine, index: 0, runner: leader, gone: true}"
 	checkGangRefusal(t, gangWalk+"  - tick: 2\n    events: ["+loss+", "+loss+"]\n", "has no leader pod")
 	checkGangRefusal(t, strings.ReplaceAll(gangWalk, "workers: 3, ", "")+"  - tick: 2\n    events: ["+loss+"]\n", "single default runner")
-}
-
-func checkGangRefusal(t *testing.T, walk, want string) {
-	t.Helper()
-	s, err := Parse([]byte(walk), Vocabulary{})
-	if err == nil {
-		_, err = Run(t.Context(), s, Options{})
-	}
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("want %q, got %v", want, err)
-	}
 }
 
 func TestGangPodShapes(t *testing.T) {
@@ -653,41 +484,6 @@ func TestGangEndpointReadiness(t *testing.T) {
 			t.Errorf("tick %d: expected the leader in two Services, found it in %d", tick.Tick, found)
 		}
 	}
-}
-
-// runGangTicks replays a walk and hands the driver to each after every tick.
-func runGangTicks(t *testing.T, walk string, each func(d *driver, tick int)) {
-	t.Helper()
-	s, err := Parse([]byte(walk), Vocabulary{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, err := newDriver(t.Context(), s, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tick := range s.Timeline {
-		if err := d.runTick(t.Context(), tick); err != nil {
-			t.Fatal(err)
-		}
-		each(d, tick.Tick)
-	}
-}
-
-// engineGangRow is the published row of one engine Instance.
-func engineGangRow(t *testing.T, d *driver, index int32) (*v1beta1.OMENativeInstanceStatus, *v1beta1.InferenceReplicaStatus) {
-	t.Helper()
-	ir, err := d.replica(t.Context(), v1beta1.EngineComponent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range ir.Status.InstanceStatuses {
-		if ir.Status.InstanceStatuses[i].Index == index {
-			return &ir.Status.InstanceStatuses[i], &ir.Status
-		}
-	}
-	t.Fatalf("the engine publishes no row %d: %+v", index, ir.Status)
-	return nil, nil
 }
 
 var gangMemberNames = []string{"svc-a-engine-1-leader-0", "svc-a-engine-1-worker-0", "svc-a-engine-1-worker-1", "svc-a-engine-1-worker-2"}
@@ -980,4 +776,431 @@ func TestGangServiceSpecDeclaresTheWorkers(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Starting or rebuilding a gang tracks each worker and its runner.
+
+func TestWorkerCountAtEachScenarioEntryPoint(t *testing.T) {
+	invalid := strings.Replace(gangWalk, "workers: 3", "workers: -1", 1)
+	if _, err := Parse([]byte(invalid), Vocabulary{}); err == nil || !strings.Contains(err.Error(), "negative worker count") {
+		t.Errorf("loading an engine with -1 workers returned %v", err)
+	}
+	scenario, err := Parse([]byte(gangWalk), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := scenario.Initial.Service.Components["engine"]
+	engine.Workers = -1
+	scenario.Initial.Service.Components["engine"] = engine
+	if _, err := Run(t.Context(), scenario, Options{}); err == nil || !strings.Contains(err.Error(), "negative worker count") {
+		t.Errorf("running an engine with -1 workers returned %v", err)
+	}
+}
+
+func TestAPartialGangCanChangeItsCreateOrUpdateTarget(t *testing.T) {
+	old := &memberVersion{image: "example:v1"}
+	next := &memberVersion{image: "example:v2"}
+	for _, width := range []int{3, 4} {
+		m := &member{workers: 3}
+		m.pods = m.podSet(podState{version: old, ready: true, serving: true})[:width]
+		m.rows = []rowState{{phase: v1beta1.OMENativeInstanceReady, running: old}}
+		m.markServed()
+		if m.rows[0].served != (width == 4) {
+			t.Errorf("%d of 4 Ready pods marked the gang as served: %t", width, m.rows[0].served)
+		}
+
+		m.rows[0] = creatingRow(0, old)
+		target := old
+		if width < 4 {
+			target = next
+		}
+		m.retargetCreateAttempts(next, nil)
+		if m.rows[0].target != target {
+			t.Errorf("creating with %d of 4 pods kept %s as its target, want %s", width, m.rows[0].target, target)
+		}
+		m.rows[0] = rowState{phase: v1beta1.OMENativeInstanceUpdating, running: next, target: old}
+		m.pods = m.podSet(podState{version: old, ready: true, serving: true})[:width]
+		m.retargetUnservedUpdateAttempts(next)
+		if m.rows[0].running != next || (m.rows[0].target == nil) != (width < 4) {
+			t.Errorf("updating with %d of 4 pods left the row at %+v", width, m.rows[0])
+		}
+	}
+}
+
+func TestGangSurgeWaitsForItsFirstContainerStarts(t *testing.T) {
+	const walk = gangWalk + `  - tick: 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v1, env: [{name: MODE, value: next}]}
+  - tick: 3
+    events:
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2, containerWaiting: ContainerCreating}
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+`
+	views := recreateViews(t, walk)
+	pending, ready := enginePods(views[2]), enginePods(views[3])
+	if len(pending) != 12 || len(ready) != 12 {
+		t.Fatalf("two serving gangs and one replacement need 12 pods, got %d then %d", len(pending), len(ready))
+	}
+	wantEnv := []corev1.EnvVar{{Name: "MODE", Value: "next"}}
+	for _, runner := range views[2].Replicas[v1beta1.EngineComponent].Spec.Runners {
+		want := wantEnv
+		if runner.Name == v1beta1.RunnerNameWorker {
+			want = nil
+		}
+		if !slices.Equal(runner.Template.Spec.Containers[0].Env, want) {
+			t.Fatalf("runner %s carries %v, want %v", runner.Name, runner.Template.Spec.Containers[0].Env, want)
+		}
+	}
+	for rank, name := range []string{"svc-a-engine-2-leader-0", "svc-a-engine-2-worker-0", "svc-a-engine-2-worker-1", "svc-a-engine-2-worker-2"} {
+		before, after := pending[name], ready[name]
+		if before == nil || after == nil || before.UID == "" || before.UID != after.UID {
+			t.Fatalf("expected the same replacement pod %s across its first start", name)
+		}
+		env := before.Spec.Containers[0].Env
+		userEnv := slices.DeleteFunc(slices.Clone(env), func(v corev1.EnvVar) bool { return strings.HasPrefix(v.Name, "OME_") })
+		want := wantEnv
+		if strings.Contains(name, "-worker-") {
+			want = nil
+		}
+		if !slices.Equal(userEnv, want) || !slices.Contains(env, corev1.EnvVar{Name: "OME_INSTANCE_POD_RANK", Value: strconv.Itoa(rank)}) ||
+			!slices.Equal(env, after.Spec.Containers[0].Env) {
+			t.Errorf("%s should keep its template environment and gang rank through startup: %v", name, env)
+		}
+		waiting := before.Status.ContainerStatuses[0].State.Waiting
+		if before.Status.Phase != corev1.PodPending || waiting == nil || waiting.Reason != "ContainerCreating" {
+			t.Errorf("%s should be waiting for its first start: %+v", name, before.Status)
+		}
+		cs := after.Status.ContainerStatuses[0]
+		if !cs.Ready || cs.RestartCount != 0 || cs.State.Running == nil || !cs.State.Running.StartedAt.Time.Equal(views[3].Now) {
+			t.Errorf("%s should be Ready on its first run: %+v", name, cs)
+		}
+	}
+}
+
+func TestGangCrashAndReadinessRefuseAnOrdinalWithoutARunner(t *testing.T) {
+	start := strings.Replace(gangWalk, "  service:\n", "  service:\n    containerName: ome-container\n", 1)
+	for _, event := range []string{"pod.canaryCrashed[primary]", "pod.canaryRestarted[primary]", "member.readyOnTarget"} {
+		t.Run(event, func(t *testing.T) {
+			walk := start + "  - tick: 2\n    events:\n      - " + event + ": {component: engine, index: 1, ordinal: 0}\n"
+			checkGangRefusal(t, walk, "gang runners share ordinals")
+		})
+	}
+}
+
+// Gang recovery accounts for the members still running or being deleted.
+
+func TestPartialGangWithARunningRevisionWaitsForItsPeers(t *testing.T) {
+	const walk = `scenario: recover-a-gang
+cells: [run/example-cell]
+initial:
+  service:
+    components:
+      engine: {replicas: 1, workers: 3, image: example:v1}
+  replicas:
+    engine:
+      rows: [{index: 0, phase: %s, runningRevision: current}]
+      pods:
+        - {index: 0, runner: leader, ready: true}
+        - {index: 0, runner: worker, ordinal: 0, ready: true}
+        - {index: 0, runner: worker, ordinal: 2, ready: true}
+timeline:
+  - tick: 1
+  - tick: 2
+    events: [{%s: {component: engine}}]
+`
+	for _, phase := range []string{"Pending", "Failed"} {
+		for _, event := range []string{"ir.converged", "capacity.reached", "pod.lastStableRolled", "pod.rejectedGone"} {
+			t.Run(phase+"/"+event, func(t *testing.T) {
+				checkGangRefusal(t, fmt.Sprintf(walk, phase, event), "builds the whole gang again")
+			})
+		}
+	}
+}
+
+func TestSettlingAGangWaitsForDeletingPeers(t *testing.T) {
+	const loss = `  - tick: 2
+    events:
+      - member.capacityLost: {component: engine, index: 1, runner: worker, ordinal: 1, gone: true}
+      - member.capacityLost: {component: engine, index: 1, runner: leader, gracePeriodSeconds: 30}
+      - member.capacityLost: {component: engine, index: 1, runner: worker, ordinal: 0, gracePeriodSeconds: 30}
+      - member.capacityLost: {component: engine, index: 1, runner: worker, ordinal: 2, gracePeriodSeconds: 30}
+`
+	start := strings.ReplaceAll(gangWalk, ", restartPolicy: None", "") + loss
+	for _, event := range []string{"ir.converged", "capacity.reached", "pod.lastStableRolled", "pod.rejectedGone"} {
+		t.Run(event, func(t *testing.T) {
+			finish := fmt.Sprintf("      - %s: {component: engine}\n", event)
+			walk := start + "  - tick: 3\n    events:\n"
+			checkGangRefusal(t, walk+finish, "builds the whole gang again")
+			_, err := runWalk(t, walk+"      - member.capacityLost: {component: engine, index: 1, gone: true}\n"+finish, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestCreatingMissingPodsKeepsADeletingGangMember(t *testing.T) {
+	walk := strings.ReplaceAll(gangWalk, ", restartPolicy: None", "") + `  - tick: 2
+    events:
+      - member.capacityLost: {component: engine, index: 1, runner: worker, ordinal: 1, gracePeriodSeconds: 30}
+      - member.surgePodCreated: {component: engine, index: 1}
+`
+	var uid string
+	runGangTicks(t, walk, func(d *driver, tick int) {
+		pod := gangWalkPods(t, d)["svc-a-engine-1-worker-1"]
+		if pod == nil || pod.UID == "" {
+			t.Fatal("the deleting worker must keep its name")
+		}
+		if tick == 1 {
+			uid = string(pod.UID)
+			return
+		}
+		if string(pod.UID) != uid || pod.DeletionTimestamp == nil {
+			t.Fatal("a create event must leave the deleting worker in place when all four names are occupied")
+		}
+	})
+}
+
+// Removing a whole gang frees all its pod names in the same tick.
+
+func TestWholeGangRemovalFreesItsNamesInTheSameTick(t *testing.T) {
+	for _, event := range []string{"member.capacityLost", "pod.stableGone"} {
+		t.Run(event, func(t *testing.T) {
+			walk := strings.ReplaceAll(gangWalk, ", restartPolicy: None", "") + "  - tick: 2\n    events:\n" +
+				"      - member.capacityLost: {component: engine, index: 1, runner: worker, ordinal: 1, gone: true}\n" +
+				"      - " + event + ": {component: engine, index: 1, gone: true}\n" +
+				"      - member.surgePodCreated: {component: engine, index: 1}\n"
+			var before map[string]*corev1.Pod
+			runGangTicks(t, walk, func(d *driver, tick int) {
+				pods := gangWalkPods(t, d)
+				if tick == 1 {
+					before = pods
+					return
+				}
+				for _, name := range gangMemberNames {
+					old, fresh := before[name], pods[name]
+					if old == nil || fresh == nil || fresh.UID == "" || old.UID == fresh.UID || isReady(fresh) {
+						t.Errorf("%s must be a new unready pod after its removal", name)
+					}
+				}
+			})
+		})
+	}
+}
+
+// The restart policy and remaining workers determine when a partial gang can finish rebuilding.
+
+func TestSettlingAPartialGangFollowsItsRestartPolicy(t *testing.T) {
+	const loss = "  - tick: 2\n    events: [{member.capacityLost: {component: engine, index: 1, runner: worker, ordinal: 1, gone: true}}]\n"
+	const rest = "      - member.capacityLost: {component: engine, index: 1, gone: true}\n"
+	for _, event := range []string{"ir.converged", "capacity.reached", "pod.lastStableRolled", "pod.rejectedGone"} {
+		t.Run(event, func(t *testing.T) {
+			walk := strings.ReplaceAll(gangWalk, ", restartPolicy: None", "") + loss
+			finish := fmt.Sprintf("      - %s: {component: engine}\n", event)
+			_, err := runWalk(t, walk+"  - tick: 3\n    events:\n"+finish, nil)
+			if err == nil || !strings.Contains(err.Error(), "builds the whole gang again") {
+				t.Fatalf("three surviving pods must leave before the four-pod gang returns, got %v", err)
+			}
+			_, err = runWalk(t, walk+"  - tick: 3\n    events:\n"+rest+"  - tick: 4\n    events:\n"+finish, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = runWalk(t, gangWalk+loss+"  - tick: 3\n    events:\n"+finish, nil)
+			if err != nil {
+				t.Fatalf("a settled gang under policy None can finish with its three surviving peers: %v", err)
+			}
+		})
+	}
+}
+
+func TestTrailingGangWaitsForItsOldWorker(t *testing.T) {
+	const walk = gangWalk + "  - tick: 2\n    events: [{'spec.revision[new]': {component: engine, image: example:v2}}]\n" +
+		"  - tick: 3\n    events: [{'member.capacityLost[oldRevision]': {component: engine, index: 0, runner: worker, ordinal: 1, gone: true}}]\n" +
+		"  - tick: 4\n    events: [{ir.straggling: {component: engine, trailing: 1}}]\n"
+	var restored int
+	_, err := runWalk(t, walk, func(v TickView) {
+		if v.Tick != 4 {
+			return
+		}
+		for _, pod := range v.Pods[v1beta1.EngineComponent] {
+			if pod.Name == "svc-a-engine-0-worker-1" {
+				restored++
+			}
+		}
+	})
+	if err == nil && restored != 0 {
+		t.Fatal("a batch updating gang 1 put the missing version 1 worker back in gang 0")
+	}
+	if err != nil && !strings.Contains(err.Error(), "old revision during a rollout") {
+		t.Fatal(err)
+	}
+}
+
+// A decoder keeps serving while its replacement gang starts.
+
+const decoderSurgeCountWalk = `scenario: decoder-serves-during-a-surge
+cells: ["run/example-cell"]
+initial:
+  service:
+    pairingProtocol: pair-v1
+    groups: [{components: [engine, decoder], blueGreen: {}}]
+    components:
+      engine: {replicas: 1, image: example.com/runner:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      decoder: {replicas: 1, image: example.com/runner:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  replicas:
+    engine: {nodeName: node-a, headlessEndpoints: true}
+    decoder: {nodeName: node-b, headlessEndpoints: true}
+timeline:
+  - tick: 1
+  - tick: 2
+    events: [{clock.advance: 5s}, {spec.pairingProtocol: {protocol: pair-v2}}]
+  - tick: 3
+    events: [{clock.advance: 5s}]
+  - tick: 4
+    events: [{clock.advance: 5s}, {member.surgePodCreated: {component: decoder, index: 0, containerWaiting: ContainerCreating}}]
+  - tick: 5
+    events: [{clock.advance: 5s}, {member.surgePodCreated: {component: engine, index: 0}}]
+`
+
+func TestDecoderServesWhileItsReplacementStarts(t *testing.T) {
+	t.Run("waiting container", func(t *testing.T) {
+		checkDecoderSurgeWalk(t, decoderSurgeCountWalk)
+	})
+	t.Run("running container", func(t *testing.T) {
+		walk := strings.Replace(decoderSurgeCountWalk, ", containerWaiting: ContainerCreating", "", 1)
+		checkDecoderSurgeWalk(t, walk)
+	})
+}
+
+func checkDecoderSurgeWalk(t *testing.T, walk string) {
+	t.Helper()
+	if err := pairedStartPermission(t, walk); err != nil {
+		t.Fatal(err)
+	}
+	const ready = `  - tick: 7
+    events: [{clock.advance: 10s}, {member.readyOnTarget: {component: decoder, index: 0}}]
+`
+	for _, tc := range []struct {
+		name, sixthTick string
+		oldStaysReady   bool
+	}{
+		{"old pod keeps serving", "  - tick: 6\n    events: [{clock.advance: 5s}]\n", true},
+		{"old pod loses readiness", "  - tick: 6\n    events: [{clock.advance: 5s}, {'member.capacityLost[oldRevision]': {component: decoder, index: 0}}]\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			views := recreateViews(t, walk+tc.sixthTick+ready)
+			source := views[0].Pods[v1beta1.DecoderComponent][0]
+			for _, view := range views[3:] {
+				checkDecoderSurgeCount(t, view, source, view.Tick < 6 || tc.oldStaysReady, view.Tick == 7)
+			}
+		})
+	}
+}
+
+func checkDecoderSurgeCount(t *testing.T, v TickView, source *corev1.Pod, oldServes, replacementServes bool) {
+	t.Helper()
+	decoder := v1beta1.DecoderComponent
+	status := v.Replicas[decoder].Status
+	if len(status.InstanceStatuses) != 1 || len(v.Pods[decoder]) != 2 {
+		t.Fatalf("tick %d has %d decoder Instances and %d pods, want 1 and 2", v.Tick, len(status.InstanceStatuses), len(v.Pods[decoder]))
+	}
+	row := status.InstanceStatuses[0]
+	if row.Operation == nil || row.Operation.Step != types.UpdateStepSurge || row.RunningRevision == row.TargetRevision {
+		t.Fatalf("tick %d needs an open decoder surge to a different revision, got %+v", v.Tick, row)
+	}
+	old, replacement := v.Pods[decoder][0], v.Pods[decoder][1]
+	checkDecoderSurgePods(t, v.Tick, row, source, old, replacement)
+	if old.DeletionTimestamp != nil || replacement.DeletionTimestamp != nil ||
+		podreadiness.ReadyAndServing(old) != oldServes || podreadiness.ReadyAndServing(replacement) != replacementServes {
+		t.Fatalf("tick %d has unexpected readiness on the old decoder or its replacement", v.Tick)
+	}
+	var servingPods int32
+	if oldServes {
+		servingPods++
+	}
+	if replacementServes {
+		servingPods++
+	}
+	if row.PodCount != 2 || row.ServingPodCount != servingPods || row.AvailablePodCount != servingPods {
+		t.Fatalf("tick %d shows %d present, %d serving, %d available decoder pods, want 2 present and %d serving and available",
+			v.Tick, row.PodCount, row.ServingPodCount, row.AvailablePodCount, servingPods)
+	}
+	want := min(servingPods, 1)
+	if status.ReadyReplicas != want || status.AvailableReplicas != want || status.ServingReplicas != want {
+		t.Errorf("tick %d with %d of 2 decoder pods serving: %d Ready, %d available, %d serving Instances, want %d of each",
+			v.Tick, servingPods, status.ReadyReplicas, status.AvailableReplicas, status.ServingReplicas, want)
+	}
+}
+
+// The decoder counts ready containers and available pods separately during a surge.
+
+func TestDecoderContainerReadinessBeforeServing(t *testing.T) {
+	const changes = `  - tick: 6
+    events: [{'member.capacityLost[oldRevision]': {component: decoder, index: 0}}]
+  - tick: 7
+    events: [{member.readyOnTarget: {component: decoder, index: 0, containersOnly: true}}]
+`
+	views := recreateViews(t, decoderSurgeCountWalk+changes)
+	v := views[len(views)-1]
+	replacement := v.Pods[v1beta1.DecoderComponent][1]
+	if !podreadiness.IsContainersReady(replacement) || podreadiness.IsPodReady(replacement) || podreadiness.ReadyAndServing(replacement) {
+		t.Fatalf("tick %d needs a ready container whose pod has yet to serve", v.Tick)
+	}
+	s := v.Replicas[v1beta1.DecoderComponent].Status
+	if s.ReadyReplicas != 1 || s.AvailableReplicas != 0 || s.ServingReplicas != 0 {
+		t.Fatalf("tick %d has %d ready, %d available and %d serving Instances, want 1, 0 and 0",
+			v.Tick, s.ReadyReplicas, s.AvailableReplicas, s.ServingReplicas)
+	}
+}
+
+func TestDecoderAvailabilityDuringASurge(t *testing.T) {
+	visitDrainTicks(t, decoderSurgeCountWalk, func(ctx context.Context, d *driver, tick int) {
+		decoder := d.members[v1beta1.DecoderComponent]
+		ir, err := d.replica(ctx, decoder.component)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headless := query.HeadlessServiceName(ir.NamePrefix(), types.ComponentDecoder)
+		listed, err := status.AvailablePodSet(ctx, d.cluster.cli, ir.Namespace, headless)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pods, err := d.memberPods(ctx, decoder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var observed []*corev1.Pod
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if pod.Status.PodIP == "" || pod.Spec.NodeName == "" {
+				t.Fatalf("tick %d: decoder pod %s needs an address and a node", tick, pod.Name)
+			}
+			observed = append(observed, pod)
+		}
+		available, _ := status.CountAvailablePods(observed, listed, status.AvailabilityWindow{Now: d.clock.Now()})
+		if available != 1 || ir.Status.AvailableReplicas != available {
+			t.Errorf("tick %d: the headless Service and pods give %d available, replica reports %d, want 1",
+				tick, available, ir.Status.AvailableReplicas)
+		}
+	})
+}
+
+func checkDecoderSurgePods(t *testing.T, tick int, row v1beta1.OMENativeInstanceStatus, source, old, replacement *corev1.Pod) {
+	t.Helper()
+	oldIndex, oldOK := query.InstanceIdxFromLabels(old)
+	targetIndex, targetOK := query.InstanceIdxFromLabels(replacement)
+	if row.Index != 0 || !oldOK || !targetOK || oldIndex != row.Index || targetIndex != row.Index {
+		t.Fatalf("tick %d puts the decoder row at %d and its pods at %d and %d, want index 0", tick, row.Index, oldIndex, targetIndex)
+	}
+	if old.Spec.NodeName == "" || replacement.Spec.NodeName == "" {
+		t.Fatalf("tick %d needs both decoder pods on a node before their containers start", tick)
+	}
+	if source.UID == "" || replacement.UID == "" || old.Labels[query.LabelRevisionHash] != query.RevisionHashFromControllerRevisionName(row.RunningRevision) ||
+		old.UID != source.UID || old.Labels[query.LabelRevisionHash] != source.Labels[query.LabelRevisionHash] ||
+		replacement.UID == source.UID || replacement.Labels[query.LabelRevisionHash] != query.RevisionHashFromControllerRevisionName(row.TargetRevision) {
+		t.Fatalf("tick %d has the wrong decoder pods for %s and %s: %s and %s", tick, row.RunningRevision, row.TargetRevision, old.Name, replacement.Name)
+	}
 }

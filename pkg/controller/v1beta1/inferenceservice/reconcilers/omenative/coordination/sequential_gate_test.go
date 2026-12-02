@@ -2,7 +2,6 @@ package coordination
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,14 +54,6 @@ func fakeClientForSeqISVC(isvc *v1beta1.InferenceService) client.Client {
 		irs = append(irs, ir)
 	}
 	return fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(irs...).Build()
-}
-
-// parentGenAnnotation builds the projector's parent-generation stamp for a
-// fake IR.
-func parentGenAnnotation(gen int64) map[string]string {
-	return map[string]string{
-		constants.InferenceReplicaParentGenerationAnnotationKey: strconv.FormatInt(gen, 10),
-	}
 }
 
 // --- activeSequentialComponent (pure helper shared with state machine) ---
@@ -126,61 +117,6 @@ func TestActiveSequentialComponent_RespectsOrderNotMapIteration(t *testing.T) {
 			t.Fatalf("iteration %d: got=%q ok=%v want decoder/true", i, got, ok)
 		}
 	}
-}
-
-// --- CheckSequentialGate ---
-
-// mkSequentialFixture returns an ISVC declared with one Sequential
-// coordination group [decoder, engine]. Caller can then mutate
-// Status.Components and Status.RolloutCoordination to model the
-// scenario under test.
-func mkSequentialFixture(name string, soak time.Duration) *v1beta1.InferenceService {
-	// v2: Sequential-across-Components is a RUN of single-Component
-	// blueGreen groups, one per Component, in list order. ResolveGroups
-	// collapses that run back into a single Sequential ResolvedGroup whose
-	// Order is the Components in list order (and whose Soak is the max of
-	// the per-group soaks).
-	isvc := &v1beta1.InferenceService{
-		Spec: v1beta1.InferenceServiceSpec{
-			Rollout: &v1beta1.RolloutSpec{
-				Groups: []v1beta1.RolloutGroup{
-					{
-						Components: []v1beta1.ComponentType{v1beta1.DecoderComponent},
-						BlueGreen:  &v1beta1.GroupBlueGreen{},
-					},
-					{
-						Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
-						BlueGreen:  &v1beta1.GroupBlueGreen{},
-					},
-				},
-			},
-		},
-	}
-	if soak > 0 {
-		// Inter-Component soak rides on the group(s); collapseSequential
-		// takes the max across the run.
-		isvc.Spec.Rollout.Groups[0].Soak = &metav1.Duration{Duration: soak}
-	}
-	isvc.Name = name
-	return pinActiveRun(isvc)
-}
-
-// sequentialChainISVC is the decoder-then-engine chain of
-// mkSequentialFixture with the given wait after the decoder, as the
-// coordination pass reads it: the namespace and uid of the pass fixtures,
-// both Components OMENative, and an open run holding the plan, so the
-// replica-side gate answers too.
-func sequentialChainISVC(wait time.Duration) *v1beta1.InferenceService {
-	base := testOMENativeISVC()
-	isvc := mkSequentialFixture(base.Name, wait)
-	isvc.Namespace, isvc.UID = base.Namespace, base.UID
-	isvc.Spec.Engine = base.Spec.Engine
-	isvc.Spec.Decoder = &v1beta1.DecoderSpec{
-		ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
-			Annotations: map[string]string{constants.DeploymentMode: string(constants.OMENative)},
-		},
-	}
-	return isvc
 }
 
 // setComponentRevisions stamps Status.Components[c].Lifecycle with
@@ -988,34 +924,6 @@ func mkSequentialFixtureEngineFirst(name string) *v1beta1.InferenceService {
 	return isvc
 }
 
-// seqIR builds an InferenceReplica carrying the instance-level status
-// the desired-shape convergence check reads (Replicas + InstanceStatuses)
-// on top of the revision names. Namespace is empty to match the
-// namespace-less fixtures: DecodedComponentIRFor keys the read by the
-// service's namespace, "" here.
-// The recorded parent generation is the fixture service's, as the
-// projector writes it, so the replica reads as projected for the service.
-func seqIR(isvcName string, c v1beta1.ComponentType, currentHash, updateHash string, replicas int32, insts []v1beta1.OMENativeInstanceStatus) *v1beta1.InferenceReplica {
-	return &v1beta1.InferenceReplica{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        isvcName + "-" + string(c),
-			Annotations: parentGenAnnotation(0),
-		},
-		Status: v1beta1.InferenceReplicaStatus{
-			CurrentRevision:  isvcName + "-" + string(c) + "-" + currentHash,
-			UpdateRevision:   isvcName + "-" + string(c) + "-" + updateHash,
-			Replicas:         replicas,
-			InstanceStatuses: insts,
-		},
-	}
-}
-
-// revName is the <isvcName>-<component>-<hash> ControllerRevision-name
-// shape query.RevisionFromName splits to compare hashes.
-func revName(isvcName string, c v1beta1.ComponentType, hash string) string {
-	return isvcName + "-" + string(c) + "-" + hash
-}
-
 func TestCheckSequentialGate_StagedLeaderHandsOffToNext(t *testing.T) {
 	t.Parallel()
 	// Engine (first in Order) reached its desired staged shape: partition=1
@@ -1270,36 +1178,6 @@ func TestEmitSequentialDeferred_EmptyOrder(t *testing.T) {
 	if got := drainEvents(rec); len(got) != 0 {
 		t.Errorf("empty Order → no events; got %v", got)
 	}
-}
-
-// =============================================================================
-// Test helpers
-// =============================================================================
-
-func drainEvents(rec *record.FakeRecorder) []string {
-	var out []string
-	for {
-		select {
-		case e := <-rec.Events:
-			out = append(out, e)
-		default:
-			return out
-		}
-	}
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (s == sub || indexOf(s, sub) >= 0)
-}
-
-func indexOf(s, sub string) int {
-	n := len(sub)
-	for i := 0; i+n <= len(s); i++ {
-		if s[i:i+n] == sub {
-			return i
-		}
-	}
-	return -1
 }
 
 func TestEmitSequentialDeferred_DedupWhenActiveUnchanged(t *testing.T) {
@@ -1804,5 +1682,55 @@ func TestCheckSequentialGate_ALaterComponentWaitsUntilTheStagedOneRecordsThePush
 				t.Fatalf("router: allowed=%v reason=%q, want allowed=%v reason=%q", allowed, reason, tc.wantAllow, tc.wantReason)
 			}
 		})
+	}
+}
+
+// A sequential rollout checks whether status describes the current templates.
+
+// hashedSeqIR is a member of a Sequential chain as the projector and the
+// replica controller leave it: the parent generation and the template hash
+// written beside the spec, the status repeating the generation and the hash
+// it was written for, and both revisions named.
+func hashedSeqIR(isvc *v1beta1.InferenceService, c v1beta1.ComponentType, generation, observedGeneration int64, templateHash, observedHash, currentHash, updateHash string) *v1beta1.InferenceReplica {
+	annotations := parentGenAnnotation(isvc.Generation)
+	annotations[constants.InferenceReplicaTemplateHashAnnotationKey] = templateHash
+	ir := seqIR(isvc.Name, c, currentHash, updateHash, 1, nil)
+	ir.Generation = generation
+	ir.Annotations = annotations
+	ir.Status.ObservedGeneration = observedGeneration
+	ir.Status.ObservedTemplateHash = observedHash
+	ir.Status.Conditions = []metav1.Condition{{Type: conditionReady, Status: metav1.ConditionTrue, LastTransitionTime: metav1.Now()}}
+	return ir
+}
+
+// TestCheckSequentialGate_StatusLagReadsTheTemplatesNotTheGeneration locks in the
+// gate's status-lag signal on a chain of the engine then the decoder. The
+// engine is converged on its revision; its generation moved three times for
+// writes outside its templates and its status is three generations behind,
+// but it repeats the template hash its spec carries: the chain is idle and
+// the decoder may start. The same engine with a changed template (a new
+// hash its status does not repeat) and its generation observed is about to
+// roll: the chain waits on it and the decoder is held.
+func TestCheckSequentialGate_StatusLagReadsTheTemplatesNotTheGeneration(t *testing.T) {
+	t.Parallel()
+	isvc := mkSequentialFixtureEngineFirst("seq-isvc")
+	isvc.Generation = 2
+	decoder := hashedSeqIR(isvc, v1beta1.DecoderComponent, 2, 2, "d-hash", "d-hash", "OLD", "OLD")
+
+	rewritten := hashedSeqIR(isvc, v1beta1.EngineComponent, 5, 2, "e-hash", "e-hash", "OLD", "OLD")
+	reads := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects([]client.Object{rewritten, decoder}...).Build()
+	allowed, reason := CheckSequentialGate(context.Background(), reads, isvc, v1beta1.DecoderComponent)
+	if !allowed {
+		t.Fatalf("an engine whose generation moved with no template change leaves the chain idle; the decoder was held: %s", reason)
+	}
+
+	retemplated := hashedSeqIR(isvc, v1beta1.EngineComponent, 3, 3, "e-hash-2", "e-hash", "OLD", "OLD")
+	reads = fake.NewClientBuilder().WithScheme(testScheme()).WithObjects([]client.Object{retemplated, decoder}...).Build()
+	allowed, reason = CheckSequentialGate(context.Background(), reads, isvc, v1beta1.DecoderComponent)
+	if allowed {
+		t.Fatalf("an engine whose status predates its templates is about to roll; the decoder must wait, got %q", reason)
+	}
+	if reason != "Sequential waiting on engine" {
+		t.Errorf("reason=%q, want the chain waiting on the engine", reason)
 	}
 }

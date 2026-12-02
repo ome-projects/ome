@@ -211,9 +211,15 @@ type Options struct {
 	leaderElectionTiming        leaderelection.Timing
 	runtimeRevisionRetention    int
 	runtimeRevisionGracePeriod  time.Duration
+	runtimeRevisionResync       time.Duration
 	isvcMaxConcurrentReconciles int
 	irMaxConcurrentReconciles   int
-	enableInferenceReplicaCtrl  bool
+	// The chart sets this flag explicitly on managers that serve
+	// InferenceReplicas.
+	enableInferenceReplicaCtrl bool
+	// inferenceReplicaCtrlFlagSet records that the flag was passed at all,
+	// which a bool alone cannot tell from false.
+	inferenceReplicaCtrlFlagSet bool
 	// Client-side rate limit toward the local apiserver, shared by the manager's
 	// cache/client, the direct clientset, and the webhook handlers.
 	kubeAPIQPS   float64
@@ -236,29 +242,20 @@ type Options struct {
 	zapOpts                   zap.Options
 }
 
-// DefaultOptions returns the default values for the program options.
+// DefaultOptions supplies process defaults. The install configures probes,
+// webhooks, revision retention and the InferenceReplica controller switch.
 func DefaultOptions() Options {
 	return Options{
-		metricsAddr:                ":8080",
-		webhookPort:                9443,
-		enableLeaderElection:       false,
-		enableWebhook:              false,
-		enableHTTP2:                false,
-		secureMetrics:              false,
-		probeAddr:                  ":8081",
-		leaderElectionNamespace:    LeaderElectionNamespace,
-		runtimeRevisionRetention:   10,
-		runtimeRevisionGracePeriod: 24 * time.Hour,
-		// The InferenceReplica controller defaults ON. The reconciler
-		// drives the per-Component pipeline via workload.Reconcile when
-		// an IR is created directly (the ISVC controller projects IRs
-		// via irprojector). The flag exists so operators can disable
-		// the controller if a regression lands.
-		enableInferenceReplicaCtrl: true,
-		enableMultiCluster:         false,
-		multiClusterRole:           "",
-		allowExecCredentials:       false,
-		execCredentialAllowedCmds:  "aws,gke-gcloud-auth-plugin,kubelogin",
+		metricsAddr:               ":8080",
+		enableLeaderElection:      false,
+		enableWebhook:             false,
+		enableHTTP2:               false,
+		secureMetrics:             false,
+		leaderElectionNamespace:   LeaderElectionNamespace,
+		enableMultiCluster:        false,
+		multiClusterRole:          "",
+		allowExecCredentials:      false,
+		execCredentialAllowedCmds: "aws,gke-gcloud-auth-plugin,kubelogin",
 		// Short TTL for the inferenceservice-config ConfigMap read on the ISVC
 		// reconcile hot path. Collapses the per-pass Deploy/InferenceServices/
 		// Ingress/CanaryAnalysis loads onto one apiserver GET per TTL window
@@ -275,13 +272,14 @@ func DefaultOptions() Options {
 // GetOptions parses the program flags and returns them as Options.
 func GetOptions() Options {
 	opts := DefaultOptions()
-	flag.StringVar(&opts.metricsAddr, "metrics-bind-address", opts.metricsAddr, "The address the metrics endpoint binds to. "+
-		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
+	flag.StringVar(&opts.metricsAddr, "metrics-bind-address", opts.metricsAddr,
+		"The address the metrics endpoint binds to. Set it to 0 to disable metrics.")
 	flag.BoolVar(&opts.secureMetrics, "metrics-secure", opts.secureMetrics,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.BoolVar(&opts.enableHTTP2, "enable-http2", opts.enableHTTP2,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	flag.IntVar(&opts.webhookPort, "webhook-port", opts.webhookPort, "The port that the webhook server binds to.")
+	flag.IntVar(&opts.webhookPort, "webhook-port", opts.webhookPort,
+		"Port for admission webhooks. Managers serving webhooks require this flag.")
 	flag.BoolVar(&opts.enableLeaderElection, "leader-elect", opts.enableLeaderElection,
 		"Enable leader election for ome controller manager. "+
 			"Enabling this will ensure there is only one active ome controller manager.")
@@ -291,13 +289,16 @@ func GetOptions() Options {
 	flag.BoolVar(&opts.enableWebhook, "webhook", opts.enableWebhook, "Enable the webhook server.")
 	flag.BoolVar(&opts.webhookOnly, "webhook-only", opts.webhookOnly, "Serve admission webhooks without registering controllers. Requires --webhook and disabled leader election.")
 	flag.StringVar(&opts.webhookCertDir, "webhook-cert-dir", opts.webhookCertDir, "Directory containing webhook tls.crt and tls.key; empty uses controller-runtime's certificate directory.")
-	flag.StringVar(&opts.probeAddr, "health-probe-addr", opts.probeAddr, "The address the probe endpoint binds to.")
+	flag.StringVar(&opts.probeAddr, "health-probe-addr", opts.probeAddr,
+		"Address for the health and readiness probes. Set it to 0 to disable probes.")
 	flag.StringVar(&opts.pprofAddr, "pprof-bind-address", opts.pprofAddr, "The address the pprof endpoint binds to, "+
 		"for example 127.0.0.1:6060 to reach it only through kubectl port-forward. Empty or 0 disables it.")
 	flag.IntVar(&opts.runtimeRevisionRetention, "runtime-revision-retention", opts.runtimeRevisionRetention,
-		"Max OME-owned ControllerRevisions to keep per source runtime (older ones GC after the grace period if unreferenced).")
+		"Number of revisions to retain for each runtime. The collector needs a positive retention and grace period.")
 	flag.DurationVar(&opts.runtimeRevisionGracePeriod, "runtime-revision-grace-period", opts.runtimeRevisionGracePeriod,
-		"How long an OME-owned ControllerRevision stays after first being observed unreferenced + over retention.")
+		"Time an unused revision must wait before removal. The collector needs a positive retention and grace period.")
+	flag.DurationVar(&opts.runtimeRevisionResync, "runtime-revision-resync", opts.runtimeRevisionResync,
+		"Time between scheduled revision checks. With zero, changes to revisions and services trigger the checks.")
 	flag.IntVar(&opts.isvcMaxConcurrentReconciles, "inferenceservice-max-concurrent-reconciles", opts.isvcMaxConcurrentReconciles,
 		"Max InferenceService reconciles running in parallel (distinct objects only). No in-code default; "+
 			"the chart supplies the value. Zero/unset falls back to controller-runtime's single-worker default.")
@@ -305,16 +306,12 @@ func GetOptions() Options {
 		"Max InferenceReplica reconciles running in parallel (distinct objects only). No in-code default; "+
 			"the chart supplies the value. Zero/unset falls back to controller-runtime's single-worker default.")
 	flag.BoolVar(&opts.enableInferenceReplicaCtrl, "enable-inferencereplica-controller", opts.enableInferenceReplicaCtrl,
-		"Run the InferenceReplica controller. Defaults true; flip to false to disable if the per-IR lifecycle code ships a regression.")
+		"Run the controller that creates pods for InferenceReplicas. Managers serving replicas require an explicit true or false.")
 	flag.Float64Var(&opts.kubeAPIQPS, "kube-api-qps", opts.kubeAPIQPS,
-		"Steady-state client-side request rate to the local apiserver, shared by the manager cache/client, the "+
-			"direct clientset, and the webhook handlers. No in-code default; the chart supplies the value. "+
-			"Zero/unset falls back to controller-runtime's default (20 QPS), which throttles reconcile throughput "+
-			"once several controllers run concurrently.")
+		"Requests per second to the local API server for the manager, clientset, and webhook handlers. "+
+			"Zero uses the rate from the connection configuration.")
 	flag.IntVar(&opts.kubeAPIBurst, "kube-api-burst", opts.kubeAPIBurst,
-		"Token-bucket burst over --kube-api-qps, absorbing the request spikes of a reconcile fan-out or an informer "+
-			"resync. No in-code default; the chart supplies the value. Zero/unset falls back to controller-runtime's "+
-			"default (30).")
+		"Maximum number of requests the client can send in a burst. Set a positive value when --kube-api-qps sets a positive rate.")
 	flag.BoolVar(&opts.enableMultiCluster, "enable-multicluster", opts.enableMultiCluster,
 		"Enable the multi-cluster controllers (WorkloadCluster registry). Alpha; default off.")
 	flag.StringVar(&opts.multiClusterRole, "multicluster-role", opts.multiClusterRole,
@@ -346,16 +343,35 @@ func GetOptions() Options {
 			"governs every Component.")
 	opts.zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "enable-inferencereplica-controller" {
+			opts.inferenceReplicaCtrlFlagSet = true
+		}
+	})
 	return opts
 }
 
-// applyKubeAPIRateLimits sets the client-side rate limit on the rest.Config used
-// for every connection to the local apiserver. It must run before the config is
-// handed to the clientset, the discovery probes, and the manager, since each
-// copies the limits at construction time.
-//
-// Zero leaves the value untouched so controller-runtime's default applies; the
-// two limits are independent, so supplying only one is honored.
+// flagsNotSet lists the missing flags for the controllers and endpoints this
+// manager serves. An address of 0 disables that endpoint.
+func (o Options) flagsNotSet() []string {
+	var notSet []string
+	if o.metricsAddr == "" {
+		notSet = append(notSet, "--metrics-bind-address")
+	}
+	if o.probeAddr == "" {
+		notSet = append(notSet, "--health-probe-addr")
+	}
+	if o.enableWebhook && o.webhookPort <= 0 {
+		notSet = append(notSet, "--webhook-port")
+	}
+	if !o.webhookOnly && o.multiClusterRole != multiClusterRoleControlPlane && !o.inferenceReplicaCtrlFlagSet {
+		notSet = append(notSet, "--enable-inferencereplica-controller")
+	}
+	return notSet
+}
+
+// applyKubeAPIRateLimits sets positive limits on the local API configuration
+// before the clientset, discovery probes, and manager copy it.
 func applyKubeAPIRateLimits(cfg *rest.Config, qps float64, burst int) {
 	if qps > 0 {
 		cfg.QPS = float32(qps)
@@ -459,6 +475,7 @@ func (s *startup) run() bool {
 		return runStartupSteps(s.webhookOnlySteps())
 	}
 	return runStartupSteps([]startupStep{
+		s.requireFlags,
 		s.validateLeaderElectionTiming,
 		s.configureAPIClient,
 		s.createClientset,
@@ -506,7 +523,7 @@ func (s *startup) run() bool {
 // registering reconcilers or initializing controller publication clients.
 func (s *startup) webhookOnlySteps() []startupStep {
 	return []startupStep{
-		s.validateWebhookOnlyOptions,
+		s.validateWebhookOnlyOptions, s.requireFlags,
 		s.configureAPIClient, s.createClientset, s.configureInstanceStatusDecoding,
 		s.disableHTTP2UnlessEnabled, s.createManager, s.registerPodIndex,
 		s.loadDeployConfig, s.loadServingRuntimeConfig, s.loadIngressConfig,
@@ -517,6 +534,23 @@ func (s *startup) webhookOnlySteps() []startupStep {
 		s.registerInferenceReplicaWebhook, s.registerPolicyWebhooks,
 		s.registerInferenceServiceWebhook, s.addHealthChecks, s.startManager,
 	}
+}
+
+// requireFlags reports missing or invalid startup flags together.
+func (s *startup) requireFlags() bool {
+	var missing error
+	if notSet := s.options.flagsNotSet(); len(notSet) > 0 {
+		missing = fmt.Errorf("flags not set: %s", strings.Join(notSet, ", "))
+	}
+	// The client stores the rate as a float32, so a small rate can round to zero.
+	if float32(s.options.kubeAPIQPS) > 0 && s.options.kubeAPIBurst <= 0 {
+		burst := errors.New("set --kube-api-burst to a positive value when --kube-api-qps is positive")
+		return stop(errors.Join(missing, burst), "Check the manager startup flags")
+	}
+	if missing != nil {
+		return stop(missing, "The manager cannot serve without these flags; the chart passes them")
+	}
+	return true
 }
 
 func (s *startup) validateWebhookOnlyOptions() bool {
@@ -700,6 +734,7 @@ func (s *startup) disableHTTP2UnlessEnabled() bool {
 func (s *startup) createManager() bool {
 	setupLog.Info("Initializing controller manager",
 		"metricsAddr", s.options.metricsAddr,
+		"healthProbeAddr", s.options.probeAddr,
 		"pprofAddr", s.options.pprofAddr,
 		"webhookPort", s.options.webhookPort,
 		"leaderElection", s.options.enableLeaderElection, "webhookOnly", s.options.webhookOnly)
@@ -1156,19 +1191,41 @@ func (s *startup) setupServingRuntimeControllers() bool {
 	}).SetupWithManager(s.mgr); err != nil {
 		return stop(err, "Failed to create ServingRuntime inheritance controller")
 	}
+	if notSet := s.options.runtimeRevisionGCFlagsNotSet(); len(notSet) > 0 {
+		setupLog.Info("Runtime-revision GC does not run and every ControllerRevision is kept", "flagsNotSet", notSet)
+		return true
+	}
+	if s.options.runtimeRevisionResync <= 0 {
+		setupLog.Info("Runtime-revision GC runs on ControllerRevision and InferenceService events only: --runtime-revision-resync is not set")
+	}
 	setupLog.Info("Setting up runtime-revision GC controller",
 		"retention", s.options.runtimeRevisionRetention,
-		"gracePeriod", s.options.runtimeRevisionGracePeriod)
+		"gracePeriod", s.options.runtimeRevisionGracePeriod,
+		"resync", s.options.runtimeRevisionResync)
 	if err := (&v1beta1runtimerevisioncontroller.GCReconciler{
 		Client:              s.mgr.GetClient(),
 		Log:                 ctrl.Log.WithName("RuntimeRevisionGC"),
 		OMENamespace:        constants.OMENamespace,
 		RetentionPerRuntime: s.options.runtimeRevisionRetention,
 		GracePeriod:         s.options.runtimeRevisionGracePeriod,
+		Resync:              s.options.runtimeRevisionResync,
 	}).SetupWithManager(s.mgr); err != nil {
 		return stop(err, "Failed to create runtime-revision GC controller")
 	}
 	return true
+}
+
+// runtimeRevisionGCFlagsNotSet identifies missing retention or grace limits.
+// The manager keeps every revision until both limits are positive.
+func (o Options) runtimeRevisionGCFlagsNotSet() []string {
+	var notSet []string
+	if o.runtimeRevisionRetention <= 0 {
+		notSet = append(notSet, "--runtime-revision-retention")
+	}
+	if o.runtimeRevisionGracePeriod <= 0 {
+		notSet = append(notSet, "--runtime-revision-grace-period")
+	}
+	return notSet
 }
 
 // buildRuntimeSelector builds the runtime selector the InferenceReplica
@@ -1181,16 +1238,15 @@ func (s *startup) buildRuntimeSelector() bool {
 	return true
 }
 
-// setupInferenceReplicaController registers the InferenceReplica controller
-// unless --enable-inferencereplica-controller=false turned it off. The
-// control plane does not run it.
+// setupInferenceReplicaController starts the enabled controller on managers
+// that serve InferenceReplicas.
 func (s *startup) setupInferenceReplicaController() bool {
 	switch {
 	case s.isControlPlane:
 		setupLog.Info("control-plane role: InferenceReplica controller disabled")
 		return true
 	case !s.options.enableInferenceReplicaCtrl:
-		setupLog.Info("InferenceReplica controller disabled via --enable-inferencereplica-controller=false")
+		setupLog.Info("InferenceReplica controller does not run: --enable-inferencereplica-controller=false")
 		return true
 	}
 	setupLog.Info("Setting up InferenceReplica controller")

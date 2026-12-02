@@ -565,6 +565,7 @@ func (d *driver) recordWrite(ctx context.Context, obj client.Object, verb, baseV
 		record := PodWrite{Verb: verb, Pod: after}
 		if before != nil && before.UID != "" && before.UID == after.UID {
 			record.PreviousRevision = before.Labels[query.LabelRevisionHash]
+			d.rememberImagePatch(before, after)
 		}
 		d.tickPodWrites = append(d.tickPodWrites, record)
 	}
@@ -1018,7 +1019,7 @@ func setPodCondition(pod *corev1.Pod, condType corev1.PodConditionType, status c
 
 // setContainerStatusesReady mirrors the kubelet's running-container
 // report for the pod's declared containers.
-func setContainerStatusesReady(pod *corev1.Pod, now time.Time) {
+func (d *driver) setContainerStatusesReady(pod *corev1.Pod, now time.Time) {
 	// The kubelet keeps a container's restart count, its last termination
 	// and the start of its current run across readiness changes, so a
 	// status already reported carries them into the Ready one.
@@ -1027,14 +1028,20 @@ func setContainerStatusesReady(pod *corev1.Pod, now time.Time) {
 		previous[cs.Name] = cs
 	}
 	statuses := make([]corev1.ContainerStatus, 0, len(pod.Spec.Containers))
+	_, imagePatched := d.imagePatches[pod.UID]
 	for _, c := range pod.Spec.Containers {
+		prev, observed := previous[c.Name]
 		cs := corev1.ContainerStatus{
 			Name:  c.Name,
 			Image: c.Image,
 			Ready: true,
 			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now)}},
 		}
-		if prev, ok := previous[c.Name]; ok {
+		// A passing probe on the same process keeps the image name the kubelet observed.
+		if imagePatched && c.Name == d.containerName() && prev.State.Running != nil {
+			cs.Image = prev.Image
+		}
+		if observed {
 			cs.RestartCount = prev.RestartCount
 			cs.LastTerminationState = prev.LastTerminationState
 			if prev.State.Running != nil {

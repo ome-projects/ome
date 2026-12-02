@@ -3,13 +3,18 @@ package inferencereplica
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -562,5 +567,300 @@ func TestUnchangedObjectIsNeverRewrittenAfterConvergence(t *testing.T) {
 	}
 	if total(columnar) != total(dense)+1 {
 		t.Fatalf("ColumnarV2 target must add exactly the one conversion write: dense %v, columnar %v", dense, columnar)
+	}
+}
+
+// Status conversion checks the current object before writing.
+
+type conversionAttempt struct {
+	stored     *v1beta1.InferenceReplica
+	reply      *v1beta1.InferenceReplica
+	readError  error
+	writeError error
+}
+
+type conversionCalls struct {
+	capturingRecorder
+	actions []string
+	logs    []string
+	writes  []*v1beta1.InferenceReplica
+}
+
+// clients returns each attempt's live object and records the status submitted for that version.
+func (calls *conversionCalls) clients(t *testing.T, key client.ObjectKey, attempts []conversionAttempt) (client.Reader, client.Client) {
+	t.Helper()
+	reads := 0
+	live := interceptor.NewClient(nil, interceptor.Funcs{
+		Get: func(_ context.Context, _ client.WithWatch, got client.ObjectKey, object client.Object, _ ...client.GetOption) error {
+			calls.actions = append(calls.actions, "read")
+			require.Equal(t, key, got)
+			require.Less(t, reads, len(attempts), "unexpected live read")
+			attempt := attempts[reads]
+			reads++
+			if attempt.readError == nil {
+				attempt.stored.DeepCopyInto(object.(*v1beta1.InferenceReplica))
+			}
+			return attempt.readError
+		},
+	})
+	writes := interceptor.NewClient(nil, interceptor.Funcs{
+		SubResourceUpdate: func(_ context.Context, _ client.Client, subresource string, object client.Object, _ ...client.SubResourceUpdateOption) error {
+			calls.actions = append(calls.actions, "write")
+			require.Equal(t, "status", subresource)
+			replica := object.(*v1beta1.InferenceReplica)
+			calls.writes = append(calls.writes, replica.DeepCopy())
+			attempt := attempts[reads-1]
+			if attempt.writeError == nil && attempt.reply != nil {
+				attempt.reply.DeepCopyInto(replica)
+			}
+			return attempt.writeError
+		},
+	})
+	return live, writes
+}
+
+// run starts with the caller's decoded object and records the reads, writes and announcements in one pass.
+func (calls *conversionCalls) run(t *testing.T, entry *v1beta1.InferenceReplica, source, target irstatus.Encoding, record bool, attempts ...conversionAttempt) (ctrl.Result, error) {
+	t.Helper()
+	live, writes := calls.clients(t, client.ObjectKeyFromObject(entry), attempts)
+	r := &Reconciler{Client: writes, APIReader: live, InstanceStatusTarget: target, InstanceStatusDecoder: irstatus.NewDecoder(testColumnarBound)}
+	if record {
+		r.Recorder = &calls.capturingRecorder
+	}
+	log := funcr.NewJSON(func(line string) {
+		require.Empty(t, calls.events, "the conversion log precedes the event")
+		calls.actions = append(calls.actions, "log")
+		calls.logs = append(calls.logs, line)
+	}, funcr.Options{})
+	handled, result, err := r.reconcileStoredRepresentation(t.Context(), log, entry, source)
+	require.True(t, handled)
+	return result, err
+}
+
+// TestStoredConversionRechecksTheLiveObject covers the ways a fresh read can rule out a write.
+func TestStoredConversionRechecksTheLiveObject(t *testing.T) {
+	dense, columns := irstatus.EncodingDenseV1, irstatus.EncodingColumnarV2
+	entry := fixtureIRWithRows("model", uniformFixtureRows(16))
+	one := fixtureIRWithRows("model", uniformFixtureRows(1))
+	replacement := columnarTwin(t, one)
+	replacement.UID = "replacement"
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "inferencereplicas"}, entry.Name, errors.New("version changed"))
+	for _, test := range []struct {
+		name     string
+		source   irstatus.Encoding
+		target   irstatus.Encoding
+		attempts []conversionAttempt
+		actions  []string
+	}{
+		{"replacement keeps its columns", columns, dense, []conversionAttempt{{stored: replacement}}, []string{"read"}},
+		{"target columns stay even when one row is smaller as a list", dense, columns, []conversionAttempt{{stored: columnarTwin(t, one)}}, []string{"read"}},
+		{"empty list stays a list", dense, columns, []conversionAttempt{{stored: fixtureIRWithRows("model", nil)}}, []string{"read"}},
+		{"replacement after a conflict ends the retry", columns, dense, []conversionAttempt{{stored: columnarTwin(t, entry), writeError: conflict}, {stored: replacement}}, []string{"read", "write", "read"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls conversionCalls
+			result, err := calls.run(t, entry, test.source, test.target, true, test.attempts...)
+			require.NoError(t, err)
+			require.Equal(t, ctrl.Result{Requeue: true}, result)
+			require.Equal(t, test.actions, calls.actions)
+			require.Empty(t, calls.events)
+		})
+	}
+}
+
+// TestStoredConversionReturnsReadAndWriteErrors checks what the caller and the operator see when a conversion stops.
+func TestStoredConversionReturnsReadAndWriteErrors(t *testing.T) {
+	entry := fixtureIRWithRows("model", uniformFixtureRows(2))
+	stored := columnarTwin(t, entry)
+	malformed := stored.DeepCopy()
+	malformed.Status.InstanceStatusColumns = nil
+	malformed.UID = "replacement"
+	_, decodeError := irstatus.ObservedEncoding(&malformed.Status)
+	require.Error(t, decodeError)
+	resource := schema.GroupResource{Group: "ome.io", Resource: "inferencereplicas"}
+	gone := apierrors.NewNotFound(resource, entry.Name)
+	refused := errors.New("access denied")
+	conflict := apierrors.NewConflict(resource, entry.Name, errors.New("version changed"))
+	const rewrite = "InferenceReplica default/model: rewrite stored status as DenseV1: "
+	const decode = "InferenceReplica default/model: decode per-Instance status: instance status representation is invalid"
+	for _, test := range []struct {
+		name     string
+		attempts []conversionAttempt
+		writes   int
+		message  string
+		cause    error
+		warning  bool
+	}{
+		{"deleted before the read", []conversionAttempt{{readError: gone}}, 0, "", nil, false},
+		{"deleted before the write", []conversionAttempt{{stored: stored, writeError: gone}}, 1, "", nil, false},
+		{"deletion takes precedence over a decode error", []conversionAttempt{{readError: errors.Join(gone, decodeError)}}, 0, "", nil, false},
+		{"read refused", []conversionAttempt{{readError: refused}}, 0, rewrite + refused.Error(), refused, false},
+		{"read error naming convergence is still a failed read", []conversionAttempt{{readError: ErrStatusConversionConverged}}, 0, rewrite + ErrStatusConversionConverged.Error(), ErrStatusConversionConverged, false},
+		{"write refused", []conversionAttempt{{stored: stored, writeError: refused}}, 1, rewrite + refused.Error(), refused, false},
+		{"malformed columns on a replacement", []conversionAttempt{{stored: malformed}}, 0, decode, nil, true},
+		{"write returns a decode error", []conversionAttempt{{stored: stored, writeError: decodeError}}, 1, decode, decodeError, true},
+		{"every write conflicts", slices.Repeat([]conversionAttempt{{stored: stored, writeError: conflict}}, retry.DefaultRetry.Steps), retry.DefaultRetry.Steps, rewrite + conflict.Error(), conflict, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls conversionCalls
+			result, err := calls.run(t, entry, irstatus.EncodingColumnarV2, irstatus.EncodingDenseV1, true, test.attempts...)
+			require.Equal(t, ctrl.Result{}, result)
+			if test.message == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, test.message)
+			}
+			if test.cause != nil {
+				require.ErrorIs(t, err, test.cause)
+			}
+			require.Len(t, calls.actions, len(test.attempts)+test.writes)
+			require.Len(t, calls.writes, test.writes)
+			require.Empty(t, calls.logs)
+			if test.warning {
+				reason, ok := irstatus.ErrorReasonOf(err)
+				require.True(t, ok)
+				require.Equal(t, irstatus.ErrorReasonRepresentationUnion, reason)
+				require.Equal(t, []capturedEvent{{entry, corev1.EventTypeWarning, EventReasonInstanceStatusDecodeFailed,
+					"InferenceReplica default/model per-Instance status cannot be decoded (representation_union); reconciliation is suspended until the status is repaired"}}, calls.events)
+			} else {
+				require.Empty(t, calls.events)
+			}
+		})
+	}
+}
+
+func TestStoredConversionCancelsInFlightRequests(t *testing.T) {
+	entry := fixtureIRWithRows("model", uniformFixtureRows(2))
+	stored := columnarTwin(t, entry)
+	for _, test := range []struct {
+		name       string
+		cancelRead bool
+		actions    []string
+	}{
+		{"cancel the live read", true, []string{"read"}},
+		{"cancel the status write", false, []string{"read", "write"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requestContext, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var actions []string
+			requests := interceptor.NewClient(nil, interceptor.Funcs{
+				Get: func(readContext context.Context, _ client.WithWatch, _ client.ObjectKey, object client.Object, _ ...client.GetOption) error {
+					actions = append(actions, "read")
+					stored.DeepCopyInto(object.(*v1beta1.InferenceReplica))
+					if test.cancelRead {
+						cancel()
+					}
+					return readContext.Err()
+				},
+				SubResourceUpdate: func(writeContext context.Context, _ client.Client, _ string, _ client.Object, _ ...client.SubResourceUpdateOption) error {
+					actions = append(actions, "write")
+					cancel()
+					if err := writeContext.Err(); err != nil {
+						return err
+					}
+					actions = append(actions, "committed")
+					return nil
+				},
+			})
+			r := &Reconciler{Client: requests, APIReader: requests, InstanceStatusTarget: irstatus.EncodingDenseV1, InstanceStatusDecoder: irstatus.NewDecoder(testColumnarBound)}
+			log := funcr.NewJSON(func(string) { actions = append(actions, "log") }, funcr.Options{})
+			handled, result, err := r.reconcileStoredRepresentation(requestContext, log, entry, irstatus.EncodingColumnarV2)
+			require.True(t, handled)
+			require.NoError(t, err)
+			require.Equal(t, ctrl.Result{Requeue: true}, result)
+			require.Equal(t, test.actions, actions)
+		})
+	}
+}
+
+// TestStoredConversionOnAnInterruptedRequest checks which result the retry returns after an interrupted read or write.
+func TestStoredConversionOnAnInterruptedRequest(t *testing.T) {
+	entry := fixtureIRWithRows("model", uniformFixtureRows(2))
+	stored := columnarTwin(t, entry)
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "inferencereplicas"}, entry.Name, errors.New("version changed"))
+	for _, test := range []struct {
+		name     string
+		attempts []conversionAttempt
+		actions  []string
+		want     error
+	}{
+		{"first read canceled", []conversionAttempt{{readError: context.Canceled}}, []string{"read"}, nil},
+		{"first write timed out", []conversionAttempt{{stored: stored, writeError: context.DeadlineExceeded}}, []string{"read", "write"}, nil},
+		{"read timed out after a conflict", []conversionAttempt{{stored: stored, writeError: conflict}, {readError: context.DeadlineExceeded}}, []string{"read", "write", "read"}, conflict},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls conversionCalls
+			result, err := calls.run(t, entry, irstatus.EncodingColumnarV2, irstatus.EncodingDenseV1, true, test.attempts...)
+			require.Equal(t, ctrl.Result{Requeue: test.want == nil}, result)
+			require.ErrorIs(t, err, test.want)
+			if test.want != nil {
+				require.EqualError(t, err, "InferenceReplica default/model: rewrite stored status as DenseV1: "+test.want.Error())
+			}
+			require.Equal(t, test.actions, calls.actions)
+			require.Empty(t, calls.events)
+		})
+	}
+}
+
+// TestStoredConversionRequiresAWriteTarget checks the error before an unconfigured writer can submit status.
+func TestStoredConversionRequiresAWriteTarget(t *testing.T) {
+	entry := fixtureIRWithRows("model", nil)
+	var calls conversionCalls
+	result, err := calls.run(t, entry, irstatus.EncodingDenseV1, "", true, conversionAttempt{stored: entry})
+	require.Equal(t, ctrl.Result{}, result)
+	require.ErrorIs(t, err, ErrInstanceStatusTargetUnset)
+	require.EqualError(t, err, `InferenceReplica default/model: rewrite stored status as : default/model (target ""): `+ErrInstanceStatusTargetUnset.Error())
+	require.Equal(t, []string{"read"}, calls.actions)
+	require.Empty(t, calls.events)
+}
+
+// TestStoredConversionReportsTheWrittenRows checks the version and row count on the successful attempt.
+func TestStoredConversionReportsTheWrittenRows(t *testing.T) {
+	entry := fixtureIRWithRows("model", uniformFixtureRows(16))
+	live := fixtureIRWithRows("model", uniformFixtureRows(8))
+	live.ResourceVersion = "2"
+	// A row repair preserves the replica count from the last observation.
+	live.Status.Replicas = 6
+	reply := live.DeepCopy()
+	reply.ResourceVersion = "3"
+	reply.Status.InstanceStatuses = uniformFixtureRows(3)
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "inferencereplicas"}, entry.Name, errors.New("version changed"))
+	for _, test := range []struct {
+		name     string
+		source   irstatus.Encoding
+		from     irstatus.Encoding
+		target   irstatus.Encoding
+		attempts []conversionAttempt
+		record   bool
+		actions  []string
+	}{
+		{"list to columns logs without an event recorder", irstatus.EncodingDenseV1, irstatus.EncodingDenseV1, irstatus.EncodingColumnarV2, []conversionAttempt{{stored: live}}, false, []string{"read", "write", "log"}},
+		{"missing source uses the live columns", "", irstatus.EncodingColumnarV2, irstatus.EncodingDenseV1, []conversionAttempt{{stored: columnarTwin(t, live)}}, true, []string{"read", "write", "log"}},
+		{"columns to list reports only the successful retry", irstatus.EncodingColumnarV2, irstatus.EncodingColumnarV2, irstatus.EncodingDenseV1,
+			[]conversionAttempt{{stored: columnarTwin(t, entry), writeError: conflict}, {stored: columnarTwin(t, live), reply: reply}}, true, []string{"read", "write", "read", "write", "log"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls conversionCalls
+			result, err := calls.run(t, entry, test.source, test.target, test.record, test.attempts...)
+			require.NoError(t, err)
+			require.Equal(t, ctrl.Result{Requeue: true}, result)
+			require.Equal(t, test.actions, calls.actions)
+			written := calls.writes[len(calls.writes)-1]
+			require.Equal(t, live.ResourceVersion, written.ResourceVersion)
+			encoding, err := irstatus.NewDecoder(testColumnarBound).Decode(written)
+			require.NoError(t, err)
+			require.Equal(t, test.target, encoding)
+			require.Equal(t, live.Status, written.Status)
+			require.Len(t, calls.logs, 1)
+			require.JSONEq(t, fmt.Sprintf(`{"logger":"","level":0,"msg":"Rewrote the stored per-Instance status representation","from":%q,"to":%q,"instances":8}`, test.from, test.target), calls.logs[0])
+			if test.record {
+				require.Equal(t, []capturedEvent{{entry, corev1.EventTypeNormal, EventReasonInstanceStatusConverted,
+					"InferenceReplica default/model per-Instance status was rewritten from ColumnarV2 to DenseV1 (8 Instances); lifecycle reconciliation resumes on the next pass"}}, calls.events)
+				require.Same(t, entry, calls.events[0].object)
+			} else {
+				require.Empty(t, calls.events)
+			}
+		})
 	}
 }

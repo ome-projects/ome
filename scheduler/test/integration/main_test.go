@@ -17,6 +17,8 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/klog/v2/textlogger"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"sigs.k8s.io/ome/scheduler/test/testetcd"
 )
 
 // globalKubeConfig is the envtest API server connection shared by the tests.
@@ -27,6 +29,9 @@ var globalKubeConfig *rest.Config
 var discardedPods = &logCounter{out: os.Stderr, pattern: []byte(discardedPodLogLine)}
 
 func TestMain(m *testing.M) {
+	if err := testetcd.SetEnvironment(); err != nil {
+		log.Fatal(err)
+	}
 	klog.SetLoggerWithOptions(textlogger.NewLogger(textlogger.NewConfig(textlogger.Output(discardedPods))), klog.ContextualLogger(true))
 
 	crdPath, err := podGroupCRDPath()
@@ -41,14 +46,10 @@ func TestMain(m *testing.M) {
 	}
 	// Disable admission that would taint our fake (kubelet-less) nodes unschedulable.
 	apiServerArgs := testEnv.ControlPlane.GetAPIServer().Configure()
+	// Envtest listens on loopback and has no kubelets that need the Kubernetes Service endpoint.
+	apiServerArgs.Set("endpoint-reconciler-type", "none")
 	apiServerArgs.Append("disable-admission-plugins", "TaintNodesByCondition", "Priority")
 	apiServerArgs.Append("runtime-config", "api/all=true")
-	// Widen etcd's raft timing so a busy host does not turn a slow proposal
-	// into "request timed out"; the single member still elects itself at once.
-	testEnv.ControlPlane.Etcd = &envtest.Etcd{}
-	etcdArgs := testEnv.ControlPlane.Etcd.Configure()
-	etcdArgs.Append("heartbeat-interval", "500")
-	etcdArgs.Append("election-timeout", "5000")
 
 	cfg, err := testEnv.Start()
 	if err != nil {

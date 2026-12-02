@@ -135,6 +135,8 @@ type ServiceState struct {
 // and environment every piece of it renders, and whether the service
 // follows the live runtime or the revision recorded for it.
 type RuntimeState struct {
+	// Components names the runner configurations present on the runtime. Omit it to include every role.
+	Components []v1beta1.ComponentType `json:"components,omitempty"`
 	// Name is spec.runtime.name; the fixture name when empty.
 	Name string `json:"name,omitempty"`
 	// Image is the container image every piece of the runtime renders.
@@ -159,6 +161,7 @@ type ComponentState struct {
 	singleRunner bool
 	// InstanceReadyTimeout is the readiness window on this component's lifecycle.
 	InstanceReadyTimeout *metav1.Duration `json:"instanceReadyTimeout,omitempty"`
+	MinReadySeconds      *int32           `json:"minReadySeconds,omitempty"`
 	// Env is the environment declared on the runner.
 	Env []corev1.EnvVar `json:"env,omitempty"`
 	// Annotations are the pod template annotations the service declares for this component.
@@ -319,6 +322,8 @@ type TimelineEvent struct {
 // EventArgs is the union of every event's parameters. Each event declares
 // the subset it reads in eventArgKeys; the parser rejects anything else.
 type EventArgs struct {
+	// Components names the runtime runners changed by one write.
+	Components []v1beta1.ComponentType `json:"components,omitempty"`
 	// FromNode asks the replica to process the move before the service observes its copy.
 	FromNode string `json:"fromNode,omitempty"`
 	// TemplateAnnotations replaces one component's annotations on a revision edit.
@@ -492,6 +497,9 @@ func (e *TimelineEvent) UnmarshalJSON(data []byte) error {
 	}
 	e.Args.ClearProtocol = string(seen["protocol"]) == "null"
 	e.Args.ClearImage = string(seen["image"]) == "null"
+	if string(seen["components"]) == "null" {
+		return fmt.Errorf("event %s: components needs a list of runtime components", key)
+	}
 	if id == TemplateAnnotations && string(seen["groups"]) == "null" {
 		e.Args.Groups = []v1beta1.RolloutGroup{}
 	}
@@ -576,6 +584,9 @@ func (s *Scenario) validate(vocab Vocabulary) error {
 		if err := cs.checkWorkers(v1beta1.ComponentType(name)); err != nil {
 			return fmt.Errorf("replay: %s: %w", s.Scenario, err)
 		}
+		if cs.MinReadySeconds != nil && *cs.MinReadySeconds < 0 {
+			return fmt.Errorf("replay: %s: %s minReadySeconds must be nonnegative", s.Scenario, name)
+		}
 		if cs.Image == "" && s.Initial.Service.Runtime == nil {
 			return fmt.Errorf("replay: %s: component %s declares no image and the service names no runtime to render", s.Scenario, name)
 		}
@@ -586,8 +597,10 @@ func (s *Scenario) validate(vocab Vocabulary) error {
 			return fmt.Errorf("replay: %s: component %s declares the restart policy %q, which is not one of %v", s.Scenario, name, *rp, restartPolicies)
 		}
 	}
-	if runtime := s.Initial.Service.Runtime; runtime != nil && runtime.Image == "" {
-		return fmt.Errorf("replay: %s: the runtime declares no image", s.Scenario)
+	if runtime := s.Initial.Service.Runtime; runtime != nil {
+		if err := runtime.validate(s.Initial.Service.Components); err != nil {
+			return fmt.Errorf("replay: %s: %w", s.Scenario, err)
+		}
 	}
 	for name := range s.Initial.Replicas {
 		if _, ok := s.Initial.Service.Components[name]; !ok {
@@ -627,6 +640,9 @@ func validatePodImageEvent(ev TimelineEvent) error {
 }
 
 func validateEvent(scenario string, tick int, ev TimelineEvent, vocab Vocabulary) error {
+	if ev.ID == inPlaceImageRoll || ev.ID == imageRestarted {
+		return validateImageRollEvent(ev)
+	}
 	if ev.ID == SurgeRetryStarted {
 		if ev.Variant != "" || ev.Args.Component == "" || ev.Args.Index != nil {
 			return fmt.Errorf("replay: %s needs only the component that is retrying", ev.Key())

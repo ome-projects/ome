@@ -12,6 +12,12 @@ spec:
       - name: manager
         args:
         - "--metrics-bind-address=127.0.0.1:8080"
+        - "--webhook-port=9443"
+        - "--health-probe-addr=:8081"
+        - "--runtime-revision-retention=10"
+        - "--runtime-revision-grace-period=24h"
+        - "--runtime-revision-resync=5m"
+        - "--enable-inferencereplica-controller=true"
         - "--leader-elect"
         - "--zap-encoder=console"
         - "--webhook"

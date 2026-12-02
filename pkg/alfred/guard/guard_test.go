@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -15,7 +17,18 @@ import (
 	"k8s.io/apiserver/pkg/cel/environment"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"sigs.k8s.io/ome/pkg/utils/testing/testetcd"
 )
+
+// TestMain gives every local etcd of the suite the shared-host timing before any test starts one.
+func TestMain(m *testing.M) {
+	if err := testetcd.SetEnvironment(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 func TestMissingGuardWithholdsExecution(t *testing.T) {
 	scheme := runtime.NewScheme()

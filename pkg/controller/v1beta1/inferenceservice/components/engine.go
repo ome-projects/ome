@@ -45,6 +45,7 @@ func NewEngine(deps *ComponentDeps, in ComponentInputs, engineSpec *v1beta1.Engi
 			ScrapeConfig:              scrapeConfig(&base),
 			Log:                       base.Log,
 			PodOnlyAnnotationPrefixes: deps.Config.PodOnlyPrefixes(),
+			DeployConfig:              deps.DeployConfig,
 			AutoscalerDefaults:        deps.AutoscalerDefaults,
 		},
 	}

@@ -153,6 +153,32 @@ func TestStartMigration_WritesThePairOnlyAgainstTheSourceItRead(t *testing.T) {
 	}
 }
 
+func TestMigrationRetryRejectsAnOldViewOfThePair(t *testing.T) {
+	store := &terminalMutationStore{ownerUID: "owner-a"}
+	source, input := migrationPair(store)
+	ctx := t.Context()
+	if ok, err := StartMigration(ctx, input, &source, nil, "req-1", 1, "rev-b", time.Hour); !ok || err != nil {
+		t.Fatalf("start = %t, %v", ok, err)
+	}
+	source, destination := store.statuses[0], store.statuses[1]
+	if err := SetMigrationRevision(ctx, input, &destination, &source, "rev-c"); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.statuses[1]; got.Operation.TargetRevision != "rev-c" || !got.Operation.Deadline.Equal(&destination.Operation.Deadline) {
+		t.Fatalf("the retry must record version 3 with the original deadline, got %+v", got.Operation)
+	}
+	ok, err := StartMigration(ctx, input, &source, &destination, "req-1", 1, "rev-b", time.Hour)
+	if ok || err != nil {
+		t.Fatalf("a pass on version 2 was allowed to drive the pair: %t, %v", ok, err)
+	}
+	if err := SetMigrationRevision(ctx, input, &source, &destination, "rev-d"); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.statuses[0].Operation.TargetRevision; got != "rev-b" {
+		t.Fatalf("a stale retry changed the source to %s", got)
+	}
+}
+
 // The promote lands only while both sides are still the pair the pass
 // read; a surge that has since been re-pinned is left alone.
 func TestMigrationSurgeReadyWrite_RequiresBothSidesOfThePair(t *testing.T) {

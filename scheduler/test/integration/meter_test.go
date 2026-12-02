@@ -14,11 +14,7 @@ import (
 	"k8s.io/component-base/metrics/legacyregistry"
 )
 
-// discardedPodLogLine is the scheduler's log line for a pod its queue popped
-// while an older copy of the same pod was still in flight. The newer copy is
-// dropped, and once the older one is done the pod is in no queue at all. The
-// scheduler exports no metric for it, so the suite counts the log line.
-const discardedPodLogLine = "The same pod is tracked in multiple places in the scheduler"
+// The version-specific harness supplies the log pattern for a dropped in-flight Pod.
 
 // logCounter forwards scheduler log output and counts the lines that carry a
 // pattern, so a test can assert on a log line it has no metric for.

@@ -9,23 +9,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
-
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/ome/pkg/controller/v1beta1/workloadcluster"
-	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-type fakeRemoteClusterClients map[string]workloadcluster.SelectivelyCachingClient
-
-func (f fakeRemoteClusterClients) ClientFor(cluster string) (workloadcluster.SelectivelyCachingClient, bool) {
-	c, ok := f[cluster]
-	return c, ok
-}
-
-func remoteClient(t *testing.T, objects ...client.Object) workloadcluster.SelectivelyCachingClient {
-	t.Helper()
-	return workloadcluster.NewNeverCachingClient(fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithObjects(objects...)))
-}
 
 func TestGatewayAddressResolver_SelectsGatewayForBackendHost(t *testing.T) {
 	gwGroup := gatewayapiv1.Group(gatewayapiv1.GroupVersion.Group)

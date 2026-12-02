@@ -122,11 +122,15 @@ func (d *driver) writeRevisionPush(ctx context.Context, push revisionPush) (stri
 		if patched == push.member || !push.changedAnnotations[patched] {
 			continue
 		}
-		next, err := d.requestedRunnerVersion(isvc, patched, patched.desired.image, patched.desired.protocol)
+		template, err := d.projectionTemplate(isvc, patched.component)
 		if err != nil {
 			return "", err
 		}
-		patched.recordAnnotationTarget(next)
+		// An annotation edit on a single-pod peer keeps the image that peer already requested.
+		if template.WorkerPodSpec == nil {
+			template.PodSpec.Containers[0].Image = patched.desired.image
+		}
+		patched.recordAnnotationTarget(d.versionFromTemplate(patched, patched.desired.protocol, template))
 	}
 	cleared := ""
 	if push.clearImage {
@@ -181,7 +185,11 @@ func pushImage(d *driver, m *member, ev TimelineEvent) (image, override string, 
 		return "", "", fmt.Errorf("replay: %s: the service names no runtime to render the template once the override is gone; declare initial.service.runtime", ev.Key())
 	}
 	if ev.Args.ClearImage {
-		return d.runtime.rendered(m.component), "", nil
+		image := d.runtime.rendered(m.component)
+		if image == "" {
+			return "", "", fmt.Errorf("replay: %s: the runtime has no %s runner to supply its image", ev.Key(), m.component)
+		}
+		return image, "", nil
 	}
 	image, err = requireImage(ev)
 	return image, image, err

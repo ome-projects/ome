@@ -15,12 +15,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceprovision"
 	workloadgang "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/gang"
@@ -91,10 +93,8 @@ func (r *Reconciler) controllerOptions() controller.Options {
 //   - ServingRuntime / ClusterServingRuntime / BaseModel / ClusterBaseModel:
 //     mapped through the reference indexes onto the replicas that render
 //     their pods from modelRef or runtimeRef (watches.go).
-//
-// The parent InferenceService is NOT watched — the IR's owner ref to
-// its parent means the parent's controller already gets re-enqueued
-// on IR status churn via ISVC's Owns(&InferenceReplica{}).
+//   - InferenceService events enqueue the standalone replicas named in
+//     either the old or the new service spec.
 //
 // Services / PodMonitor are NOT watched: the IR re-reconciles its
 // headless Service unconditionally every pass (drift self-heals on the
@@ -249,6 +249,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1beta1.ClusterServingRuntime{}, handler.EnqueueRequestsFromMapFunc(r.runtimeToReplicas)).
 		Watches(&v1beta1.BaseModel{}, handler.EnqueueRequestsFromMapFunc(r.modelToReplicas)).
 		Watches(&v1beta1.ClusterBaseModel{}, handler.EnqueueRequestsFromMapFunc(r.modelToReplicas)).
+		// Status writes leave the service generation unchanged.
+		Watches(
+			&v1beta1.InferenceService{},
+			handler.EnqueueRequestsFromMapFunc(composerToReplicas),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
 		Complete(r); err != nil {
 		return err
 	}
@@ -266,6 +272,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// through this index, so the read costs those pods, not every pod.
 	if err := query.RegisterPodNodeNameIndex(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return fmt.Errorf("inferencereplica: register Pod node-name index: %w", err)
+	}
+	if err := irprojector.EnsureReplicaRefIndex(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return fmt.Errorf("inferencereplica: %w", err)
 	}
 	return nil
 }

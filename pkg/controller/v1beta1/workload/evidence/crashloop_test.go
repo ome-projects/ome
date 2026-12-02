@@ -16,6 +16,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/evidence"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -45,6 +46,149 @@ func crashLoopInput(grace time.Duration) types.ReconcileInput {
 		Clock:         clocktesting.NewFakeClock(tNow),
 		StuckPodGrace: grace,
 		ObservedState: types.WorkloadObservedState{CurrentRevision: clRevision},
+	}
+}
+
+type podGraceResult struct {
+	pod       *corev1.Pod
+	reason    string
+	graceLeft time.Duration
+}
+
+// Both readers must return the same pod, reason and wait when asked about the same revision.
+func (want podGraceResult) check(t *testing.T, input types.ReconcileInput, row *types.InstanceStatus, expected int32, pods []*corev1.Pod, revision string, includeUnready bool) {
+	t.Helper()
+	check := func(pod *corev1.Pod, reason string, graceLeft time.Duration) {
+		t.Helper()
+		got := podGraceResult{pod, reason, graceLeft}
+		if got != want {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	}
+	input.ObservedState.CurrentRevision = revision
+	check(evidence.CrashLoopWedgedPod(input, row, expected, pods, includeUnready))
+	input.ObservedState.CurrentRevision = "engine-other"
+	check(evidence.CrashLoopWedgedPodOn(input, row, expected, pods, revision, includeUnready))
+}
+
+// Among pods that have reached grace, a terminal wait takes priority. Both kinds of wait can set the next check time.
+func TestPodSelectionReportsPodReasonAndGrace(t *testing.T) {
+	hash := query.RevisionFromName(clRevision).Hash()
+	pods := testfixture.Pods
+	backoff := crashLoopPod("backoff", time.Minute, hash)
+	imagePull := crashLoopPod("image-pull", 2*time.Minute, hash)
+	imagePull.Status.InitContainerStatuses = imagePull.Status.ContainerStatuses
+	imagePull.Status.ContainerStatuses = nil
+	imagePull.Status.InitContainerStatuses[0].State.Waiting.Reason = "ImagePullBackOff"
+	backoffDueSoon := crashLoopPod("backoff-with-time-left", 50*time.Second, hash)
+	backoffDueLater := crashLoopPod("recent-backoff", 20*time.Second, hash)
+	unready := unreadyAfterServingPod("unready", tNow.Add(-time.Minute))
+	unready.Labels[query.LabelRevisionHash] = hash
+	unreadyLonger := unreadyAfterServingPod("unready-longer", tNow.Add(-2*time.Minute))
+	recentlyUnready := unreadyAfterServingPod("recently-unready", tNow.Add(-40*time.Second))
+	justUnready := unreadyAfterServingPod("just-unready", tNow)
+	unreadyOnOtherRevision := unreadyAfterServingPod("unready-on-another-revision", tNow.Add(-time.Minute))
+	unreadyOnOtherRevision.Labels[query.LabelRevisionHash] = "other"
+	neverReady := runningNotReadyPod("never-ready", tNow.Add(-2*time.Minute))
+	recovered := servingPod("ready-between-crashes")
+	recovered.Status.ContainerStatuses[0].RestartCount = 2
+	recovered.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{ExitCode: 1}
+	otherRevision := crashLoopPod("other-revision", time.Minute, "other")
+	deleting := crashLoopPod("deleting", time.Minute, hash)
+	when := metav1.NewTime(tNow)
+	deleting.DeletionTimestamp = &when
+	row := &types.InstanceStatus{Phase: types.InstancePhaseReady, RunningRevision: "engine-running"}
+	for _, test := range []struct {
+		name           string
+		pods           []*corev1.Pod
+		includeUnready bool
+		want           podGraceResult
+	}{
+		{"no pods", nil, true, podGraceResult{}},
+		{"no live pod of the revision", pods(nil, deleting, otherRevision), true, podGraceResult{}},
+		{"only a different revision lost readiness", pods(unreadyOnOtherRevision), true, podGraceResult{}},
+		{"a pod ready between crashes and one that never became ready", pods(recovered, neverReady), true, podGraceResult{}},
+		{"back-off at the grace limit", pods(backoff), false, podGraceResult{backoff, "CrashLoopBackOff", 0}},
+		{"back-off takes priority even when the unready pod comes first", pods(unready, backoffDueSoon, imagePull), true, podGraceResult{imagePull, "ImagePullBackOff", 0}},
+		{"first of two pods in back-off", pods(imagePull, backoff), true, podGraceResult{imagePull, "ImagePullBackOff", 0}},
+		{"first of two pods unready after serving", pods(backoffDueSoon, unready, unreadyLonger), true, podGraceResult{unready, "ContainersNotReady", 0}},
+		{"an unready pod without a revision label", pods(unreadyLonger), true, podGraceResult{unreadyLonger, "ContainersNotReady", 0}},
+		{"unready pod skipped on request", pods(unready), false, podGraceResult{}},
+		{"unready pod inside grace", pods(recentlyUnready), true, podGraceResult{graceLeft: 20 * time.Second}},
+		{"back-off expires first", pods(recentlyUnready, backoffDueSoon), true, podGraceResult{graceLeft: 10 * time.Second}},
+		{"unready grace expires first", pods(backoffDueLater, recentlyUnready, neverReady), true, podGraceResult{graceLeft: 20 * time.Second}},
+		{"only back-off sets the wait when unready pods are skipped", pods(backoffDueLater, recentlyUnready), false, podGraceResult{graceLeft: 40 * time.Second}},
+		{"shortest of two back-off waits", pods(backoffDueLater, backoffDueSoon, neverReady), false, podGraceResult{graceLeft: 10 * time.Second}},
+		{"an earlier unready wait survives later pods", pods(recentlyUnready, justUnready, neverReady), true, podGraceResult{graceLeft: 20 * time.Second}},
+		{"a later unready pod needs the earlier check", pods(justUnready, recentlyUnready), true, podGraceResult{graceLeft: 20 * time.Second}},
+		{"a later unready pod already reached grace", pods(recentlyUnready, unready), true, podGraceResult{unready, "ContainersNotReady", 0}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.want.check(t, crashLoopInput(time.Minute), row, int32(len(test.pods)), test.pods, clRevision, test.includeUnready)
+		})
+	}
+}
+
+type podGraceClock struct {
+	*clocktesting.FakeClock
+	reads int
+}
+
+// Each read counts one observation of the grace period.
+func (clock *podGraceClock) Now() time.Time {
+	clock.reads++
+	return clock.FakeClock.Now()
+}
+
+// An idle Ready row with positive grace needs one clock reading unless all its expected pods serve.
+func TestPodSelectionChecksRowAndServingCount(t *testing.T) {
+	ready := &types.InstanceStatus{Phase: types.InstancePhaseReady}
+	pending := &types.InstanceStatus{Phase: types.InstancePhasePending}
+	busy := &types.InstanceStatus{Phase: types.InstancePhaseReady, Operation: &types.InstanceOperation{}}
+	serving := servingPod("serving-with-a-waiting-sidecar")
+	serving.CreationTimestamp = metav1.NewTime(tNow.Add(-time.Minute))
+	serving.Labels[query.LabelRevisionHash] = query.RevisionFromName(clRevision).Hash()
+	sidecar := crashLoopPod("sidecar", time.Minute, "").Status.ContainerStatuses[0]
+	sidecar.Name = "sidecar"
+	serving.Status.ContainerStatuses = append(serving.Status.ContainerStatuses, sidecar)
+	pods := testfixture.Pods(serving)
+	other := servingPod("serving-on-another-revision")
+	other.Labels[query.LabelRevisionHash] = "other"
+	failed := serving.DeepCopy()
+	failed.Name = "failed-with-stale-readiness"
+	failed.Status.Phase = corev1.PodFailed
+	match := podGraceResult{serving, "CrashLoopBackOff", 0}
+	for _, test := range []struct {
+		name     string
+		row      *types.InstanceStatus
+		pods     []*corev1.Pod
+		grace    time.Duration
+		expected int32
+		revision string
+		want     podGraceResult
+		reads    int
+	}{
+		{"missing row", nil, pods, time.Minute, 2, clRevision, podGraceResult{}, 0},
+		{"row still pending", pending, pods, time.Minute, 2, clRevision, podGraceResult{}, 0},
+		{"row with an operation", busy, pods, time.Minute, 2, clRevision, podGraceResult{}, 0},
+		{"zero grace", ready, pods, 0, 2, clRevision, podGraceResult{}, 0},
+		{"negative grace", ready, pods, -time.Second, 2, clRevision, podGraceResult{}, 0},
+		{"all expected pods serve", ready, pods, time.Minute, 1, clRevision, podGraceResult{}, 0},
+		{"the full serving count includes other revisions", ready, testfixture.Pods(serving, other), time.Minute, 2, clRevision, podGraceResult{}, 0},
+		{"a failed pod still reports ready", ready, testfixture.Pods(failed), time.Minute, 1, clRevision, podGraceResult{failed, "CrashLoopBackOff", 0}, 1},
+		{"another member is missing", ready, pods, time.Minute, 2, clRevision, match, 1},
+		{"unknown revision includes the labeled pod", ready, pods, time.Minute, 2, "", match, 1},
+		{"no pod on the requested revision", ready, pods, time.Minute, 2, "engine-different", podGraceResult{}, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := crashLoopInput(test.grace)
+			clock := &podGraceClock{FakeClock: clocktesting.NewFakeClock(tNow)}
+			input.Clock = clock
+			test.want.check(t, input, test.row, test.expected, test.pods, test.revision, true)
+			if wantReads := 2 * test.reads; clock.reads != wantReads {
+				t.Errorf("clock reads = %d, want %d", clock.reads, wantReads)
+			}
+		})
 	}
 }
 
@@ -409,6 +553,55 @@ func TestPodSetShortOfMember(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := evidence.PodSetShortOfMember(tc.pods, tc.desired); got != tc.want {
 				t.Fatalf("PodSetShortOfMember = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServingGangNeedsItsMembersOnOneRevision(t *testing.T) {
+	const running = "engine-v1"
+	leader := testfixture.Pod("leader", testfixture.AsLeader, testfixture.OnRevision("v1"))
+	worker := testfixture.Pod("worker", testfixture.AsWorker, testfixture.OnRevision("v1"))
+	unready := worker.DeepCopy()
+	testfixture.NodeLost(unready)
+	failed := worker.DeepCopy()
+	testfixture.Failed(failed)
+	draining := worker.DeepCopy()
+	testfixture.GateAbsent(draining)
+	nextLeader := testfixture.Pod("next-leader", testfixture.AsLeader, testfixture.OnRevision("v2"))
+	nextWorker := testfixture.Pod("next-worker", testfixture.AsWorker, testfixture.OnRevision("v2"))
+	otherWorker := testfixture.Pod("other-worker", testfixture.AsWorker, testfixture.OnRevision("v2"))
+	nextLeader.Spec.Containers = []corev1.Container{{Env: []corev1.EnvVar{{Name: query.InstancePodCountEnv, Value: "2"}}}}
+	single := nextLeader.DeepCopy()
+	single.Spec.Containers[0].Env[0].Value = "1"
+	unreadySingle := single.DeepCopy()
+	testfixture.NodeLost(unreadySingle)
+
+	for _, tc := range []struct {
+		name     string
+		revision string
+		width    int32
+		pods     []*corev1.Pod
+		short    bool
+	}{
+		{"whole gang", running, 2, testfixture.Pods(leader, worker), false},
+		{"worker lost readiness with its gate open", running, 2, testfixture.Pods(leader, unready), true},
+		{"worker reports ready without its serving gate", running, 2, testfixture.Pods(leader, draining), true},
+		{"failed worker still reports ready", running, 2, testfixture.Pods(leader, failed), true},
+		{"worker on another version", running, 2, testfixture.Pods(leader, nextWorker), true},
+		{"old and new members before the version is recorded", "", 2, testfixture.Pods(leader, nextWorker), true},
+		{"replacement serves at its own width", running, 4, testfixture.Pods(nextLeader, nextWorker), false},
+		{"whole replacement beside an unready old worker", running, 2, testfixture.Pods(leader, unready, nextLeader, nextWorker), false},
+		{"gang replaced by one serving pod", running, 4, testfixture.Pods(single), false},
+		{"gang replaced by one unready pod", running, 4, testfixture.Pods(unreadySingle), true},
+		{"one default runner serves in place of a gang", running, 4, testfixture.Pods(testfixture.Pod("single", testfixture.OnRevision("v2"))), false},
+		{"one default runner has lost readiness", running, 4, testfixture.Pods(testfixture.Pod("single", testfixture.OnRevision("v2"), testfixture.NodeLost)), true},
+		{"replacement lacks a worker", running, 4, testfixture.Pods(nextLeader), true},
+		{"replacement workers lack their leader", running, 2, testfixture.Pods(nextWorker, otherWorker), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := evidence.GangShortOfServingMembers(tc.pods, tc.width, tc.revision); got != tc.short {
+				t.Errorf("gang short of serving members = %t, want %t", got, tc.short)
 			}
 		})
 	}

@@ -2285,6 +2285,7 @@ func (r *TrafficMapPublisherReconciler) validateSetup() error {
 	return nil
 }
 
+// One elected worker checks and records each target claim before another map can claim it.
 func trafficMapPublisherControllerOptions() controller.Options {
 	return controller.Options{
 		MaxConcurrentReconciles: 1,

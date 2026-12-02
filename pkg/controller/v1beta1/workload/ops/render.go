@@ -273,7 +273,9 @@ func applyMigrationOverlay(pod *corev1.Pod, overlay *workload.MigrationOverlay) 
 	na := pod.Spec.Affinity.NodeAffinity
 
 	if overlay.FromNode != "" {
+		// The source's hostname label may differ from its Kubernetes node name.
 		applyRequiredNodeExclusion(pod, overlay.FromNode, corev1.LabelHostname)
+		applyRequiredNodeExclusion(pod, overlay.FromNode, metav1.ObjectNameField)
 	}
 
 	if len(overlay.HintTargetNodes) > 0 && !hasPreferredHintTerm(na.PreferredDuringSchedulingIgnoredDuringExecution, overlay.HintTargetNodes) {
@@ -328,6 +330,10 @@ func applyRequiredNodeExclusion(pod *corev1.Pod, node, key string) {
 	if node == "" {
 		return
 	}
+	applyRequiredNodeRule(pod, corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpNotIn, Values: []string{node}}, key == metav1.ObjectNameField)
+}
+
+func applyRequiredNodeRule(pod *corev1.Pod, req corev1.NodeSelectorRequirement, matchField bool) {
 	if pod.Spec.Affinity == nil {
 		pod.Spec.Affinity = &corev1.Affinity{}
 	}
@@ -335,10 +341,9 @@ func applyRequiredNodeExclusion(pod *corev1.Pod, node, key string) {
 		pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{}
 	}
 	na := pod.Spec.Affinity.NodeAffinity
-	req := corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpNotIn, Values: []string{node}}
 	if na.RequiredDuringSchedulingIgnoredDuringExecution == nil {
 		term := corev1.NodeSelectorTerm{}
-		addNodeExclusion(&term, req)
+		addNodeRule(&term, req, matchField)
 		na.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{term}}
 		return
 	}
@@ -346,7 +351,7 @@ func applyRequiredNodeExclusion(pod *corev1.Pod, node, key string) {
 		term := &na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i]
 		// An empty term matches no nodes. Adding a requirement there would open it.
 		if len(term.MatchFields) != 0 || len(term.MatchExpressions) != 0 {
-			addNodeExclusion(term, req)
+			addNodeRule(term, req, matchField)
 		}
 	}
 }
@@ -425,9 +430,9 @@ func termPinsHostnameWithin(term corev1.NodeSelectorTerm, excluded map[string]st
 	return false
 }
 
-func addNodeExclusion(term *corev1.NodeSelectorTerm, req corev1.NodeSelectorRequirement) {
+func addNodeRule(term *corev1.NodeSelectorTerm, req corev1.NodeSelectorRequirement, matchField bool) {
 	requirements := &term.MatchExpressions
-	if req.Key == metav1.ObjectNameField {
+	if matchField {
 		requirements = &term.MatchFields
 	}
 	for _, existing := range *requirements {

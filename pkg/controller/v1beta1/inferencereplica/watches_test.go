@@ -2,12 +2,15 @@ package inferencereplica
 
 import (
 	"context"
+	"go/ast"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/google/go-cmp/cmp"
+	"golang.org/x/tools/go/packages"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1171,5 +1174,91 @@ func TestNodeDeletePredicate_PassesOnlyDeletions(t *testing.T) {
 	}
 	if p.Create(event.CreateEvent{Object: node}) || p.Update(event.UpdateEvent{ObjectOld: node, ObjectNew: node}) || p.Generic(event.GenericEvent{Object: node}) {
 		t.Fatalf("a Node's other events must not enqueue")
+	}
+}
+
+func TestComposerToReplicas(t *testing.T) {
+	composer := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "team-a"},
+		Spec: v1beta1.InferenceServiceSpec{ReplicaRefs: &v1beta1.ReplicaRefs{
+			Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}, Router: []string{"router-r"},
+		}},
+	}
+	inline := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "inline", Namespace: "team-a"},
+		Spec:       v1beta1.InferenceServiceSpec{Engine: &v1beta1.EngineSpec{}},
+	}
+	for _, tc := range []struct {
+		name string
+		obj  client.Object
+		want []string
+	}{
+		{"every referenced role", composer, []string{"team-a/pool-a", "team-a/pool-d", "team-a/router-r"}},
+		{"inline service", inline, []string{}},
+		{"not a service", &corev1.Pod{}, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := requestNames(composerToReplicas(t.Context(), tc.obj)); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("composerToReplicas = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("an edit queues added, removed and retained replicas once each", func(t *testing.T) {
+		updated := composer.DeepCopy()
+		updated.Generation++
+		updated.Spec.ReplicaRefs.Engine = []string{"pool-b"}
+		updated.Spec.ReplicaRefs.Router = nil
+		q := &recordingQueue{}
+		handler.EnqueueRequestsFromMapFunc(composerToReplicas).Update(t.Context(), event.UpdateEvent{ObjectOld: composer, ObjectNew: updated}, q)
+		want := []string{"team-a/pool-a", "team-a/pool-b", "team-a/pool-d", "team-a/router-r"}
+		if got := requestNames(q.added); !reflect.DeepEqual(got, want) {
+			t.Errorf("service update queued %v, want %v", got, want)
+		}
+	})
+	t.Run("deletion queues the last referenced replicas", func(t *testing.T) {
+		q := &recordingQueue{}
+		handler.EnqueueRequestsFromMapFunc(composerToReplicas).Delete(t.Context(), event.DeleteEvent{Object: composer}, q)
+		want := []string{"team-a/pool-a", "team-a/pool-d", "team-a/router-r"}
+		if got := requestNames(q.added); !reflect.DeepEqual(got, want) {
+			t.Errorf("service deletion queued %v, want %v", got, want)
+		}
+	})
+}
+
+// Scheduling reads pod tolerations from templates.
+
+// The manager's pod cache omits tolerations. Its scheduling readers use
+// templates. The replay scheduler reads whole pods from its fake cluster.
+func TestPodTolerationsAreReadFromTemplates(t *testing.T) {
+	want := map[string]int{
+		"pkg/controller/v1beta1/benchmark/controller.go BenchmarkJobReconciler.applyPodOverrides": 1,
+		"pkg/controller/v1beta1/sliceprovision/hosts.go tolerated":                                1,
+		"pkg/controller/v1beta1/workload/ops/rebuild_domain.go canReturnToDomain":                 1,
+		"pkg/controller/v1beta1/workload/replay/nodes.go driver.nodePlacementProblem":             1,
+		"pkg/placement/capacity/runtimeclass.go applyScheduling":                                  2,
+	}
+	got := map[string]int{}
+	loadStatusInventory(t).eachProductionFile(func(pkg *packages.Package, file *ast.File, path string) {
+		var parents map[ast.Node]ast.Node
+		for node := range ast.Preorder(file) {
+			selector, ok := node.(*ast.SelectorExpr)
+			if !ok || selector.Sel.Name != "Tolerations" {
+				continue
+			}
+			field := pkg.TypesInfo.Uses[selector.Sel]
+			if field == nil || field.Pkg() == nil || field.Pkg().Path() != "k8s.io/api/core/v1" {
+				continue
+			}
+			if parents == nil {
+				parents = parentMap(file)
+			}
+			if selectorAccessKind(selector, parents) != "write" {
+				got[path+" "+enclosingFunction(file, selector.Pos())]++
+			}
+		}
+	})
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("check the source of each pod whose tolerations are read (-want +got):\n%s", diff)
 	}
 }

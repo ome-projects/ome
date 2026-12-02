@@ -235,7 +235,7 @@ func CheckLabelTruth(view TickView) []Finding {
 		if !known {
 			continue
 		}
-		why := templateDisagreement(view.PodForRevisionCheck(pod), template)
+		why := PodTemplateDisagreement(view.PodForRevisionCheck(pod), template)
 		if why == "" {
 			continue
 		}
@@ -250,10 +250,10 @@ func CheckLabelTruth(view TickView) []Finding {
 	return findings
 }
 
-// templateDisagreement says how a pod differs from the template its label
+// PodTemplateDisagreement says how a pod differs from the template its label
 // names, empty when it does not. The labels the workload stamps and the
 // in-place transition marker are not template.
-func templateDisagreement(pod *corev1.Pod, template RevisionTemplate) string {
+func PodTemplateDisagreement(pod *corev1.Pod, template RevisionTemplate) string {
 	token, present := pod.Labels[query.LabelPairingProtocol]
 	if token != template.PairingProtocol || present != (template.PairingProtocol != "") {
 		return fmt.Sprintf("carries pairing label %q (present=%t) where its revision specifies %q", token, present, template.PairingProtocol)
@@ -370,11 +370,9 @@ func widenedClause(budget, specBudget int32) string {
 	return fmt.Sprintf(", widened from the spec's %d by an attempt still open", specBudget)
 }
 
-// servesInRotation reports whether a pod carries traffic: Ready and
-// serving by the engine's own reading, and published as an available
-// endpoint of a routed Service.
+// A terminal pod cannot serve, even if its last readiness report and endpoint still say it can.
 func servesInRotation(view TickView, pod *corev1.Pod) bool {
-	return podreadiness.ReadyAndServing(pod) && view.Routed[pod.Name] != ""
+	return !query.IsTerminalPod(pod) && podreadiness.ReadyAndServing(pod) && view.Routed[pod.Name] != ""
 }
 
 // darkInstanceLabels names the states of the Instances that serve nothing,
@@ -510,7 +508,7 @@ func CheckStatusTruth(view TickView) []Finding {
 		pods := view.Pods[row.Index]
 		var serving []string
 		for _, pod := range pods {
-			if podreadiness.ReadyAndServing(pod) {
+			if !query.IsTerminalPod(pod) && podreadiness.ReadyAndServing(pod) {
 				serving = append(serving, pod.Name)
 			}
 		}

@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -324,5 +325,165 @@ func TestChooseRecordsSoleFit(t *testing.T) {
 	id = p.Set(Gang{Group: "team/pf", TopologyKey: "k"}, "a", 1, nodes["a"])
 	if !p.SoleFit("team/pf", id) {
 		t.Fatal("an assignment rebuilt from bound members must report no alternative")
+	}
+}
+
+func TestNodesWithLabelOnlyReservations(t *testing.T) {
+	p := New()
+	first := p.Set(Gang{Group: "first", TopologyKey: "rack"}, "a", 2, nil)
+	second := p.Set(Gang{Group: "second", TopologyKey: "rack"}, "a", 1, nil)
+	p.Set(Gang{Group: "third", TopologyKey: "rack"}, "a", 1, []string{"node-a"})
+	labels := map[string]string{"rack": "a"}
+	if !p.BlocksNode("new-node", labels) {
+		t.Fatal("two gangs reserve nodes with this label")
+	}
+	p.Place("second", second)
+	if !p.BlocksNode("new-node", labels) {
+		t.Fatal("the first gang still reserves nodes with this label")
+	}
+	p.Release("first", first, nil)
+	if p.BlocksNode("new-node", labels) || !p.BlocksNode("node-a", nil) {
+		t.Fatal("only the named node belongs to the third gang's reservation")
+	}
+}
+
+// This benchmark measures the cost of choosing a domain.
+
+// BenchmarkChoose measures a fresh (unassigned-group) Choose while N other groups
+// are already assigned. Choose subtracts every other group's reservation before
+// best-fit, so cost grows with the number of assigned groups — and since this runs
+// once per new gang, the whole-fleet cost is quadratic in the number of gangs.
+// The sub-benchmarks exist to SEE that scaling, not to hide it.
+func BenchmarkChoose(b *testing.B) {
+	for _, n := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprintf("assigned=%d", n), func(b *testing.B) {
+			p := New()
+			// Spread N assigned groups across a realistic domain count.
+			raw := topology.FreeByDomain{}
+			const domains = 64
+			for d := 0; d < domains; d++ {
+				raw[fmt.Sprintf("dom-%d", d)] = 32
+			}
+			for i := 0; i < n; i++ {
+				p.byGroup[fmt.Sprintf("bg-%d", i)] = &commitment{domain: Domain{Name: fmt.Sprintf("dom-%d", i%domains)}, remaining: 1}
+			}
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				// New group each iter (so it takes the O(N) scan + assignment path), then
+				// Release to keep the store at N.
+				g := "new"
+				_, id, _ := p.Choose(Gang{Group: g}, raw, nil, 4)
+				p.Release(g, id, nil)
+			}
+		})
+	}
+}
+
+// A hold keeps room for a gang while other pods leave its domain.
+
+func TestStandalonePodLeavesNewNodesInTheEvictionDomain(t *testing.T) {
+	p := New()
+	gang := Gang{Group: "team-a/group", TopologyKey: "rack"}
+	id, ok := p.Hold(gang, "a", 1, []string{"original"}, time.Unix(1, 0))
+	if !ok {
+		t.Fatal("the gang could not reserve its domain")
+	}
+	labels := map[string]string{"rack": "a"}
+	if !p.BlocksNode("added", labels) || p.BlocksNode("other", map[string]string{"rack": "b"}) {
+		t.Fatal("only the new node in the reserved rack must wait")
+	}
+	if !p.Release(gang.Group, id, nil) || p.BlocksNode("added", labels) {
+		t.Fatal("the new node must accept pods after the gang gives up its reservation")
+	}
+}
+
+// A domain held by preemption is closed to every other gang and to its nodes
+// under any topology key, exactly as a forming gang's domain is, while the
+// evicted pods shut down and the domain shows no room.
+func TestHoldClosesTheDomainToOtherGangs(t *testing.T) {
+	p := New()
+	until := time.Unix(1000, 0)
+	h := Gang{Group: "ns/h", Owner: "uid-h", TopologyKey: "rack"}
+	id, ok := p.Hold(h, "a", 4, []string{"n1", "n2", "n3", "n4"}, until)
+	if !ok || id == 0 {
+		t.Fatalf("Hold = %d,%v want a commitment", id, ok)
+	}
+	if !p.Blocked("rack", "a", nil) || !p.Blocked("other-key", "x", []string{"n3"}) {
+		t.Fatal("held domain or one of its nodes reads as free")
+	}
+	if p.Blocked("rack", "b", []string{"n5"}) {
+		t.Fatal("a domain outside the hold reads as blocked")
+	}
+	if d, _, ok := p.Choose(Gang{Group: "ns/x", TopologyKey: "rack"}, topology.FreeByDomain{"a": 4}, map[string][]string{"a": {"n1", "n2", "n3", "n4"}}, 2); ok {
+		t.Fatalf("another gang chose %q inside a held domain", d)
+	}
+	if !p.BlocksNode("n1", nil) {
+		t.Fatal("a standalone pod may take a held node")
+	}
+	// The held gang follows its commitment through Choose like any assigned gang.
+	if d, got, ok := p.Choose(h, topology.FreeByDomain{}, nil, 4); !ok || d != "a" || got != id {
+		t.Fatalf("held gang Choose = %q,%d,%v want a,%d,true", d, got, ok, id)
+	}
+	if gotUntil, gotID, ok := p.HeldUntil("ns/h"); !ok || !gotUntil.Equal(until) || gotID != id {
+		t.Fatalf("HeldUntil = %v,%d,%v want %v,%d,true", gotUntil, gotID, ok, until, id)
+	}
+	if !p.Reserving("ns/h") || p.Holding() != 1 {
+		t.Fatalf("Reserving=%v Holding=%d, want true and 1", p.Reserving("ns/h"), p.Holding())
+	}
+}
+
+func TestHoldRefusesAReservedDomainOrAnAssignedGang(t *testing.T) {
+	p := New()
+	if _, _, ok := p.Choose(Gang{Group: "ns/f", TopologyKey: "rack"}, topology.FreeByDomain{"a": 4}, map[string][]string{"a": {"n1", "n2"}}, 2); !ok {
+		t.Fatal("setup: forming gang found no domain")
+	}
+	if _, ok := p.Hold(Gang{Group: "ns/h", TopologyKey: "rack"}, "a", 2, []string{"n1", "n2"}, time.Unix(1, 0)); ok {
+		t.Fatal("held a domain a forming gang has reserved")
+	}
+	if _, ok := p.Hold(Gang{Group: "ns/h", TopologyKey: "other"}, "x", 2, []string{"n2"}, time.Unix(1, 0)); ok {
+		t.Fatal("held a node a forming gang has reserved under another topology key")
+	}
+	if _, ok := p.Hold(Gang{Group: "ns/f", TopologyKey: "rack"}, "b", 2, []string{"n9"}, time.Unix(1, 0)); ok {
+		t.Fatal("held a domain for a gang that already holds a commitment")
+	}
+	if _, ok := p.Hold(Gang{Group: "ns/z", TopologyKey: "rack"}, "b", 0, []string{"n9"}, time.Unix(1, 0)); ok {
+		t.Fatal("held a domain for an empty gang")
+	}
+}
+
+// The preemption is in flight until the gang has placed every member; a
+// commitment made by Choose is never a hold.
+func TestHoldingCountsHoldsUntilTheGangPlacesEveryMember(t *testing.T) {
+	p := New()
+	heldID, ok := p.Hold(Gang{Group: "ns/h", TopologyKey: "rack"}, "a", 2, []string{"n1", "n2"}, time.Unix(1, 0))
+	if !ok {
+		t.Fatal("setup: Hold refused")
+	}
+	_, chosenID, ok := p.Choose(Gang{Group: "ns/f", TopologyKey: "rack"}, topology.FreeByDomain{"b": 2}, map[string][]string{"b": {"n3", "n4"}}, 2)
+	if !ok {
+		t.Fatal("setup: Choose refused")
+	}
+	if _, _, ok := p.HeldUntil("ns/f"); ok {
+		t.Fatal("a commitment made by Choose reads as a hold")
+	}
+	if !p.HoldsEviction(heldID) || p.HoldsEviction(chosenID) {
+		t.Fatal("only the gang waiting for lower-priority pods to leave holds an eviction reservation")
+	}
+	if p.Holding() != 1 {
+		t.Fatalf("Holding = %d, want 1", p.Holding())
+	}
+	place(p, "ns/h")
+	place(p, "ns/h")
+	if p.Holding() != 0 || p.Reserving("ns/h") {
+		t.Fatalf("Holding=%d Reserving=%v after every member placed, want 0 and false", p.Holding(), p.Reserving("ns/h"))
+	}
+	if p.HoldsEviction(heldID) {
+		t.Fatal("placing the last member must end this gang's eviction reservation")
+	}
+	if !release(p, "ns/h") {
+		t.Fatal("the hold could not be released")
+	}
+	if p.Blocked("rack", "a", []string{"n1"}) {
+		t.Fatal("a released hold still blocks its domain")
 	}
 }

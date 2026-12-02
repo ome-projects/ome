@@ -119,7 +119,7 @@ func TestDecoderReconcileOMENativeSubresources_LeaderSelector(t *testing.T) {
 			c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build()
 			clientset := fake.NewClientset()
 			decoder := NewDecoder(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{DeploymentMode: constants.OMENative},
 				decoderSpec,
 			).(*Decoder)
@@ -474,7 +474,7 @@ func TestDecoderReconcile(t *testing.T) {
 
 			// Create decoder component
 			decoder := NewDecoder(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: isvcConfig},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: isvcConfig},
 				ComponentInputs{
 					DeploymentMode: tt.deploymentMode,
 					BaseModel:      tt.baseModel,
@@ -595,7 +595,7 @@ func TestDecoderReconcileObjectMeta(t *testing.T) {
 
 			// Create decoder using the constructor
 			decoder := NewDecoder(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{
 					DeploymentMode: constants.RawDeployment,
 					BaseModel:      tt.baseModel,
@@ -700,7 +700,7 @@ func TestDecoderWorkerPodSpec(t *testing.T) {
 
 			// Create decoder using the constructor
 			decoder := NewDecoder(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{DeploymentMode: constants.RawDeployment},
 				tt.decoderSpec,
 			).(*Decoder)
@@ -828,7 +828,7 @@ func TestDecoderAcceleratorOverride(t *testing.T) {
 
 			// The decoder component builds from these inputs.
 			g.Expect(NewDecoder(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{
 					DeploymentMode: constants.RawDeployment,
 					Runtime:        tt.runtime,
@@ -1262,7 +1262,7 @@ func TestDecoderResourceMerging(t *testing.T) {
 			c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build()
 
 			decoder := NewDecoder(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{
 					DeploymentMode:       constants.RawDeployment,
 					Runtime:              tt.runtime,
@@ -1439,7 +1439,7 @@ func TestDecoderAffinityMerging(t *testing.T) {
 			c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build()
 
 			decoder := NewDecoder(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{
 					DeploymentMode:       constants.RawDeployment,
 					RuntimeName:          "test-runtime",
@@ -1460,9 +1460,4 @@ func TestDecoderAffinityMerging(t *testing.T) {
 			}
 		})
 	}
-}
-
-// int32Ptr returns a pointer to the given int32.
-func int32Ptr(i int32) *int32 {
-	return &i
 }

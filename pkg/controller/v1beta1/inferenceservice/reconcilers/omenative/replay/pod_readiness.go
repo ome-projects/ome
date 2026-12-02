@@ -107,6 +107,9 @@ func (d *driver) reportContainersReady(ctx context.Context, name string, p *podS
 }
 
 func (d *driver) syncPodProbe(ctx context.Context, m *member, p *podState) error {
+	if m.imageRoll && p.kubeletStopped {
+		return nil
+	}
 	if !p.ready {
 		// The kubelet keeps the pod's identity across container restarts.
 		if p.probe.ready.Status == corev1.ConditionTrue {

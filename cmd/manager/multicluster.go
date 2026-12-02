@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -372,13 +374,18 @@ func (s *multiClusterSetup) loadConfiguration() error {
 // validateResolvedWiring checks the dispatcher mode and the routing block
 // after the mapping, so the checks see parsed durations. A disabled
 // installation may keep staged observer settings without loading their
-// optional plugins until routing is enabled again.
+// optional plugins until routing is enabled again. The control plane also
+// needs the member operator namespace: placement reads each member's runtime
+// settings from it, and without it every service that depends on them waits.
 func (s *multiClusterSetup) validateResolvedWiring() error {
 	if err := validateDispatcherMode(s.wiring.dispatcherMode); err != nil {
 		return err
 	}
 	if err := s.wiring.routing.Validate(); err != nil {
 		return fmt.Errorf("invalid multi-cluster configuration: %w", err)
+	}
+	if s.isControlPlane && strings.TrimSpace(s.wiring.memberOperatorNamespace) == "" {
+		return errors.New("invalid multi-cluster configuration: placement.memberOperatorNamespace is required on the control plane")
 	}
 	return nil
 }

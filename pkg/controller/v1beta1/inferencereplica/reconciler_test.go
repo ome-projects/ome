@@ -2,9 +2,15 @@ package inferencereplica
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"maps"
+	"path/filepath"
 	"reflect"
+	goruntime "runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/google/go-cmp/cmp"
 	"github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -19,12 +26,16 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/record"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -37,16 +48,25 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus/irstatustest"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/obsmetrics"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceprovision"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/audit"
 	workloadgang "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/gang"
+	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
+	workloadstatus "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
+	"sigs.k8s.io/ome/pkg/utils/testing/fleetfixture"
 )
 
 // TestReconcile_NotFound_NoError pins the early-return contract: an IR
@@ -4033,6 +4053,7 @@ func TestReconcile_TPUSlices_FailuresFailThePass(t *testing.T) {
 		})
 	}
 }
+
 func TestRevisionScopeUIDFollowsTheForm(t *testing.T) {
 	projected := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{
 		Name: "svc-engine", Namespace: "team-a", UID: "replica-uid",
@@ -6555,5 +6576,3525 @@ func TestGangWidth_ScaleUpUnderACanaryStepSizesTheGroupForTheStablePods(t *testi
 	}
 	if group.Spec.MinMember != 2 {
 		t.Fatalf("the new gang's PodGroup must be sized for a gang of two on the stable side, got MinMember %d", group.Spec.MinMember)
+	}
+}
+
+// A pass leaves the pods it reads from the cache unchanged.
+
+// Each list keeps its original objects even if a later write replaces a pod in the cache.
+type observedPodList struct {
+	list   *corev1.PodList
+	before *corev1.PodList
+}
+
+type replicaPodListReader struct {
+	client.Client
+	lists  []observedPodList
+	copied int
+}
+
+func (r *replicaPodListReader) List(ctx context.Context, obj client.ObjectList, opts ...client.ListOption) error {
+	if err := r.Client.List(ctx, obj, opts...); err != nil {
+		return err
+	}
+	if pods, ok := obj.(*corev1.PodList); ok {
+		options := (&client.ListOptions{}).ApplyOptions(opts)
+		if options.UnsafeDisableDeepCopy == nil || !*options.UnsafeDisableDeepCopy {
+			r.copied += len(pods.Items)
+		}
+		r.lists = append(r.lists, observedPodList{pods, pods.DeepCopy()})
+	}
+	return nil
+}
+
+func (r *replicaPodListReader) checkUnchanged(t *testing.T) {
+	t.Helper()
+	for _, read := range r.lists {
+		if len(read.list.Items) != len(read.before.Items) {
+			t.Fatalf("the pass changed a list of %d pods to %d", len(read.before.Items), len(read.list.Items))
+		}
+		for i := range read.before.Items {
+			pod := &read.before.Items[i]
+			if !reflect.DeepEqual(pod, &read.list.Items[i]) {
+				t.Fatalf("the pass changed listed pod %s at version %s", pod.Name, pod.ResourceVersion)
+			}
+		}
+	}
+}
+
+func (r *replicaPodListReader) checkReads(t *testing.T, lists, pods int) {
+	t.Helper()
+	if len(r.lists) != lists || r.copied != 0 {
+		t.Fatalf("the pass made %d lists and copied %d pods, want %d lists and zero copies", len(r.lists), r.copied, lists)
+	}
+	for _, read := range r.lists {
+		if len(read.list.Items) != pods {
+			t.Fatalf("the cache listed %d pods, want %d", len(read.list.Items), pods)
+		}
+	}
+	r.checkUnchanged(t)
+}
+
+func TestReplicaPassLeavesListedPodsUnchanged(t *testing.T) {
+	for _, shape := range fleetfixture.Shapes() {
+		t.Run(shape.Name, func(t *testing.T) {
+			reads := &replicaPodListReader{}
+			pass, _ := newFleetPass(t, shape, func(r *Reconciler) {
+				reads.Client = r.Client
+				r.Client = reads
+			})
+			reads.checkUnchanged(t)
+			reads.lists, reads.copied = nil, 0
+			pass.Ops.Reset()
+			pass.Run(t)
+			if fleetfixture.Writes(pass.Ops.APIServer()) != 0 {
+				t.Fatalf("pass at rest sent writes: %v", pass.Ops.APIServer())
+			}
+			count := shape.Instances * shape.Pods
+			reads.checkReads(t, 2, count)
+
+			// A running pod can lose its serving condition while its containers stay ready.
+			pod := reads.lists[0].list.Items[0].DeepCopy()
+			for i, condition := range pod.Status.Conditions {
+				if condition.Type == query.ServingConditionType {
+					pod.Status.Conditions = append(pod.Status.Conditions[:i], pod.Status.Conditions[i+1:]...)
+					break
+				}
+			}
+			if err := reads.Status().Update(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+			reads.lists, reads.copied = nil, 0
+			pass.Ops.Reset()
+			pass.Run(t)
+			if pass.Ops.APIServer()["status-patch/Pod"] != 1 {
+				t.Fatalf("pass restoring the serving condition sent requests %v", pass.Ops.APIServer())
+			}
+			reads.checkReads(t, 3, count)
+			for i, read := range reads.lists {
+				items := read.list.Items
+				pos := slices.IndexFunc(items, func(p corev1.Pod) bool { return p.UID == pod.UID })
+				if pos < 0 || podreadiness.IsServing(&items[pos]) != (i > 0) {
+					t.Errorf("list %d missing pod %s with serving=%t", i, pod.UID, i > 0)
+				}
+			}
+		})
+	}
+}
+
+// Cleanup checks that the replica still exists before acting.
+
+func TestCleanupSkipsAMissingOrDeletingReplica(t *testing.T) {
+	cached := fixtureIRWithRows("model-engine", uniformFixtureRows(2))
+	deleting := cached.DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{TeardownFinalizer}
+	rows := observedFromIR(cached).InstanceStatuses
+	for _, tc := range []struct {
+		name    string
+		objects []client.Object
+	}{
+		{"the replica was removed", nil},
+		{"the replica is being deleted", []client.Object{deleting}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, c := newReconciler(t, tc.objects...)
+			reads := &countingReader{Reader: c}
+			r.APIReader = reads
+			pass := replicaPass{reconciler: r, ir: cached}
+			for i := range rows {
+				current, err := pass.confirmCleanupInstance(t.Context(), &rows[i])
+				if err != nil || current {
+					t.Fatalf("instance %d: cleanup allowed = %v, error = %v", rows[i].Index, current, err)
+				}
+			}
+			if reads.gets != 1 {
+				t.Fatalf("read the replica %d times, want one", reads.gets)
+			}
+		})
+	}
+}
+
+func TestCleanupReturnsTheReplicaReadError(t *testing.T) {
+	cached := fixtureIRWithRows("model-engine", uniformFixtureRows(1))
+	r, c := newReconciler(t, cached)
+	cause := errors.New("replica read failed")
+	r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return cause
+		},
+	})
+	pass := replicaPass{reconciler: r, ir: cached}
+	rows := observedFromIR(cached).InstanceStatuses
+	current, err := pass.confirmCleanupInstance(t.Context(), &rows[0])
+	if current || !errors.Is(err, cause) {
+		t.Fatalf("cleanup allowed = %v, error = %v, want the read error", current, err)
+	}
+}
+
+// The timeout condition uses the time of the pass.
+
+// TestInstanceReadyTimeoutConditionTakesThePassClock: the condition that
+// reports the Component's readiness deadline transitions at the pass's
+// clock, never at the wall clock.
+func TestInstanceReadyTimeoutConditionTakesThePassClock(t *testing.T) {
+	ir := baselineIR("llama-engine", "prod", 1)
+	r, _ := clockedReconciler(t, ir)
+	input := workloadtypes.ReconcileInput{
+		OwnerObject:             ir,
+		WriteAggregateCondition: buildWriteAggregateCondition(r.statusWriter(), r.Client, ir),
+	}
+	r.reportInstanceReadyTimeout(context.Background(), r.Log, ir, input, 10*time.Minute)
+	expectTransitionAtThePassClock(t, getFreshIR(t, r, ir).Status.Conditions, string(workloadtypes.ConditionInstanceReadyTimeoutUnconfigured))
+}
+
+// Repair and retry use their configured waiting times.
+
+func TestReconcile_RetryAndRepairKeepTheirConfiguredWindows(t *testing.T) {
+	ir := baselineIR("example-engine", "prod", 2)
+	ir.Spec.Lifecycle = &v1beta1.LifecycleSpec{RestartPolicy: ptr.To(v1beta1.InstanceRestartPolicyRecreateInstance)}
+	r, c := newReconciler(t, ir)
+	withLifecycleConfig(r, `{"instanceReadyTimeout":"5s","updateRetry":{"maxAttempts":4,"initialDelay":"5s","maxDelay":"5s","multiplier":1}}`)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	rev := settleRevisionWithTwoPods(t, r, c, req, ir)
+	ready := metav1.NewTime(passClockStart.Add(-time.Hour))
+	seedPassClockRows(t, c, ir, rev, ready)
+	clk := clocktesting.NewFakeClock(passClockStart.Truncate(time.Second))
+	r.Clock = clk
+	onFirstClockPodList(r, c, func() {
+		clk.Step(10 * time.Second)
+		stagePassClockPods(t, c, ir, rev, ready)
+	})
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	fresh := storedIR(t, c, ir)
+	block := retryBlockFor(t, fresh, rev)
+	op := rowsByIndex(t, fresh)[1].Operation
+	if block.State != v1beta1.RetryBlockBackoff || block.AttemptsStarted != 3 || block.NextRetryAt == nil || op == nil {
+		t.Fatalf("expected a third failure in backoff and an open repair, got %+v and %+v", block, op)
+	}
+	want := clk.Now().Add(5 * time.Second)
+	if got := block.NextRetryAt.Time; !got.Equal(want) {
+		t.Errorf("retry due at %v, want %v for five seconds after the fault was observed at %v", got, want, clk.Now())
+	}
+	if got := op.Deadline.Time; !got.Equal(want) {
+		t.Errorf("repair due at %v, want %v for five seconds after the repair opened at %v", got, want, clk.Now())
+	}
+}
+
+func TestReconcile_RepairAdmittedAfterAnEarlierHold(t *testing.T) {
+	ir := baselineIR("example-engine", "prod", 2)
+	ir.Spec.Lifecycle = &v1beta1.LifecycleSpec{RestartPolicy: ptr.To(v1beta1.InstanceRestartPolicyRecreateInstance)}
+	r, c := newReconciler(t, ir)
+	withLifecycleConfig(r, `{"instanceReadyTimeout":"30m","updateRetry":{"maxAttempts":3,"initialDelay":"1h","maxDelay":"2h","multiplier":2}}`)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	rev := settleRevisionWithTwoPods(t, r, c, req, ir)
+	ready := metav1.NewTime(passClockStart.Add(-time.Hour))
+	seedPassClockRows(t, c, ir, rev, ready)
+	fresh := storedIR(t, c, ir)
+	held := metav1.NewTime(passClockStart.Truncate(time.Second))
+	b := &fresh.Status.RetryBlocks[0]
+	b.State, b.LastFailureAt, b.AttemptsStarted, b.NextRetryAt = v1beta1.RetryBlockHeld, &held, 3, nil
+	if err := c.Status().Update(context.Background(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	clk := clocktesting.NewFakeClock(passClockStart)
+	r.Clock = clk
+	r.Expectations = workloadtypes.NewExpectations()
+	onFirstClockPodList(r, c, func() {
+		clk.Step(time.Second)
+		stagePassClockPods(t, c, ir, rev, ready)
+	})
+	first := reconcileIR(t, r, c, req.NamespacedName, "open the repair")
+	row := rowsByIndex(t, first)[1]
+	if row.Operation == nil || row.Phase != v1beta1.OMENativeInstanceRestarting {
+		t.Fatalf("want the repair open, got %+v", row)
+	}
+	if !row.Operation.StartedAt.After(held.Time) {
+		t.Errorf("hold at %v, later repair opened at %v", held.Time, row.Operation.StartedAt.Time)
+	}
+	if got := len(podsOfInstance(t, c, 1)); got != 0 {
+		t.Fatalf("first pass left %d pods for instance 1, want the failed pod removed", got)
+	}
+	r.Expectations = workloadtypes.NewExpectations()
+	second := reconcileIR(t, r, c, req.NamespacedName, "rebuild the failed pod")
+	if got := len(podsOfInstance(t, c, 1)); got != 1 {
+		t.Errorf("second pass built %d pods, want 1 for the admitted repair, got %+v", got, rowsByIndex(t, second)[1])
+	}
+}
+
+func onFirstClockPodList(r *Reconciler, c client.Client, observe func()) {
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, store client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, pods := list.(*corev1.PodList); pods && observe != nil {
+				observe()
+				observe = nil
+			}
+			return store.List(ctx, list, opts...)
+		},
+	})
+}
+
+// Peer addresses use the configured cluster domain.
+
+// peerEndpointUnder renders an engine pod of a prefill/decode service through
+// the engine deps a pass builds against the given operator ConfigMap data,
+// and returns the decoder address the pod was given.
+func peerEndpointUnder(t *testing.T, data map[string]string) string {
+	t.Helper()
+	r, _ := newReconciler(t)
+	r.Clientset = kubefake.NewSimpleClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.OMENamespace},
+		Data:       data,
+	})
+	r.ConfigCache = controllerconfig.NewConfigCache(0)
+	pass := &replicaPass{reconciler: r, ir: &v1beta1.InferenceReplica{}, parent: coordinatedISVC(), log: logr.Discard()}
+	ok, err := pass.buildEngineDeps(context.Background())
+	if !ok || err != nil {
+		t.Fatalf("buildEngineDeps: ok=%v err=%v", ok, err)
+	}
+	pod := renderedPod(v1beta1.EngineComponent)
+	pass.deps.RenderHook(pod, "runner-0", 0, "eng123")
+	got, _ := envValue(pod.Spec.Containers[0], "OME_DECODER_ENDPOINT")
+	return got
+}
+
+// The decoder address a prefill pod is given ends with the cluster domain the
+// ingress block of inferenceservice-config names, so a cluster whose DNS
+// domain is not cluster.local still pairs its prefill and decode pods.
+func TestBuildEngineDeps_PeerAddressesFollowTheConfiguredClusterDomain(t *testing.T) {
+	got := peerEndpointUnder(t, map[string]string{
+		controllerconfig.IngressConfigKeyName: `{"ingressGateway":"istio-system/gateway","ingressService":"gateway.istio-system","clusterDomain":"example.org"}`,
+	})
+	if got != "llama-decoder.prod.svc.example.org" {
+		t.Fatalf("OME_DECODER_ENDPOINT = %q, want llama-decoder.prod.svc.example.org", got)
+	}
+}
+
+// Without an ingress block, or with one that names no cluster domain, the
+// address is the namespaced short name; no domain suffix is written into the
+// binary.
+func TestBuildEngineDeps_NoClusterDomainRendersTheShortPeerName(t *testing.T) {
+	for name, data := range map[string]map[string]string{
+		"no ingress block":  {},
+		"no cluster domain": {controllerconfig.IngressConfigKeyName: `{"ingressGateway":"istio-system/gateway","ingressService":"gateway.istio-system"}`},
+	} {
+		if got := peerEndpointUnder(t, data); got != "llama-decoder.prod" {
+			t.Errorf("%s: OME_DECODER_ENDPOINT = %q, want llama-decoder.prod", name, got)
+		}
+	}
+}
+
+// Creating pods incurs bounded work when every instance is already present.
+
+var updateCreatePassGoldens = flag.Bool("update-create-pass", false, "re-record testdata/create_pass_allocations.json from this run")
+
+// createPassShapes are the budget's shapes: the status write's three (the
+// largest reference replica at 4,000 single-pod Instances, a quarter of
+// it, 160 gangs of eight) and the largest reference gang service,
+// 1,725 gangs of a leader and one worker.
+func createPassShapes() []statusPublicationShape {
+	return append(statusPublicationShapes(), statusPublicationShape{name: "gang/1725x2", instances: 1725, pods: 2})
+}
+
+// createPassFixture is one replica at rest behind the fake apiserver, with
+// the engine's create pass wired through this controller's status closures
+// as a pass wires it, and the counts of the replica's live reads, the pod
+// lists and the writes the create pass makes.
+type createPassFixture struct {
+	deps         workloadtypes.Deps
+	input        workloadtypes.ReconcileInput
+	plan         workloadtypes.ComponentPlan
+	target       *appsv1.ControllerRevision
+	pods         *podsFromMemory
+	replicaReads *fakeclient.Calls
+	writes       *fakeclient.Calls
+}
+
+// podsFromMemory answers every Pod list from a list held in memory, the
+// way the informer cache answers the engine, so the fake apiserver's JSON
+// round trip over the pods is not in the count; every other call reaches
+// the client. The pods are handed out uncopied: a create pass over a
+// replica at rest reads them and writes none.
+type podsFromMemory struct {
+	client.Client
+	pods  []corev1.Pod
+	lists int
+}
+
+func (c *podsFromMemory) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	pods, ok := list.(*corev1.PodList)
+	if !ok {
+		return c.Client.List(ctx, list, opts...)
+	}
+	c.lists++
+	pods.Items = c.pods
+	return nil
+}
+
+// newCreatePassFixture stores the replica in the column form production
+// writes, every Instance Ready on the spec revision with every pod serving,
+// and builds the engine's input from the pass's decoded copy through the
+// controller's own builder, so the create pass commits through the same
+// status closures a pass gives it. The create pass is run until one writes
+// nothing, so the measured one is the steady one.
+func newCreatePassFixture(tb testing.TB, shape statusPublicationShape) *createPassFixture {
+	tb.Helper()
+	ir := baselineIR("llama-engine", "default", int32(shape.instances))
+	setRunnersOfShape(ir, shape)
+	ir.Status = *irstatustest.LogicalStatus(irstatustest.ReadySinceRows(shape.instances))
+	count := int32(shape.instances)
+	ir.Status.ObservedGeneration = ir.Generation
+	ir.Status.ReadyReplicas, ir.Status.ServingReplicas, ir.Status.AvailableReplicas = count, count, count
+	ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = count, count
+	ir.Status.CurrentRevision, ir.Status.UpdateRevision = irstatustest.Revision, irstatustest.Revision
+	selection, err := irstatus.SelectCandidate(&ir.Status, publicationColumnBound)
+	if err != nil || selection.Selected != irstatus.EncodingColumnarV2 {
+		tb.Fatalf("%s: SelectCandidate() = %+v, %v; the column form must be selected", shape.name, selection, err)
+	}
+	stored := ir.DeepCopy()
+	stored.Status = *selection.SelectedCandidate().Status
+
+	pods := make([]corev1.Pod, 0, shape.instances*shape.pods)
+	for _, pod := range statusPublicationPods(ir, shape) {
+		pods = append(pods, *pod)
+	}
+
+	replicaReads := fakeclient.CountingVerb(fakeclient.Get).OnKind(&v1beta1.InferenceReplica{})
+	writes := fakeclient.CountingWrites()
+	apiserver := fakeclient.New(tb,
+		fakeclient.WithObjects(stored),
+		fakeclient.WithStatusSubresource(&v1beta1.InferenceReplica{}),
+		replicaReads, writes)
+
+	decoder := irstatus.NewDecoder(publicationColumnBound)
+	reconciler := &Reconciler{
+		Client:                apiserver,
+		APIReader:             apiserver,
+		Log:                   logf.Log.WithName("create-pass"),
+		Recorder:              record.NewFakeRecorder(16),
+		Expectations:          workloadtypes.NewExpectations(),
+		InstanceStatusDecoder: decoder,
+		InstanceStatusTarget:  irstatus.EncodingColumnarV2,
+	}
+	passCopy := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(context.Background(), irstatus.NewReader(apiserver, decoder), client.ObjectKeyFromObject(stored), passCopy); err != nil {
+		tb.Fatalf("%s: decode the pass's copy: %v", shape.name, err)
+	}
+	input := reconciler.buildReconcileInput(context.Background(), passCopy, passCopy.Spec.Runners, nil, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{})
+	component := v1beta1convert.ComponentTypeToWorkload(passCopy.Spec.Component)
+	plan, err := workload.BuildPlan(component, input.DesiredSpec, input.ObservedState)
+	if err != nil {
+		tb.Fatalf("%s: BuildPlan: %v", shape.name, err)
+	}
+	cache := &podsFromMemory{Client: apiserver, pods: pods}
+	f := &createPassFixture{
+		deps: workloadtypes.Deps{
+			Client:       cache,
+			APIReader:    apiserver,
+			Recorder:     reconciler.Recorder,
+			Expectations: reconciler.Expectations,
+		},
+		input:        input,
+		plan:         plan,
+		target:       &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: irstatustest.Revision, Namespace: ir.Namespace}},
+		pods:         cache,
+		replicaReads: replicaReads,
+		writes:       writes,
+	}
+	f.settle(tb)
+	return f
+}
+
+// run is one create pass over the fixture, with the per-pass records the
+// engine's entry gives a pass.
+func (f *createPassFixture) run(tb testing.TB) {
+	tb.Helper()
+	input := f.input
+	input.ObservedState.IndexRows()
+	input.Pacing = &workloadtypes.APIPacing{}
+	input.PromoteWindow = &workloadtypes.PromoteWindow{}
+	input.PassWake = &workloadtypes.PassWake{}
+	input.Swept = &workloadtypes.SweptPods{}
+	input.Held = &workloadtypes.HeldInstances{}
+	if _, err := workloadops.Create(context.Background(), f.deps, input, f.plan, f.target); err != nil {
+		tb.Fatalf("Create: %v", err)
+	}
+}
+
+// runCounting runs one create pass and returns the replica's live reads,
+// the pod lists and the writes it made.
+func (f *createPassFixture) runCounting(tb testing.TB) (replicaReads, podLists, writes int) {
+	tb.Helper()
+	readsBefore, listsBefore, writesBefore := f.replicaReads.Count(), f.pods.lists, f.writes.Count()
+	f.run(tb)
+	return f.replicaReads.Count() - readsBefore, f.pods.lists - listsBefore, f.writes.Count() - writesBefore
+}
+
+// settle runs create passes until one writes nothing: the first ones write
+// what the fixture leaves to the controller.
+func (f *createPassFixture) settle(tb testing.TB) {
+	tb.Helper()
+	for i := 0; i < 8; i++ {
+		if _, _, writes := f.runCounting(tb); writes == 0 {
+			return
+		}
+	}
+	tb.Fatalf("the replica did not come to rest in 8 create passes")
+}
+
+// BenchmarkCreatePassAtRest is the cost of the create pass of one pass over
+// a replica at rest at fleet size, with the replica's live reads it makes
+// beside the time.
+func BenchmarkCreatePassAtRest(b *testing.B) {
+	for _, shape := range createPassShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newCreatePassFixture(b, shape)
+			b.ReportAllocs()
+			start := f.replicaReads.Count()
+			b.ResetTimer()
+			for b.Loop() {
+				f.run(b)
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(f.replicaReads.Count()-start)/float64(b.N), "replica-reads/op")
+		})
+	}
+}
+
+// TestCreatePassAtRestStaysWithinBudget holds the allocations and the bytes
+// of the create pass of one pass over a replica at rest, at 1,000 and 4,000
+// single-pod Instances, at 160 gangs of eight and at 1,725 gangs of two, to
+// the recorded golden, with the live reads of the replica and the pod lists
+// it makes. A create pass over a replica at rest reads the replica live no
+// times, since its finishes are found unchanged on the pass's copy, and
+// writes nothing.
+func TestCreatePassAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "create_pass_allocations.json"), *updateCreatePassGoldens)
+	defer golden.Close()
+	for _, shape := range createPassShapes() {
+		f := newCreatePassFixture(t, shape)
+		golden.Check(shape.name+"/allocations", func() { f.run(t) })
+		golden.CheckBytes(shape.name+"/bytes", func() { f.run(t) })
+		replicaReads, podLists, writes := f.runCounting(t)
+		golden.CheckCount(shape.name+"/replica-live-reads", int64(replicaReads))
+		golden.CheckCount(shape.name+"/pod-lists", int64(podLists))
+		if replicaReads != 0 {
+			t.Errorf("%s: the create pass read the replica live %d times; a batch of finishes found unchanged on the pass's copy is answered without a read", shape.name, replicaReads)
+		}
+		if writes != 0 {
+			t.Errorf("%s: the create pass wrote %d times; a replica at rest is not written", shape.name, writes)
+		}
+	}
+}
+
+// A pass over a settled replica stays within its request and allocation limits.
+
+var updateFleetPassGoldens = flag.Bool("update-fleet-pass", false, "re-record testdata/fleet_pass_allocations.json from this run")
+
+// fleetReconciler wires the reconciler as cmd/manager does: cache for its
+// reads and writes, live for its authoritative reads, and clientset for
+// its operator configuration.
+func fleetReconciler(cache client.Client, live client.Reader, clientset kubernetes.Interface) *Reconciler {
+	return &Reconciler{
+		Client:                   cache,
+		APIReader:                live,
+		Clientset:                clientset,
+		ConfigCache:              controllerconfig.NewConfigCache(fleetfixture.ConfigCacheTTL),
+		Log:                      fleetfixture.Logger("InferenceReplica"),
+		Recorder:                 &record.FakeRecorder{},
+		InstanceStatusDecoder:    irstatus.NewDecoder(fleetfixture.DecodeBound),
+		InstanceStatusTarget:     irstatus.EncodingColumnarV2,
+		Expectations:             workloadtypes.NewExpectations(),
+		ScaleUpPodBatchSize:      ptr.To(int32(100)),
+		ScaleDownPodBatchSize:    ptr.To(intstr.FromInt32(100)),
+		ScaleDownRequeueInterval: 5 * time.Second,
+		RepairBatchSize:          ptr.To(int32(10)),
+	}
+}
+
+// newFleetPass seeds a replica at rest, its parent, its pods and their
+// endpoint slices in a fake apiserver, fronts it with the manager's cache
+// and its field indexes, and wires the reconciler as cmd/manager does. The
+// replica is at rest: every Instance Ready on the spec revision with all its
+// pods serving and available, nothing to create, move or repair.
+func newFleetPass(tb testing.TB, shape fleetfixture.Shape, setup func(*Reconciler)) (*fleetfixture.Pass, *kubefake.Clientset) {
+	tb.Helper()
+	scheme := fakeclient.Scheme(tb, schedulingv1alpha1.AddToScheme)
+	ir := fleetfixture.Replica(shape)
+	ir.Finalizers = []string{TeardownFinalizer}
+	revision := fleetRevisionName(tb, ir)
+	fleetfixture.Counters(&ir.Status, shape, revision, ir.Generation)
+	ir.Status.InstanceStatuses = fleetfixture.Rows(shape, revision)
+	objects := []client.Object{ir, fleetfixture.Parent()}
+	pods := fleetfixture.Pods(ir, shape, query.RevisionFromName(revision).Hash())
+	objects = append(objects, pods...)
+	objects = append(objects, fleetfixture.EndpointSlices(ir, pods)...)
+	objects = append(objects, fleetfixture.Nodes()...)
+	objects = append(objects, fleetGroups(ir, shape)...)
+
+	base := fakeclient.New(tb, fakeclient.WithScheme(scheme), fakeclient.UIDsOnCreate(),
+		fakeclient.WithObjects(objects...),
+		fakeclient.WithStatusSubresource(&v1beta1.InferenceReplica{}))
+	ops := fakeclient.NewOperations()
+	cache := fakeclient.Cached(tb, base, ops,
+		fakeclient.WithIndex(&corev1.Pod{}, query.OMENativePodIndexField, query.OMENativePodIndexExtractor),
+		fakeclient.WithIndex(&schedulingv1alpha1.PodGroup{}, workloadgang.PodGroupControllerUIDIndexField, workloadgang.PodGroupControllerUIDIndexExtractor),
+		fakeclient.WithIndex(&v1beta1.InferenceReplica{}, irUIDIndexField, irUIDIndexExtractor),
+		fakeclient.WithIndex(&corev1.Node{}, query.NodeUnschedulableField, query.NodeUnschedulableIndexExtractor))
+	set := kubefake.NewSimpleClientset(fleetfixture.OperatorConfig())
+	r := fleetReconciler(cache, fakeclient.CountingReader(base, ops), set)
+	r.GangSchedulingAvailable = shape.Pods > 1
+	if setup != nil {
+		setup(r)
+	}
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	pass := &fleetfixture.Pass{Ops: ops, Reconcile: func(ctx context.Context) error {
+		_, err := r.Reconcile(ctx, request)
+		return err
+	}}
+	pass.Settle(tb)
+	fleetAtRest(tb, cache, request.NamespacedName, shape, revision)
+	return pass, set
+}
+
+// fleetAtRest requires the settled replica to be fully at rest: every
+// Instance counted on every counter, both revisions the spec revision. A
+// settle that stops at the first pass with no writes can stop early, and
+// the budget would then lock the cost of a replica still converging.
+func fleetAtRest(tb testing.TB, reads client.Reader, key client.ObjectKey, shape fleetfixture.Shape, revision string) {
+	tb.Helper()
+	got := &v1beta1.InferenceReplica{}
+	if err := reads.Get(context.Background(), key, got); err != nil {
+		tb.Fatalf("read the settled replica: %v", err)
+	}
+	n := int32(shape.Instances)
+	counts := []struct {
+		name  string
+		count int32
+	}{
+		{"replicas", got.Status.Replicas},
+		{"ready", got.Status.ReadyReplicas},
+		{"serving", got.Status.ServingReplicas},
+		{"available", got.Status.AvailableReplicas},
+		{"updated", got.Status.UpdatedReplicas},
+		{"updatedReady", got.Status.UpdatedReadyReplicas},
+	}
+	rested := true
+	for _, c := range counts {
+		if c.count != n {
+			tb.Errorf("the settled replica holds %d %s of %d Instances; the budget measures a replica at rest", c.count, c.name, n)
+			rested = false
+		}
+	}
+	if got.Status.CurrentRevision != revision || got.Status.UpdateRevision != revision {
+		tb.Errorf("the settled replica runs %s to %s, not the spec revision %s; the budget measures a replica at rest",
+			got.Status.CurrentRevision, got.Status.UpdateRevision, revision)
+		rested = false
+	}
+	if !rested {
+		tb.FailNow()
+	}
+}
+
+// fleetRevisionName is the ControllerRevision name the controller mints for
+// the replica's spec, read from a scratch pass over an empty copy.
+func fleetRevisionName(tb testing.TB, ir *v1beta1.InferenceReplica) string {
+	tb.Helper()
+	scratch := ir.DeepCopy()
+	scratch.Spec.Replicas = ptr.To(int32(0))
+	c := fakeclient.New(tb, fakeclient.WithObjects(scratch), fakeclient.WithStatusSubresource(&v1beta1.InferenceReplica{}))
+	r := fleetReconciler(c, c, kubefake.NewSimpleClientset(fleetfixture.OperatorConfig()))
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(scratch)}); err != nil {
+		tb.Fatalf("scratch pass to mint the revision: %v", err)
+	}
+	got := &v1beta1.InferenceReplica{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(scratch), got); err != nil {
+		tb.Fatal(err)
+	}
+	if got.Status.UpdateRevision == "" {
+		tb.Fatal("the scratch pass recorded no update revision")
+	}
+	return got.Status.UpdateRevision
+}
+
+// BenchmarkFleetPass is the wall time, the allocations and the client calls
+// of one pass over a replica at rest, per shape.
+func BenchmarkFleetPass(b *testing.B) {
+	for _, shape := range fleetfixture.Shapes() {
+		b.Run(shape.Name, func(b *testing.B) {
+			pass, _ := newFleetPass(b, shape, nil)
+			pass.Ops.Reset()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				pass.Run(b)
+			}
+			b.StopTimer()
+			fleetfixture.ReportOperations(b, pass.Ops)
+		})
+	}
+}
+
+// TestFleetPassAtRestStaysWithinBudget holds one pass of the replica
+// controller over a replica at rest, at 1,000 and 4,000 single-pod Instances
+// and at 160 gangs of eight: its allocations and its bytes at 10 percent,
+// and every read the cache serves, every request the apiserver serves and
+// every clientset call, each exactly. A pass over a replica at rest writes
+// nothing. A change that makes the pass cheaper records the new cost with
+// -update-fleet-pass and writes the reason in the golden's reason field.
+func TestFleetPassAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "fleet_pass_allocations.json"), *updateFleetPassGoldens)
+	for _, shape := range fleetfixture.Shapes() {
+		pass, set := newFleetPass(t, shape, nil)
+		set.ClearActions()
+		samples := 0
+		measurePass := func() {
+			pass.Run(t)
+			samples++
+		}
+		golden.Check(shape.Name+"/allocations", measurePass)
+		golden.CheckBytes(shape.Name+"/bytes", measurePass)
+		sampled := clientsetCallCounts(set)
+		pass.Ops.Reset()
+		set.ClearActions()
+		pass.Run(t)
+		fleetfixture.HoldOperations(golden, shape.Name, pass.Ops)
+		calls := clientsetCallCounts(set)
+		holdClientsetCalls(golden, shape.Name, calls)
+		if !maps.EqualFunc(sampled, calls, func(total, one int) bool { return total == samples*one }) {
+			t.Errorf("%s: %d memory passes made clientset calls %v, one counted pass made %v", shape.Name, samples, sampled, calls)
+		}
+		if writes := fleetfixture.Writes(pass.Ops.APIServer()); writes != 0 {
+			t.Errorf("%s: the pass wrote %d times; a replica at rest is not written", shape.Name, writes)
+		}
+	}
+	golden.Close()
+}
+
+// The fake clientset records ordinary requests, watches and proxy requests
+// together. Read its history after the pass so counting adds no measured work.
+func clientsetCallCounts(set *kubefake.Clientset) map[string]int {
+	calls := map[string]int{}
+	for _, action := range set.Actions() {
+		calls[action.GetVerb()+"/"+action.GetResource().Resource]++
+	}
+	return calls
+}
+
+func holdClientsetCalls(golden *allocbudget.File, shape string, calls map[string]int) {
+	for key, n := range calls {
+		golden.CheckExactCount(shape+"/clientset/"+key, int64(n))
+	}
+	golden.CheckExactCount(shape+"/clientset/total", int64(fleetfixture.Total(calls)))
+}
+
+func TestFleetClientsetCountsGetsAndWatches(t *testing.T) {
+	config := fleetfixture.OperatorConfig()
+	set := kubefake.NewSimpleClientset(config)
+	configMaps := set.CoreV1().ConfigMaps(config.Namespace)
+	if _, err := configMaps.Get(t.Context(), config.Name, metav1.GetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := configMaps.Watch(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream.Stop()
+	want := map[string]int{"get/configmaps": 1, "watch/configmaps": 1}
+	if got := clientsetCallCounts(set); !maps.Equal(got, want) {
+		t.Errorf("clientset calls = %v, want %v", got, want)
+	}
+}
+
+func TestPodsControlledByReadsOwnersInPlace(t *testing.T) {
+	ir := podGroupTestReplica()
+	pods := statusPublicationPods(ir, statusPublicationShape{instances: 5, pods: 1})
+	pods[1] = nil
+	pods[2].OwnerReferences[0].UID = "other-replica"
+	pods[3].OwnerReferences = nil
+	want := []*corev1.Pod{pods[0], pods[4]}
+
+	var got []*corev1.Pod
+	resultAllocations := allocbudget.Measure(func() { got = slices.Clone(want) })
+	ownerAllocations := allocbudget.Measure(func() { got = podsControlledBy(pods, ir.UID) })
+	if !slices.Equal(got, want) {
+		t.Fatal("the owner check must return both matching pods in their original order")
+	}
+	if ownerAllocations > resultAllocations {
+		t.Errorf("checking %d pods made %d allocations, the result slice alone took %d", len(pods), ownerAllocations, resultAllocations)
+	}
+}
+
+// fleetGroups are one PodGroup per gang of a gang shape, controlled by the
+// replica and sized to the gang; the first passes bring them to what the
+// plan asks for.
+func fleetGroups(ir *v1beta1.InferenceReplica, shape fleetfixture.Shape) []client.Object {
+	if shape.Pods <= 1 {
+		return nil
+	}
+	component := v1beta1convert.ComponentTypeToWorkload(ir.Spec.Component)
+	var groups []client.Object
+	for i := 0; i < shape.Instances; i++ {
+		groups = append(groups, &schedulingv1alpha1.PodGroup{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      query.PodGroupName(ir.NamePrefix(), component, int32(i)),
+				Namespace: ir.Namespace,
+				Labels:    map[string]string{query.LabelInstanceIdx: strconv.Itoa(i)},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ir,
+					v1beta1.SchemeGroupVersion.WithKind("InferenceReplica"))},
+			},
+			Spec: schedulingv1alpha1.PodGroupSpec{MinMember: int32(shape.Pods)},
+		})
+	}
+	return groups
+}
+
+// The controller reconciles pod groups against the groups Kubernetes reports.
+
+// The PodGroup pass reads the PodGroups this owner controls before it
+// writes any gang's group. These tests drive the whole pass over a
+// Component of gangs through two readers, the cache and the apiserver, and
+// hold what a pass at rest reads and writes, and that a group someone
+// deleted by hand comes back.
+
+const gangInventoryKey = "topology.example.com/rack"
+
+// readyGangsOnKey is gangs Ready one-worker gangs on revision rev, built as
+// the engine builds them: a Ready row each, pods labelled with their
+// group, each worker carrying the term that names its leader on key, each
+// group recording key, and a serving endpoint per pod.
+func readyGangsOnKey(ir *v1beta1.InferenceReplica, rev, key string, gangs int32) []client.Object {
+	ir.Spec.Replicas = ptr.To(gangs)
+	ir.Status.CurrentRevision, ir.Status.UpdateRevision = rev, rev
+	ir.Status.ObservedGeneration = ir.Generation
+	hash := query.RevisionFromName(rev).Hash()
+	var objs []client.Object
+	for idx := int32(0); idx < gangs; idx++ {
+		ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+			Index: idx, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady,
+			RunningRevision: rev, PodCount: 2, ServingPodCount: 2,
+		})
+		groupName := query.PodGroupName(ir.Spec.ParentRef.Name, workloadtypes.ComponentEngine, idx)
+		for _, runner := range []string{workloadtypes.RunnerLeader, workloadtypes.RunnerWorker} {
+			pod := podForIR(ir, idx, runner, 0, true, true)
+			pod.Labels[query.LabelRevisionHash] = hash
+			pod.Labels[query.LabelPodGroup] = groupName
+			if runner == workloadtypes.RunnerWorker {
+				pod.Spec.Affinity = leaderAffinityOnKey(ir, idx, key)
+			}
+			objs = append(objs, pod, sliceForIRPod(ir, pod, true))
+		}
+		group := ownedPodGroupForIR(ir, groupName, idx)
+		group.Annotations = map[string]string{query.AnnotationTopologyKey: key}
+		group.Spec.MinMember = 2
+		objs = append(objs, group)
+	}
+	return objs
+}
+
+// leaderAffinityOnKey is the affinity term the renderer gives a worker: it
+// follows its gang's leader on key.
+func leaderAffinityOnKey(ir *v1beta1.InferenceReplica, idx int32, key string) *corev1.Affinity {
+	return &corev1.Affinity{PodAffinity: &corev1.PodAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+			TopologyKey: key,
+			LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+				constants.InferenceServicePodLabelKey: ir.Spec.ParentRef.Name,
+				constants.OMEComponentLabel:           string(workloadtypes.ComponentEngine),
+				query.LabelInstanceIdx:                intToLabel(int64(idx)),
+				query.LabelRunner:                     workloadtypes.RunnerLeader,
+			}},
+		}},
+	}}
+}
+
+// gangReaders is a Component of gangs seen through two readers over one
+// store: the cache, which may serve a PodGroup list it took before the
+// store's last change, and the apiserver, which serves the store; each
+// counts the PodGroup lists it served, and the cache counts the PodGroup
+// and pod writes made through it.
+type gangReaders struct {
+	t     *testing.T
+	r     *Reconciler
+	base  client.Client
+	ir    *v1beta1.InferenceReplica
+	req   ctrl.Request
+	stale struct {
+		groups []schedulingv1alpha1.PodGroup
+		left   int
+	}
+	cachedGroupLists, liveGroupLists int
+	groupWrites, podWrites           *fakeclient.Calls
+	// apiGone is set while the PodGroup API is removed from the cluster:
+	// the apiserver answers every PodGroup list and write with NoKindMatch.
+	apiGone bool
+	// liveListFailure, when set, is what the apiserver answers a PodGroup
+	// list with instead of the list.
+	liveListFailure error
+}
+
+// newGangReaders seeds gangs Ready gangs on gangInventoryKey on a cluster
+// with the PodGroup API, runs the passes that bring the groups to what the
+// plan asks for, and installs the two counting readers.
+func newGangReaders(t *testing.T, gangs int32) *gangReaders {
+	t.Helper()
+	return seedGangReaders(t, gangs, true)
+}
+
+// newGangReadersWithoutThePodGroupAPI seeds gangs Ready gangs on a cluster
+// that never had the PodGroup API: no group exists, and the manager's
+// discovery at its start found none.
+func newGangReadersWithoutThePodGroupAPI(t *testing.T, gangs int32) *gangReaders {
+	t.Helper()
+	return seedGangReaders(t, gangs, false)
+}
+
+func seedGangReaders(t *testing.T, gangs int32, podGroupAPI bool) *gangReaders {
+	t.Helper()
+	ir := gangWidthIR("llama-engine", "prod", 1, v1beta1.UpdateStrategyRecreatePod)
+	ir.Spec.TopologyKey = ptr.To(gangInventoryKey)
+	var objs []client.Object
+	for _, obj := range readyGangsOnKey(ir, targetRevisionNameFor(t, ir), gangInventoryKey, gangs) {
+		if _, group := obj.(*schedulingv1alpha1.PodGroup); group && !podGroupAPI {
+			continue
+		}
+		objs = append(objs, obj)
+	}
+	r, base := newReconciler(t, append([]client.Object{ir}, objs...)...)
+	r.GangSchedulingAvailable = podGroupAPI
+	g := &gangReaders{t: t, r: r, base: base, ir: ir, req: ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}}
+	for pass := 0; pass < 3; pass++ {
+		g.pass()
+	}
+	g.groupWrites = fakeclient.CountingWrites().OnKind(&schedulingv1alpha1.PodGroup{})
+	g.podWrites = fakeclient.CountingWrites().OnKind(&corev1.Pod{})
+	counted := fakeclient.Wrap(t, base.(client.WithWatch), g.groupWrites, g.podWrites)
+	r.Client = interceptor.NewClient(counted, interceptor.Funcs{
+		List: g.cacheList, Create: g.cacheCreate, Update: g.cacheUpdate, Delete: g.cacheDelete})
+	r.APIReader = interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{List: g.liveList})
+	return g
+}
+
+// noPodGroupAPIAnswer is the apiserver's answer to a PodGroup list or
+// write once the API is removed.
+func noPodGroupAPIAnswer() error {
+	return &apimeta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "scheduling.x-k8s.io", Kind: "PodGroup"}}
+}
+
+// podGroupWriteRefused is the apiserver's answer to a write of obj: the
+// no-API answer for a PodGroup while the API is removed, nil otherwise.
+func (g *gangReaders) podGroupWriteRefused(obj client.Object) error {
+	if _, group := obj.(*schedulingv1alpha1.PodGroup); group && g.apiGone {
+		return noPodGroupAPIAnswer()
+	}
+	return nil
+}
+
+func (g *gangReaders) cacheCreate(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+	if err := g.podGroupWriteRefused(obj); err != nil {
+		return err
+	}
+	return c.Create(ctx, obj, opts...)
+}
+
+func (g *gangReaders) cacheUpdate(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+	if err := g.podGroupWriteRefused(obj); err != nil {
+		return err
+	}
+	return c.Update(ctx, obj, opts...)
+}
+
+func (g *gangReaders) cacheDelete(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+	if err := g.podGroupWriteRefused(obj); err != nil {
+		return err
+	}
+	return c.Delete(ctx, obj, opts...)
+}
+
+// cacheList serves the cache's lists: a PodGroup list is counted and, while
+// a list taken before the store's last change is left to serve, answered
+// from it, in the namespace asked for and under the controller UID the
+// list's field selector names, as the manager's cache index answers.
+func (g *gangReaders) cacheList(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+	groups, ok := list.(*schedulingv1alpha1.PodGroupList)
+	if !ok {
+		return c.List(ctx, list, opts...)
+	}
+	g.cachedGroupLists++
+	if g.stale.left == 0 {
+		return c.List(ctx, list, opts...)
+	}
+	g.stale.left--
+	options := client.ListOptions{}
+	options.ApplyOptions(opts)
+	groups.Items = nil
+	for i := range g.stale.groups {
+		if staleGroupSelected(&g.stale.groups[i], &options) {
+			groups.Items = append(groups.Items, *g.stale.groups[i].DeepCopy())
+		}
+	}
+	return nil
+}
+
+func staleGroupSelected(group *schedulingv1alpha1.PodGroup, options *client.ListOptions) bool {
+	if options.Namespace != "" && group.Namespace != options.Namespace {
+		return false
+	}
+	if options.FieldSelector == nil {
+		return true
+	}
+	for _, req := range options.FieldSelector.Requirements() {
+		if req.Field != workloadgang.PodGroupControllerUIDIndexField {
+			return false
+		}
+		values := workloadgang.PodGroupControllerUIDIndexExtractor(group)
+		if len(values) != 1 || values[0] != req.Value {
+			return false
+		}
+	}
+	return true
+}
+
+// liveList serves the apiserver's lists and counts the PodGroup lists; a
+// PodGroup list is refused while the API is removed, or with the failure
+// the test set.
+func (g *gangReaders) liveList(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*schedulingv1alpha1.PodGroupList); ok {
+		g.liveGroupLists++
+		if g.apiGone {
+			return noPodGroupAPIAnswer()
+		}
+		if g.liveListFailure != nil {
+			return g.liveListFailure
+		}
+	}
+	return c.List(ctx, list, opts...)
+}
+
+// passMayFail is one pass of the reconciler that hands its error back.
+func (g *gangReaders) passMayFail() error {
+	g.r.Expectations = workloadtypes.NewExpectations()
+	_, err := g.r.Reconcile(context.Background(), g.req)
+	return err
+}
+
+// removeThePodGroupAPI takes the PodGroup API out of the cluster: the
+// apiserver deletes every group, as its own cleanup does when the kind
+// goes, and from then on answers every PodGroup list and write with
+// NoKindMatch. The manager keeps the discovery it made at its start.
+func (g *gangReaders) removeThePodGroupAPI() {
+	g.t.Helper()
+	groups := g.groups()
+	for i := range groups {
+		if err := g.base.Delete(context.Background(), &groups[i]); err != nil {
+			g.t.Fatalf("delete %s with the API: %v", groups[i].Name, err)
+		}
+	}
+	g.apiGone = true
+}
+
+// reinstallThePodGroupAPI brings the PodGroup API back, with no group in it.
+func (g *gangReaders) reinstallThePodGroupAPI() {
+	g.apiGone = false
+}
+
+// requireCondition holds the GangSchedulingUnavailable condition the
+// replica publishes, and returns it.
+func (g *gangReaders) requireCondition(status metav1.ConditionStatus, reason workloadtypes.ConditionReason) metav1.Condition {
+	g.t.Helper()
+	ir := &v1beta1.InferenceReplica{}
+	if err := g.base.Get(context.Background(), g.req.NamespacedName, ir); err != nil {
+		g.t.Fatalf("read the replica: %v", err)
+	}
+	cond := apimeta.FindStatusCondition(ir.Status.Conditions, string(workloadtypes.ConditionGangSchedulingUnavailable))
+	if cond == nil {
+		g.t.Fatalf("the replica publishes no %s condition", workloadtypes.ConditionGangSchedulingUnavailable)
+	}
+	if cond.Status != status || cond.Reason != string(reason) {
+		g.t.Fatalf("%s is %s/%s, want %s/%s", cond.Type, cond.Status, cond.Reason, status, reason)
+	}
+	return *cond
+}
+
+// requireGroupWrites holds how many PodGroup writes the passes made.
+func (g *gangReaders) requireGroupWrites(want int) {
+	g.t.Helper()
+	if n := g.groupWrites.Count(); n != want {
+		g.t.Fatalf("the passes made %d PodGroup write(s), want %d", n, want)
+	}
+}
+
+// pass is one pass of the reconciler, with the watch taken to have shown
+// the last pass's writes.
+func (g *gangReaders) pass() {
+	g.t.Helper()
+	g.r.Expectations = workloadtypes.NewExpectations()
+	if _, err := g.r.Reconcile(context.Background(), g.req); err != nil {
+		g.t.Fatalf("pass: %v", err)
+	}
+}
+
+// groups lists the store's PodGroups.
+func (g *gangReaders) groups() []schedulingv1alpha1.PodGroup {
+	g.t.Helper()
+	list := &schedulingv1alpha1.PodGroupList{}
+	if err := g.base.List(context.Background(), list, client.InNamespace(g.ir.Namespace)); err != nil {
+		g.t.Fatalf("list the groups: %v", err)
+	}
+	return list.Items
+}
+
+// cacheServesLastListOnce makes the cache answer its next PodGroup list
+// with the groups as the store holds them now, whatever the store holds
+// by then.
+func (g *gangReaders) cacheServesLastListOnce() {
+	g.stale.groups, g.stale.left = g.groups(), 1
+}
+
+// deleteGroupByHand removes gang idx's PodGroup from the store, as an
+// operator's delete does.
+func (g *gangReaders) deleteGroupByHand(idx int32) {
+	g.t.Helper()
+	group := &schedulingv1alpha1.PodGroup{ObjectMeta: metav1.ObjectMeta{
+		Namespace: g.ir.Namespace, Name: query.PodGroupName(g.ir.Spec.ParentRef.Name, workloadtypes.ComponentEngine, idx),
+	}}
+	if err := g.base.Delete(context.Background(), group); err != nil {
+		g.t.Fatalf("delete the group by hand: %v", err)
+	}
+}
+
+// requireGroupOfGang holds that gang idx has its PodGroup: controlled by
+// the replica, recording the key its workers carry, sized to the gang.
+func (g *gangReaders) requireGroupOfGang(idx int32) {
+	g.t.Helper()
+	group := &schedulingv1alpha1.PodGroup{}
+	name := query.PodGroupName(g.ir.Spec.ParentRef.Name, workloadtypes.ComponentEngine, idx)
+	if err := g.base.Get(context.Background(), client.ObjectKey{Namespace: g.ir.Namespace, Name: name}, group); err != nil {
+		g.t.Fatalf("gang %d has no PodGroup: %v", idx, err)
+	}
+	if controller := metav1.GetControllerOf(group); controller == nil || controller.UID != g.ir.UID {
+		g.t.Fatalf("gang %d's PodGroup is controlled by %v, want the replica", idx, controller)
+	}
+	if key := group.Annotations[query.AnnotationTopologyKey]; key != gangInventoryKey {
+		g.t.Fatalf("gang %d's PodGroup records %q, want its workers' %q", idx, key, gangInventoryKey)
+	}
+	if group.Spec.MinMember != 2 {
+		g.t.Fatalf("gang %d's PodGroup asks for %d members, want 2", idx, group.Spec.MinMember)
+	}
+}
+
+// requireNoPodWrite holds that no pass created, changed or deleted a pod.
+func (g *gangReaders) requireNoPodWrite() {
+	g.t.Helper()
+	if n := g.podWrites.Count(); n != 0 {
+		g.t.Fatalf("the passes wrote %d pod(s); a Component of Ready gangs must write none", n)
+	}
+}
+
+// TestReconcile_GangsAtRestWriteNoPodGroup: two Ready gangs whose groups
+// match the plan. A pass writes no PodGroup and no pod; the groups stand
+// as they were.
+func TestReconcile_GangsAtRestWriteNoPodGroup(t *testing.T) {
+	g := newGangReaders(t, 2)
+	before := g.groups()
+	g.pass()
+	if n := g.groupWrites.Count(); n != 0 {
+		t.Fatalf("a pass over Ready gangs wrote %d PodGroup(s), want none", n)
+	}
+	g.requireNoPodWrite()
+	after := g.groups()
+	if len(after) != len(before) {
+		t.Fatalf("the pass left %d group(s), want the %d it found", len(after), len(before))
+	}
+	for i := range before {
+		if before[i].ResourceVersion != after[i].ResourceVersion {
+			t.Fatalf("the pass changed %s (%s -> %s); a group that matches the plan is left alone", before[i].Name, before[i].ResourceVersion, after[i].ResourceVersion)
+		}
+	}
+}
+
+// TestReconcile_GangGroupDeletedByHandIsRecreated: someone deletes a Ready
+// gang's PodGroup, and the cache has shown the deletion by the time the
+// pass runs, as it has on the pass the delete event brings. The pass
+// creates the group again, controlled by the replica and on the key the
+// gang's workers carry, and touches no pod.
+func TestReconcile_GangGroupDeletedByHandIsRecreated(t *testing.T) {
+	g := newGangReaders(t, 2)
+	g.deleteGroupByHand(1)
+	g.pass()
+	g.requireGroupOfGang(1)
+	g.requireGroupOfGang(0)
+	g.requireNoPodWrite()
+	if n := g.groupWrites.Count(); n != 1 {
+		t.Fatalf("the pass made %d PodGroup write(s), want the one create", n)
+	}
+}
+
+// TestReconcile_GangGroupDeletedByHandIsRecreatedOnceTheCacheShowsTheDeletion:
+// someone deletes a Ready gang's PodGroup, and a pass runs while the cache
+// still lists the group. That pass touches no pod, and the group is back
+// by the end of the pass after it, when the cache has caught up.
+func TestReconcile_GangGroupDeletedByHandIsRecreatedOnceTheCacheShowsTheDeletion(t *testing.T) {
+	g := newGangReaders(t, 2)
+	g.cacheServesLastListOnce()
+	g.deleteGroupByHand(0)
+	g.pass()
+	g.requireNoPodWrite()
+	g.pass()
+	g.requireGroupOfGang(0)
+	g.requireGroupOfGang(1)
+	g.requireNoPodWrite()
+}
+
+// requireGroupLists holds which reader served the owner's PodGroups over
+// the passes so far.
+func (g *gangReaders) requireGroupLists(cached, live int) {
+	g.t.Helper()
+	if g.cachedGroupLists != cached {
+		g.t.Errorf("PodGroup lists served by the cache: got %d, want %d", g.cachedGroupLists, cached)
+	}
+	if g.liveGroupLists != live {
+		g.t.Errorf("PodGroup lists served by the apiserver: got %d, want %d", g.liveGroupLists, live)
+	}
+}
+
+// TestReconcile_GangsAtRestReadNoPodGroupLive: two Ready gangs whose groups
+// match the plan. A pass reads the owner's PodGroups from the cache once
+// and asks the apiserver for none.
+func TestReconcile_GangsAtRestReadNoPodGroupLive(t *testing.T) {
+	g := newGangReaders(t, 2)
+	g.pass()
+	g.requireGroupLists(1, 0)
+	if n := g.groupWrites.Count(); n != 0 {
+		t.Fatalf("a pass over Ready gangs wrote %d PodGroup(s), want none", n)
+	}
+}
+
+// TestReconcile_GangGroupDeletedWhileTheCacheShowsItIsCreatedOnTheApiserversPicture:
+// someone deletes a Ready gang's PodGroup. The pass whose cache still lists
+// the group settles on the cache and asks the apiserver for nothing; the
+// pass after, whose cache shows the name free, reads the owner's groups
+// from the apiserver before it creates the group again.
+func TestReconcile_GangGroupDeletedWhileTheCacheShowsItIsCreatedOnTheApiserversPicture(t *testing.T) {
+	g := newGangReaders(t, 2)
+	g.cacheServesLastListOnce()
+	g.deleteGroupByHand(0)
+	g.pass()
+	g.requireGroupLists(1, 0)
+	if n := g.groupWrites.Count(); n != 0 {
+		t.Fatalf("the pass behind the deletion wrote %d PodGroup(s), want none", n)
+	}
+	g.pass()
+	g.requireGroupLists(2, 1)
+	g.requireGroupOfGang(0)
+	if n := g.groupWrites.Count(); n != 1 {
+		t.Fatalf("the passes made %d PodGroup write(s), want the one create", n)
+	}
+	g.requireNoPodWrite()
+}
+
+// TestReconcile_StaleSinglePodGroupIsDeletedOnTheApiserversInventory: a
+// group left at an Instance the plan has made single-pod is found in the
+// cache's inventory, and its deletion is decided on the apiserver's, read
+// once before it.
+func TestReconcile_StaleSinglePodGroupIsDeletedOnTheApiserversInventory(t *testing.T) {
+	ir := baselineIR("llama-engine", "podgroup-stale-single", 1)
+	pgName := query.PodGroupName(ir.Spec.ParentRef.Name, workloadtypes.ComponentEngine, 0)
+	pg := ownedPodGroupForIR(ir, pgName, 0)
+	pg.Finalizers = []string{"test.ome.io/hold"}
+	r, c := newReconciler(t, ir, pg)
+	reader := &podGroupListCountingReader{Reader: c}
+	r.APIReader = reader
+	r.GangSchedulingAvailable = true
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if reader.lists != 1 {
+		t.Fatalf("the deletion read the apiserver's PodGroups %d time(s), want once", reader.lists)
+	}
+	got := &schedulingv1alpha1.PodGroup{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pg), got); err != nil {
+		t.Fatalf("get the stale group: %v", err)
+	}
+	if got.DeletionTimestamp == nil {
+		t.Fatalf("the stale group was not deleted")
+	}
+}
+
+// TestReconcile_WithoutThePodGroupAPIAtStartGangsRunWithoutGroups: the
+// manager started on a cluster without the PodGroup API. A pass over two
+// Ready gangs asks neither reader for a PodGroup, writes none, and
+// publishes GangSchedulingUnavailable=True; the pods keep running.
+func TestReconcile_WithoutThePodGroupAPIAtStartGangsRunWithoutGroups(t *testing.T) {
+	g := newGangReadersWithoutThePodGroupAPI(t, 2)
+	g.pass()
+	g.requireCondition(metav1.ConditionTrue, workloadtypes.ReasonPodGroupCRDNotInstalled)
+	g.requireGroupLists(0, 0)
+	g.requireGroupWrites(0)
+	g.requireNoPodWrite()
+}
+
+// TestReconcile_PodGroupAPIRemovedUnderReadyGangsPublishesTheConditionAndGoesOn:
+// the PodGroup API is removed while two Ready gangs run. The pass finds
+// the names free in the cache, reads the apiserver before it would write,
+// is told there is no PodGroup API, and goes on as on a cluster without
+// it: no group written, no pod touched, GangSchedulingUnavailable=True.
+// The pass after reads the apiserver first and writes no status at all,
+// so the condition does not move on every pass.
+func TestReconcile_PodGroupAPIRemovedUnderReadyGangsPublishesTheConditionAndGoesOn(t *testing.T) {
+	g := newGangReaders(t, 2)
+	g.removeThePodGroupAPI()
+	g.pass()
+	g.requireCondition(metav1.ConditionTrue, workloadtypes.ReasonPodGroupCRDNotInstalled)
+	g.requireGroupLists(1, 1)
+	g.requireGroupWrites(0)
+	g.requireNoPodWrite()
+
+	before := g.replicaResourceVersion()
+	g.pass()
+	g.requireCondition(metav1.ConditionTrue, workloadtypes.ReasonPodGroupCRDNotInstalled)
+	if after := g.replicaResourceVersion(); after != before {
+		t.Fatalf("the pass after the API's removal wrote the replica's status (%s -> %s); nothing changed", before, after)
+	}
+	g.requireGroupLists(1, 2)
+	g.requireGroupWrites(0)
+	g.requireNoPodWrite()
+}
+
+// TestReconcile_PodGroupAPIReinstalledIsNoticedOnTheNextPass: the PodGroup
+// API was removed under two Ready gangs and is installed again, empty. The
+// next pass reads the apiserver first, finds the API back, writes both
+// groups again and publishes GangSchedulingUnavailable=False; the pass
+// after that reads the cache again.
+func TestReconcile_PodGroupAPIReinstalledIsNoticedOnTheNextPass(t *testing.T) {
+	g := newGangReaders(t, 2)
+	g.removeThePodGroupAPI()
+	g.pass()
+	g.pass()
+	g.reinstallThePodGroupAPI()
+	g.pass()
+	g.requireCondition(metav1.ConditionFalse, workloadtypes.ReasonGangSchedulingAvailable)
+	g.requireGroupOfGang(0)
+	g.requireGroupOfGang(1)
+	g.requireGroupWrites(2)
+	g.requireGroupLists(1, 3)
+	g.pass()
+	g.requireGroupLists(2, 3)
+	g.requireGroupWrites(2)
+	g.requireNoPodWrite()
+}
+
+// TestReconcile_ATransientPodGroupListErrorEndsThePassAndKeepsTheCondition:
+// a Ready gang's group was deleted by hand, so the pass reads the apiserver
+// before it writes the group again, and the apiserver answers that list
+// with a transient failure. The pass ends with that error and writes
+// nothing, the condition keeps saying gang scheduling is available, and
+// the pass after the failure writes the group.
+func TestReconcile_ATransientPodGroupListErrorEndsThePassAndKeepsTheCondition(t *testing.T) {
+	g := newGangReaders(t, 2)
+	g.deleteGroupByHand(0)
+	g.liveListFailure = apierrors.NewServiceUnavailable("the apiserver is busy")
+	if err := g.passMayFail(); err == nil || !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("pass under a transient PodGroup list failure: error %v, want the failure", err)
+	}
+	g.requireCondition(metav1.ConditionFalse, workloadtypes.ReasonGangSchedulingAvailable)
+	g.requireGroupWrites(0)
+	g.liveListFailure = nil
+	g.pass()
+	g.requireGroupOfGang(0)
+	g.requireGroupWrites(1)
+	g.requireNoPodWrite()
+}
+
+// replicaResourceVersion is the stored replica's resource version, which
+// moves on every status write.
+func (g *gangReaders) replicaResourceVersion() string {
+	g.t.Helper()
+	ir := &v1beta1.InferenceReplica{}
+	if err := g.base.Get(context.Background(), g.req.NamespacedName, ir); err != nil {
+		g.t.Fatalf("read the replica: %v", err)
+	}
+	return ir.ResourceVersion
+}
+
+// Changing a gang's scheduling key rebuilds it on the new key.
+
+// The topology key of a gang Component is part of its revision, so moving
+// it rolls every gang: the old pods are drained and deleted, and the gang is
+// built again on the new key. The PodGroup pass publishes the key, and the
+// engine renders the rebuilt gang on the key it published. Both decide on
+// the one pod list the pass takes from the cache.
+
+const (
+	gangKeyBefore = "topology.example.com/rack"
+	gangKeyAfter  = "topology.example.com/row"
+)
+
+// readyGangWithoutKey is a Ready one-worker gang on rev whose pods carry no
+// generated topology term and whose PodGroup records no topology annotation.
+func readyGangWithoutKey(ir *v1beta1.InferenceReplica, rev string) []client.Object {
+	objs := seedReadyGang(ir, rev, 1)
+	groupName := query.PodGroupName(ir.Spec.ParentRef.Name, workloadtypes.ComponentEngine, 0)
+	for _, obj := range objs {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			continue
+		}
+		pod.Labels[query.LabelPodGroup] = groupName
+	}
+	group := ownedPodGroupForIR(ir, groupName, 0)
+	group.Spec.MinMember = 2
+	return append(objs, group)
+}
+
+// readyGangOnKey is a Ready one-worker gang on the revision rev, built as
+// the engine builds one: the pods carry the group label, the worker carries
+// the generated term that names its leader on key, and the group records
+// key.
+func readyGangOnKey(ir *v1beta1.InferenceReplica, rev, key string) []client.Object {
+	objs := readyGangWithoutKey(ir, rev)
+	for _, obj := range objs {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			continue
+		}
+		if pod.Labels[query.LabelRunner] != workloadtypes.RunnerWorker {
+			continue
+		}
+		pod.Spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+				TopologyKey: key,
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+					constants.InferenceServicePodLabelKey: ir.Spec.ParentRef.Name,
+					constants.OMEComponentLabel:           string(workloadtypes.ComponentEngine),
+					query.LabelInstanceIdx:                "0",
+					query.LabelRunner:                     workloadtypes.RunnerLeader,
+				}},
+			}},
+		}}
+	}
+	group := objs[len(objs)-1].(*schedulingv1alpha1.PodGroup)
+	group.Annotations = map[string]string{query.AnnotationTopologyKey: key}
+	return objs
+}
+
+// gangGroupKey is the topology key the gang's PodGroup records.
+func gangGroupKey(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica) string {
+	t.Helper()
+	group := &schedulingv1alpha1.PodGroup{}
+	name := query.PodGroupName(ir.Spec.ParentRef.Name, workloadtypes.ComponentEngine, 0)
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ir.Namespace, Name: name}, group); err != nil {
+		t.Fatalf("get the gang's PodGroup: %v", err)
+	}
+	return group.Annotations[query.AnnotationTopologyKey]
+}
+
+// workerTermKeys lists the topology key of every required pod-affinity term
+// the stored worker pods carry, in store order.
+func workerTermKeys(pods []corev1.Pod) []string {
+	var keys []string
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Labels[query.LabelRunner] != workloadtypes.RunnerWorker || pod.Spec.Affinity == nil || pod.Spec.Affinity.PodAffinity == nil {
+			continue
+		}
+		for _, term := range pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution {
+			keys = append(keys, term.TopologyKey)
+		}
+	}
+	return keys
+}
+
+// deleteOldGang runs the roll until the old gang is gone from the store
+// and returns each pod as the engine deleted it: that is what a cache one
+// step behind still lists.
+func deleteOldGang(t *testing.T, r *Reconciler, base client.Client, ir *v1beta1.InferenceReplica) []corev1.Pod {
+	t.Helper()
+	var deleted []corev1.Pod
+	r.Client = interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if pod, ok := obj.(*corev1.Pod); ok {
+				stored := &corev1.Pod{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(pod), stored); err == nil {
+					deleted = append(deleted, *stored)
+				}
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	for pass := 0; pass < 4 && len(listPods(t, base, ir.Namespace)) > 0; pass++ {
+		r.Expectations = workloadtypes.NewExpectations() // the watch has confirmed the last pass's writes
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("drain pass %d: %v", pass, err)
+		}
+	}
+	if left := listPods(t, base, ir.Namespace); len(deleted) != 2 || len(left) != 0 {
+		t.Fatalf("premise: the roll must delete the old gang's two pods; deleted %d, %d still stored", len(deleted), len(left))
+	}
+	return deleted
+}
+
+// cacheListingOnce is a cache that lists pods on the first pod list and
+// the store's pods after that; served counts the lists of pods.
+func cacheListingOnce(base client.Client, pods []corev1.Pod, served *int) client.Client {
+	return interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			podList, ok := list.(*corev1.PodList)
+			if !ok || *served > 0 {
+				return c.List(ctx, list, opts...)
+			}
+			*served++
+			podList.Items = append([]corev1.Pod(nil), pods...)
+			return nil
+		},
+	})
+}
+
+// requireGangOnKey fails unless the store holds a leader and a worker on
+// revision rev, the worker's affinity term names key, and the group
+// records key.
+func requireGangOnKey(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica, rev, key string) {
+	t.Helper()
+	pods := listPods(t, c, ir.Namespace)
+	if len(pods) != 2 {
+		t.Fatalf("the rebuilt gang must have a leader and a worker, got %d pod(s)", len(pods))
+	}
+	for i := range pods {
+		if got := pods[i].Labels[query.LabelRevisionHash]; got != query.RevisionFromName(rev).Hash() {
+			t.Fatalf("pod %s carries revision hash %q, want the new revision's %q", pods[i].Name, got, query.RevisionFromName(rev).Hash())
+		}
+	}
+	if keys := workerTermKeys(pods); len(keys) != 1 || keys[0] != key {
+		t.Fatalf("the rebuilt worker's affinity term must name %q, got %v", key, keys)
+	}
+	if got := gangGroupKey(t, c, ir); got != key {
+		t.Fatalf("the group records %q after the rebuild, want %q", got, key)
+	}
+}
+
+// TestReconcile_GangKeyChangeRebuildsOnTheNewKeyFromOnePodList: the
+// operator moves the topology key of a one-worker gang. The roll deletes
+// the old pods. On the pass that follows, the cache still lists the deleted
+// pods when the pass takes its list and has caught up by the time anything
+// lists again; the apiserver lists none. The pass must create nothing and
+// its group must record the new key, so that the gang built on the next
+// pass carries the new key. A pass whose PodGroup pass and engine each
+// listed the cache would settle the group on the old pods and build the
+// gang on the old key, with the new revision's hash on it.
+func TestReconcile_GangKeyChangeRebuildsOnTheNewKeyFromOnePodList(t *testing.T) {
+	ir := gangWidthIR("llama-engine", "prod", 1, v1beta1.UpdateStrategyRecreatePod)
+	ir.Spec.TopologyKey = ptr.To(gangKeyBefore)
+	before := targetRevisionNameFor(t, ir)
+	objs := readyGangOnKey(ir, before, gangKeyBefore)
+	ir.Spec.TopologyKey = ptr.To(gangKeyAfter)
+	ir.Generation++
+	after := targetRevisionNameFor(t, ir)
+	if after == before {
+		t.Fatalf("premise: a key change must cut a new revision; both keys resolve to %s", before)
+	}
+	r, base := newReconciler(t, append([]client.Object{ir}, objs...)...)
+	r.GangSchedulingAvailable = true
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	ctx := context.Background()
+	deleted := deleteOldGang(t, r, base, ir)
+
+	staleLists := 0
+	r.Client = cacheListingOnce(base, deleted, &staleLists)
+	r.APIReader = base
+	r.Expectations = workloadtypes.NewExpectations()
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("the pass behind the deletes: %v", err)
+	}
+	if staleLists != 1 {
+		t.Fatalf("premise: the pass must take its pod list from the cache once; it took %d", staleLists)
+	}
+	if pods := listPods(t, base, ir.Namespace); len(pods) != 0 {
+		t.Fatalf("the pass whose cache still listed the deleted gang created %d pod(s), worker terms on %v; it must create none", len(pods), workerTermKeys(pods))
+	}
+	if key := gangGroupKey(t, base, ir); key != gangKeyAfter {
+		t.Fatalf("the group records %q once the gang is empty on the apiserver, want %q", key, gangKeyAfter)
+	}
+
+	// The cache has caught up: the gang is built on the new key.
+	r.Client = base
+	for pass := 0; pass < 4 && len(listPods(t, base, ir.Namespace)) < 2; pass++ {
+		r.Expectations = workloadtypes.NewExpectations()
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatalf("rebuild pass %d: %v", pass, err)
+		}
+	}
+	requireGangOnKey(t, base, ir, after, gangKeyAfter)
+}
+
+// Enabling topology on a live topology-free revision must not require its
+// pods to prove the new key. The old gang stays unannotated while it drains;
+// its replacement is rendered and admitted on the new key.
+func TestReconcile_GangKeyAddedToUnkeyedRevision(t *testing.T) {
+	ir := gangWidthIR("llama-engine", "prod", 1, v1beta1.UpdateStrategyRecreatePod)
+	oldRevision := revisionWithoutWidthFor(t, ir)
+	before := oldRevision.Name
+	route := routedLeaderSlice(ir, before)
+	objs := append(readyGangWithoutKey(ir, before), oldRevision, route)
+	ir.Spec.TopologyKey = ptr.To(gangKeyAfter)
+	ir.Generation++
+	after := targetRevisionNameFor(t, ir)
+	if after == before {
+		t.Fatalf("premise: adding a key must cut a new revision; both resolve to %s", before)
+	}
+	r, base := newReconciler(t, append([]client.Object{ir}, objs...)...)
+	r.GangSchedulingAvailable = true
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	ctx := context.Background()
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("start draining the routed leader: %v", err)
+	}
+	if pods := listPods(t, base, ir.Namespace); len(pods) != 2 {
+		t.Fatalf("while the Service lists the leader, want both old pods, got %d", len(pods))
+	}
+	row := instanceRow(t, base, ir)
+	if row.Operation == nil || row.Operation.Step != "Drain" || row.Operation.TargetRevision != after || row.RunningRevision != before {
+		t.Fatalf("the old gang must still be draining toward its replacement, got %+v", row)
+	}
+	if key := gangGroupKey(t, base, ir); key != "" {
+		t.Fatalf("the old pods still stand on the unkeyed revision, got group key %q", key)
+	}
+	if err := base.Delete(ctx, route); err != nil {
+		t.Fatal(err)
+	}
+	deleteOldGang(t, r, base, ir)
+
+	r.Client = base
+	for pass := 0; pass < 4 && len(listPods(t, base, ir.Namespace)) < 2; pass++ {
+		r.Expectations = workloadtypes.NewExpectations()
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatalf("rebuild pass %d: %v", pass, err)
+		}
+	}
+	requireGangOnKey(t, base, ir, after, gangKeyAfter)
+}
+
+func routedLeaderSlice(ir *v1beta1.InferenceReplica, revision string) *discoveryv1.EndpointSlice {
+	leader := podForIR(ir, 0, workloadtypes.RunnerLeader, 0, true, true)
+	leader.Labels[query.LabelRevisionHash] = query.RevisionFromName(revision).Hash()
+	slice := sliceForIRPod(ir, leader, true)
+	slice.Name += "-routed"
+	slice.Labels[discoveryv1.LabelServiceName] = query.RoutedServiceForPod(ir.NamePrefix(), workloadtypes.ComponentEngine, leader)
+	return slice
+}
+
+func TestGangWithoutRecordedTopologyWaitsForItsWorker(t *testing.T) {
+	ir := gangWidthIR("model-engine", "team-a", 1, v1beta1.UpdateStrategyRecreatePod)
+	old := revisionWithoutWidthFor(t, ir)
+	objects := readyGangOnKey(ir, old.Name, gangKeyBefore)
+	group := objects[len(objects)-1].(*schedulingv1alpha1.PodGroup)
+	delete(group.Annotations, query.AnnotationTopologyKey)
+	ir.Spec.TopologyKey = ptr.To(gangKeyAfter)
+	ir.Generation++
+	r, base := newReconciler(t, append([]client.Object{ir, old}, objects...)...)
+	r.GangSchedulingAvailable = true
+	pods := listPods(t, base, ir.Namespace)
+	if keys := workerTermKeys(pods); len(keys) != 1 || keys[0] != gangKeyBefore {
+		t.Fatalf("the live worker must start on the original key, got %v", keys)
+	}
+	for i := range pods {
+		if pods[i].Labels[query.LabelRunner] == workloadtypes.RunnerWorker {
+			if err := base.Delete(t.Context(), &pods[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)})
+	if err == nil || !strings.Contains(err.Error(), "cannot prove active topology") {
+		t.Fatalf("a leader alone cannot show which key its missing worker used, got %v", err)
+	}
+	if pods := listPods(t, base, ir.Namespace); len(pods) != 1 || pods[0].Labels[query.LabelRunner] != workloadtypes.RunnerLeader {
+		t.Fatalf("want the original leader to wait for proof of the key, got %d pods", len(pods))
+	}
+}
+
+// Repair decisions use the time of the pass and the version on the failed pod.
+
+var passClockStart = time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC).Add(500 * time.Millisecond)
+
+// One pod spends the last retry while another needs a repair. A second
+// passes between those writes. The next pass must respect the hold.
+func TestReconcile_SamePassHoldAndOpenAcrossASecondBoundary_StopsTheRepair(t *testing.T) {
+	testSamePassRepair(t, nil, false)
+}
+
+func TestReconcile_StopsTheRepairOfTheVersionOnTheFailedPod(t *testing.T) {
+	t.Run("status has no version", func(t *testing.T) {
+		testSamePassRepair(t, ptr.To(""), false)
+	})
+	t.Run("a paused rollout still reports the older version", func(t *testing.T) {
+		testSamePassRepair(t, ptr.To("example-older"), true)
+	})
+}
+
+func testSamePassRepair(t *testing.T, recordedVersion *string, paused bool) {
+	t.Helper()
+	ir := baselineIR("llama-engine", "prod", 2)
+	ir.Spec.Lifecycle = &v1beta1.LifecycleSpec{
+		RestartPolicy: ptr.To(v1beta1.InstanceRestartPolicyRecreateInstance),
+	}
+	r, c := newReconciler(t, ir)
+	r.Recorder = record.NewFakeRecorder(64)
+	withLifecycleConfig(r, `{"instanceReadyTimeout":"30m","updateRetry":{"maxAttempts":3,"initialDelay":"1h","maxDelay":"2h","multiplier":2}}`)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: ir.Name, Namespace: ir.Namespace}}
+
+	rev := settleRevisionWithTwoPods(t, r, c, req, ir)
+	if paused {
+		stored := storedIR(t, c, ir)
+		stored.Spec.Paused = true
+		if err := c.Update(t.Context(), stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readySince := metav1.NewTime(passClockStart.Add(-time.Hour))
+	stagePassClockPods(t, c, ir, rev, readySince)
+	seedPassClockRevisions(t, c, ir, rev, ptr.Deref(recordedVersion, rev), readySince)
+
+	clk := clocktesting.NewFakeClock(passClockStart)
+	r.Clock = clk
+	r.Client = stepAfterRetryHold(t, c, rev, clk)
+	r.Expectations = workloadtypes.NewExpectations()
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("pass 1 Reconcile: %v", err)
+	}
+	afterFirst := storedIR(t, c, ir)
+	block := retryBlockFor(t, afterFirst, rev)
+	firstRows := rowsByIndex(t, afterFirst)
+	if block.State != v1beta1.RetryBlockHeld || block.AttemptsStarted != 3 {
+		t.Fatalf("the first pass left the record %q at %d attempts, want Held at 3", block.State, block.AttemptsStarted)
+	}
+	if firstRows[0].Phase != v1beta1.OMENativeInstanceFailed {
+		t.Fatalf("Instance 0 reads %q, want Failed under the held record", firstRows[0].Phase)
+	}
+	if firstRows[1].Phase != v1beta1.OMENativeInstanceRestarting || firstRows[1].Operation == nil {
+		t.Fatalf("Instance 1 reads %+v, want an open repair", firstRows[1])
+	}
+	if got := firstRows[1].RunningRevision; got != rev {
+		t.Fatalf("repair selected %q, want the version on the failed pod %q", got, rev)
+	}
+	if got := len(podsOfInstance(t, c, 1)); got != 0 {
+		t.Fatalf("the first pass left %d Instance 1 pod(s), want the Failed pod deleted and nothing created", got)
+	}
+	opened := firstRows[1].Operation.StartedAt.Time
+	if held := block.LastFailureAt.Time; !held.Equal(opened) {
+		t.Errorf("one pass wrote two clock readings: the hold at %v, the repair opening at %v", held, opened)
+	}
+	if elapsed := clk.Since(passClockStart); elapsed != time.Second {
+		t.Fatalf("the clock advanced by %v between the hold and the repair, want one second", elapsed)
+	}
+
+	// The API server keeps whole seconds only: what the next pass reads is
+	// the truncated pair, as on a cluster.
+	truncatePassClockTimes(t, c, afterFirst)
+
+	r.Expectations = workloadtypes.NewExpectations()
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("pass 2 Reconcile: %v", err)
+	}
+	secondRows := rowsByIndex(t, storedIR(t, c, ir))
+	if row := secondRows[1]; row.Phase != v1beta1.OMENativeInstanceFailed || row.Operation != nil {
+		t.Errorf("Instance 1 reads phase %q operation %+v, want Failed with no operation: the repair stops before its first create", row.Phase, row.Operation)
+	}
+	if got := len(podsOfInstance(t, c, 1)); got != 0 {
+		t.Errorf("the second pass built %d Instance 1 pod(s) on the held revision %s, want none", got, rev)
+	}
+}
+
+func TestReconcile_RepairKeepsTheCurrentVersionFromLiveStatus(t *testing.T) {
+	t.Run("cache has an older instance version", func(t *testing.T) {
+		testRepairFromLiveStatus(t, false, false)
+	})
+	t.Run("cache has no current component version", func(t *testing.T) {
+		testRepairFromLiveStatus(t, true, false)
+	})
+	t.Run("cache has no current component version after an earlier stop", func(t *testing.T) {
+		testRepairFromLiveStatus(t, true, true)
+	})
+}
+
+func testRepairFromLiveStatus(t *testing.T, componentVersionMissing, stoppedEarlier bool) {
+	t.Helper()
+	ir := baselineIR("example-engine", "prod", 2)
+	ir.Spec.Lifecycle = &v1beta1.LifecycleSpec{RestartPolicy: ptr.To(v1beta1.InstanceRestartPolicyRecreateInstance)}
+	targetImage := ir.Spec.Runners[0].Template.Spec.Containers[0].Image
+	const currentImage = "registry.example.com/runtime:v1"
+	ir.Spec.Runners[0].Template.Spec.Containers[0].Image = currentImage
+	r, c := newReconciler(t, ir)
+	withLifecycleConfig(r, `{"instanceReadyTimeout":"30m","updateRetry":{"maxAttempts":3,"initialDelay":"1h","maxDelay":"2h","multiplier":2}}`)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	current := settleRevisionWithTwoPods(t, r, c, req, ir)
+
+	edit := storedIR(t, c, ir)
+	edit.Spec.Runners[0].Template.Spec.Containers[0].Image = targetImage
+	edit.Spec.Paused = true
+	edit.Generation++
+	if err := c.Update(t.Context(), edit); err != nil {
+		t.Fatal(err)
+	}
+	target := reconcileIR(t, r, c, req.NamespacedName, "record the target version").Status.UpdateRevision
+	if target == "" || target == current {
+		t.Fatalf("expected two versions, got %q and %q", current, target)
+	}
+	ready := metav1.NewTime(passClockStart.Add(-time.Hour))
+	stagePassClockPods(t, c, ir, target, ready)
+	seedPassClockRevisions(t, c, ir, target, current, ready)
+	stored := storedIR(t, c, ir)
+	stored.Status.CurrentRevision = current
+	if stoppedEarlier {
+		held := metav1.NewTime(passClockStart.Add(-time.Second))
+		b := &stored.Status.RetryBlocks[0]
+		b.State, b.LastFailureAt, b.AttemptsStarted, b.NextRetryAt = v1beta1.RetryBlockHeld, &held, 3, nil
+	}
+	if err := c.Status().Update(t.Context(), stored); err != nil {
+		t.Fatal(err)
+	}
+
+	clk := clocktesting.NewFakeClock(passClockStart)
+	r.Clock = clk
+	cache := c
+	if !stoppedEarlier {
+		cache = stepAfterRetryHold(t, c, target, clk)
+	}
+	r.Client = withOlderVersionOnce(t, cache, componentVersionMissing)
+	r.Expectations = workloadtypes.NewExpectations()
+	first := reconcileIR(t, r, c, req.NamespacedName, "open the repair")
+	if b := retryBlockFor(t, first, target); b.State != v1beta1.RetryBlockHeld || b.AttemptsStarted != 3 {
+		t.Fatalf("expected the third failure to stop retries on the target, got %+v", b)
+	}
+	if row := rowsByIndex(t, first)[1]; row.Operation == nil || row.RunningRevision != current {
+		t.Errorf("the open repair should keep current version %q, got %+v", current, row)
+	}
+	r.Client = c
+	r.Expectations = workloadtypes.NewExpectations()
+	reconcileIR(t, r, c, req.NamespacedName, "rebuild on the current version")
+	pods := podsOfInstance(t, c, 1)
+	if len(pods) != 1 {
+		t.Fatalf("built %d replacement pods, want one", len(pods))
+	}
+	if got := pods[0].Labels[query.LabelRevisionHash]; got != query.RevisionFromName(current).Hash() || pods[0].Spec.Containers[0].Image != currentImage {
+		t.Errorf("replacement has version %q and image %q, want %q and %q", got, pods[0].Spec.Containers[0].Image, current, currentImage)
+	}
+}
+
+func withOlderVersionOnce(t *testing.T, c client.Client, componentVersionMissing bool) client.Client {
+	t.Helper()
+	sent := false
+	t.Cleanup(func() {
+		if !sent {
+			t.Error("expected the pass to read the older version from the cache")
+		}
+	})
+	return interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, store client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			err := store.Get(ctx, key, obj, opts...)
+			replica, ok := obj.(*v1beta1.InferenceReplica)
+			if err != nil || !ok || sent {
+				return err
+			}
+			row := statusByIndex(replica.Status.InstanceStatuses, 1)
+			if row == nil {
+				t.Fatal("expected a stored version for instance 1")
+			}
+			if componentVersionMissing {
+				replica.Status.CurrentRevision = ""
+			} else {
+				row.RunningRevision = "example-older"
+			}
+			sent = true
+			return nil
+		},
+	})
+}
+
+// Advance the clock after the store accepts the hold and before the repair opens.
+func stepAfterRetryHold(t *testing.T, c client.Client, rev string, clk *clocktesting.FakeClock) client.Client {
+	t.Helper()
+	advanced := false
+	return interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, store client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			err := store.SubResource(sub).Update(ctx, obj, opts...)
+			ir, ok := obj.(*v1beta1.InferenceReplica)
+			if err != nil || advanced || sub != "status" || !ok {
+				return err
+			}
+			if retryBlockFor(t, ir, rev).State == v1beta1.RetryBlockHeld {
+				if row := statusByIndex(ir.Status.InstanceStatuses, 1); row == nil || row.Operation != nil {
+					t.Fatalf("the repair must still be waiting to open when the hold is written, got %+v", row)
+				}
+				clk.Step(time.Second)
+				advanced = true
+			}
+			return nil
+		},
+	})
+}
+
+// settleRevisionWithTwoPods runs passes until the replica owns its revision
+// and one pod per Instance, and returns the revision both run.
+func settleRevisionWithTwoPods(t *testing.T, r *Reconciler, c client.Client, req ctrl.Request, ir *v1beta1.InferenceReplica) string {
+	t.Helper()
+	for i := 0; i < 8; i++ {
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("settle Reconcile: %v", err)
+		}
+		fresh := storedIR(t, c, ir)
+		if fresh.Status.UpdateRevision != "" && len(allPods(t, c)) == 2 {
+			return fresh.Status.UpdateRevision
+		}
+	}
+	t.Fatalf("no revision with two pods after settling: %+v", storedIR(t, c, ir).Status)
+	return ""
+}
+
+// stagePassClockPods replaces the settled pods: Instance 0's runner waits
+// in a crash loop after Ready, Instance 1's pod sits Failed.
+func stagePassClockPods(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica, rev string, readySince metav1.Time) {
+	t.Helper()
+	ctx := context.Background()
+	for _, idx := range []int32{0, 1} {
+		for _, p := range podsOfInstance(t, c, idx) {
+			if err := c.Delete(ctx, &p); err != nil {
+				t.Fatalf("delete settled pod %s: %v", p.Name, err)
+			}
+		}
+	}
+	hash := query.RevisionFromName(rev).Hash()
+	crashAt := readySince.Add(20 * time.Minute)
+	down := podForIR(ir, 0, string(v1beta1.RunnerNameDefault), 0, false, false)
+	down.Labels[query.LabelRevisionHash] = hash
+	down.CreationTimestamp = metav1.NewTime(readySince.Add(-5 * time.Minute))
+	down.Status.Phase = corev1.PodRunning
+	down.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: constants.MainContainerName, Ready: false, RestartCount: 1,
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode: 1, Reason: "Error",
+			StartedAt:  metav1.NewTime(crashAt.Add(-10 * time.Second)),
+			FinishedAt: metav1.NewTime(crashAt),
+		}},
+	}}
+	down.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.ContainersReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(crashAt)},
+		{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(crashAt)},
+	}
+	deathAt := readySince.Add(25 * time.Minute)
+	failed := podForIR(ir, 1, string(v1beta1.RunnerNameDefault), 0, false, false)
+	failed.Labels[query.LabelRevisionHash] = hash
+	failed.CreationTimestamp = metav1.NewTime(readySince.Add(-5 * time.Minute))
+	failed.Status.Phase = corev1.PodFailed
+	failed.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: constants.MainContainerName, Ready: false,
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode: 1, Reason: "Error",
+			StartedAt:  metav1.NewTime(deathAt.Add(-10 * time.Second)),
+			FinishedAt: metav1.NewTime(deathAt),
+		}},
+	}}
+	failed.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.ContainersReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(deathAt)},
+		{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(deathAt)},
+	}
+	for _, p := range []*corev1.Pod{down, failed} {
+		if err := c.Create(ctx, p); err != nil {
+			t.Fatalf("create staged pod %s: %v", p.Name, err)
+		}
+	}
+}
+
+// seedPassClockRows writes both Instances Ready on the revision, before the
+// staged faults, and the revision's retry record two attempts in with its
+// next attempt running, so the staged crash counts the third and holds.
+func seedPassClockRows(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica, rev string, readySince metav1.Time) {
+	t.Helper()
+	seedPassClockRevisions(t, c, ir, rev, rev, readySince)
+}
+
+func seedPassClockRevisions(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica, rev, secondRevision string, readySince metav1.Time) {
+	t.Helper()
+	fresh := storedIR(t, c, ir)
+	since := readySince
+	fresh.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: rev, PodCount: 1, ReadySince: &since},
+		{Index: 1, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: secondRevision, PodCount: 1, ReadySince: &since},
+	}
+	first := metav1.NewTime(readySince.Add(-2 * time.Hour))
+	last := metav1.NewTime(readySince.Add(-90 * time.Minute))
+	due := metav1.NewTime(readySince.Add(-time.Hour))
+	fresh.Status.RetryBlocks = []v1beta1.RetryBlock{{
+		TargetRevision: rev, State: v1beta1.RetryBlockRetryInProgress, AttemptsStarted: 2,
+		FirstFailureAt: &first, LastFailureAt: &last, NextRetryAt: &due, Reason: "Error",
+	}}
+	if err := c.Status().Update(context.Background(), fresh); err != nil {
+		t.Fatalf("seed the rows: %v", err)
+	}
+}
+
+// truncatePassClockTimes drops the sub-second part of the two times the
+// stop compares, as the API server's round trip does.
+func truncatePassClockTimes(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica) {
+	t.Helper()
+	at := func(tm metav1.Time) metav1.Time { return metav1.NewTime(tm.Truncate(time.Second)) }
+	for i := range ir.Status.InstanceStatuses {
+		if op := ir.Status.InstanceStatuses[i].Operation; op != nil {
+			op.StartedAt = at(op.StartedAt)
+		}
+	}
+	for i := range ir.Status.RetryBlocks {
+		if ts := ir.Status.RetryBlocks[i].FirstFailureAt; ts != nil {
+			truncated := at(*ts)
+			ir.Status.RetryBlocks[i].FirstFailureAt = &truncated
+		}
+		if ts := ir.Status.RetryBlocks[i].LastFailureAt; ts != nil {
+			truncated := at(*ts)
+			ir.Status.RetryBlocks[i].LastFailureAt = &truncated
+		}
+	}
+	if err := c.Status().Update(context.Background(), ir); err != nil {
+		t.Fatalf("truncate the times: %v", err)
+	}
+}
+
+// storedIR reads the replica back off the fake client.
+func storedIR(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica) *v1beta1.InferenceReplica {
+	t.Helper()
+	fresh := &v1beta1.InferenceReplica{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(ir), fresh); err != nil {
+		t.Fatalf("get IR: %v", err)
+	}
+	return fresh
+}
+
+// rowsByIndex indexes the stored Instance rows by their index.
+func rowsByIndex(t *testing.T, ir *v1beta1.InferenceReplica) map[int32]v1beta1.OMENativeInstanceStatus {
+	t.Helper()
+	rows := map[int32]v1beta1.OMENativeInstanceStatus{}
+	for _, s := range ir.Status.InstanceStatuses {
+		rows[s.Index] = s
+	}
+	if len(rows) != 2 {
+		t.Fatalf("instance statuses: %+v, want one row per Instance", ir.Status.InstanceStatuses)
+	}
+	return rows
+}
+
+// retryBlockFor returns the stored retry record of the revision.
+func retryBlockFor(t *testing.T, ir *v1beta1.InferenceReplica, rev string) v1beta1.RetryBlock {
+	t.Helper()
+	for _, b := range ir.Status.RetryBlocks {
+		if b.TargetRevision == rev {
+			return b
+		}
+	}
+	t.Fatalf("no retry record for %s in %+v", rev, ir.Status.RetryBlocks)
+	return v1beta1.RetryBlock{}
+}
+
+// allPods lists every pod of the test namespace.
+func allPods(t *testing.T, c client.Client) []corev1.Pod {
+	t.Helper()
+	pods := &corev1.PodList{}
+	if err := c.List(context.Background(), pods, client.InNamespace("prod")); err != nil {
+		t.Fatalf("list pods: %v", err)
+	}
+	return pods.Items
+}
+
+// podsOfInstance lists the pods the Instance index label names.
+func podsOfInstance(t *testing.T, c client.Client, idx int32) []corev1.Pod {
+	t.Helper()
+	var out []corev1.Pod
+	for _, p := range allPods(t, c) {
+		if p.Labels[query.LabelInstanceIdx] == intToLabel(int64(idx)) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// A paused rollout finishes the batch that its group already started.
+
+// pausedTwelveEight pauses a group of 12 prefill and 8 decode Instances that updates decoders first.
+// The caller sets how many new decoders serve and the prefill replica's last hold.
+func pausedTwelveEight(t *testing.T, newDecoders int32, hold *v1beta1.RolloutHold) (*Reconciler, client.Client, client.ObjectKey) {
+	t.Helper()
+	tenPercent := &v1beta1.LifecycleSpec{UpdateStrategy: &v1beta1.UpdateStrategy{
+		Type:          v1beta1.UpdateStrategyRecreatePod,
+		RollingUpdate: &v1beta1.RollingUpdate{MaxUnavailable: ptr.To(intstr.FromString("10%"))},
+	}}
+	engine := baselineIR("llama-engine", "default", 12)
+	engine.Spec.Lifecycle = tenPercent
+	target := targetRevisionNameFor(t, engine)
+	engine.Status.CurrentRevision = "llama-engine-prior"
+	engine.Status.ObservedGeneration = 1
+	engine.Status.Replicas, engine.Status.ReadyReplicas, engine.Status.ServingReplicas = 12, 12, 12
+	if hold != nil {
+		engine.Status.UpdateRevision = target
+		hold.Target = target
+		engine.Status.RolloutHold = hold
+	}
+	objs := []client.Object{}
+	for idx := int32(0); idx < 12; idx++ {
+		engine.Status.InstanceStatuses = append(engine.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+			Index: idx, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: "llama-engine-prior",
+			PodCount: 1, ServingPodCount: 1,
+		})
+		pod := podForIR(engine, idx, "default", 0, true, true)
+		objs = append(objs, pod, sliceForIRPod(engine, pod, true))
+	}
+
+	decoder := baselineIR("llama-decoder", "default", 8)
+	decoder.Spec.Component = v1beta1.DecoderComponent
+	decoder.Spec.Lifecycle = tenPercent
+	decoder.Status.CurrentRevision = "llama-decoder-prior"
+	decoder.Status.UpdateRevision = "llama-decoder-target"
+	decoder.Status.ObservedGeneration = 1
+	decoder.Status.Replicas, decoder.Status.ReadyReplicas, decoder.Status.ServingReplicas = 8, 8, 8
+	decoder.Status.UpdatedReplicas, decoder.Status.UpdatedReadyReplicas = newDecoders, newDecoders
+	for idx := int32(0); idx < 8; idx++ {
+		running := "llama-decoder-prior"
+		if idx < newDecoders {
+			running = decoder.Status.UpdateRevision
+		}
+		decoder.Status.InstanceStatuses = append(decoder.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+			Index: idx, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: running, PodCount: 1, ServingPodCount: 1,
+		})
+	}
+
+	parent := withRecordedRun(&v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "llama", Namespace: "default", Generation: 1,
+			Annotations: map[string]string{constants.PausedRolloutAnnotation: "true"},
+		},
+		Spec: v1beta1.InferenceServiceSpec{Rollout: &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+			Components:    []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+			RollingUpdate: &v1beta1.GroupRollingUpdate{MaxUnavailable: ptr.To(intstr.FromString("10%"))},
+			MaintainRatio: &v1beta1.MaintainRatio{Tolerance: ptr.To(int32(20))},
+		}}}},
+	})
+	// The run records both sides moving to a new revision, as the service controller records a push.
+	parent.Status.Rollout.ActiveRun.TargetRevisions = []v1beta1.RolloutRunTarget{
+		{Component: v1beta1.EngineComponent, Revision: query.RevisionHashFromControllerRevisionName(target), StableRevision: "prior"},
+		{Component: v1beta1.DecoderComponent, Revision: query.RevisionHashFromControllerRevisionName(decoder.Status.UpdateRevision), StableRevision: "prior"},
+	}
+	objs = append(objs, engine, decoder, parent)
+	r, c := newReconciler(t, objs...)
+	withLifecycleConfig(r, `{"prefillDecodeRoll":{"keepRatio":true,"firstSide":"decoder"}}`)
+	return r, c, client.ObjectKeyFromObject(engine)
+}
+
+// startedPrefillIndexes lists the prefill Instances with an update attempt
+// open.
+func startedPrefillIndexes(ir *v1beta1.InferenceReplica) []int32 {
+	var out []int32
+	for idx := int32(0); idx < 12; idx++ {
+		if row := statusByIndex(ir.Status.InstanceStatuses, idx); row != nil && row.Operation != nil && row.Operation.Type == v1beta1.InstanceOperationUpdate {
+			out = append(out, idx)
+		}
+	}
+	return out
+}
+
+// After the first new decoder serves, two prefill starts finish the batch.
+// The next pass must keep batch 2 waiting.
+func TestReconcile_PausedRollFinishesTheBatchItsGroupHadBegun(t *testing.T) {
+	r, c, key := pausedTwelveEight(t, 1, nil)
+	got := reconcileIR(t, r, c, key, "the prefill side's pass under the pause")
+	if started := startedPrefillIndexes(got); len(started) != 2 || started[0] != 0 || started[1] != 1 {
+		t.Fatalf("the pause landed after the first new decoder served, so the prefill's half of batch 1 (two Instances) opens under it and nothing more; got starts on %v", started)
+	}
+	got = reconcileIR(t, r, c, key, "the next pass under the pause")
+	if started := startedPrefillIndexes(got); len(started) != 2 {
+		t.Fatalf("with batch 1's prefill half open nothing of batch 2 starts under the pause; got starts on %v", started)
+	}
+}
+
+// When the pause arrives before any start, the earlier budget hold is stale.
+func TestReconcile_PausedRollClearsTheHoldWrittenBeforeThePause(t *testing.T) {
+	hold := &v1beta1.RolloutHold{
+		Gate:   v1beta1.RolloutHoldGateBudget,
+		Reason: "unavailable budget 2 exhausted (current 2, in-flight 0, would become 3)",
+		Since:  metav1.Now(),
+	}
+	r, c, key := pausedTwelveEight(t, 0, hold)
+	got := reconcileIR(t, r, c, key, "the prefill side's pass under the pause")
+	if started := startedPrefillIndexes(got); len(started) != 0 {
+		t.Fatalf("with nothing started before the pause no batch is open, so nothing starts under it; got starts on %v", started)
+	}
+	if got.Status.RolloutHold != nil {
+		t.Fatalf("the hold written before the pause must clear on the first paused pass, the pause being the roll's hold; got %+v", got.Status.RolloutHold)
+	}
+}
+
+// Promotion and status publication reuse the pod list at the end of a pass.
+
+var updatePodBucketsGoldens = flag.Bool("update-pod-buckets", false, "re-record testdata/pod_buckets_allocations.json from this run")
+
+// podBucketsFixture is a replica at rest whose pass took its pods once, as
+// the engine takes them, with the two readers of that list at the end of
+// the pass: the current-revision promotion and the status write.
+type podBucketsFixture struct {
+	*publicationFixture
+	// pods is the list the pass took, the slice every reader of the pass
+	// is handed.
+	pods []*corev1.Pod
+}
+
+// newPodBucketsFixture builds the replica, takes the pass's list and keeps
+// the slice the list hands out.
+func newPodBucketsFixture(tb testing.TB, shape publicationShape) *podBucketsFixture {
+	tb.Helper()
+	f := &podBucketsFixture{publicationFixture: newPublicationFixture(tb, shape)}
+	f.takeThePassList(tb)
+	pods, err := f.pass.cachedPods.Pods(context.Background(), componentPodLister(f.pass.reconciler.Client, f.pass.ir))
+	if err != nil {
+		tb.Fatalf("the pass's list: %v", err)
+	}
+	f.pods = pods
+	return f
+}
+
+// promotion is the current-revision promotion over the pass's list, read
+// through the list's buckets by Instance; at rest it finds the current
+// revision already the spec target.
+func (f *podBucketsFixture) promotion(tb testing.TB) {
+	tb.Helper()
+	buckets := f.pass.cachedPods.ByInstance(f.pods, query.BucketPodsByInstanceIdx)
+	if ended, _, err := f.pass.promoteCurrentRevision(context.Background(), nil, buckets); ended || err != nil {
+		tb.Fatalf("promotion: ended=%t err=%v", ended, err)
+	}
+}
+
+// statusWrite is the status write over the pass's list; at rest it
+// publishes what the replica already shows and writes nothing.
+func (f *podBucketsFixture) statusWrite(tb testing.TB) {
+	tb.Helper()
+	p := f.pass
+	if _, err := p.reconciler.aggregateAndWriteStatus(context.Background(), p.ir, f.pods, p.cachedPods, p.plan, p.specTarget, p.nodes, p.holdObserved, p.hold, p.instancesAtStart); err != nil {
+		tb.Fatalf("status write: %v", err)
+	}
+}
+
+// checkAtRest holds what the end of a pass at rest does over the pass's
+// list: the promotion and the status write each list nothing and write
+// nothing, and so does the publication that runs both.
+func (f *podBucketsFixture) checkAtRest(t *testing.T, shape publicationShape) {
+	t.Helper()
+	listsBefore, writesBefore := f.podLists.Count(), f.writes.Count()
+	f.promotion(t)
+	f.statusWrite(t)
+	lists, writes := f.publishCounting(t)
+	if f.podLists.Count() != listsBefore || f.writes.Count() != writesBefore || lists != 0 || writes != 0 {
+		t.Errorf("%s: the end of the pass listed %d times and wrote %d times; at rest it lists and writes nothing",
+			shape.name, f.podLists.Count()-listsBefore, f.writes.Count()-writesBefore)
+	}
+}
+
+// BenchmarkPodBucketsAtTheEndOfThePass is the cost of the promotion, the
+// status write and the publication that runs both over the pass's list,
+// per shape.
+func BenchmarkPodBucketsAtTheEndOfThePass(b *testing.B) {
+	for _, shape := range publicationShapes() {
+		f := newPodBucketsFixture(b, shape)
+		sites := []struct {
+			name string
+			run  func()
+		}{
+			{name: "promotion", run: func() { f.promotion(b) }},
+			{name: "status-write", run: func() { f.statusWrite(b) }},
+			{name: "pass-tail", run: func() { f.publish(b) }},
+		}
+		for _, site := range sites {
+			b.Run(shape.name+"/"+site.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					site.run()
+				}
+			})
+		}
+	}
+}
+
+// TestPodBucketsAtTheEndOfThePassStayWithinBudget holds the allocations
+// and the bytes of the two readers of the pass's pods at the end of a pass
+// at rest, each measured alone, and of the publication that runs both, to
+// the recorded golden: the current-revision promotion and the status
+// write, each over the list the pass took, at 1,000 and 4,000 Instances.
+// Beside the golden: each lists nothing and writes nothing.
+func TestPodBucketsAtTheEndOfThePassStayWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "pod_buckets_allocations.json"), *updatePodBucketsGoldens)
+	defer golden.Close()
+	for _, shape := range publicationShapes() {
+		f := newPodBucketsFixture(t, shape)
+		f.checkAtRest(t, shape)
+		golden.Check(shape.name+"/promotion/allocations", func() { f.promotion(t) })
+		golden.CheckBytes(shape.name+"/promotion/bytes", func() { f.promotion(t) })
+		golden.Check(shape.name+"/status-write/allocations", func() { f.statusWrite(t) })
+		golden.CheckBytes(shape.name+"/status-write/bytes", func() { f.statusWrite(t) })
+		golden.Check(shape.name+"/pass-tail/allocations", func() { f.publish(t) })
+		golden.CheckBytes(shape.name+"/pass-tail/bytes", func() { f.publish(t) })
+	}
+}
+
+// Status publication accounts for pod writes made during the pass.
+
+var updatePublicationGoldens = flag.Bool("update-publication", false, "re-record testdata/publication_allocations.json from this run")
+
+// publicationShapes are the budget's shapes: the largest reference
+// replica at 4,000 Instances and a quarter of it.
+func publicationShapes() []publicationShape {
+	return []publicationShape{
+		{name: "readySince/1000", instances: 1000},
+		{name: "readySince/4000", instances: 4000},
+	}
+}
+
+// newPublicationFixture stores the replica in the column form production
+// writes, its pods bound over the nodes with every pod serving and a Ready
+// endpoint, and the pass's copy decoded from the cache as Reconcile reads
+// it. The publication is run until one writes nothing, so the measured one
+// is the steady one.
+func newPublicationFixture(tb testing.TB, shape publicationShape) *publicationFixture {
+	tb.Helper()
+	ir := publicationReplica(shape)
+	f := buildPublicationFixture(tb, shape.name, ir, publicationPods(ir, shape.instances))
+	f.settle(tb)
+	return f
+}
+
+// BenchmarkPublication is the cost of the publication at the end of one
+// pass over a replica at rest at fleet size, with the pod lists it makes
+// beside the time.
+func BenchmarkPublication(b *testing.B) {
+	for _, shape := range publicationShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newPublicationFixture(b, shape)
+			b.ReportAllocs()
+			start := f.podLists.Count()
+			b.ResetTimer()
+			for b.Loop() {
+				f.publish(b)
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(f.podLists.Count()-start)/float64(b.N), "pod-lists/op")
+		})
+	}
+}
+
+// TestPublicationStaysWithinBudget holds the allocations and the bytes of
+// the publication at the end of one pass over a replica at rest, at 1,000
+// and 4,000 Instances, to the recorded golden, and its pod lists: one when
+// the pass listed no pods before it, since the promotion and the status
+// write decide from the same list, and none when the pass took the pods
+// and wrote none since, since the publication reads the pass's list. A
+// publication over a replica at rest writes nothing.
+func TestPublicationStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "publication_allocations.json"), *updatePublicationGoldens)
+	defer golden.Close()
+	for _, shape := range publicationShapes() {
+		f := newPublicationFixture(t, shape)
+		golden.Check(shape.name+"/allocations", func() { f.publish(t) })
+		golden.CheckBytes(shape.name+"/bytes", func() { f.publish(t) })
+		lists, writes := f.publishCounting(t)
+		golden.CheckCount(shape.name+"/pod-lists", int64(lists))
+		if lists != 1 {
+			t.Errorf("%s: the publication listed the pods %d times, want 1: the promotion and the status write read one list", shape.name, lists)
+		}
+		if writes != 0 {
+			t.Errorf("%s: the publication wrote %d times; a replica at rest is not written", shape.name, writes)
+		}
+
+		f.takeThePassList(t)
+		golden.Check(shape.name+"/pods-listed/allocations", func() { f.publish(t) })
+		golden.CheckBytes(shape.name+"/pods-listed/bytes", func() { f.publish(t) })
+		lists, writes = f.publishCounting(t)
+		golden.CheckCount(shape.name+"/pods-listed/pod-lists", int64(lists))
+		if lists != 0 {
+			t.Errorf("%s: the publication listed the pods %d times after the pass took them and wrote none; want 0", shape.name, lists)
+		}
+		if writes != 0 {
+			t.Errorf("%s: the publication from the pass's list wrote %d times; a replica at rest is not written", shape.name, writes)
+		}
+	}
+}
+
+// TestPublicationFromThePassListWritesTheSameStatus: the first
+// publication over a replica whose counters the fixture left to the
+// controller writes the same status whether it lists the pods itself or
+// reads the list the pass took: the same bytes, from the same pods.
+func TestPublicationFromThePassListWritesTheSameStatus(t *testing.T) {
+	shape := publicationShape{name: "readySince/8", instances: 8}
+	ir := publicationReplica(shape)
+	pods := publicationPods(ir, shape.instances)
+	fresh := buildPublicationFixture(t, "fresh list", ir.DeepCopy(), copyPods(pods))
+	taken := buildPublicationFixture(t, "the pass's list", ir.DeepCopy(), copyPods(pods))
+	taken.takeThePassList(t)
+
+	freshLists, freshWrites := fresh.publishCounting(t)
+	takenLists, takenWrites := taken.publishCounting(t)
+	if freshWrites != 1 || takenWrites != 1 {
+		t.Fatalf("the first publication writes once: %d writes from a fresh list, %d from the pass's", freshWrites, takenWrites)
+	}
+	if freshLists != 1 || takenLists != 0 {
+		t.Fatalf("pod lists: %d from a fresh list (want 1), %d from the pass's (want 0)", freshLists, takenLists)
+	}
+	if freshStatus, takenStatus := fresh.storedStatus(t), taken.storedStatus(t); !equality.Semantic.DeepEqual(freshStatus, takenStatus) {
+		t.Fatalf("the two publications stored different statuses:\nfresh list: %+v\nthe pass's list: %+v", freshStatus, takenStatus)
+	}
+}
+
+// TestPublicationConditionsTakeThePassClock: the conditions the first
+// publication writes transition at the pass's clock, never at the wall
+// clock, so two publications of one reading agree to the second whenever
+// they run.
+func TestPublicationConditionsTakeThePassClock(t *testing.T) {
+	shape := publicationShape{name: "readySince/8", instances: 8}
+	ir := publicationReplica(shape)
+	f := buildPublicationFixture(t, "the first publication", ir, publicationPods(ir, shape.instances))
+	f.publish(t)
+	conditions := f.storedStatus(t).Conditions
+	if apimeta.FindStatusCondition(conditions, InferenceReplicaConditionReady) == nil {
+		t.Fatalf("the first publication wrote no Ready condition: %+v", conditions)
+	}
+	for _, cond := range conditions {
+		if !cond.LastTransitionTime.Time.Equal(publicationClock) {
+			t.Errorf("condition %s transitioned at %s, want the pass's clock %s", cond.Type, cond.LastTransitionTime.Time, publicationClock)
+		}
+	}
+}
+
+// TestPublicationListsAgainAfterAPodWrite: a pod written through the
+// pass's client after the pass took the pods makes the publication list
+// again, so it publishes the write: a pod deleted after the list leaves the
+// counters one short. The list it takes is its own: the next publication
+// lists again.
+func TestPublicationListsAgainAfterAPodWrite(t *testing.T) {
+	ctx := context.Background()
+	f := newPublicationFixture(t, publicationShape{name: "readySince/8", instances: 8})
+	f.takeThePassList(t)
+	gone := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: f.pass.ir.Namespace, Name: query.PodName(f.pass.ir.NamePrefix(), workloadtypes.ComponentEngine, 0, string(v1beta1.RunnerNameDefault), 0)}}
+	if err := f.pass.cachedPods.Client().Delete(ctx, gone); err != nil {
+		t.Fatalf("delete the pod: %v", err)
+	}
+	lists, writes := f.publishCounting(t)
+	if lists != 1 || writes != 1 {
+		t.Fatalf("after a pod write: %d pod lists and %d writes, want 1 and 1", lists, writes)
+	}
+	if status := f.storedStatus(t); status.ServingReplicas != 7 || status.ReadyReplicas != 7 {
+		t.Fatalf("the publication did not see the deleted pod: serving %d, ready %d, want 7 and 7", status.ServingReplicas, status.ReadyReplicas)
+	}
+	if lists, writes := f.publishCounting(t); lists != 1 || writes != 0 {
+		t.Fatalf("the next publication: %d pod lists and %d writes, want 1 and 0: every reader after a pod write lists again", lists, writes)
+	}
+}
+
+// copyPods deep-copies the pods, so two fixtures hold the same pods and
+// neither sees the other's writes.
+func copyPods(pods []*corev1.Pod) []*corev1.Pod {
+	copies := make([]*corev1.Pod, 0, len(pods))
+	for _, pod := range pods {
+		copies = append(copies, pod.DeepCopy())
+	}
+	return copies
+}
+
+// laggingPodLists is an informer one read behind the store: a List of pods
+// serves the pods as the List before it saw them, so a pod write lands in
+// the cache between two reads and is never shown by the first read after
+// it. The first List, and a List of any other kind, reads the store.
+type laggingPodLists struct {
+	previous *corev1.PodList
+}
+
+func (l *laggingPodLists) hooks() interceptor.Funcs {
+	return interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			pods, ok := list.(*corev1.PodList)
+			if !ok {
+				return c.List(ctx, list, opts...)
+			}
+			live := &corev1.PodList{}
+			if err := c.List(ctx, live, opts...); err != nil {
+				return err
+			}
+			served := live
+			if l.previous != nil {
+				served = l.previous
+			}
+			l.previous = live
+			served.DeepCopyInto(pods)
+			return nil
+		},
+	}
+}
+
+// TestPublicationReadsThePodsAsTheyStandAfterThePassDeletedOne is the pass
+// that cleans a failed replacement away from a serving Instance whose row
+// is Ready: the update pass deletes the failed replacement, the create pass lists
+// right after, before the cache shows the delete, and the publication at
+// the end of the pass must read the pods as they stand by then, not that
+// list. A Ready row read against a live pod of its set that serves nothing
+// publishes Restarting, which the operator sees as a restart that never
+// happened. The cache is one read behind the store, as an informer is for
+// the first read after a write.
+func TestPublicationReadsThePodsAsTheyStandAfterThePassDeletedOne(t *testing.T) {
+	ctx := context.Background()
+	const instances = 8
+	ir := publicationReplica(publicationShape{name: "serving/8", instances: instances})
+	f := buildPublicationFixture(t, "serving/8", ir, publicationPods(ir, instances))
+	f.settle(t)
+	for _, row := range f.decodedRows(t) {
+		if row.Phase != v1beta1.OMENativeInstanceReady {
+			t.Fatalf("precondition: every serving Instance is published Ready, got %+v", row)
+		}
+	}
+	store, ok := f.pass.reconciler.Client.(client.WithWatch)
+	if !ok {
+		t.Fatalf("the fixture's client is not a WithWatch")
+	}
+	lag := &laggingPodLists{}
+	f.pass.reconciler.Client = fakeclient.Wrap(t, store, fakeclient.WithInterceptors(lag.hooks()))
+
+	// The failed replacement beside the serving pod: live, on another
+	// revision, serving nothing.
+	replacement := podForIR(ir, 0, string(v1beta1.RunnerNameDefault), 1, false, false)
+	replacement.Labels[query.LabelRevisionHash] = query.RevisionFromName(irstatustest.OtherRevision).Hash()
+	replacement.Spec.NodeName = "node-0"
+	replacement.Status.Phase = corev1.PodPending
+	if err := store.Create(ctx, replacement); err != nil {
+		t.Fatalf("create the failed replacement: %v", err)
+	}
+
+	f.takeThePassList(t)
+	if err := f.pass.cachedPods.Client().Delete(ctx, replacement); err != nil {
+		t.Fatalf("the update pass deletes the failed replacement: %v", err)
+	}
+	// The create pass lists right after the delete; the cache does not show
+	// the delete yet.
+	if _, err := f.pass.cachedPods.Pods(ctx, componentPodLister(f.pass.reconciler.Client, f.pass.ir)); err != nil {
+		t.Fatalf("the create pass's list: %v", err)
+	}
+
+	f.publish(t)
+	rows := f.decodedRows(t)
+	if len(rows) != instances {
+		t.Fatalf("the publication wrote %d rows, want %d", len(rows), instances)
+	}
+	if rows[0].Phase != v1beta1.OMENativeInstanceReady {
+		t.Fatalf("the publication after the pass deleted the failed replacement published Instance 0 %s with %d pod(s), %d serving; want Ready: the pass's own delete is read as a pod that serves nothing", rows[0].Phase, rows[0].PodCount, rows[0].ServingPodCount)
+	}
+}
+
+// Pods created during rollback keep the replica's current queue.
+
+// A rollback renders the stored revision's labels and annotations, and keeps
+// every key a revision does not record from the current template: the Kueue
+// queue labels, the local-queue annotation, the placement provenance label
+// and the annotations the replica inherits from its InferenceService. A key a
+// newer revision added is dropped, because the stored revision lacks it.
+func TestApplyRollbackPayload_KeysNoRevisionRecordsFollowTheCurrentTemplate(t *testing.T) {
+	ir := baselineIR("llama-engine", "prod", 1)
+	ir.Annotations[constants.RevisionExcludedAnnotationKeysAnnotationKey] = "example.com/inherited"
+	desired := workloadtypes.WorkloadDesiredSpec{
+		PodSpec: &corev1.PodSpec{Containers: []corev1.Container{{Name: "ome-container", Image: "sgl:2.0"}}},
+		PodTemplateObjectMeta: &metav1.ObjectMeta{
+			Labels: map[string]string{
+				"app.example.com/name":                       "llama-v2",
+				"example.com/added-by-v2":                    "yes",
+				constants.KueueQueueLabelKey:                 "team-b",
+				constants.KueueWorkloadPriorityClassLabelKey: "high",
+				constants.PlacementOrigin:                    "source-uid",
+			},
+			Annotations: map[string]string{
+				"example.com/note":      "v2",
+				"example.com/inherited": "from-service",
+				constants.LocalQueue:    "team-b",
+			},
+		},
+	}
+	payload := &revision.DataPayload{
+		PodSpec: &corev1.PodSpec{Containers: []corev1.Container{{Name: "ome-container", Image: "sgl:1.0"}}},
+		PodMeta: &metav1.ObjectMeta{
+			Labels:      map[string]string{"app.example.com/name": "llama-v1"},
+			Annotations: map[string]string{"example.com/note": "v1"},
+		},
+	}
+
+	r := &Reconciler{APIReader: podListFailingReader{}}
+	if err := r.applyRollbackPayload(context.Background(), ir, &desired, payload, nil); err != nil {
+		t.Fatalf("applyRollbackPayload: %v", err)
+	}
+
+	want := &metav1.ObjectMeta{
+		Labels: map[string]string{
+			"app.example.com/name":                       "llama-v1",
+			constants.KueueQueueLabelKey:                 "team-b",
+			constants.KueueWorkloadPriorityClassLabelKey: "high",
+			constants.PlacementOrigin:                    "source-uid",
+		},
+		Annotations: map[string]string{
+			"example.com/note":      "v1",
+			"example.com/inherited": "from-service",
+			constants.LocalQueue:    "team-b",
+		},
+	}
+	if diff := cmp.Diff(want, desired.PodTemplateObjectMeta); diff != "" {
+		t.Fatalf("rollback template metadata (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]string{"app.example.com/name": "llama-v1"}, payload.PodMeta.Labels); diff != "" {
+		t.Fatalf("the stored revision's payload must not be written to (-want +got):\n%s", diff)
+	}
+}
+
+// A replica rolled back with spec.pacing.rollbackToRevision renders every new
+// pod from the stored revision. Kueue admits a pod only if it carries the
+// queue label when it is created, so each of those pods must carry the queue
+// the replica names now, not the one the revision was recorded under.
+func TestReconcile_APodCreatedDuringARollbackCarriesTheReplicaQueue(t *testing.T) {
+	cases := []struct {
+		name            string
+		gang            bool
+		queueAtRollback string
+	}{
+		{name: "single pod, queue unchanged", queueAtRollback: "team-a"},
+		{name: "single pod, queue moved after the revision was recorded", queueAtRollback: "team-b"},
+		{name: "gang, queue unchanged", gang: true, queueAtRollback: "team-a"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRollbackQueueHarness(t, tc.gang)
+			first := h.passUntil("bring-up", h.podsPerInstance)
+			for i := range first {
+				if got := first[i].Labels[constants.KueueQueueLabelKey]; got != "team-a" {
+					t.Fatalf("bring-up pod %s carries queue %q, want team-a", first[i].Name, got)
+				}
+			}
+
+			stable := h.rollBackAndScaleUp(tc.queueAtRollback)
+			created := newPods(first, h.passUntil("scale-up", 2*h.podsPerInstance))
+			if len(created) != h.podsPerInstance {
+				t.Fatalf("scale-up created %d pods, want %d", len(created), h.podsPerInstance)
+			}
+			for i := range created {
+				expectRolledBackPod(t, &created[i], stable, tc.queueAtRollback)
+			}
+		})
+	}
+}
+
+// rollbackQueueHarness drives one replica whose template carries the queue
+// labels through the reconciler, on a fake client.
+type rollbackQueueHarness struct {
+	t               *testing.T
+	r               *Reconciler
+	c               client.Client
+	key             client.ObjectKey
+	podsPerInstance int
+}
+
+// newRollbackQueueHarness is a one-Instance replica on queue team-a: a single
+// pod, or a gang of one leader and one worker.
+func newRollbackQueueHarness(t *testing.T, gang bool) *rollbackQueueHarness {
+	t.Helper()
+	ir := baselineIR("llama-engine", "prod", 1)
+	if gang {
+		ir.Spec.Runners = []v1beta1.Runner{
+			{Name: v1beta1.RunnerNameLeader, Size: 1, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "ome-container", Image: "sgl:1.0"}},
+			}}},
+			{Name: v1beta1.RunnerNameWorker, Size: 1, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "ome-container", Image: "sgl:1.0"}},
+			}}},
+		}
+	}
+	setQueue(ir, "team-a")
+	r, c := newReconciler(t, ir)
+	r.Recorder = record.NewFakeRecorder(256)
+	return &rollbackQueueHarness{t: t, r: r, c: c, key: client.ObjectKeyFromObject(ir), podsPerInstance: len(ir.Spec.Runners)}
+}
+
+// passUntil reconciles until the namespace holds pods pods, and fails when a
+// few passes do not get there.
+func (h *rollbackQueueHarness) passUntil(label string, pods int) []corev1.Pod {
+	h.t.Helper()
+	request := ctrl.Request{NamespacedName: h.key}
+	for i := 0; i < 8 && len(podsIn(h.t, h.c, h.key.Namespace)) < pods; i++ {
+		h.r.Expectations = workloadtypes.NewExpectations()
+		if _, err := h.r.Reconcile(context.Background(), request); err != nil {
+			h.t.Fatalf("%s pass %d: %v", label, i, err)
+		}
+	}
+	got := podsIn(h.t, h.c, h.key.Namespace)
+	if len(got) != pods {
+		h.t.Fatalf("%s: want %d pods, got %d", label, pods, len(got))
+	}
+	return got
+}
+
+// rollBackAndScaleUp moves the spec to a second image while the canary
+// holds the replica on the revision it runs, puts the template on queue, and
+// adds one Instance. It returns the revision the replica is held on.
+func (h *rollbackQueueHarness) rollBackAndScaleUp(queue string) string {
+	h.t.Helper()
+	live := &v1beta1.InferenceReplica{}
+	if err := h.c.Get(context.Background(), h.key, live); err != nil {
+		h.t.Fatalf("get IR: %v", err)
+	}
+	stable := live.Status.UpdateRevision
+	for i := range live.Spec.Runners {
+		live.Spec.Runners[i].Template.Spec.Containers[0].Image = "sgl:2.0"
+	}
+	setQueue(live, queue)
+	live.Spec.Pacing = &v1beta1.InferenceReplicaPacing{RollbackToRevision: ptr.To(stable)}
+	live.Spec.Replicas = ptr.To(int32(2))
+	live.Generation++
+	if err := h.c.Update(context.Background(), live); err != nil {
+		h.t.Fatalf("set the rollback target: %v", err)
+	}
+	return stable
+}
+
+// expectRolledBackPod checks that pod was rendered from the stable revision
+// and carries the replica's queue, priority and own label.
+func expectRolledBackPod(t *testing.T, pod *corev1.Pod, stable, queue string) {
+	t.Helper()
+	if got, want := pod.Labels[query.LabelRevisionHash], query.RevisionFromName(stable).Hash(); got != want {
+		t.Fatalf("pod %s is on revision %q, want the rollback revision %q", pod.Name, got, want)
+	}
+	if got := pod.Spec.Containers[0].Image; got != "sgl:1.0" {
+		t.Fatalf("pod %s runs %s, want the rollback revision's sgl:1.0", pod.Name, got)
+	}
+	wantLabels := map[string]string{
+		constants.KueueQueueLabelKey:                 queue,
+		constants.KueueWorkloadPriorityClassLabelKey: "high",
+		"app.example.com/name":                       "llama",
+	}
+	for k, v := range wantLabels {
+		if got := pod.Labels[k]; got != v {
+			t.Errorf("pod %s label %s = %q, want %q", pod.Name, k, got, v)
+		}
+	}
+	if got := pod.Annotations[constants.LocalQueue]; got != queue {
+		t.Errorf("pod %s annotation %s = %q, want %q", pod.Name, constants.LocalQueue, got, queue)
+	}
+}
+
+// newPods is the pods of after whose names before does not hold.
+func newPods(before, after []corev1.Pod) []corev1.Pod {
+	existing := make(map[string]bool, len(before))
+	for i := range before {
+		existing[before[i].Name] = true
+	}
+	var out []corev1.Pod
+	for i := range after {
+		if !existing[after[i].Name] {
+			out = append(out, after[i])
+		}
+	}
+	return out
+}
+
+// setQueue writes the queue labels and the local-queue annotation on the
+// template whose metadata every pod of the replica renders, the way the
+// projector does, beside one label of the replica's own.
+func setQueue(ir *v1beta1.InferenceReplica, queue string) {
+	tmpl := &ir.Spec.Runners[0].Template
+	tmpl.Labels = map[string]string{
+		constants.KueueQueueLabelKey:                 queue,
+		constants.KueueWorkloadPriorityClassLabelKey: "high",
+		"app.example.com/name":                       "llama",
+	}
+	tmpl.Annotations = map[string]string{constants.LocalQueue: queue}
+}
+
+func podsIn(t *testing.T, c client.Client, namespace string) []corev1.Pod {
+	t.Helper()
+	pods := &corev1.PodList{}
+	if err := c.List(context.Background(), pods, client.InNamespace(namespace)); err != nil {
+		t.Fatalf("list pods: %v", err)
+	}
+	return pods.Items
+}
+
+// A pass during a rollout stays within its request and allocation limits.
+
+var updateRollingPass = flag.Bool("update-rolling-pass", false, "record the cost of one pass during a pod replacement")
+
+type rollingSize struct {
+	instances, replacing int
+}
+
+func (s rollingSize) name() string {
+	return fmt.Sprintf("%dx1/%d", s.instances, s.replacing)
+}
+
+func (s rollingSize) updated() int { return 3 * s.instances / 5 }
+
+func (s rollingSize) pending(index int) bool {
+	return s.updated() <= index && index < s.updated()+s.replacing
+}
+
+func rollingSizes() []rollingSize {
+	var sizes []rollingSize
+	for _, instances := range []int{1000, 2000, 4000} {
+		for _, replacing := range []int{50, 100, 200, 400} {
+			sizes = append(sizes, rollingSize{instances, replacing})
+		}
+	}
+	return sizes
+}
+
+// The API server sends only the objects matching each selector. The fake client
+// serializes the entire namespace before filtering, which charges that work to the pass.
+type rollingAPIReader struct {
+	client.Reader
+	store *fakeclient.Cache
+}
+
+func (r rollingAPIReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	options := (&client.ListOptions{}).ApplyOptions(opts)
+	if options.LabelSelector == nil || options.FieldSelector != nil || options.Limit != 0 || options.Continue != "" || options.Raw != nil {
+		return r.Reader.List(ctx, list, opts...)
+	}
+	var field string
+	switch list.(type) {
+	case *corev1.PodList:
+		field = query.LabelInstanceIdx
+	case *discoveryv1.EndpointSliceList:
+		field = discoveryv1.LabelServiceName
+	default:
+		return r.Reader.List(ctx, list, opts...)
+	}
+	index, ok := options.LabelSelector.RequiresExactMatch(field)
+	if !ok {
+		return r.Reader.List(ctx, list, opts...)
+	}
+	selected := list.DeepCopyObject().(client.ObjectList)
+	if err := r.store.List(ctx, selected, options, client.MatchingFields{field: index}, client.UnsafeDisableDeepCopy); err != nil {
+		return err
+	}
+	data, err := json.Marshal(selected)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, list)
+}
+
+func rollingRevision(tb testing.TB, r *Reconciler, ir *v1beta1.InferenceReplica) *appsv1.ControllerRevision {
+	tb.Helper()
+	input := workloadtypes.ReconcileInput{DesiredSpec: desiredFromIR(ir, ir.Spec.Runners)}
+	rev, err := r.ensureRevisionWithCollisionRetry(tb.Context(), ir, input)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return rev
+}
+
+func rollingObjects(tb testing.TB, size rollingSize) (*v1beta1.InferenceReplica, []client.Object) {
+	tb.Helper()
+	shape := fleetfixture.Shape{Instances: size.instances, Pods: 1}
+	ir := fleetfixture.Replica(shape)
+	ir.Finalizers = []string{TeardownFinalizer}
+	ir.Spec.Runners[0].Template.Spec.Containers[0].Ports = []corev1.ContainerPort{{Name: "http", ContainerPort: 8080}}
+	ir.Spec.Lifecycle.UpdateStrategy.RollingUpdate.MaxUnavailable = ptr.To(intstr.FromInt(size.replacing))
+	ir.Spec.Lifecycle.UpdateStrategy.RollingUpdate.MaxSurge = ptr.To(intstr.FromInt(0))
+	base := fakeclient.New(tb)
+	r := fleetReconciler(base, base, kubefake.NewSimpleClientset(fleetfixture.OperatorConfig()))
+	old := rollingRevision(tb, r, ir)
+	ir.Spec.Runners[0].Template.Spec.Containers[0].Image = "serving:v2"
+	ir.Generation++
+	target := rollingRevision(tb, r, ir)
+	if old.Name == target.Name {
+		tb.Fatal("changing the serving image must create a second revision")
+	}
+	fleetfixture.Counters(&ir.Status, shape, old.Name, ir.Generation)
+	ir.Status.UpdateRevision = target.Name
+	rows := fleetfixture.Rows(shape, old.Name)
+	pods := fleetfixture.Pods(ir, shape, query.RevisionFromName(old.Name).Hash())
+	settings, err := controllerconfig.NewLifecycleConfig(r.Clientset)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	timeout, err := settings.ToInstanceReadyTimeout()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	ready := setRollingPods(ir, size, rows, pods, target.Name, timeout)
+	ir.Status.InstanceStatuses = rows
+	ir.Status.ReadyReplicas = int32(len(ready))
+	ir.Status.ServingReplicas = ir.Status.ReadyReplicas
+	ir.Status.AvailableReplicas = ir.Status.ReadyReplicas
+	ir.Status.UpdatedReplicas = int32(size.updated())
+	ir.Status.UpdatedReadyReplicas = ir.Status.UpdatedReplicas
+	objects := []client.Object{ir, fleetfixture.Parent(), old, target}
+	objects = append(objects, pods...)
+	objects = append(objects, fleetfixture.EndpointSlices(ir, ready)...)
+	objects = append(objects, rollingRoutes(ir, ready[:size.updated()])...)
+	objects = append(objects, rollingRoutes(ir, ready[size.updated():])...)
+	return ir, append(objects, fleetfixture.Nodes()...)
+}
+
+// Each revision's routing Service publishes its own ready pods.
+func rollingRoutes(ir *v1beta1.InferenceReplica, ready []client.Object) []client.Object {
+	if len(ready) == 0 {
+		return nil
+	}
+	name := query.RoutedServiceForPod(ir.NamePrefix(), workloadtypes.ComponentEngine, ready[0].(*corev1.Pod))
+	objects := fleetfixture.EndpointSlices(ir, ready)
+	for _, obj := range objects {
+		slice := obj.(*discoveryv1.EndpointSlice)
+		slice.Name = name + "-" + slice.Name
+		slice.Labels[discoveryv1.LabelServiceName] = name
+	}
+	return append(objects, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ir.Namespace}})
+}
+
+func setRollingPods(ir *v1beta1.InferenceReplica, size rollingSize, rows []v1beta1.OMENativeInstanceStatus, pods []client.Object, target string, timeout time.Duration) []client.Object {
+	now := metav1.Now()
+	hash := query.RevisionFromName(target).Hash()
+	var ready []client.Object
+	for i, obj := range pods {
+		pod, row := obj.(*corev1.Pod), &rows[i]
+		setRollingPodSpec(pod, ir)
+		if i < size.updated()+size.replacing {
+			pod.Labels[query.LabelRevisionHash] = hash
+			pod.Labels[query.LabelInstanceIncarnation] = "2"
+			pod.UID += "-2"
+			pod.Spec.Containers[0].Image = ir.Spec.Runners[0].Template.Spec.Containers[0].Image
+			row.Incarnation = 2
+		}
+		if i < size.updated() {
+			row.RunningRevision = target
+		}
+		if !size.pending(i) {
+			ready = append(ready, obj)
+			continue
+		}
+		pod.Status = corev1.PodStatus{Phase: corev1.PodPending}
+		pod.Spec.NodeName = ""
+		row.ServingPodCount, row.AvailablePodCount = 0, 0
+		row.Phase, row.TargetRevision = v1beta1.OMENativeInstanceUpdating, target
+		row.Operation = &v1beta1.InstanceOperation{
+			ID: fmt.Sprintf("update-%d-%d", i, now.Unix()), Type: v1beta1.InstanceOperationUpdate,
+			Step: workloadtypes.UpdateStepDrain, Strategy: string(v1beta1.UpdateStrategyRecreatePod), TargetRevision: target,
+			Reason:    fmt.Sprintf("revision %s -> %s", row.RunningRevision, target),
+			StartedAt: now, LastProgressAt: now, Deadline: workloadtypes.DeadlineAt(now, timeout),
+		}
+	}
+	return ready
+}
+
+func setRollingPodSpec(pod *corev1.Pod, ir *v1beta1.InferenceReplica) {
+	pod.Spec.Containers[0].Ports = ir.Spec.Runners[0].Template.Spec.Containers[0].Ports
+	pod.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: podreadiness.ConditionType}}
+}
+
+type rollingFixture struct {
+	*fleetfixture.Pass
+	replica    *v1beta1.InferenceReplica
+	reconciler *Reconciler
+	set        *kubefake.Clientset
+}
+
+func newRollingPass(tb testing.TB, size rollingSize) *rollingFixture {
+	tb.Helper()
+	ir, objects := rollingObjects(tb, size)
+	base := fakeclient.New(tb, fakeclient.UIDsOnCreate(), fakeclient.WithObjects(objects...),
+		fakeclient.WithStatusSubresource(&v1beta1.InferenceReplica{}))
+	server := fakeclient.Cached(tb, base, nil, rollingLabelIndex(&corev1.Pod{}, query.LabelInstanceIdx),
+		rollingLabelIndex(&discoveryv1.EndpointSlice{}, discoveryv1.LabelServiceName))
+	ops := fakeclient.NewOperations()
+	cache := fakeclient.Cached(tb, server, ops,
+		fakeclient.WithIndex(&corev1.Pod{}, query.OMENativePodIndexField, query.OMENativePodIndexExtractor),
+		fakeclient.WithIndex(&v1beta1.InferenceReplica{}, irUIDIndexField, irUIDIndexExtractor),
+		fakeclient.WithIndex(&corev1.Node{}, query.NodeUnschedulableField, query.NodeUnschedulableIndexExtractor))
+	set := kubefake.NewSimpleClientset(fleetfixture.OperatorConfig())
+	r := fleetReconciler(cache, fakeclient.CountingReader(rollingAPIReader{Reader: base, store: server}, ops), set)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	pass := &fleetfixture.Pass{Ops: ops, Reconcile: func(ctx context.Context) error {
+		_, err := r.Reconcile(ctx, req)
+		return err
+	}}
+	pass.Settle(tb)
+	checkRollingReplica(tb, r.cachedReader(), ir, size)
+	checkRollingPods(tb, cache, ir, size, rollingPodIndexes(objects))
+	pass.Ops.Reset()
+	set.ClearActions()
+	return &rollingFixture{Pass: pass, replica: ir, reconciler: r, set: set}
+}
+
+func rollingLabelIndex(obj client.Object, field string) fakeclient.Option {
+	return fakeclient.WithIndex(obj, field, func(o client.Object) []string { return []string{o.GetLabels()[field]} })
+}
+
+func rollingPodIndexes(objects []client.Object) map[types.UID]int32 {
+	indexes := make(map[types.UID]int32)
+	for _, obj := range objects {
+		if pod, ok := obj.(*corev1.Pod); ok {
+			indexes[pod.UID], _ = query.InstanceIdxFromLabels(pod)
+		}
+	}
+	return indexes
+}
+
+func checkRollingPods(tb testing.TB, reads client.Reader, ir *v1beta1.InferenceReplica, size rollingSize, indexes map[types.UID]int32) {
+	tb.Helper()
+	pods := &corev1.PodList{}
+	if err := reads.List(tb.Context(), pods, client.InNamespace(ir.Namespace)); err != nil {
+		tb.Fatal(err)
+	}
+	if len(pods.Items) != size.instances {
+		tb.Fatalf("found %d pods for %d single-pod Instances", len(pods.Items), size.instances)
+	}
+	seen := make(map[int32]bool, size.instances)
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		index, ok := query.InstanceIdxFromLabels(pod)
+		if !ok || index < 0 || int(index) >= size.instances || seen[index] || !metav1.IsControlledBy(pod, ir) ||
+			pod.Labels[constants.OMEComponentLabel] != string(ir.Spec.Component) {
+			tb.Fatalf("unexpected pod %s for Instance %d", pod.Name, index)
+		}
+		seen[index] = true
+		original, found := indexes[pod.UID]
+		if !found || original != index || pod.UID == "" || !query.PodNameIs(pod.Name, ir.NamePrefix(), workloadtypes.ComponentEngine, index, workloadtypes.RunnerDefault, 0) {
+			tb.Fatalf("pod %s has the wrong name or UID at Instance %d", pod.Name, index)
+		}
+		rev, setNumber, image := ir.Status.CurrentRevision, 1, fleetfixture.Image
+		if int(index) < size.updated()+size.replacing {
+			rev, setNumber, image = ir.Status.UpdateRevision, 2, ir.Spec.Runners[0].Template.Spec.Containers[0].Image
+		}
+		pending := size.pending(int(index))
+		phase := corev1.PodRunning
+		if pending {
+			phase = corev1.PodPending
+		}
+		if !query.RevisionFromPod(pod).Same(query.RevisionFromName(rev)) || pod.Labels[query.LabelInstanceIncarnation] != strconv.Itoa(setNumber) ||
+			pod.Spec.Containers[0].Image != image || pod.Status.Phase != phase || podreadiness.ReadyAndServing(pod) == pending {
+			tb.Fatalf("pod %s should run %s in set %d, pending=%t", pod.Name, image, setNumber, pending)
+		}
+	}
+}
+
+func checkRollingReplica(tb testing.TB, reads client.Reader, ir *v1beta1.InferenceReplica, size rollingSize) {
+	tb.Helper()
+	got := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(tb.Context(), reads, client.ObjectKeyFromObject(ir), got); err != nil {
+		tb.Fatal(err)
+	}
+	wantReady := int32(size.instances - size.replacing)
+	if got.Status.CurrentRevision != ir.Status.CurrentRevision || got.Status.UpdateRevision != ir.Status.UpdateRevision {
+		tb.Fatalf("the replica reports revisions %s and %s, want %s and %s",
+			got.Status.CurrentRevision, got.Status.UpdateRevision, ir.Status.CurrentRevision, ir.Status.UpdateRevision)
+	}
+	if got.Status.Replicas != int32(size.instances) || got.Status.ReadyReplicas != wantReady ||
+		got.Status.ServingReplicas != wantReady || got.Status.AvailableReplicas != wantReady ||
+		got.Status.UpdatedReplicas != int32(size.updated()) || got.Status.UpdatedReadyReplicas != int32(size.updated()) ||
+		len(got.Status.InstanceStatuses) != size.instances {
+		tb.Fatalf("wanted %d rows, %d ready, serving and available, and %d updated and ready. Got %d rows, %d replicas, %d ready, %d serving, %d available, %d updated and %d updated ready",
+			size.instances, wantReady, size.updated(), len(got.Status.InstanceStatuses), got.Status.Replicas,
+			got.Status.ReadyReplicas, got.Status.ServingReplicas, got.Status.AvailableReplicas, got.Status.UpdatedReplicas, got.Status.UpdatedReadyReplicas)
+	}
+	for i, row := range got.Status.InstanceStatuses {
+		if row.Index != int32(i) {
+			tb.Fatalf("row %d has index %d", i, row.Index)
+		}
+		if size.pending(i) {
+			if row.Phase != v1beta1.OMENativeInstanceUpdating || row.TargetRevision != ir.Status.UpdateRevision ||
+				row.Incarnation != 2 || row.RunningRevision != ir.Status.CurrentRevision || row.ServingPodCount != 0 ||
+				row.Operation == nil || row.Operation.TargetRevision != row.TargetRevision ||
+				row.Operation.Type != v1beta1.InstanceOperationUpdate || row.Operation.Step != workloadtypes.UpdateStepDrain {
+				tb.Fatalf("Instance %d should be replacing its pod on %s, got %+v", i, ir.Status.UpdateRevision, row)
+			}
+			continue
+		}
+		want := ir.Status.CurrentRevision
+		if i < size.updated() {
+			want = ir.Status.UpdateRevision
+		}
+		if row.Phase != v1beta1.OMENativeInstanceReady || row.RunningRevision != want || row.Operation != nil {
+			tb.Fatalf("Instance %d should be ready on %s, got %+v", i, want, row)
+		}
+	}
+}
+
+func BenchmarkFleetPassDuringRoll(b *testing.B) {
+	for _, size := range rollingSizes() {
+		b.Run(size.name(), func(b *testing.B) {
+			pass := newRollingPass(b, size)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				pass.Run(b)
+			}
+			b.StopTimer()
+			fleetfixture.ReportOperations(b, pass.Ops)
+		})
+	}
+}
+
+// The four pods of each group need different work in the same pass. One name
+// is free, one old pod has drained, one replacement can serve, and one waits.
+func (f *rollingFixture) stagePodChanges(tb testing.TB, size rollingSize) map[types.UID]int32 {
+	tb.Helper()
+	c := f.reconciler.Client
+	shape := fleetfixture.Shape{Instances: size.instances, Pods: 1}
+	old := fleetfixture.Pods(f.replica, shape, query.RevisionFromName(f.replica.Status.CurrentRevision).Hash())
+	prior := make(map[types.UID]int32, size.replacing)
+	for i, obj := range old[size.updated() : size.updated()+size.replacing] {
+		pod := obj.(*corev1.Pod)
+		current := &corev1.Pod{}
+		if err := c.Get(tb.Context(), client.ObjectKeyFromObject(pod), current); err != nil {
+			tb.Fatal(err)
+		}
+		prior[current.UID] = int32(size.updated() + i)
+		switch i % 4 {
+		case 0:
+			if err := c.Delete(tb.Context(), pod); err != nil {
+				tb.Fatal(err)
+			}
+		case 1:
+			if err := c.Delete(tb.Context(), pod); err != nil {
+				tb.Fatal(err)
+			}
+			setRollingPodSpec(pod, f.replica)
+			for j, condition := range pod.Status.Conditions {
+				if condition.Type != corev1.ContainersReady {
+					pod.Status.Conditions[j].Status = corev1.ConditionFalse
+				}
+			}
+			if err := c.Create(tb.Context(), pod); err != nil {
+				tb.Fatal(err)
+			}
+		case 2:
+			showRunningReplacement(tb, c, current, pod)
+		}
+	}
+	return prior
+}
+
+func showRunningReplacement(tb testing.TB, c client.Client, pod, old *corev1.Pod) {
+	tb.Helper()
+	pod.Spec.NodeName = old.Spec.NodeName
+	if err := c.Update(tb.Context(), pod); err != nil {
+		tb.Fatal(err)
+	}
+	pod.Status = corev1.PodStatus{
+		Phase: corev1.PodRunning, PodIP: old.Status.PodIP,
+		Conditions: []corev1.PodCondition{
+			{Type: corev1.ContainersReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()},
+			{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.Now()},
+		},
+	}
+	if err := c.Status().Update(tb.Context(), pod); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func (f *rollingFixture) checkPodChanges(t *testing.T, size rollingSize, prior map[types.UID]int32) {
+	t.Helper()
+	ir := f.replica
+	for offset := range size.replacing {
+		index := int32(size.updated() + offset)
+		name := query.PodName(ir.NamePrefix(), workloadtypes.ComponentEngine, index, workloadtypes.RunnerDefault, 0)
+		pod := &corev1.Pod{}
+		err := f.reconciler.Client.Get(t.Context(), client.ObjectKey{Namespace: ir.Namespace, Name: name}, pod)
+		if offset%4 == 1 {
+			if err == nil || client.IgnoreNotFound(err) != nil {
+				t.Fatalf("expected the drained pod %s to be gone, got %v", name, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkReplacementPod(t, pod, ir, prior, index, offset%4)
+		if !query.RevisionFromPod(pod).Same(query.RevisionFromName(ir.Status.UpdateRevision)) ||
+			pod.Spec.Containers[0].Image != ir.Spec.Runners[0].Template.Spec.Containers[0].Image ||
+			podreadiness.IsServing(pod) != (offset%4 == 2) {
+			t.Fatalf("pod %s should run the requested image with serving=%t", name, offset%4 == 2)
+		}
+	}
+}
+
+func checkReplacementPod(t *testing.T, pod *corev1.Pod, ir *v1beta1.InferenceReplica, prior map[types.UID]int32, index int32, group int) {
+	t.Helper()
+	label, ok := query.InstanceIdxFromLabels(pod)
+	if !ok || label != index || !metav1.IsControlledBy(pod, ir) || pod.UID == "" {
+		t.Fatalf("pod %s must belong to Instance %d of replica %s", pod.Name, index, ir.Name)
+	}
+	previousIndex, existed := prior[pod.UID]
+	if existed != (group != 0) || (existed && previousIndex != index) {
+		t.Fatalf("Instance %d has an unexpected pod UID %s after replacement", index, pod.UID)
+	}
+	if query.IsTerminalPod(pod) || (group == 2 && (pod.Status.Phase != corev1.PodRunning || !podreadiness.IsContainersReady(pod))) {
+		t.Fatalf("Instance %d has unexpected pod phase %s or container readiness", index, pod.Status.Phase)
+	}
+}
+
+// The samples include only Reconcile. In particular, staging a change to a
+// pod and reading the published result both happen outside the counters.
+func (f *rollingFixture) holdPass(t *testing.T, golden *allocbudget.File, name string) map[string]int {
+	t.Helper()
+	// Each sample begins with a fresh copy of the operator configuration.
+	f.reconciler.ConfigCache = controllerconfig.NewConfigCache(fleetfixture.ConfigCacheTTL)
+	if _, err := controllerconfig.NewLifecycleConfigCached(f.reconciler.ConfigCache, f.set); err != nil {
+		t.Fatal(err)
+	}
+	f.Ops.Reset()
+	f.set.ClearActions()
+	var before, after goruntime.MemStats
+	goruntime.ReadMemStats(&before)
+	start := time.Now()
+	f.Run(t)
+	wall := time.Since(start)
+	goruntime.ReadMemStats(&after)
+	allocations, bytes := after.Mallocs-before.Mallocs, after.TotalAlloc-before.TotalAlloc
+	golden.CheckCount(name+"/allocations", int64(allocations))
+	golden.CheckCount(name+"/bytes", int64(bytes))
+	fleetfixture.HoldOperations(golden, name, f.Ops)
+	calls := clientsetCallCounts(f.set)
+	holdClientsetCalls(golden, name, calls)
+	requests := f.Ops.APIServer()
+	t.Logf("%s: %s, %d allocations, %d bytes, cache %v, API %v, clientset %v",
+		name, wall, allocations, bytes, f.Ops.Cache(), requests, calls)
+	return requests
+}
+
+func TestFleetPassDuringRollStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "rolling_pass_allocations.json"), *updateRollingPass)
+	for _, size := range rollingSizes() {
+		pass := newRollingPass(t, size)
+		requests := pass.holdPass(t, golden, size.name()+"/pending")
+		if n := fleetfixture.Writes(requests); n != 0 {
+			t.Fatalf("%s made %d writes while all replacements were pending", size.name(), n)
+		}
+		if size == (rollingSize{instances: 2000, replacing: 200}) {
+			prior := pass.stagePodChanges(t, size)
+			requests = pass.holdPass(t, golden, size.name()+"/changing-pods")
+			for _, verb := range []string{"create/Pod", "delete/Pod", "status-patch/Pod"} {
+				if requests[verb] != size.replacing/4 {
+					t.Errorf("%s made %d %s requests, want %d", size.name(), requests[verb], verb, size.replacing/4)
+				}
+			}
+			pass.checkPodChanges(t, size, prior)
+		}
+	}
+	golden.Close()
+}
+
+// Scale-down keeps groups whose own members serve traffic.
+
+// The cache still lists all four healthy pods when the API reader sees the loss.
+type scaleDownPodCache struct {
+	client.Client
+	pods client.Reader
+}
+
+func TestScaleDownKeepsTheGroupWithItsOwnServingMembers(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*corev1.Pod)
+	}{
+		{"a worker runs another revision", func(p *corev1.Pod) {
+			p.Labels[query.LabelRevisionHash] = "bbbbbbbb"
+		}},
+		{"a worker belongs to an earlier group at this index", func(p *corev1.Pod) {
+			p.Labels[query.LabelInstanceIncarnation] = "1"
+		}},
+		{"an extra worker cannot fill the missing worker's slot", func(p *corev1.Pod) {
+			p.Name = strings.TrimSuffix(p.Name, "-0") + "-1"
+			p.Labels[query.LabelPodOrdinal] = "1"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ir := baselineIR("model-engine", "default", 1)
+			ir.Finalizers = []string{TeardownFinalizer}
+			template := ir.Spec.Runners[0].Template
+			ir.Spec.Runners = []v1beta1.Runner{
+				{Name: v1beta1.RunnerNameLeader, Size: 1, Template: template},
+				{Name: v1beta1.RunnerNameWorker, Size: 1, Template: template},
+			}
+			rev := targetRevisionNameFor(t, ir)
+			ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+				{Index: 0, Incarnation: 2, RunningRevision: rev, Phase: v1beta1.OMENativeInstanceReady, PodCount: 2, ServingPodCount: 1},
+				{Index: 1, Incarnation: 2, RunningRevision: rev, Phase: v1beta1.OMENativeInstanceReady, PodCount: 2, ServingPodCount: 2},
+			}
+			objects := []client.Object{ir}
+			for index := range int32(2) {
+				for _, runner := range ir.Spec.Runners {
+					pod := podForIR(ir, index, string(runner.Name), 0, true, true)
+					pod.Labels[query.LabelRevisionHash] = query.RevisionFromName(rev).Hash()
+					pod.Labels[query.LabelInstanceIncarnation] = "2"
+					if index == 0 && runner.Name == v1beta1.RunnerNameWorker {
+						test.change(pod)
+					}
+					objects = append(objects, pod)
+				}
+			}
+			r, base := newReconciler(t, objects...)
+			r.APIReader = base
+			r.GangSchedulingAvailable = true
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}); err != nil {
+				t.Fatal(err)
+			}
+			if got := admittedVictims(t, base, ir); !slices.Equal(got, []int32{0}) {
+				t.Errorf("OME chose groups %v for deletion, want only group 0", got)
+			}
+		})
+	}
+}
+
+func (c scaleDownPodCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.PodList); ok {
+		return c.pods.List(ctx, list, opts...)
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+func TestScaleDownKeepsTheGangWithTwoServingPods(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		runner v1beta1.RunnerName
+		change func(*corev1.Pod)
+	}{
+		{"a failed leader still reports Ready", v1beta1.RunnerNameLeader, func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodFailed
+		}},
+		{"a worker belongs to another replica", v1beta1.RunnerNameWorker, func(p *corev1.Pod) {
+			p.OwnerReferences[0].UID = "other-replica"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ir := baselineIR("model-engine", "default", 1)
+			ir.Finalizers = []string{TeardownFinalizer}
+			template := ir.Spec.Runners[0].Template
+			ir.Spec.Runners = []v1beta1.Runner{
+				{Name: v1beta1.RunnerNameLeader, Size: 1, Template: template},
+				{Name: v1beta1.RunnerNameWorker, Size: 1, Template: template},
+			}
+			rows := []v1beta1.OMENativeInstanceStatus{
+				{Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, PodCount: 2, ServingPodCount: 2},
+				{Index: 1, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, PodCount: 2, ServingPodCount: 1},
+			}
+			ir.Status.InstanceStatuses = rows
+			objects := []client.Object{ir}
+			var cachedPods []client.Object
+			for _, row := range rows {
+				for _, runner := range ir.Spec.Runners {
+					pod := podForIR(ir, row.Index, string(runner.Name), 0, true, true)
+					cachedPods = append(cachedPods, pod.DeepCopy())
+					if row.Index == 0 && runner.Name == test.runner {
+						test.change(pod)
+					}
+					objects = append(objects, pod)
+				}
+			}
+			r, base := newReconciler(t, objects...)
+			_, cached := newReconciler(t, cachedPods...)
+			r.Client = scaleDownPodCache{Client: base, pods: cached}
+			reader := &teardownListReader{Reader: base}
+			r.APIReader = reader
+			r.GangSchedulingAvailable = true
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}); err != nil {
+				t.Fatal(err)
+			}
+			if got := admittedVictims(t, base, ir); !slices.Equal(got, []int32{0}) {
+				t.Errorf("OME chose gangs %v for deletion, want only gang 0", got)
+			}
+			if reader.podLists != 1 {
+				t.Errorf("scale-down listed pods %d times, want once", reader.podLists)
+			}
+		})
+	}
+}
+
+// Cleanup checks current replica state before deleting pods.
+
+func TestReconcile_OldReplicaKeepsThePodsOfTheFinishedRoll(t *testing.T) {
+	checkFinishedPodsWithCachedReplica(t, setFinishedRoll)
+}
+
+func TestReconcile_OldCreateKeepsThePodsOfTheFinishedRoll(t *testing.T) {
+	checkFinishedPodsWithCachedReplica(t, func(t *testing.T, ir *v1beta1.InferenceReplica) {
+		revision := targetRevisionNameFor(t, ir)
+		ir.Status = v1beta1.InferenceReplicaStatus{UpdateRevision: revision, ObservedGeneration: ir.Generation}
+		for index := range *ir.Spec.Replicas {
+			row := workloadtypes.InstanceStatus{Index: index}
+			workloadstatus.CreatingMutation(index, 1, 0, revision, metav1.Now()).Mutate(&row)
+			ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, v1beta1convert.InstanceStatusFromWorkload(row))
+		}
+	})
+}
+
+func checkFinishedPodsWithCachedReplica(t *testing.T, setCachedStatus func(*testing.T, *v1beta1.InferenceReplica)) {
+	t.Helper()
+	const count = 6
+	cached := baselineIR("model-engine", "default", count)
+	cached.Finalizers = []string{TeardownFinalizer}
+	cached.Spec.Lifecycle = &v1beta1.LifecycleSpec{UpdateStrategy: &v1beta1.UpdateStrategy{
+		Type:          v1beta1.UpdateStrategyInPlaceIfPossible,
+		RollingUpdate: &v1beta1.RollingUpdate{MaxUnavailable: ptr.To(intstr.FromInt32(2))},
+	}}
+	live := cached.DeepCopy()
+	live.Generation++
+	live.Spec.Runners[0].Template.Spec.Containers[0].Image = "model:2"
+	setCachedStatus(t, cached)
+	setFinishedRoll(t, live)
+
+	objs := []client.Object{live}
+	original := make(map[types.UID]bool)
+	target := query.RevisionFromName(live.Status.CurrentRevision)
+	for index := range int32(count) {
+		pod := podForIR(live, index, string(v1beta1.RunnerNameDefault), 0, true, true)
+		pod.Labels[query.LabelRevisionHash] = target.Hash()
+		pod.Spec.Containers[0].Image = live.Spec.Runners[0].Template.Spec.Containers[0].Image
+		pod.Status.Phase = corev1.PodRunning
+		objs = append(objs, pod, sliceForIRPod(live, pod, true))
+		original[pod.UID] = true
+	}
+	r, c := newReconciler(t, objs...)
+	key := client.ObjectKeyFromObject(cached)
+	r.Client = withCachedReplica(c, cached)
+	for pass := 1; pass <= 2; pass++ {
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+		pods := listPods(t, c, live.Namespace)
+		serving := 0
+		for i := range pods {
+			pod := &pods[i]
+			if original[pod.UID] && pod.DeletionTimestamp == nil && podreadiness.ReadyAndServing(pod) &&
+				query.RevisionFromPod(pod).Same(target) && pod.Spec.Containers[0].Image == live.Spec.Runners[0].Template.Spec.Containers[0].Image {
+				serving++
+			}
+		}
+		t.Logf("pass %d: %d pods left, %d original version 2 pods serving", pass, len(pods), serving)
+		if len(pods) != count || serving != count {
+			t.Errorf("pass %d: %d pods left, %d original pods serving, want all %d", pass, len(pods), serving, count)
+		}
+	}
+}
+
+func withCachedReplica(c client.Client, cached *v1beta1.InferenceReplica) client.Client {
+	key := client.ObjectKeyFromObject(cached)
+	return interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, next client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if ir, ok := obj.(*v1beta1.InferenceReplica); ok && k == key {
+				cached.DeepCopyInto(ir)
+				return nil
+			}
+			return next.Get(ctx, k, obj, opts...)
+		},
+	})
+}
+
+func setFinishedRoll(t *testing.T, ir *v1beta1.InferenceReplica) {
+	t.Helper()
+	revision := targetRevisionNameFor(t, ir)
+	count := *ir.Spec.Replicas
+	rows := uniformFixtureRows(int(count))
+	for i := range rows {
+		rows[i].RunningRevision = revision
+	}
+	ir.Status = v1beta1.InferenceReplicaStatus{
+		ObservedGeneration:   ir.Generation,
+		CurrentRevision:      revision,
+		UpdateRevision:       revision,
+		InstanceStatuses:     rows,
+		Replicas:             count,
+		ReadyReplicas:        count,
+		AvailableReplicas:    count,
+		ServingReplicas:      count,
+		UpdatedReplicas:      count,
+		UpdatedReadyReplicas: count,
+	}
+}
+
+func TestReconcile_CleanupChecksEachInstanceAgainBeforeDeletingItsPod(t *testing.T) {
+	ir := baselineIR("model-engine", "default", 2)
+	ir.Finalizers = []string{TeardownFinalizer}
+	setFinishedRoll(t, ir)
+	older := ir.DeepCopy()
+	older.Spec.Runners[0].Template.Spec.Containers[0].Image = "model:older"
+	revision := targetRevisionNameFor(t, older)
+	var originals []*corev1.Pod
+	objs := []client.Object{ir}
+	for idx := range int32(2) {
+		pod := podForIR(ir, idx, string(v1beta1.RunnerNameDefault), 0, true, true)
+		pod.Labels[query.LabelRevisionHash] = query.RevisionFromName(revision).Hash()
+		pod.Spec.Containers = older.Spec.Runners[0].Template.Spec.Containers
+		pod.Status.Phase = corev1.PodRunning
+		objs = append(objs, pod, sliceForIRPod(ir, pod, true))
+		originals = append(originals, pod)
+	}
+	r, c := newReconciler(t, objs...)
+	r.Client = withCachedReplica(c, ir.DeepCopy())
+	key := client.ObjectKeyFromObject(ir)
+	stored := reconcileIR(t, r, c, key, "both instances have leftover pods")
+	pods := listPods(t, c, ir.Namespace)
+	if len(pods) != len(originals) {
+		t.Fatalf("first pass left %d pods, want both", len(pods))
+	}
+	for i := range pods {
+		if podreadiness.IsServing(&pods[i]) {
+			t.Fatalf("leftover pod %s still serves after the first pass", pods[i].Name)
+		}
+	}
+
+	// The second instance now runs the older version. Its pod must survive
+	// even though the replica spec and the cached row still look the same.
+	statusByIndex(stored.Status.InstanceStatuses, 1).RunningRevision = revision
+	if err := c.Status().Update(t.Context(), stored); err != nil {
+		t.Fatal(err)
+	}
+	reconcileIR(t, r, c, key, "only the first instance has a leftover pod")
+	pods = listPods(t, c, ir.Namespace)
+	if len(pods) != 1 || pods[0].UID != originals[1].UID || pods[0].DeletionTimestamp != nil {
+		t.Fatalf("second pass left %v, want only the second instance's original pod", podNames(pods))
+	}
+}
+
+func TestCleanupChecksTheLiveReplicaOnceForAllSelectedInstances(t *testing.T) {
+	cached := fixtureIRWithRows("model-engine", uniformFixtureRows(6))
+	observed := observedFromIR(cached)
+	for _, tc := range []struct {
+		name string
+		edit func(*v1beta1.InferenceReplica)
+		want bool
+	}{
+		{"same version and instances", func(ir *v1beta1.InferenceReplica) { ir.Status.ReadyReplicas++ }, true},
+		{"new spec with the same rows", func(ir *v1beta1.InferenceReplica) { ir.Generation++ }, false},
+		{"recreated replica", func(ir *v1beta1.InferenceReplica) { ir.UID = "new-owner" }, false},
+		{"different rollout target", func(ir *v1beta1.InferenceReplica) { ir.Status.UpdateRevision = "model-engine-next" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := cached.DeepCopy()
+			tc.edit(live)
+			r, c := newColumnarReconciler(t, columnarTwin(t, live))
+			reads := &countingReader{Reader: c}
+			r.APIReader = reads
+			pass := replicaPass{reconciler: r, ir: cached}
+			if _, err := pass.buildEngineInput(t.Context()); err != nil || reads.gets != 0 {
+				t.Fatalf("building the input made %d live reads, want zero, error %v", reads.gets, err)
+			}
+			for i := range observed.InstanceStatuses {
+				current, err := pass.input.ConfirmCleanupInstance(t.Context(), &observed.InstanceStatuses[i])
+				if err != nil || current != tc.want {
+					t.Fatalf("instance %d: allow cleanup = %v, want %v, error %v", i, current, tc.want, err)
+				}
+			}
+			if reads.gets != 1 {
+				t.Fatalf("checking six instances made %d live reads, want one", reads.gets)
+			}
+		})
 	}
 }

@@ -1067,3 +1067,26 @@ func validRoutingCapacitySpec() *v1beta1.RoutingCapacitySpec {
 		MaxAge:  &metav1.Duration{Duration: time.Minute},
 	}
 }
+
+// Capacity reports determine routing weights while the reports are fresh.
+
+func TestResolveCapacityPolicy_ReportedGlobalMode_InlineBlocksDoNotInheritIt(t *testing.T) {
+	cfg := controllerTestConfig()
+	cfg.Capacity = reportedCapacityPolicy(t).Capacity
+	resolved, err := ResolveCapacityPolicy(cfg, nil)
+	require.NoError(t, err)
+	assert.Equal(t, v1beta1.RoutingCapacityModeReported, resolved.Capacity.Mode)
+	inline := &v1beta1.InferenceServiceSpec{Routing: &v1beta1.RoutingSpec{
+		Capacity: controllerCapacitySpec(singleSampleConfig()),
+	}}
+	resolved, err = ResolveCapacityPolicy(cfg, inline)
+	require.NoError(t, err)
+	assert.Empty(t, resolved.Capacity.Mode, "a complete inline block does not inherit the global mode")
+	inline.Routing.Capacity = &v1beta1.RoutingCapacitySpec{Disabled: true}
+	resolved, err = ResolveCapacityPolicy(cfg, inline)
+	require.NoError(t, err)
+	assert.False(t, resolved.IsEnabled())
+	cfg.Capacity.Path = ""
+	_, err = ResolveCapacityPolicy(cfg, nil)
+	assert.ErrorContains(t, err, "requires capacity polling")
+}

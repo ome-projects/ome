@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -26,7 +27,7 @@ var (
 
 func podWithStatus(name string, cs corev1.ContainerStatus) *corev1.Pod {
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "inf-prod"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "prod"},
 		Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{cs}},
 	}
 }
@@ -157,7 +158,7 @@ func TestPodTermination_FallsBackToNowWhenFinishedAtZero(t *testing.T) {
 // Branch 4 has no container-level timestamp available, so it keeps `now`.
 func TestPodTermination_PodLevelFallbackUsesNow(t *testing.T) {
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "router-0-default-0", Namespace: "inf-prod"},
+		ObjectMeta: metav1.ObjectMeta{Name: "router-0-default-0", Namespace: "prod"},
 		Status:     corev1.PodStatus{Phase: corev1.PodFailed, Message: "evicted"},
 	}
 
@@ -424,5 +425,121 @@ func TestInstanceTermination_ShortStringUnknownPod(t *testing.T) {
 	tm := &InstanceTermination{Reason: "OOMKilled", ExitCode: int32p(137)}
 	if got := tm.ShortString(); got != "pod <unknown> failed (OOMKilled, exit 137)" {
 		t.Fatalf("ShortString = %q", got)
+	}
+}
+
+// Container states determine which failure the pod reports.
+
+// TestPodTerminationSelectsFailure checks all fields when several containers can explain a pod failure.
+func TestPodTerminationSelectsFailure(t *testing.T) {
+	pod := func(phase corev1.PodPhase, containers ...corev1.ContainerStatus) *corev1.Pod {
+		return podWith("engine-0", phase, containers...)
+	}
+	running := corev1.ContainerStatus{Name: "main", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
+	crash := exitedContainer("main", 137, "OOMKilled", "memory limit exceeded", failedAt)
+	initCrash := exitedContainer("setup", -1, "", "setup failed", metav1.Time{})
+	clean := exitedContainer("sidecar", 0, "Completed", "work complete", failedAt)
+	initClean := exitedContainer("setup", 0, "Completed", "setup complete", metav1.Time{})
+	crashLoop := waitingContainer("main", "CrashLoopBackOff", "back-off restarting")
+	imagePull := waitingContainer("sidecar", "ImagePullBackOff", "back-off pulling")
+	createRefused := waitingContainer("setup", "CreateContainerError", "no space left on device")
+	creating := waitingContainer("main", "CreateContainerError", "context deadline exceeded")
+	failed := pod(corev1.PodFailed)
+	failed.Status.Reason = "Evicted"
+	failed.Status.Message = "node shutdown"
+	failedWhileStarting := failed.DeepCopy()
+	failedWhileStarting.Status.ContainerStatuses = []corev1.ContainerStatus{creating}
+	ephemeral := pod(corev1.PodRunning, running)
+	ephemeral.Status.EphemeralContainerStatuses = []corev1.ContainerStatus{crash}
+
+	mainExit := wantTermination("main", "OOMKilled", int32p(137), "memory limit exceeded", failedAt)
+	setupExit := wantTermination("setup", "Error", int32p(-1), "setup failed", observedAt)
+	sidecarExit := wantTermination("sidecar", "Completed", int32p(0), "work complete", failedAt)
+	pullWait := wantTermination("sidecar", "ImagePullBackOff", nil, "back-off pulling", observedAt)
+	refusedWait := wantTermination("setup", "CreateContainerError", nil, "no space left on device", observedAt)
+	loopWait := wantTermination("main", "CrashLoopBackOff", nil, "back-off restarting", failedAt)
+
+	for _, test := range []struct {
+		name string
+		pod  *corev1.Pod
+		want *InstanceTermination
+	}{
+		{"nil pod", nil, nil},
+		{"running container", pod(corev1.PodRunning, running), nil},
+		{"container still starting", pod(corev1.PodPending, waitingContainer("main", "ContainerCreating", "")), nil},
+		{"container creation still in progress", pod(corev1.PodPending, creating), nil},
+		{"only a previous wait", pod(corev1.PodRunning, withPreviousState(running, crashLoop)), nil},
+		{"only an ephemeral container crashed", ephemeral, nil},
+		{"container crashed", pod(corev1.PodFailed, crash), mainExit},
+		{"crash loop with a previous crash", pod(corev1.PodRunning, withPreviousState(crashLoop, crash)), mainExit},
+		{"crash loop with a previous zero exit", pod(corev1.PodRunning, withPreviousState(crashLoop, clean)), loopWait},
+		{"image pull backs off", pod(corev1.PodPending, imagePull), pullWait},
+		{"previous exit without a finish time", pod(corev1.PodPending, withPreviousState(imagePull, initClean)), pullWait},
+		{"runtime refused to create a container", pod(corev1.PodPending, createRefused), refusedWait},
+		{"waiting container on another pod", podWith("engine-1", corev1.PodPending, imagePull),
+			&InstanceTermination{PodName: "engine-1", ContainerName: "sidecar", Reason: "ImagePullBackOff", Message: "back-off pulling", Time: observedAt}},
+		{"failed pod with a sidecar that exited zero", pod(corev1.PodFailed, clean), sidecarExit},
+		{"failed pod without container status", failed, wantTermination("", "PodFailed", nil, "node shutdown", observedAt)},
+		{"failed pod during container creation", failedWhileStarting, wantTermination("", "PodFailed", nil, "node shutdown", observedAt)},
+		{"init container crashed", withInitStatuses(pod(corev1.PodPending), initCrash), setupExit},
+		{"regular crash before init wait", withInitStatuses(pod(corev1.PodFailed, crash), createRefused), mainExit},
+		{"init crash before regular wait", withInitStatuses(pod(corev1.PodPending, imagePull), initCrash), setupExit},
+		{"later crash before earlier wait", pod(corev1.PodRunning, imagePull, crash), mainExit},
+		{"later crash before earlier zero exit", pod(corev1.PodFailed, clean, crash), mainExit},
+		{"init wait before regular zero exit", withInitStatuses(pod(corev1.PodFailed, clean), createRefused), refusedWait},
+		{"regular crash before init crash", withInitStatuses(pod(corev1.PodFailed, crash), initCrash), mainExit},
+		{"regular wait before init wait", withInitStatuses(pod(corev1.PodFailed, imagePull), createRefused), pullWait},
+		{"regular zero exit before init zero exit", withInitStatuses(pod(corev1.PodFailed, clean), initClean), sidecarExit},
+		{"current crash before previous crash", pod(corev1.PodFailed, withPreviousState(crash, initCrash)), mainExit},
+		{"previous crash before current zero exit", pod(corev1.PodFailed, withPreviousState(initClean, initCrash)), setupExit},
+		{"current zero exit before previous zero exit", pod(corev1.PodFailed, withPreviousState(clean, initClean)), sidecarExit},
+		{"previous zero exit on a running container", pod(corev1.PodRunning, withPreviousState(running, clean)),
+			wantTermination("main", "Completed", int32p(0), "work complete", failedAt)},
+		{"regular previous exit before init current exit",
+			withInitStatuses(pod(corev1.PodRunning, withPreviousState(running, clean)), initClean),
+			wantTermination("main", "Completed", int32p(0), "work complete", failedAt)},
+		{"an earlier container crashed on its previous run",
+			pod(corev1.PodRunning, withPreviousState(crashLoop, crash), initCrash), mainExit},
+		{"init exit when the regular container is running", withInitStatuses(pod(corev1.PodRunning, running), initClean),
+			wantTermination("setup", "Completed", int32p(0), "setup complete", observedAt)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if diff := cmp.Diff(test.want, PodTermination(test.pod, observedAt)); diff != "" {
+				t.Errorf("termination differs (-want +got)\n%s", diff)
+			}
+		})
+	}
+}
+
+// exitedContainer gives the kubelet's account of the process that exited.
+func exitedContainer(name string, code int32, reason, message string, finished metav1.Time) corev1.ContainerStatus {
+	return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode: code, Reason: reason, Message: message, FinishedAt: finished,
+	}}}
+}
+
+// waitingContainer gives the reason and message for a process waiting to start.
+func waitingContainer(name, reason, message string) corev1.ContainerStatus {
+	return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+		Reason: reason, Message: message,
+	}}}
+}
+
+// withPreviousState puts both runs on the same named container.
+func withPreviousState(current, previous corev1.ContainerStatus) corev1.ContainerStatus {
+	current.LastTerminationState = previous.State
+	return current
+}
+
+// withInitStatuses lists the init containers separately, as the kubelet does.
+func withInitStatuses(pod *corev1.Pod, containers ...corev1.ContainerStatus) *corev1.Pod {
+	pod.Status.InitContainerStatuses = containers
+	return pod
+}
+
+// wantTermination lists the six fields expected on the Instance's failure record.
+func wantTermination(container, reason string, code *int32, message string, at metav1.Time) *InstanceTermination {
+	return &InstanceTermination{
+		PodName: "engine-0", ContainerName: container, Reason: reason, ExitCode: code, Message: message, Time: at,
 	}
 }

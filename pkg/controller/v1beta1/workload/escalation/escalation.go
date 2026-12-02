@@ -364,7 +364,7 @@ func (r *rowEscalation) schedulerGraceElapsed() bool {
 		return false
 	}
 	p := r.pass
-	grace := schedulerHoldGrace(p.input, r.reading.UnschedulableMessage, r.pods)
+	grace := schedulerHoldGrace(p.input, r.reading.UnschedulableMessage, r.pods, rebuiltPodGrace(r.row, r.reading.Unschedulable))
 	since := schedulerHoldSince(p.input.ObservedState.InstanceStatuses, r.row, r.unschedulableSince())
 	return unschedulableGraceElapsed(since, p.now, grace)
 }

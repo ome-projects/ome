@@ -12,25 +12,6 @@ import (
 	"sigs.k8s.io/ome/pkg/render"
 )
 
-func pvcOverlay(name, ns, pvcName, subPath string) isvcutils.ResolvedOverlay {
-	uri := "pvc://" + ns + ":" + pvcName + "/" + subPath
-	return isvcutils.ResolvedOverlay{
-		Ref:  v1beta1.ModelOverlayRef{Name: name},
-		Spec: &v1beta1.BaseModelSpec{Storage: &v1beta1.StorageSpec{StorageUri: &uri}},
-	}
-}
-
-func shardedOverlay(name, uri string) isvcutils.ResolvedOverlay {
-	dist := v1beta1.DistributionSharded
-	return isvcutils.ResolvedOverlay{
-		Ref: v1beta1.ModelOverlayRef{Name: name},
-		Spec: &v1beta1.BaseModelSpec{
-			Distribution: &dist,
-			Storage:      &v1beta1.StorageSpec{StorageUri: &uri},
-		},
-	}
-}
-
 func perNodeOverlay(name, hostPath string) isvcutils.ResolvedOverlay {
 	return isvcutils.ResolvedOverlay{
 		Ref:  v1beta1.ModelOverlayRef{Name: name},

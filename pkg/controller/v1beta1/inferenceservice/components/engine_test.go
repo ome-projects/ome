@@ -4,17 +4,19 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"sigs.k8s.io/ome/pkg/render"
+	"time"
 
 	"github.com/go-logr/logr"
 	kedav1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/onsi/gomega"
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	v1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -22,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlclientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -30,18 +33,12 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/render"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-// Helper functions for creating pointers
-func intPtr(i int) *int {
-	return &i
-}
-
-func stringPtr(s string) *string {
-	return &s
-}
 
 func TestEngineReconcileDeployment_ProjectsMergedTopologyKey(t *testing.T) {
 	g := gomega.NewWithT(t)
@@ -66,7 +63,7 @@ func TestEngineReconcileDeployment_ProjectsMergedTopologyKey(t *testing.T) {
 		TopologyKey:            &topologyKey,
 	}
 	engine := NewEngine(
-		&ComponentDeps{Client: c, Clientset: fake.NewClientset(), APIReader: c, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+		&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: fake.NewClientset(), APIReader: c, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 		ComponentInputs{DeploymentMode: constants.OMENative},
 		engineSpec,
 	).(*Engine)
@@ -573,7 +570,7 @@ func TestEngineReconcile(t *testing.T) {
 
 			// Create engine using the constructor
 			engine := NewEngine(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: testModelPathsConfig(t)},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: testModelPathsConfig(t)},
 				ComponentInputs{
 					DeploymentMode: tt.deploymentMode,
 					BaseModel:      tt.baseModel,
@@ -749,7 +746,7 @@ func TestEngineReconcileObjectMeta(t *testing.T) {
 
 			// Create engine using the constructor
 			engine := NewEngine(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{
 					DeploymentMode: constants.RawDeployment,
 					BaseModel:      tt.baseModel,
@@ -883,7 +880,7 @@ func TestEngineWorkerPodSpec(t *testing.T) {
 
 			// Create engine using the constructor
 			engine := NewEngine(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{DeploymentMode: constants.RawDeployment},
 				tt.engineSpec,
 			).(*Engine)
@@ -1018,7 +1015,7 @@ func TestEngineReconcilePodSpec_OMENativeWithLeader(t *testing.T) {
 	// Construct with DeploymentMode=OMENative — distinct from what
 	// RoleDeploymentMode would return for this spec (MultiNode).
 	engine := NewEngine(
-		&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+		&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 		ComponentInputs{DeploymentMode: constants.OMENative},
 		engineSpec,
 	).(*Engine)
@@ -1047,10 +1044,11 @@ func TestEngineReconcilePodSpec_RuntimeSchedulerName(t *testing.T) {
 	newEngineFromMerged := func(mergedEngine *v1beta1.EngineSpec, mode constants.DeploymentModeType) *Engine {
 		return NewEngine(
 			&ComponentDeps{
-				Client:    ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build(),
-				Clientset: fake.NewClientset(),
-				Scheme:    scheme,
-				Config:    &controllerconfig.InferenceServicesConfig{},
+				DeployConfig: testDeployDefaults(),
+				Client:       ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build(),
+				Clientset:    fake.NewClientset(),
+				Scheme:       scheme,
+				Config:       &controllerconfig.InferenceServicesConfig{},
 			},
 			ComponentInputs{DeploymentMode: mode},
 			mergedEngine,
@@ -1239,7 +1237,7 @@ func TestEngineReconcileOMENativeSubresources_LeaderSelector(t *testing.T) {
 			c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build()
 			clientset := fake.NewClientset()
 			engine := NewEngine(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{DeploymentMode: constants.OMENative},
 				engineSpec,
 			).(*Engine)
@@ -1358,7 +1356,7 @@ func TestEngineReconcileOMENativeSubresources_ExtraEndpoints(t *testing.T) {
 	c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build()
 	clientset := fake.NewClientset()
 	engine := NewEngine(
-		&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: chartScrapeValues(t)},
+		&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: chartScrapeValues(t)},
 		ComponentInputs{DeploymentMode: constants.OMENative},
 		engineSpec,
 	).(*Engine)
@@ -1437,7 +1435,7 @@ func TestEngineReconcileOMENativeSubresources_ManagedScrapeConfig(t *testing.T) 
 	c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build()
 	clientset := fake.NewClientset()
 	engine := NewEngine(
-		&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: cfg},
+		&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: cfg},
 		ComponentInputs{DeploymentMode: constants.OMENative},
 		engineSpec,
 	).(*Engine)
@@ -1632,7 +1630,7 @@ func TestEngineResourceMerging(t *testing.T) {
 			c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build()
 
 			engine := NewEngine(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{
 					DeploymentMode:       constants.RawDeployment,
 					Runtime:              tt.runtime,
@@ -1809,7 +1807,7 @@ func TestEngineAffinityMerging(t *testing.T) {
 			c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).Build()
 
 			engine := NewEngine(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{DeployConfig: testDeployDefaults(), Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
 				ComponentInputs{
 					DeploymentMode:       constants.RawDeployment,
 					RuntimeName:          "test-runtime",
@@ -1836,3 +1834,271 @@ func TestEngineAffinityMerging(t *testing.T) {
 // UpdateRoleAffinity check isvc.Spec.Engine.Runner and isvc.Spec.Engine.PodSpec.Affinity,
 // not the worker-specific fields. This means the merging decision is based on the engine/leader
 // spec, not the worker spec. This is the current implementation behavior.
+
+// The runtime supplies runners for engines with and without workers.
+
+// singlePodRunnerRuntime models a ServingRuntime whose engineConfig declares
+// only a top-level runner — the single-pod shape: EngineConfig.Leader and
+// .Worker are both nil.
+func singlePodRunnerRuntime() *v1beta1.ServingRuntimeSpec {
+	return &v1beta1.ServingRuntimeSpec{
+		EngineConfig: &v1beta1.EngineSpec{
+			PodSpec: v1beta1.PodSpec{
+				NodeSelector: map[string]string{"kubernetes.io/arch": "amd64"},
+			},
+			Runner: &v1beta1.RunnerSpec{
+				Container: v1.Container{Name: "example-container", Image: "example.com/serving:1.0"},
+			},
+		},
+	}
+}
+
+// multiNodeRunnerRuntime models a ServingRuntime whose engineConfig declares
+// per-role leader and worker runners (the same runner container reused for
+// both, as a shared runtime fixture would) instead of a top-level runner —
+// the multi-node shape.
+func multiNodeRunnerRuntime() *v1beta1.ServingRuntimeSpec {
+	runner := &v1beta1.RunnerSpec{
+		Container: v1.Container{Name: "example-container", Image: "example.com/serving:1.0"},
+	}
+	return &v1beta1.ServingRuntimeSpec{
+		EngineConfig: &v1beta1.EngineSpec{
+			PodSpec: v1beta1.PodSpec{
+				NodeSelector: map[string]string{"kubernetes.io/arch": "amd64"},
+			},
+			Leader: &v1beta1.LeaderSpec{Runner: runner},
+			Worker: &v1beta1.WorkerSpec{Runner: runner},
+		},
+	}
+}
+
+// newRunnerTestEngine constructs an Engine the same way engine_test.go's
+// other pod-spec-reconcile tests do: a fake client/clientset is enough
+// because reconcilePodSpec/reconcileWorkerPodSpec never touch the API
+// server, only the merged spec passed in.
+func newRunnerTestEngine(t *testing.T, mergedEngine *v1beta1.EngineSpec) *Engine {
+	t.Helper()
+	cl := fakeclient.New(t)
+	return NewEngine(
+		&ComponentDeps{
+			DeployConfig: testDeployDefaults(),
+			Client:       cl,
+			Clientset:    fake.NewClientset(),
+			Scheme:       cl.Scheme(),
+			Config:       &controllerconfig.InferenceServicesConfig{},
+		},
+		ComponentInputs{DeploymentMode: constants.OMENative},
+		mergedEngine,
+	).(*Engine)
+}
+
+// TestMergeEngineSpec_RunnerResolvesForBothSuiteShapes pins the render
+// contract an ISVC that leaves its own Leader/Worker PodSpec and Runner
+// unset depends on entirely: MergeRuntimeSpecs (which calls MergeEngineSpec)
+// must carry the runtime's per-role runner onto the merged Leader/Worker so
+// the pod-spec reconcile path that follows has a container to render.
+//
+// A runtime whose engineConfig has no leader/worker block (the single-pod
+// shape) leaves the merged Worker nil — nothing to inherit a runner from —
+// so a multi-pod ISVC must reference a runtime that actually declares one,
+// never the single-pod runtime. Getting this wrong renders an empty pod
+// spec: ReconcileWorkerPodSpec / resolveContainer return "no containers
+// found" and the component never reaches Ready.
+func TestMergeEngineSpec_RunnerResolvesForBothSuiteShapes(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+
+	objectMeta := &metav1.ObjectMeta{Name: "test-isvc-engine", Namespace: "default"}
+
+	t.Run("single-pod shape: no worker, engine renders from the top-level runner", func(t *testing.T) {
+		one := 1
+		isvc := &v1beta1.InferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-isvc", Namespace: "default"},
+			Spec: v1beta1.InferenceServiceSpec{
+				Engine: &v1beta1.EngineSpec{
+					ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: &one, MaxReplicas: one},
+				},
+			},
+		}
+
+		specs, err := isvcutils.MergeRuntimeRoleSpecs(isvc.DeepCopy(), singlePodRunnerRuntime(), logr.Discard())
+		mergedEngine := specs.Engine
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(mergedEngine.Worker).To(gomega.BeNil(),
+			"a runtime with no worker block must not promote a single-pod ISVC to multi-pod")
+
+		engine := newRunnerTestEngine(t, mergedEngine)
+
+		podSpec, err := render.EnginePodSpec(&engine.Piece, isvc, engine.engineSpec, objectMeta)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(podSpec.Containers).NotTo(gomega.BeEmpty(), "the engine pod spec must have a container from the runtime's runner")
+		g.Expect(podSpec.Containers[0].Image).NotTo(gomega.BeEmpty())
+
+		workerPodSpec, err := render.EngineWorkerPodSpec(&engine.Piece, isvc, engine.engineSpec, objectMeta)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(workerPodSpec).To(gomega.BeNil(), "a single-pod engine must stay single-pod: no WorkerPodSpec")
+	})
+
+	t.Run("multi-node shape: leader and worker both resolve a container from the runtime's per-role runner", func(t *testing.T) {
+		one := 1
+		isvc := &v1beta1.InferenceService{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-isvc", Namespace: "default"},
+			Spec: v1beta1.InferenceServiceSpec{
+				Engine: &v1beta1.EngineSpec{
+					ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: &one, MaxReplicas: one},
+					Leader:                 &v1beta1.LeaderSpec{},
+					Worker:                 &v1beta1.WorkerSpec{Size: &one},
+				},
+			},
+		}
+
+		specs, err := isvcutils.MergeRuntimeRoleSpecs(isvc.DeepCopy(), multiNodeRunnerRuntime(), logr.Discard())
+		mergedEngine := specs.Engine
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(mergedEngine.Leader).NotTo(gomega.BeNil())
+		g.Expect(mergedEngine.Worker).NotTo(gomega.BeNil())
+
+		engine := newRunnerTestEngine(t, mergedEngine)
+
+		leaderPodSpec, err := render.EnginePodSpec(&engine.Piece, isvc, engine.engineSpec, objectMeta)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(leaderPodSpec.Containers).NotTo(gomega.BeEmpty(), "the leader pod spec must have a container from the runtime's leader runner")
+		g.Expect(leaderPodSpec.Containers[0].Image).NotTo(gomega.BeEmpty())
+
+		workerPodSpec, err := render.EngineWorkerPodSpec(&engine.Piece, isvc, engine.engineSpec, objectMeta)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(workerPodSpec.Containers).NotTo(gomega.BeEmpty(), "the worker pod spec must have a container from the runtime's worker runner")
+		g.Expect(workerPodSpec.Containers[0].Image).NotTo(gomega.BeEmpty())
+	})
+}
+
+// The PodMonitor configuration sets the scrape interval.
+
+func TestScrapeIntervalComesFromThePodMonitorBlock(t *testing.T) {
+	for _, mode := range []constants.DeploymentModeType{constants.RawDeployment, constants.MultiNode} {
+		t.Run(string(mode), func(t *testing.T) {
+			cl := componentClient(t, fakeclient.WithTypes(lws.AddToScheme))
+			deps := &ComponentDeps{Client: cl, Clientset: rawAutoscalerTestClientset(), Scheme: cl.Scheme(), Config: chartScrapeValues(t)}
+			isvc := holdTestISVC(v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(1), MaxReplicas: 1})
+			meta := metav1.ObjectMeta{
+				Name: isvc.Name + "-engine", Namespace: isvc.Namespace,
+				Labels: map[string]string{"app": isvc.Name}, Annotations: extraEndpointsAnnotation(),
+			}
+			reconcile := func() []monitoringv1.PodMetricsEndpoint {
+				t.Helper()
+				engine := NewEngine(deps, ComponentInputs{DeploymentMode: mode}, isvc.Spec.Engine).(*Engine)
+				pod := stableSubresourcesPod("http", "telemetry")
+				request := mustComponentPDBRequest(t, &engine.BaseComponentFields, isvc, mode, v1beta1.EngineComponent, meta, &isvc.Spec.Engine.ComponentExtensionSpec)
+				_, err := engine.reconcileDeployment(t.Context(), isvc, meta, pod, 1, pod.DeepCopy(), request)
+				require.NoError(t, err)
+				var monitor monitoringv1.PodMonitor
+				require.NoError(t, cl.Get(t.Context(), client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name}, &monitor))
+				return monitor.Spec.PodMetricsEndpoints
+			}
+
+			require.Equal(t, []monitoringv1.PodMetricsEndpoint{
+				{Port: ptr.To("http"), Path: "/metrics", Interval: "10s"},
+				{Port: ptr.To("http"), Path: "/engine_metrics", Interval: "10s"},
+			}, reconcile())
+			deps.Config.PodMonitor = controllerconfig.PodMonitorConfig{Port: "telemetry", Path: "/stats", Interval: "30s"}
+			require.Equal(t, []monitoringv1.PodMetricsEndpoint{
+				{Port: ptr.To("telemetry"), Path: "/stats", Interval: "30s"},
+				{Port: ptr.To("http"), Path: "/engine_metrics", Interval: "30s"},
+			}, reconcile())
+			deps.Config.PodMonitor.Interval = ""
+			require.Equal(t, []monitoringv1.PodMetricsEndpoint{{Port: ptr.To("http"), Path: "/engine_metrics"}}, reconcile())
+		})
+	}
+}
+
+// Switching autoscalers keeps the current one serving until the replacement takes over.
+
+// TestRawComponentDeployment_PendingSwitchRequeues pins the RawDeployment
+// side: switching a Deployment's HPA to KEDA requeues while KEDA takes the
+// HPA over, and the HPA keeps scaling meanwhile.
+func TestRawComponentDeployment_PendingSwitchRequeues(t *testing.T) {
+	minReplicas := 1
+	ext := v1beta1.ComponentExtensionSpec{
+		MinReplicas: &minReplicas,
+		MaxReplicas: 4,
+		Autoscaler:  storedIRBlock(),
+	}
+	isvc := rawAutoscalerTestISVC(v1beta1.EngineComponent, ext)
+	componentMeta := metav1.ObjectMeta{Name: isvc.Name + "-engine", Namespace: isvc.Namespace, Annotations: map[string]string{}}
+	working := &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       componentMeta.Namespace,
+			Name:            componentMeta.Name,
+			UID:             "working-hpa-uid",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))},
+		},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: componentMeta.Name},
+			MaxReplicas:    4,
+		},
+	}
+	cl := componentClient(t, fakeclient.WithObjects(working))
+	deps := &ComponentDeps{
+		DeployConfig: testDeployDefaults(),
+		Client:       cl,
+		Clientset:    rawAutoscalerTestClientset(),
+		Scheme:       cl.Scheme(),
+		Config:       &controllerconfig.InferenceServicesConfig{},
+	}
+	podSpec := &v1.PodSpec{Containers: []v1.Container{{Name: constants.MainContainerName, Image: "example.com/runtime:test"}}}
+
+	engine := NewEngine(deps, ComponentInputs{DeploymentMode: constants.RawDeployment}, isvc.Spec.Engine).(*Engine)
+	request := mustComponentPDBRequest(t, &engine.BaseComponentFields, isvc, constants.RawDeployment, v1beta1.EngineComponent, componentMeta, &isvc.Spec.Engine.ComponentExtensionSpec)
+	result, err := engine.reconcileDeployment(context.Background(), isvc, componentMeta, podSpec, 0, nil, request)
+	require.NoError(t, err)
+	assert.True(t, result.Requeue, "the pass requeues while KEDA takes the HPA over")
+
+	so := &kedav1.ScaledObject{}
+	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Namespace: componentMeta.Namespace, Name: isvcutils.GetScaledObjectName(componentMeta.Name)}, so))
+	assert.Equal(t, "true", so.Annotations[kedav1.ScaledObjectTransferHpaOwnershipAnnotation])
+	kept := &autoscalingv2.HorizontalPodAutoscaler{}
+	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Namespace: componentMeta.Namespace, Name: componentMeta.Name}, kept))
+	assert.Equal(t, working.UID, kept.UID)
+}
+
+// An unresolved autoscaling policy controls when OME retries.
+
+// A raw hold's requeue must survive the full component dispatch: the
+// reconcile result carries it, and no scaler object appears (fail closed).
+func TestEngineRawDeployment_HoldRequeueSurfaces(t *testing.T) {
+	cl := componentClient(t)
+	resolver := &autoscaler.PolicyResolver{
+		Client:           cl,
+		Enabled:          true,
+		KedaAvailable:    true,
+		HoldRequeueAfter: 30 * time.Second,
+	}
+	isvc := holdTestISVC(refExt(1))
+	componentMeta := metav1.ObjectMeta{
+		Name:        isvc.Name + "-engine",
+		Namespace:   isvc.Namespace,
+		Annotations: map[string]string{},
+	}
+	podSpec := &v1.PodSpec{
+		Containers: []v1.Container{{Name: constants.MainContainerName, Image: "example.com/runtime:test"}},
+	}
+	deps := &ComponentDeps{
+		DeployConfig: testDeployDefaults(),
+		Client:       cl,
+		Clientset:    rawAutoscalerTestClientset(),
+		Scheme:       cl.Scheme(),
+		Config:       &controllerconfig.InferenceServicesConfig{},
+	}
+	engine := NewEngine(deps, ComponentInputs{DeploymentMode: constants.RawDeployment, PolicyResolver: resolver}, isvc.Spec.Engine).(*Engine)
+	request := mustComponentPDBRequest(t, &engine.BaseComponentFields, isvc, constants.RawDeployment, v1beta1.EngineComponent, componentMeta, &isvc.Spec.Engine.ComponentExtensionSpec)
+
+	result, err := engine.reconcileDeployment(context.Background(), isvc, componentMeta, podSpec, 0, nil, request)
+	require.NoError(t, err)
+	assert.Equal(t, 30*time.Second, result.RequeueAfter)
+
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+	err = cl.Get(context.Background(), types.NamespacedName{Namespace: componentMeta.Namespace, Name: componentMeta.Name}, hpa)
+	assert.True(t, apierrors.IsNotFound(err), "a hold without a record must not create an HPA")
+	so := &kedav1.ScaledObject{}
+	err = cl.Get(context.Background(), types.NamespacedName{Namespace: componentMeta.Namespace, Name: isvcutils.GetScaledObjectName(componentMeta.Name)}, so)
+	assert.True(t, apierrors.IsNotFound(err), "a hold without a record must not create a ScaledObject")
+}

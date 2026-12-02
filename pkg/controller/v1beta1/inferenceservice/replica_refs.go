@@ -45,10 +45,13 @@ const (
 // onto its status, and reconciles the route and the external Service as the
 // inline pass does. Rollout groups, canary and pairing are rejected at
 // admission for such a service, so none of those engines run here.
-func (r *InferenceServiceReconciler) reconcileReferencedReplicas(ctx context.Context, isvc *v1beta1.InferenceService, deploymentMode constants.DeploymentModeType, isvcConfig *controllerconfig.InferenceServicesConfig, base *canary.Base) (ctrl.Result, error) {
+func (r *InferenceServiceReconciler) reconcileReferencedReplicas(
+	ctx context.Context, isvc *v1beta1.InferenceService, deploymentMode constants.DeploymentModeType,
+	isvcConfig *controllerconfig.InferenceServicesConfig, deployConfig *controllerconfig.DeployConfig, base *canary.Base,
+) (ctrl.Result, error) {
 	modes := map[v1beta1.ComponentType]constants.DeploymentModeType{}
 	for _, c := range irprojector.ReferencedRoles(isvc) {
-		fronted, err := r.frontReferencedReplica(ctx, isvc, isvcConfig, c)
+		fronted, err := r.frontReferencedReplica(ctx, isvc, isvcConfig, deployConfig, c)
 		if err != nil {
 			r.Recorder.Event(isvc, v1.EventTypeWarning, "ComponentReconcileError", err.Error())
 			return reconcile.Result{}, err
@@ -114,7 +117,10 @@ func (r *InferenceServiceReconciler) reconcileReferencedReplicas(ctx context.Con
 // watch brings the service back when the replica changes. A replica whose
 // named revision is not readable yet is fronted as it is: the Service keeps
 // its ports until the replica's status moves and the pass returns.
-func (r *InferenceServiceReconciler) frontReferencedReplica(ctx context.Context, isvc *v1beta1.InferenceService, isvcConfig *controllerconfig.InferenceServicesConfig, c v1beta1.ComponentType) (bool, error) {
+func (r *InferenceServiceReconciler) frontReferencedReplica(
+	ctx context.Context, isvc *v1beta1.InferenceService, isvcConfig *controllerconfig.InferenceServicesConfig,
+	deployConfig *controllerconfig.DeployConfig, c v1beta1.ComponentType,
+) (bool, error) {
 	field := validation.ReplicaRefsField(c)
 	name := irprojector.RoleReplicaName(isvc, c)
 	ir := &v1beta1.InferenceReplica{}
@@ -138,7 +144,12 @@ func (r *InferenceServiceReconciler) frontReferencedReplica(ctx context.Context,
 		return false, err
 	}
 	if podSpec != nil {
-		b := &components.BaseComponentFields{Piece: render.Piece{InferenceServiceConfig: isvcConfig}, Client: r.Client, Scheme: r.Scheme}
+		b := &components.BaseComponentFields{
+			Piece:        render.Piece{InferenceServiceConfig: isvcConfig},
+			Client:       r.Client,
+			Scheme:       r.Scheme,
+			DeployConfig: deployConfig,
+		}
 		meta := metav1.ObjectMeta{
 			Name:      render.ComponentName(isvc, c),
 			Namespace: isvc.Namespace,
@@ -219,31 +230,4 @@ func replicaServingTemplate(ctx context.Context, c client.Client, ir *v1beta1.In
 		}
 	}
 	return &v1.PodSpec{Containers: []v1.Container{{}}}, false, nil
-}
-
-// servicesReferencingReplica maps a standalone replica event to the
-// InferenceServices of its namespace whose spec.replicaRefs name it, so their
-// Services and status follow the replica. A projected replica reaches its
-// service through the owner reference and is skipped here.
-func (r *InferenceServiceReconciler) servicesReferencingReplica(ctx context.Context, obj client.Object) []reconcile.Request {
-	ir, ok := obj.(*v1beta1.InferenceReplica)
-	if !ok || ir.ParentName() != "" {
-		return nil
-	}
-	services := &v1beta1.InferenceServiceList{}
-	if err := r.List(ctx, services, client.InNamespace(ir.Namespace)); err != nil {
-		r.Log.Error(err, "fan-out InferenceReplica event: list InferenceServices failed", "namespace", ir.Namespace)
-		return nil
-	}
-	var reqs []reconcile.Request
-	for i := range services.Items {
-		isvc := &services.Items[i]
-		for _, c := range irprojector.ReferencedRoles(isvc) {
-			if irprojector.RoleReplicaRef(isvc, c) == ir.Name {
-				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(isvc)})
-				break
-			}
-		}
-	}
-	return reqs
 }

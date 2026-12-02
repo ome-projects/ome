@@ -6,6 +6,8 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/rollout"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestLateWriteKeepsTheNewerPlanForBothComponents(t *testing.T) {
@@ -73,5 +75,23 @@ func TestRepeatedCloseKeepsTheNextRollout(t *testing.T) {
 	}
 	if !stale.Status.Rollout.LastRun.ClosedAt.Equal(closed.ClosedAt) {
 		t.Fatal("the rollout to version 2 must keep its first close time")
+	}
+}
+
+// A status write keeps a run already opened by another pass.
+
+// A conflict rebase of a parked pass onto a live object that pinned a run
+// in the meantime keeps the live run: a copy with no run state has the
+// zero clock, so any pin is newer.
+func TestPreserveNewerRunKeepsALivePinOverAParkedCopy(t *testing.T) {
+	parked := &v1beta1.InferenceServiceStatus{Rollout: &v1beta1.RolloutStatus{Groups: []v1beta1.RolloutGroupResolution{{Index: 0}}}}
+	opened := metav1.NewTime(time.Unix(2000, 0))
+	live := &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{RunID: "run-1", OpenedAt: opened, PinnedAt: opened}}
+	PreserveNewerRun(parked, live, false)
+	if parked.Rollout.ActiveRun == nil || parked.Rollout.ActiveRun.RunID != "run-1" {
+		t.Fatalf("rebased status = %+v, want the live pin kept", parked.Rollout)
+	}
+	if len(parked.Rollout.Groups) != 1 {
+		t.Fatal("the rebase dropped the pass's own resolution view")
 	}
 }

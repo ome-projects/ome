@@ -145,27 +145,25 @@ func splitPlanConfiguration(t *testing.T) *unstructured.Unstructured {
 // that serves the Split plan validator and records each call.
 func startSplitPlanServer(t *testing.T, env *envtest.Environment) (client.Client, *trace) {
 	return startTestWebhookServer(t, env, func(api client.Client, scheme *runtime.Scheme) map[string]admission.Handler {
+		t.Run("webhook port stays in use during setup", func(t *testing.T) {
+			checkWebhookPortInUse(t, env)
+		})
 		return map[string]admission.Handler{
 			splitPlanValidatorPath: admission.WithValidator[*v1beta1.InferenceService](scheme, &splitplan.Validator{Reader: api}),
 		}
 	})
 }
 
-func TestWebhookKeepsItsPortDuringSetup(t *testing.T) {
-	env := newEnvironment(os.Getenv("KUBEBUILDER_ASSETS"), "127.0.0.1", time.Minute)
-	var listenErr error
-	startTestWebhookServer(t, env, func(client.Client, *runtime.Scheme) map[string]admission.Handler {
-		options := env.WebhookInstallOptions
-		address := net.JoinHostPort(options.LocalServingHost, strconv.Itoa(options.LocalServingPort))
-		listener, err := net.Listen("tcp", address)
-		if err == nil {
-			_ = listener.Close()
-		}
-		listenErr = err
-		return nil
-	})
-	if !errors.Is(listenErr, syscall.EADDRINUSE) {
-		t.Fatalf("a second listener on the webhook port got %v, want address already in use", listenErr)
+func checkWebhookPortInUse(t *testing.T, env *envtest.Environment) {
+	t.Helper()
+	options := env.WebhookInstallOptions
+	address := net.JoinHostPort(options.LocalServingHost, strconv.Itoa(options.LocalServingPort))
+	listener, err := net.Listen("tcp", address)
+	if err == nil {
+		_ = listener.Close()
+	}
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("a second listener on the webhook port got %v, want address already in use", err)
 	}
 }
 

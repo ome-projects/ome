@@ -479,6 +479,7 @@ func DesiredPodGroup(
 		if err := writableOccupant(desired, existing, owner.GetUID()); err != nil {
 			return nil, err
 		}
+		SetRunningDomain(desired, existing.Annotations[AnnotationRunningDomain])
 	}
 	if len(pods) == 0 {
 		// An empty gang starts the desired contract. A revision override held
@@ -638,31 +639,31 @@ func leaderIndexSelected(selector *metav1.LabelSelector, ownerName string, compo
 // The workers' rules for their leader and the key OME recorded at creation describe the live gang.
 // When neither supplies a key, the PodGroup or a known revision can supply it.
 func reconcileDesiredTopologyWithLivePods(desired, existing *schedulingv1alpha1.PodGroup, existingFound bool, ownerName string, component workload.ComponentType, instanceIdx int32, pods []*corev1.Pod, topologyRecorded bool) error {
-	key, ok, err := gangPlacementKey(ownerName, component, instanceIdx, pods)
-	if err != nil {
-		return err
+	if !existingFound {
+		existing = nil
 	}
-	if ok {
+	key, err := LiveTopologyKey(TopologyKeyOf(desired), existing, ownerName, component, instanceIdx, pods, topologyRecorded)
+	if err == nil {
 		setTopologyKeyAnnotation(desired, key, key != "")
-		return nil
 	}
-	if existingFound {
-		value, found := existing.Annotations[query.AnnotationTopologyKey]
-		if found && value != "" {
-			setTopologyKeyAnnotation(desired, value, true)
-			return nil
+	return err
+}
+
+// LiveTopologyKey reads the key of the running pods. Their PodGroup or recorded revision can supply a missing key.
+func LiveTopologyKey(desiredKey string, existing *schedulingv1alpha1.PodGroup, ownerName string, component workload.ComponentType, instanceIdx int32, pods []*corev1.Pod, topologyRecorded bool) (string, error) {
+	key, ok, err := gangPlacementKey(ownerName, component, instanceIdx, pods)
+	if err != nil || ok {
+		return key, err
+	}
+	if existing != nil {
+		if key := TopologyKeyOf(existing); key != "" {
+			return key, nil
 		}
 	}
-	if desired.Annotations[query.AnnotationTopologyKey] != "" {
-		if !topologyRecorded {
-			return fmt.Errorf("cannot prove active topology for %s instance %d from %d live pod(s) and no PodGroup annotation", component, instanceIdx, len(pods))
-		}
-		return nil
+	if desiredKey != "" && !topologyRecorded {
+		return "", fmt.Errorf("cannot prove active topology for %s instance %d from %d live pod(s) and no PodGroup annotation", component, instanceIdx, len(pods))
 	}
-	// Topology was intentionally left unset. Preserve that non-topology behavior
-	// even when live pods carry unrelated user affinity.
-	setTopologyKeyAnnotation(desired, "", false)
-	return nil
+	return desiredKey, nil
 }
 
 func setTopologyKeyAnnotation(pg *schedulingv1alpha1.PodGroup, value string, present bool) {
@@ -687,6 +688,7 @@ type ownedFields struct {
 	OwnerReferences        []metav1.OwnerReference
 	TopologyKey            string
 	TopologyKeySet         bool
+	RunningDomain          string
 	MinMember              int32
 	ScheduleTimeoutSeconds *int32
 }
@@ -699,6 +701,7 @@ func ownedFieldsOf(pg *schedulingv1alpha1.PodGroup) ownedFields {
 		OwnerReferences:        pg.OwnerReferences,
 		TopologyKey:            key,
 		TopologyKeySet:         set,
+		RunningDomain:          pg.Annotations[AnnotationRunningDomain],
 		MinMember:              pg.Spec.MinMember,
 		ScheduleTimeoutSeconds: pg.Spec.ScheduleTimeoutSeconds,
 	}
@@ -715,6 +718,7 @@ func (f ownedFields) equal(other ownedFields) bool {
 		fieldequal.OwnerReferences(f.OwnerReferences, other.OwnerReferences) &&
 		f.TopologyKey == other.TopologyKey &&
 		f.TopologyKeySet == other.TopologyKeySet &&
+		f.RunningDomain == other.RunningDomain &&
 		f.MinMember == other.MinMember &&
 		fieldequal.Pointers(f.ScheduleTimeoutSeconds, other.ScheduleTimeoutSeconds)
 }
@@ -725,6 +729,7 @@ func (f ownedFields) applyTo(pg *schedulingv1alpha1.PodGroup) {
 	pg.Labels = f.Labels
 	pg.OwnerReferences = f.OwnerReferences
 	setTopologyKeyAnnotation(pg, f.TopologyKey, f.TopologyKeySet)
+	SetRunningDomain(pg, f.RunningDomain)
 	pg.Spec.MinMember = f.MinMember
 	pg.Spec.ScheduleTimeoutSeconds = f.ScheduleTimeoutSeconds
 }

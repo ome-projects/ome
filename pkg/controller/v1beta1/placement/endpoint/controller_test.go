@@ -2,10 +2,12 @@ package endpoint
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -720,7 +722,7 @@ func TestResolveTarget_PlacementAndMapWeights_BuildsClustersAndWeights(t *testin
 			Status: v1beta1.InferenceServiceStatus{Placement: &v1beta1.PlacementStatus{
 				Phase: v1beta1.PlacementPhasePlaced,
 				Candidates: []v1beta1.CandidatePlacement{
-					{Cluster: "cloud-a", Phase: v1beta1.CandidatePhaseAdmitted, Endpoint: apis.HTTPS("svc.inf-prod.svc.cluster.local:8000")},
+					{Cluster: "cloud-a", Phase: v1beta1.CandidatePhaseAdmitted, Endpoint: apis.HTTPS("svc.prod.svc.cluster.local:8000")},
 				},
 			}},
 		}
@@ -728,7 +730,7 @@ func TestResolveTarget_PlacementAndMapWeights_BuildsClustersAndWeights(t *testin
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Len(t, tgt.Clusters, 1)
-		assert.Equal(t, "svc.inf-prod.svc.cluster.local", tgt.Clusters[0].BackendHost,
+		assert.Equal(t, "svc.prod.svc.cluster.local", tgt.Clusters[0].BackendHost,
 			"port stripped so spec.externalName stays RFC-1123 valid")
 	})
 
@@ -1404,4 +1406,36 @@ func TestReconcile_Lock_EachExitReturnsItsResult(t *testing.T) {
 			runLockReconcileRow(t, row)
 		})
 	}
+}
+
+// An invalid host template prevents publication.
+
+// TestReconcileReportsInvalidHostTemplate checks the message an operator gets when the service has no usable host template.
+func TestReconcileReportsInvalidHostTemplate(t *testing.T) {
+	settings := baseConfig()
+	settings.GlobalHostTemplate = "{{.Missing"
+	service := placedISVC("cluster-a", "backend.example.com")
+	reconciler, _ := newReconciler(t, settings, service)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(service)}
+
+	var entries []string
+	reconciler.Log = funcr.NewJSON(func(entry string) {
+		entries = append(entries, entry)
+	}, funcr.Options{})
+
+	result, reconcileError := reconciler.Reconcile(t.Context(), request)
+	require.NoError(t, reconcileError)
+	require.Equal(t, ctrl.Result{}, result)
+	require.Len(t, entries, 1)
+	var entry struct {
+		Message string `json:"msg"`
+		Service string `json:"isvc"`
+		Error   string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(entries[0]), &entry))
+	_, templateError := settings.GlobalHostFor(service)
+	require.Error(t, templateError)
+	require.Equal(t, "endpoint: resolve target failed", entry.Message)
+	require.Equal(t, request.String(), entry.Service)
+	require.Equal(t, templateError.Error(), entry.Error)
 }

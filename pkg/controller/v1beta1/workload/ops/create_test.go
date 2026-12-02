@@ -3,8 +3,13 @@ package ops
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"math/rand/v2"
+	"path/filepath"
 	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +18,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
@@ -23,12 +29,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/audit"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
+	fixture "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // Every pod of a multi-pod Instance is stamped with its gang's
@@ -3277,4 +3287,2325 @@ func TestCreateRevision_ALostPromotedInstanceKeepsItsRevisionWhileThePlanGateHol
 			}
 		})
 	}
+}
+
+// The create pass decides which missing pods it may build.
+
+// allowCreateForMissingInstance decides whether the Create pass may build the
+// pods an Instance is missing. A fresh start at a revision with a retry
+// record asks the record: a held revision, a backoff still running or an
+// attempt already authorized refuses it, and the refused start is reported
+// settled, with the backoff's remaining wait. A rebuild asks the record only
+// about a held revision, and a refused rebuild keeps the pass's cadence.
+// Under RecreateInstanceOnPodRestart a Ready Instance, a Ready one set back
+// to Pending, and a leaderAndWorker short of a member are the restart pass's while a
+// live pod of theirs stands. One row per rule: the Instance as the pass
+// reads it and the answer.
+
+const createGateRevision = "engine-rev2"
+
+var createGateNow = time.Unix(1_800_000_000, 0).UTC()
+
+// createGateWorld is what the gate reads: the pass input, the Component
+// plan, the Instance plan, its pods and the revision it would build at.
+type createGateWorld struct {
+	input    workload.ReconcileInput
+	plan     workload.ComponentPlan
+	inst     workload.InstancePlan
+	existing []*corev1.Pod
+	rev      string
+}
+
+// createGateAnswer is the gate's answer: whether the pass may build, whether
+// a refused start counts as settled, and how long a backoff still runs.
+type createGateAnswer struct {
+	allowed      bool
+	treatedReady bool
+	retryAfter   time.Duration
+}
+
+type createGateRow struct {
+	name  string
+	world createGateWorld
+	want  createGateAnswer
+}
+
+var (
+	gateAllowed  = createGateAnswer{allowed: true}
+	gateSettled  = createGateAnswer{treatedReady: true}
+	gateDeferred = createGateAnswer{}
+)
+
+// gateWorld is Instance 0 of an engine under the policy given, its set made
+// of the runner sizes, read beside the statusRows and retry records of its
+// replica; rev is the revision the pass would build at.
+func gateWorld(policy workload.RestartPolicy, runners []int32, statusRows []workload.InstanceStatus, pods []*corev1.Pod, rev string, blocks ...workload.RetryBlock) createGateWorld {
+	inst := workload.InstancePlan{Index: 0, Incarnation: 1}
+	for i, size := range runners {
+		inst.Runners = append(inst.Runners, workload.RunnerPlan{Name: fmt.Sprintf("runner-%d", i), Size: size})
+	}
+	plan := workload.ComponentPlan{Component: workload.ComponentEngine, RestartPolicy: policy, Instances: []workload.InstancePlan{inst}}
+	input := workload.ReconcileInput{
+		Clock: clocktesting.NewFakeClock(createGateNow),
+		ObservedState: workload.WorkloadObservedState{
+			InstanceStatuses: statusRows,
+			RetryBlocks:      blocks,
+			UpdateRevision:   createGateRevision,
+		},
+	}
+	return createGateWorld{input: input, plan: plan, inst: inst, existing: pods, rev: rev}
+}
+
+// onePod is a one-runner set; leaderAndWorker is a gang of a leader and one
+// worker.
+var (
+	onePod          = []int32{1}
+	leaderAndWorker = []int32{1, 1}
+)
+
+func gateLivePod(name string) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+}
+
+func gateFinishedPod(name string) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.PodStatus{Phase: corev1.PodFailed}}
+}
+
+func heldRecord(rev string) workload.RetryBlock {
+	return workload.RetryBlock{TargetRevision: rev, State: workload.RetryBlockHeld, AttemptsStarted: 3, Reason: "Error"}
+}
+
+func backoffRecord(rev string, at time.Time) workload.RetryBlock {
+	return workload.RetryBlock{TargetRevision: rev, State: workload.RetryBlockBackoff, AttemptsStarted: 1, NextRetryAt: &metav1.Time{Time: at}, Reason: "Error"}
+}
+
+func authorizedRecord(rev string) workload.RetryBlock {
+	return workload.RetryBlock{TargetRevision: rev, State: workload.RetryBlockRetryInProgress, AttemptsStarted: 2, Reason: "Error"}
+}
+
+// The statusRows of Instance 0 the gate reads, and the peers at Instance 1.
+var (
+	// endedAttemptRow is a Failed row whose operation claims no verb: an ended
+	// attempt, the shape a fresh start opens over.
+	endedAttemptRow = workload.InstanceStatus{Index: 0, Incarnation: 1, Phase: workload.InstancePhaseFailed}
+	// formingRow is a row whose Create attempt has committed its pod set.
+	formingRow = workload.InstanceStatus{Index: 0, Incarnation: 1, Phase: workload.InstancePhaseCreating, PodCount: 2,
+		Operation: &workload.InstanceOperation{Type: workload.InstanceOperationCreate, Step: status.CreateStepCreatePods, TargetRevision: createGateRevision}}
+	// servingRow is a serving Instance.
+	servingRow = workload.InstanceStatus{Index: 0, Incarnation: 1, Phase: workload.InstancePhaseReady, RunningRevision: createGateRevision}
+	// pendingAgainRow is a Ready Instance written Pending for losing every pod.
+	pendingAgainRow = workload.InstanceStatus{Index: 0, Incarnation: 1, Phase: workload.InstancePhasePending, RunningRevision: createGateRevision}
+	// stoppedAttemptRow is a roll attempt stopped after its deadline, its pods kept.
+	stoppedAttemptRow = workload.InstanceStatus{Index: 0, Incarnation: 1, Phase: workload.InstancePhaseFailed,
+		Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepParked, TargetRevision: createGateRevision, Waiting: string(workload.RolloutHoldGateRetryBlock)}}
+	// updatingPeer is another Instance mid-roll toward the revision.
+	updatingPeer = workload.InstanceStatus{Index: 1, Incarnation: 1, Phase: workload.InstancePhaseUpdating,
+		Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepDrain, TargetRevision: createGateRevision}}
+	// formingPeer is another Instance whose Create attempt is open.
+	formingPeer = workload.InstanceStatus{Index: 1, Incarnation: 1, Phase: workload.InstancePhaseCreating,
+		Operation: &workload.InstanceOperation{Type: workload.InstanceOperationCreate, Step: status.CreateStepCreatePods, TargetRevision: createGateRevision}}
+)
+
+func statusRows(statuses ...workload.InstanceStatus) []workload.InstanceStatus { return statuses }
+
+var createGateRows = []createGateRow{
+	{
+		name:  "a start without a revision asks no retry record",
+		world: gateWorld(workload.RestartPolicyNone, onePod, nil, nil, "", heldRecord(createGateRevision)),
+		want:  gateAllowed,
+	},
+	{
+		name:  "a fresh start at a revision with no retry record is allowed",
+		world: gateWorld(workload.RestartPolicyNone, onePod, nil, nil, createGateRevision),
+		want:  gateAllowed,
+	},
+	{
+		name:  "a fresh start with no row at a held revision is refused and reported settled",
+		world: gateWorld(workload.RestartPolicyNone, onePod, nil, nil, createGateRevision, heldRecord(createGateRevision)),
+		want:  gateSettled,
+	},
+	{
+		name:  "a fresh start over an ended attempt waits out the backoff, reported settled with the wait",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(endedAttemptRow), nil, createGateRevision, backoffRecord(createGateRevision, createGateNow.Add(90*time.Second))),
+		want:  createGateAnswer{treatedReady: true, retryAfter: 90 * time.Second},
+	},
+	{
+		name:  "a fresh start opens once the backoff is due",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(endedAttemptRow), nil, createGateRevision, backoffRecord(createGateRevision, createGateNow.Add(-time.Second))),
+		want:  gateAllowed,
+	},
+	{
+		name:  "a fresh start waits while a roll attempt at the revision holds the one authorization",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(endedAttemptRow, updatingPeer), nil, createGateRevision, authorizedRecord(createGateRevision)),
+		want:  gateSettled,
+	},
+	{
+		name:  "a fresh start waits while another Instance's Create attempt is open",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(endedAttemptRow, formingPeer), nil, createGateRevision, authorizedRecord(createGateRevision)),
+		want:  gateSettled,
+	},
+	{
+		name:  "an authorization with no attempt in flight is due",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(endedAttemptRow), nil, createGateRevision, authorizedRecord(createGateRevision)),
+		want:  gateAllowed,
+	},
+	{
+		name:  "a rebuild at a held revision is refused and keeps the pass's cadence",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(formingRow), nil, createGateRevision, heldRecord(createGateRevision)),
+		want:  gateDeferred,
+	},
+	{
+		name:  "a rebuild asks nothing of a backoff",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(formingRow), nil, createGateRevision, backoffRecord(createGateRevision, createGateNow.Add(90*time.Second))),
+		want:  gateAllowed,
+	},
+	{
+		name:  "a stopped roll attempt whose pod still stands is a rebuild",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(stoppedAttemptRow), []*corev1.Pod{gateLivePod("engine-0")}, createGateRevision, heldRecord(createGateRevision)),
+		want:  gateDeferred,
+	},
+	{
+		name:  "a stopped roll attempt left only finished pods is a fresh start",
+		world: gateWorld(workload.RestartPolicyNone, onePod, statusRows(stoppedAttemptRow), []*corev1.Pod{gateFinishedPod("engine-0")}, createGateRevision, heldRecord(createGateRevision)),
+		want:  gateSettled,
+	},
+	{
+		name:  "a Ready Instance beside a live pod is the restart pass's under RecreateInstance",
+		world: gateWorld(workload.RestartPolicyRecreateInstance, leaderAndWorker, statusRows(servingRow), []*corev1.Pod{gateLivePod("engine-0")}, createGateRevision),
+		want:  gateDeferred,
+	},
+	{
+		name:  "a Ready Instance set back to Pending beside a live pod is the restart pass's",
+		world: gateWorld(workload.RestartPolicyRecreateInstance, leaderAndWorker, statusRows(pendingAgainRow), []*corev1.Pod{gateLivePod("engine-0")}, createGateRevision),
+		want:  gateDeferred,
+	},
+	{
+		name:  "a formingRow leaderAndWorker short of a member is the restart pass's",
+		world: gateWorld(workload.RestartPolicyRecreateInstance, leaderAndWorker, statusRows(formingRow), []*corev1.Pod{gateLivePod("engine-0")}, createGateRevision),
+		want:  gateDeferred,
+	},
+	{
+		name:  "a set left only in finished pods is rebuilt by this pass",
+		world: gateWorld(workload.RestartPolicyRecreateInstance, leaderAndWorker, statusRows(servingRow), []*corev1.Pod{gateFinishedPod("engine-0"), gateFinishedPod("engine-0-worker")}, createGateRevision),
+		want:  gateAllowed,
+	},
+	{
+		name:  "under policy None a Ready Instance beside a live pod is filled by this pass",
+		world: gateWorld(workload.RestartPolicyNone, leaderAndWorker, statusRows(servingRow), []*corev1.Pod{gateLivePod("engine-0")}, createGateRevision),
+		want:  gateAllowed,
+	},
+	{
+		name:  "a single-pod Instance formingRow beside its own pod is no lost leaderAndWorker",
+		world: gateWorld(workload.RestartPolicyRecreateInstance, onePod, statusRows(formingRow), []*corev1.Pod{gateLivePod("engine-0")}, createGateRevision),
+		want:  gateAllowed,
+	},
+}
+
+func TestAllowCreateForMissingInstance(t *testing.T) {
+	for _, row := range createGateRows {
+		t.Run(row.name, func(t *testing.T) {
+			w := row.world
+			allowed, treatedReady, retryAfter := allowCreateForMissingInstance(w.input, w.plan, w.inst, w.existing, w.rev)
+			got := createGateAnswer{allowed: allowed, treatedReady: treatedReady, retryAfter: retryAfter}
+			if diff := cmp.Diff(row.want, got, cmp.AllowUnexported(createGateAnswer{})); diff != "" {
+				t.Errorf("answer (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// A gang replacement can wait for quota or for permission to retry its revision.
+
+func TestGangSurgeCreatesCheckTheRevisionJustPutOnHold(t *testing.T) {
+	refused := errors.New("retry record write refused")
+	for _, tc := range []struct {
+		name          string
+		otherRevision bool
+		writeErr      error
+		wantPods      bool
+	}{
+		{name: "the pass holds the replacement"},
+		{name: "the pass holds another revision", otherRevision: true, wantPods: true},
+		{name: "the hold write fails", writeErr: refused, wantPods: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := blockedGangFixture(t, workload.GangStateNone)
+			rev := f.target.Name
+			if tc.otherRevision {
+				rev += "-other"
+			}
+			f.input.RetryHolds = make(map[string]int32)
+			f.input.UpdateRetryPolicy = nil
+			f.input.WarnRetryHeld = nil
+			f.input.MutateRetryBlock = func(_ context.Context, rev string, mutate func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+				block := workload.RetryBlock{TargetRevision: rev}
+				if mutate(&block) != workload.RetryBlockPersist || block.State != workload.RetryBlockHeld {
+					t.Fatalf("the failed revision should reach Held, got %+v", block)
+				}
+				return tc.writeErr
+			}
+			err := workload.RecordUpdateFailureInRetryBlock(t.Context(), f.input, rev, "image rejected", workload.CauseWorkload)
+			if !errors.Is(err, tc.writeErr) {
+				t.Fatalf("retry record write returned %v, want %v", err, tc.writeErr)
+			}
+			instance := f.plan.Instances[0]
+			if _, err := gangSurgeUpdate(t.Context(), f.deps, f.input, f.plan, instance, f.target); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if tc.wantPods {
+				want = int(instance.TotalPods())
+			}
+			if got := gangPodCount(t, f); got != want {
+				t.Fatalf("the rollout created %d pods, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestGangSurgeKeepsTheFailedAttemptWhenTheWorkerCannotStart(t *testing.T) {
+	f := gangWaitingForItsWorker(t)
+	revision := f.target.Name
+	holdGangRevision(t, f, revision)
+
+	runGangWorkerPass(t, f)
+	if n := gangPodCount(t, f); n != 1 {
+		t.Errorf("got %d pods at the hold, want the leader alone", n)
+	}
+	source := f.store.statuses[0]
+	if source.Phase != workload.InstancePhaseFailed || source.Operation == nil || source.Operation.RetryCount != 0 {
+		t.Errorf("no worker started, but the source is %s with operation %+v", source.Phase, source.Operation)
+	}
+	replacement := f.store.statuses[f.surgeIndex]
+	if replacement.Operation == nil || replacement.Operation.PlacementWaitSince == nil {
+		t.Error("the replacement lost its placement wait without starting a worker")
+	}
+
+	observeGangWorkerRows(f)
+	f.input.ObservedState.RetryBlocks = []workload.RetryBlock{f.store.retryBlock[revision]}
+	f.input.RetryHolds = nil
+	runGangWorkerPass(t, f)
+	worker := query.PodName(f.isvcName, f.plan.Component, f.surgeIndex, workload.RunnerWorker, 0)
+	if err := f.client.Get(t.Context(), client.ObjectKey{Namespace: f.namespace, Name: worker}, &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the worker must stay absent while its version is held, got %v", err)
+	}
+}
+
+func TestGangSurgeWorkerAfterQuotaOpens(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		other      bool
+		wantWrites int
+	}{
+		{name: "the worker's version is held"},
+		{name: "another version is held", other: true, wantWrites: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := gangWaitingForItsWorker(t)
+			quota := &podCountQuota{name: "pods", used: 1, hard: 1}
+			f.deps.Client = quota.enforce(t, f.client)
+			runGangWorkerPass(t, f)
+			row := f.store.statuses[f.surgeIndex]
+			if quota.attempts != 1 || quota.admitted != 0 || !workload.OperationCapacityRefused(row.Operation) {
+				t.Fatalf("want one refused worker and its quota record, got %d attempts, %d admitted, %+v", quota.attempts, quota.admitted, row.Operation)
+			}
+			observeGangWorkerRows(f)
+			revision := f.target.Name
+			if tc.other {
+				revision += "-other"
+			}
+			holdGangRevision(t, f, revision)
+			runGangWorkerPass(t, f)
+			observeGangWorkerRows(f)
+			f.input.ObservedState.RetryBlocks = []workload.RetryBlock{f.store.retryBlock[revision]}
+			f.input.RetryHolds = nil
+			quota.hard = 2
+			attempts := quota.attempts
+			runGangWorkerPass(t, f)
+			if quota.attempts-attempts != tc.wantWrites || quota.admitted != tc.wantWrites {
+				t.Fatalf("quota opened with %s held: got %d worker writes, %d admitted, want %d", revision, quota.attempts-attempts, quota.admitted, tc.wantWrites)
+			}
+		})
+	}
+}
+
+func holdGangRevision(t *testing.T, f *gangRejectionFixture, revision string) {
+	t.Helper()
+	f.input.RetryHolds = make(map[string]int32)
+	f.input.UpdateRetryPolicy = &workload.RetryPolicy{MaxAttempts: 3}
+	f.input.MutateRetryBlock = func(ctx context.Context, rev string, change func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+		return f.store.apply(ctx, nil, rev, change)
+	}
+	block := workload.RetryBlock{TargetRevision: revision, State: workload.RetryBlockRetryInProgress, AttemptsStarted: 2}
+	f.store.retryBlock = map[string]workload.RetryBlock{revision: block}
+	f.input.ObservedState.RetryBlocks = []workload.RetryBlock{block}
+	if err := workload.RecordUpdateFailureInRetryBlock(t.Context(), f.input, revision, "image rejected", workload.CauseWorkload); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.store.retryBlock[revision]; got.State != workload.RetryBlockHeld || got.AttemptsStarted != 3 {
+		t.Fatalf("want the stored third failure, got %+v", got)
+	}
+}
+
+func runGangWorkerPass(t *testing.T, f *gangRejectionFixture) {
+	t.Helper()
+	if _, err := gangSurgeUpdate(t.Context(), f.deps, f.input, f.plan, f.plan.Instances[0], f.target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func observeGangWorkerRows(f *gangRejectionFixture) {
+	f.input.ObservedState.InstanceStatuses = []workload.InstanceStatus{
+		cloneTerminalStatus(f.store.statuses[0]), cloneTerminalStatus(f.store.statuses[f.surgeIndex]),
+	}
+	f.input.ObservedState.IndexRows()
+}
+
+func gangWaitingForItsWorker(t *testing.T) *gangRejectionFixture {
+	t.Helper()
+	f := blockedGangFixture(t, workload.GangStateNone)
+	now := metav1.NewTime(f.input.Now())
+	source := f.input.ObservedState.Instance(0)
+	source.Phase = workload.InstancePhaseFailed
+	source.Operation.Step = workload.UpdateStepSurgeDrain
+	source.Operation.StartedAt = metav1.NewTime(now.Add(-time.Minute))
+	source.Operation.LastProgressAt = source.Operation.StartedAt
+	source.LastFailure = replacementLostTermination(f.surgeIndex, 1, 2, now)
+	replacement := f.input.ObservedState.Instance(f.surgeIndex)
+	replacement.PodCount = 1
+	replacement.Operation.PlacementWaitSince = &now
+	f.store.statuses[0] = cloneTerminalStatus(*source)
+	f.store.statuses[f.surgeIndex] = cloneTerminalStatus(*replacement)
+	leader := gangSurgeReadyRecoveryPod(f.isvcName, f.namespace, f.surgeIndex, workload.RunnerLeader, query.RevisionOf(f.target).Hash())
+	if err := f.client.Create(t.Context(), leader); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// Gang members keep their peer addresses when a missing pod is rebuilt.
+
+// gangMember is one pod of a gang, named by its runner and its ordinal.
+type gangMember struct {
+	runner  string
+	ordinal int32
+}
+
+// threePodGang is a leader and two workers in gang-rank order, the order
+// the TPU peer list is written in.
+var threePodGang = []gangMember{
+	{workload.RunnerLeader, 0},
+	{workload.RunnerWorker, 0},
+	{workload.RunnerWorker, 1},
+}
+
+// hostnameForm is one way a pod set spells the hostnames of its pods.
+type hostnameForm struct {
+	name     string
+	hostname func(podName string, recreationCount int64) string
+}
+
+// hostnameForms are the two forms a pod set can have: the pod name alone,
+// and the pod name followed by the set's recreation count.
+var hostnameForms = []hostnameForm{
+	{name: "hostnames are the pod names", hostname: func(podName string, _ int64) string { return podName }},
+	{name: "hostnames carry the recreation count", hostname: func(podName string, count int64) string {
+		return fmt.Sprintf("%s-i%d", podName, count)
+	}},
+}
+
+// peerSet is one pod set of a three-pod gang: the pods of one Instance
+// index at one recreation count, all in one hostname form.
+type peerSet struct {
+	client       client.Client
+	namespace    string
+	owner        string
+	index        int32
+	count        int64
+	revisionHash string
+	form         hostnameForm
+}
+
+func (s peerSet) podName(m gangMember) string {
+	return query.PodName(s.owner, workload.ComponentEngine, s.index, m.runner, m.ordinal)
+}
+
+// address is the name the headless Service publishes for a member whose
+// hostname has the set's form.
+func (s peerSet) address(m gangMember) string {
+	return s.form.hostname(s.podName(m), s.count) + "." + query.HeadlessServiceName(s.owner, workload.ComponentEngine)
+}
+
+// seed stores every member but missing as the set's form renders it: the
+// hostname, and the leader address and the TPU peer list the pod's runtime
+// was started with.
+func (s peerSet) seed(t *testing.T, missing gangMember) {
+	t.Helper()
+	peers := make([]string, 0, len(threePodGang))
+	for _, m := range threePodGang {
+		peers = append(peers, s.address(m))
+	}
+	for _, m := range threePodGang {
+		if m == missing {
+			continue
+		}
+		labels := legacyTestPodLabels(s.owner, workload.ComponentEngine, s.index, m.runner, s.count, m.ordinal)
+		labels[query.LabelRevisionHash] = s.revisionHash
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: s.podName(m), Namespace: s.namespace, Labels: labels},
+			Spec: corev1.PodSpec{
+				Hostname:  s.form.hostname(s.podName(m), s.count),
+				Subdomain: query.HeadlessServiceName(s.owner, workload.ComponentEngine),
+				Containers: []corev1.Container{{Name: "main", Image: "test:v1", Env: []corev1.EnvVar{
+					{Name: "OME_LEADER_ADDRESS", Value: s.address(threePodGang[0])},
+					{Name: "TPU_WORKER_HOSTNAMES", Value: strings.Join(peers, ",")},
+				}}},
+			},
+		}
+		if err := s.client.Create(context.Background(), pod); err != nil {
+			t.Fatalf("seed pod %s: %v", pod.Name, err)
+		}
+	}
+}
+
+// requireEveryAddressResolves reads the set's three pods and checks what
+// they say to each other against what each one answers to: the leader
+// address every pod holds is the leader pod's hostname under its subdomain,
+// and every entry of every pod's TPU peer list is the pod of that rank.
+func (s peerSet) requireEveryAddressResolves(t *testing.T) {
+	t.Helper()
+	pods := make([]*corev1.Pod, 0, len(threePodGang))
+	answersTo := make([]string, 0, len(threePodGang))
+	for _, m := range threePodGang {
+		pod := &corev1.Pod{}
+		if err := s.client.Get(context.Background(), client.ObjectKey{Namespace: s.namespace, Name: s.podName(m)}, pod); err != nil {
+			t.Fatalf("pod %s of the set: %v", s.podName(m), err)
+		}
+		pods = append(pods, pod)
+		answersTo = append(answersTo, pod.Spec.Hostname+"."+pod.Spec.Subdomain)
+	}
+	for _, pod := range pods {
+		env := envByName(pod.Spec.Containers[0].Env)
+		if got := env["OME_LEADER_ADDRESS"]; got != answersTo[0] {
+			t.Errorf("pod %s looks its leader up as %q, and the leader pod answers to %q", pod.Name, got, answersTo[0])
+		}
+		if got, want := env["TPU_WORKER_HOSTNAMES"], strings.Join(answersTo, ","); got != want {
+			t.Errorf("pod %s holds the TPU peer list %q, and the pods answer to %q", pod.Name, got, want)
+		}
+	}
+}
+
+// tpuGangSpec is a pod template that asks for TPUs, so a rendered gang pod
+// carries the TPU peer list beside the leader address.
+func tpuGangSpec(image string) *corev1.PodSpec {
+	spec := legacyTargetSpecImage(image)
+	spec.Containers[0].Resources = corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{corev1.ResourceName(constants.GoogleTPUResourceType): resource.MustParse("4")},
+	}
+	return spec
+}
+
+// threePodGangPlan is the plan of one engine Instance that is a leader and
+// two workers.
+func threePodGangPlan(strategy workload.UpdateStrategyType) workload.ComponentPlan {
+	plan := legacyMultiPodComponentPlan(strategy)
+	plan.Instances[0].Runners[1].Size = 2
+	return plan
+}
+
+// TestCreate_MemberMadeAgainKeepsThePeerAddressesResolving locks what a
+// gang's pods say to each other when one of them is made again beside the
+// others. Under restart policy None the Create pass makes a lost pod again
+// at the recreation count the set already has, so the pods that stayed keep
+// the hostnames and the peer addresses they were rendered with. The pod
+// made again must fit them: its leader address and its TPU peer list name
+// hostnames the other pods answer to, and it answers to the hostname their
+// addresses name. A pod set therefore keeps one hostname form for its whole
+// life, the pod name alone or the pod name with the recreation count,
+// whichever its pods already have. A pod made in the other form finds no
+// leader, or is found by no worker, and the gang never assembles.
+func TestCreate_MemberMadeAgainKeepsThePeerAddressesResolving(t *testing.T) {
+	for _, form := range hostnameForms {
+		for _, lost := range []gangMember{threePodGang[0], threePodGang[2]} {
+			t.Run(fmt.Sprintf("%s, %s-%d made again", form.name, lost.runner, lost.ordinal), func(t *testing.T) {
+				input, _, target, _, c, isvc := createGateFixture(t, time.Now(), v1beta1.OMENativeInstanceStatus{
+					Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady,
+				})
+				input.DesiredSpec.PodSpec = tpuGangSpec("test:v1")
+				plan := threePodGangPlan(workload.UpdateStrategySurgeThenDrain)
+				plan.RestartPolicy = workload.RestartPolicyNone
+				set := peerSet{client: c, namespace: isvc.Namespace, owner: isvc.Name, index: 0, count: 1,
+					revisionHash: query.RevisionOf(target).Hash(), form: form}
+				set.seed(t, lost)
+
+				if _, err := Create(context.Background(), legacyTestDeps(c), *input, plan, target); err != nil {
+					t.Fatalf("create: %v", err)
+				}
+				set.requireEveryAddressResolves(t)
+			})
+		}
+	}
+}
+
+// TestCreate_MemberMadeAgainBesideAnEarlierRebuildKeepsThePeerAddressesResolving
+// locks the same rule for a row that is one recreation count ahead of its
+// live pods. A recreate roll moves the row to the next count before it
+// drains and deletes the old set, so a roll that ends in between leaves the
+// old pods running under a row of the new count, and the row can return to
+// Ready over them. Under restart policy None the Create pass then makes a
+// lost pod again at the row's count, beside pods rendered at the count
+// before. The pod made again carries the row's count on its label and must
+// still fit the pods it joins: its leader address and its TPU peer list
+// name hostnames they answer to, and it answers to the hostname their
+// addresses name.
+func TestCreate_MemberMadeAgainBesideAnEarlierRebuildKeepsThePeerAddressesResolving(t *testing.T) {
+	const rowCount, podCount = 2, 1
+	for _, form := range hostnameForms {
+		for _, lost := range []gangMember{threePodGang[0], threePodGang[2]} {
+			t.Run(fmt.Sprintf("%s, %s-%d made again", form.name, lost.runner, lost.ordinal), func(t *testing.T) {
+				input, _, target, _, c, isvc := createGateFixture(t, time.Now(), v1beta1.OMENativeInstanceStatus{
+					Index: 0, Incarnation: rowCount, Phase: v1beta1.OMENativeInstanceReady,
+				})
+				input.DesiredSpec.PodSpec = tpuGangSpec("test:v1")
+				plan := threePodGangPlan(workload.UpdateStrategySurgeThenDrain)
+				plan.RestartPolicy = workload.RestartPolicyNone
+				plan.Instances[0].Incarnation = rowCount
+				set := peerSet{client: c, namespace: isvc.Namespace, owner: isvc.Name, index: 0, count: podCount,
+					revisionHash: query.RevisionOf(target).Hash(), form: form}
+				set.seed(t, lost)
+
+				if _, err := Create(context.Background(), legacyTestDeps(c), *input, plan, target); err != nil {
+					t.Fatalf("create: %v", err)
+				}
+				set.requireEveryAddressResolves(t)
+				made := &corev1.Pod{}
+				if err := c.Get(context.Background(), client.ObjectKey{Namespace: isvc.Namespace, Name: set.podName(lost)}, made); err != nil {
+					t.Fatalf("the pod made again: %v", err)
+				}
+				if count, ok := query.InstanceIncarnationFromLabels(made); !ok || count != rowCount {
+					t.Errorf("the pod made again names recreation count %d on its label (named: %t), want the row's count %d", count, ok, rowCount)
+				}
+			})
+		}
+	}
+}
+
+// rebuildInFlight stores a service whose engine Instance 0 is a three-pod
+// gang in the middle of an attempt that builds a new pod set: the row the
+// attempt wrote, at the recreation count the new set carries, and the
+// stored revision the set renders. It returns the pass input and that
+// revision.
+func rebuildInFlight(t *testing.T, row func(revision string) v1beta1.OMENativeInstanceStatus) (client.Client, *v1beta1.InferenceService, workload.ReconcileInput, *appsv1.ControllerRevision) {
+	t.Helper()
+	legacyResetExpectations(t)
+	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
+	base := legacyNewFakeClient(t, isvc, ir)
+	revision := legacyEnsureTargetCR(t, base, isvc, tpuGangSpec("test:v1"))
+	ir.Status.InstanceStatuses[0] = row(revision.Name)
+	if err := base.Status().Update(context.Background(), ir); err != nil {
+		t.Fatalf("seed the attempt's row: %v", err)
+	}
+	input := legacyTestInput(isvc, base, workload.ComponentEngine)
+	input.ObservedState.UpdateRevision = revision.Name
+	input.DesiredSpec.PodSpec = tpuGangSpec("test:v1")
+	return base, isvc, input, revision
+}
+
+// TestRestart_RebuiltSetLeftShortKeepsItsPeerAddressesResolving locks the
+// same rule for a repair's rebuilt set. The repair rebuilds a gang whole at
+// the next recreation count and creates whatever member of that set no pod
+// holds the name of. A set an earlier pass left one worker short is
+// finished beside the two pods it has, in the form those pods have.
+func TestRestart_RebuiltSetLeftShortKeepsItsPeerAddressesResolving(t *testing.T) {
+	for _, form := range hostnameForms {
+		t.Run(form.name, func(t *testing.T) {
+			base, isvc, input, revision := rebuildInFlight(t, func(revision string) v1beta1.OMENativeInstanceStatus {
+				row := restartPhaseBRow()
+				row.RunningRevision = revision
+				return row
+			})
+			plan := threePodGangPlan(workload.UpdateStrategySurgeThenDrain)
+			plan.RestartPolicy = workload.RestartPolicyRecreateInstance
+			set := peerSet{client: base, namespace: isvc.Namespace, owner: isvc.Name, index: 0, count: 2,
+				revisionHash: query.RevisionOf(revision).Hash(), form: form}
+			set.seed(t, threePodGang[2])
+
+			if _, err := Restart(context.Background(), legacyTestDeps(base), input, plan, plan.Instances[0], revision, "pod lost"); err != nil {
+				t.Fatalf("Restart: %v", err)
+			}
+			set.requireEveryAddressResolves(t)
+		})
+	}
+}
+
+// TestRecreateUpdate_RebuiltSetLeftShortKeepsItsPeerAddressesResolving locks
+// the rule for a RecreatePod roll, which deletes the old set and builds the
+// new one at the next recreation count: a new set left one worker short is
+// finished in the form its two pods have.
+func TestRecreateUpdate_RebuiltSetLeftShortKeepsItsPeerAddressesResolving(t *testing.T) {
+	for _, form := range hostnameForms {
+		t.Run(form.name, func(t *testing.T) {
+			base, isvc, input, target := rebuildInFlight(t, func(revision string) v1beta1.OMENativeInstanceStatus {
+				return v1beta1.OMENativeInstanceStatus{
+					Index: 0, Incarnation: 2, Phase: v1beta1.OMENativeInstanceUpdating, TargetRevision: revision,
+					Operation: &v1beta1.InstanceOperation{
+						Type: v1beta1.InstanceOperationUpdate, Step: workload.UpdateStepDrain, TargetRevision: revision,
+					},
+				}
+			})
+			plan := threePodGangPlan(workload.UpdateStrategyRecreatePod)
+			set := peerSet{client: base, namespace: isvc.Namespace, owner: isvc.Name, index: 0, count: 2,
+				revisionHash: query.RevisionOf(target).Hash(), form: form}
+			set.seed(t, threePodGang[2])
+
+			if _, err := Update(context.Background(), legacyTestDeps(base), input, plan, plan.Instances[0], target, input.DesiredSpec.PodSpec); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			set.requireEveryAddressResolves(t)
+		})
+	}
+}
+
+// TestGangSurge_ReplacementLeftShortKeepsItsPeerAddressesResolving locks the
+// rule for a gang surge, which builds the replacement gang under its own
+// Instance index: a replacement left one worker short is finished in the
+// form its two pods have.
+func TestGangSurge_ReplacementLeftShortKeepsItsPeerAddressesResolving(t *testing.T) {
+	for _, form := range hostnameForms {
+		t.Run(form.name, func(t *testing.T) {
+			input, _, surgeIndex, revision := gangSurgeRejectionFixture(t)
+			input.DesiredSpec.PodSpec = tpuGangSpec("example.com/app:v2")
+			base := legacyNewFakeClient(t)
+			plan := threePodGangPlan(workload.UpdateStrategySurgeThenDrain)
+			target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: revision}}
+			set := peerSet{client: base, namespace: input.Key.Namespace, owner: input.Key.OwnerName, index: surgeIndex, count: 1,
+				revisionHash: query.RevisionOf(target).Hash(), form: form}
+			set.seed(t, threePodGang[2])
+
+			if _, err := gangSurgeUpdate(context.Background(), legacyTestDeps(base), input, plan, plan.Instances[0], target); err != nil {
+				t.Fatalf("gangSurgeUpdate: %v", err)
+			}
+			set.requireEveryAddressResolves(t)
+		})
+	}
+}
+
+// TestMigrate_SurgeSetLeftShortKeepsItsPeerAddressesResolving locks the rule
+// for a move, which builds the gang again under a surge index before the
+// source drains: a surge set left one worker short is finished in the form
+// its two pods have.
+func TestMigrate_SurgeSetLeftShortKeepsItsPeerAddressesResolving(t *testing.T) {
+	for _, form := range hostnameForms {
+		t.Run(form.name, func(t *testing.T) {
+			workerSpec := tpuGangSpec("llama:v1")
+			workerSpec.Containers[0].Name = "worker"
+			f := newGangMigFixtureWithWorkerSpec(t, workerSpec)
+			const uuid = "mig-surge-left-short"
+			f.records = []workload.MigrationRecord{mkMigRecord(uuid, 0, "node-a")}
+			// The first pass accepts the request and the second creates the
+			// surge set; its pods name the surge index and the revision.
+			f.pass(t, uuid)
+			f.pass(t, uuid)
+			set := peerSet{client: f.c, namespace: f.isvc.Namespace, owner: f.isvc.Name, count: 1, form: form}
+			created := 0
+			for _, pod := range f.listPods(t) {
+				index, ok := query.InstanceIdxFromLabels(pod)
+				if !ok || index == 0 {
+					continue
+				}
+				set.index, set.revisionHash = index, pod.Labels[query.LabelRevisionHash]
+				if err := f.c.Delete(context.Background(), pod); err != nil {
+					t.Fatalf("clear surge pod %s: %v", pod.Name, err)
+				}
+				created++
+			}
+			if created != len(threePodGang) {
+				t.Fatalf("the second pass built %d surge pod(s), want %d", created, len(threePodGang))
+			}
+			set.seed(t, threePodGang[2])
+
+			f.pass(t, uuid)
+			set.requireEveryAddressResolves(t)
+		})
+	}
+}
+
+// The create pass finds the planned pods and identifies missing members.
+
+// The Create pass reads every planned Instance's pod set before it decides
+// anything: the names the plan entry asks for at the attempt's revision,
+// one per runner and ordinal, with a single-pod runner at the ordinal the
+// row records, and which of those names no live pod holds. A Failed row is
+// then read on the pods at those names alone. The pictures below say which
+// names are short and which pods a Failed row is read on, pod list by pod
+// list.
+
+// podSetPicture is one Instance as the Create pass reads its pod set: the
+// plan entry's runners, the row (its ordinal, its phase) and the pods
+// bucketed under the Instance.
+type podSetPicture struct {
+	name    string
+	index   int32
+	runners []workload.RunnerPlan
+	row     *workload.InstanceStatus
+	pods    []*corev1.Pod
+	// widths is the worker count each revision recorded; an attempt at a
+	// revision of another width than the plan's asks for that width.
+	widths map[string]int32
+	// missing is every name no live pod holds, as runner/ordinal=name, in
+	// runner and ordinal order.
+	missing []string
+	// podSet is, for a Failed row, the pods the row is read on, by name in
+	// list order; nil for any other row.
+	podSet []string
+}
+
+var (
+	podSetSingle = []workload.RunnerPlan{{Name: workload.RunnerDefault, Size: 1}}
+	podSetPair   = []workload.RunnerPlan{{Name: workload.RunnerLeader, Size: 1}, {Name: workload.RunnerWorker, Size: 1}}
+	podSetEight  = []workload.RunnerPlan{{Name: workload.RunnerLeader, Size: 1}, {Name: workload.RunnerWorker, Size: 7}}
+	podSetWide   = []workload.RunnerPlan{{Name: workload.RunnerLeader, Size: 1}, {Name: workload.RunnerWorker, Size: 3}}
+)
+
+// readyRowOf is a row Ready on the fixture's revision.
+func readyRowOf(index int32) *workload.InstanceStatus {
+	row := readyRow(index, createFinishRevision)
+	return &row
+}
+
+// podSetName is the name of one pod of the fixture's service and Component.
+func podSetName(index int32, runner string, ordinal int32) string {
+	return query.PodName(createNamesOwner, workload.ComponentEngine, index, runner, ordinal)
+}
+
+// podNamed is a serving pod bucketed under index with the given name,
+// whatever the name says.
+func podNamed(index int32, name string, changes ...func(*corev1.Pod)) *corev1.Pod {
+	pod := servingPodOf(workload.ComponentEngine, index, workload.RunnerDefault, 0)
+	pod.Name = name
+	for _, change := range changes {
+		change(pod)
+	}
+	return pod
+}
+
+// podAt is the pod of index at runner and ordinal, as the renderer names it.
+func podAt(index int32, runner string, ordinal int32, changes ...func(*corev1.Pod)) *corev1.Pod {
+	return podNamed(index, podSetName(index, runner, ordinal), changes...)
+}
+
+func succeeded(pod *corev1.Pod) { pod.Status.Phase = corev1.PodSucceeded }
+
+// rowAtOrdinal is a Ready row whose single-pod runner serves at ordinal.
+func rowAtOrdinal(index, ordinal int32) *workload.InstanceStatus {
+	row := readyRow(index, createFinishRevision)
+	row.ActiveOrdinal = ordinal
+	return &row
+}
+
+// failedRow is a Failed row claiming no verb, the row the pass reads on the
+// pods at its names.
+func failedRow(index int32) *workload.InstanceStatus {
+	return &workload.InstanceStatus{Index: index, Incarnation: 1, Phase: workload.InstancePhaseFailed, Admitted: true,
+		LastFailure: &workload.InstanceTermination{Reason: "Error", PodName: podSetName(index, workload.RunnerDefault, 0), Time: metav1.NewTime(createFinishNow.Add(-10 * time.Minute))}}
+}
+
+func short(runner string, ordinal int32, index int32) string {
+	return targetName(runner, ordinal, podSetName(index, runner, ordinal))
+}
+
+func gangOfEight(index int32) []*corev1.Pod {
+	pods := []*corev1.Pod{podAt(index, workload.RunnerLeader, 0)}
+	for ordinal := int32(0); ordinal < 7; ordinal++ {
+		pods = append(pods, podAt(index, workload.RunnerWorker, ordinal))
+	}
+	return pods
+}
+
+func podSetPicturesOfOnePod() []podSetPicture {
+	return []podSetPicture{
+		{name: "a pod at its name", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podAt(7, workload.RunnerDefault, 0)}, missing: []string{}},
+		{name: "no pod", index: 7, runners: podSetSingle, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+		{name: "a pod in the Failed phase holds the name and nothing else", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podAt(7, workload.RunnerDefault, 0, fixture.Failed)}, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+		{name: "a pod in the Succeeded phase holds the name and nothing else", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podAt(7, workload.RunnerDefault, 0, succeeded)}, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+		{name: "a terminal pod and a live pod at one name", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podAt(7, workload.RunnerDefault, 0, fixture.Failed), podAt(7, workload.RunnerDefault, 0)}, missing: []string{}},
+		{name: "a nil entry beside the pod", index: 7, runners: podSetSingle, pods: []*corev1.Pod{nil, podAt(7, workload.RunnerDefault, 0)}, missing: []string{}},
+		{name: "the row serves at ordinal 1 and the pod stands at 0", index: 7, runners: podSetSingle, row: rowAtOrdinal(7, 1), pods: []*corev1.Pod{podAt(7, workload.RunnerDefault, 0)}, missing: []string{short(workload.RunnerDefault, 1, 7)}},
+		{name: "the row serves at ordinal 1 and the pod stands at 1", index: 7, runners: podSetSingle, row: rowAtOrdinal(7, 1), pods: []*corev1.Pod{podAt(7, workload.RunnerDefault, 1)}, missing: []string{}},
+		{name: "a pod named for Instance 70 bucketed under Instance 7", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podNamed(7, podSetName(70, workload.RunnerDefault, 0))}, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+		{name: "a pod named for Instance 1 bucketed under Instance 10", index: 10, runners: podSetSingle, pods: []*corev1.Pod{podNamed(10, podSetName(1, workload.RunnerDefault, 0))}, missing: []string{short(workload.RunnerDefault, 0, 10)}},
+		{name: "a pod named for another service", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podNamed(7, query.PodName(createNamesOwner+"x", workload.ComponentEngine, 7, workload.RunnerDefault, 0))}, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+		{name: "a pod named for another Component", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podNamed(7, query.PodName(createNamesOwner, workload.ComponentDecoder, 7, workload.RunnerDefault, 0))}, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+		{name: "a pod whose ordinal is spelled 00", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podNamed(7, podSetName(7, workload.RunnerDefault, 0)+"0")}, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+		{name: "a pod whose name carries a suffix", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podNamed(7, podSetName(7, workload.RunnerDefault, 0)+"-x")}, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+		{name: "a pod whose name is cut short", index: 7, runners: podSetSingle, pods: []*corev1.Pod{podNamed(7, createNamesOwner+"-engine-7-default-")}, missing: []string{short(workload.RunnerDefault, 0, 7)}},
+	}
+}
+
+func podSetPicturesOfAGang() []podSetPicture {
+	eightShortOfWorkerThree := gangOfEight(3)
+	eightShortOfWorkerThree = append(eightShortOfWorkerThree[:4], eightShortOfWorkerThree[5:]...)
+	workersOfAnotherRunner := []*corev1.Pod{podAt(3, workload.RunnerLeader, 0)}
+	for ordinal := int32(0); ordinal < 7; ordinal++ {
+		workersOfAnotherRunner = append(workersOfAnotherRunner, podNamed(3, podSetName(3, workload.RunnerWorker+"s", ordinal)))
+	}
+	allWorkersShort := make([]string, 0, 7)
+	for ordinal := int32(0); ordinal < 7; ordinal++ {
+		allWorkersShort = append(allWorkersShort, short(workload.RunnerWorker, ordinal, 3))
+	}
+	return []podSetPicture{
+		{name: "a gang of eight, every pod present", index: 3, runners: podSetEight, pods: gangOfEight(3), missing: []string{}},
+		{name: "a gang of eight short of its fourth worker", index: 3, runners: podSetEight, pods: eightShortOfWorkerThree, missing: []string{short(workload.RunnerWorker, 3, 3)}},
+		{name: "a gang of eight whose workers are named for another runner", index: 3, runners: podSetEight, pods: workersOfAnotherRunner, missing: allWorkersShort},
+		{name: "a gang of eight with a worker past its size", index: 3, runners: podSetEight, pods: append(gangOfEight(3), podAt(3, workload.RunnerWorker, 7)), missing: []string{}},
+		{name: "a gang of eight whose row serves at ordinal 1 keeps its workers at 0 to 6", index: 3, runners: podSetEight, row: rowAtOrdinal(3, 1), pods: gangOfEight(3), missing: []string{short(workload.RunnerLeader, 1, 3)}},
+		{name: "a gang of two in reverse list order", index: 3, runners: podSetPair, pods: []*corev1.Pod{podAt(3, workload.RunnerWorker, 0), podAt(3, workload.RunnerLeader, 0)}, missing: []string{}},
+		{name: "a gang refilled beside live pods keeps the width its revision recorded", index: 3, runners: podSetWide, row: readyRowOf(3), widths: map[string]int32{createFinishRevision: 1},
+			pods: []*corev1.Pod{podAt(3, workload.RunnerLeader, 0), podAt(3, workload.RunnerWorker, 0)}, missing: []string{}},
+		{name: "a gang short of a worker at the width its revision recorded", index: 3, runners: podSetWide, row: readyRowOf(3), widths: map[string]int32{createFinishRevision: 1},
+			pods: []*corev1.Pod{podAt(3, workload.RunnerLeader, 0)}, missing: []string{short(workload.RunnerWorker, 0, 3)}},
+		{name: "a gang whose revision recorded the plan's width asks for the plan's workers", index: 3, runners: podSetWide, row: readyRowOf(3), widths: map[string]int32{createFinishRevision: 3},
+			pods: []*corev1.Pod{podAt(3, workload.RunnerLeader, 0)}, missing: []string{short(workload.RunnerWorker, 0, 3), short(workload.RunnerWorker, 1, 3), short(workload.RunnerWorker, 2, 3)}},
+		{name: "an Instance with no runners", index: 3, missing: []string{}},
+		{name: "a runner of size zero", index: 3, runners: []workload.RunnerPlan{{Name: workload.RunnerWorker, Size: 0}}, missing: []string{}},
+	}
+}
+
+func podSetPicturesOfAFailedRow() []podSetPicture {
+	return []podSetPicture{
+		{name: "a Failed row is read on the pods at its names, in list order", index: 7, runners: podSetPair, row: failedRow(7),
+			pods:    []*corev1.Pod{podAt(7, workload.RunnerWorker, 0), podAt(7, workload.RunnerLeader, 1), nil, podNamed(7, podSetName(70, workload.RunnerLeader, 0)), podAt(7, workload.RunnerLeader, 0)},
+			missing: []string{}, podSet: []string{podSetName(7, workload.RunnerWorker, 0), podSetName(7, workload.RunnerLeader, 0)}},
+		{name: "a Failed row serving at ordinal 1 is read on the pod at 1", index: 7, runners: podSetSingle, row: failedRowAtOrdinal(7, 1),
+			pods:    []*corev1.Pod{podAt(7, workload.RunnerDefault, 0), podAt(7, workload.RunnerDefault, 1)},
+			missing: []string{}, podSet: []string{podSetName(7, workload.RunnerDefault, 1)}},
+		{name: "a Failed row with no pod at its names is read on none", index: 7, runners: podSetSingle, row: failedRow(7),
+			pods:    []*corev1.Pod{podNamed(7, podSetName(70, workload.RunnerDefault, 0))},
+			missing: []string{short(workload.RunnerDefault, 0, 7)}, podSet: []string{}},
+	}
+}
+
+func failedRowAtOrdinal(index, ordinal int32) *workload.InstanceStatus {
+	row := failedRow(index)
+	row.ActiveOrdinal = ordinal
+	return row
+}
+
+// TestCreatePodSetReading_OnEveryPicture holds, for each picture, the
+// names the pass finds no live pod at, at the width the attempt's revision
+// recorded, and, for a Failed row, the pods the row is read on.
+func TestCreatePodSetReading_OnEveryPicture(t *testing.T) {
+	pictures := append(append(podSetPicturesOfOnePod(), podSetPicturesOfAGang()...), podSetPicturesOfAFailedRow()...)
+	for _, pic := range pictures {
+		t.Run(pic.name, func(t *testing.T) {
+			missing, podSet := runPodSetPicture(t, pic)
+			if !reflect.DeepEqual(missing, pic.missing) {
+				t.Errorf("short of %v, want %v", missing, pic.missing)
+			}
+			if !reflect.DeepEqual(podSet, pic.podSet) {
+				t.Errorf("a Failed row read on %v, want %v", podSet, pic.podSet)
+			}
+		})
+	}
+}
+
+// runPodSetPicture reads the picture's Instance as the pass reads it: the
+// pod set first and, for a Failed row, the pods the row is read on.
+func runPodSetPicture(t *testing.T, pic podSetPicture) (missing, podSet []string) {
+	t.Helper()
+	ctx := context.Background()
+	plan := workload.ComponentPlan{Component: workload.ComponentEngine, Replicas: 1, InstanceReadyTimeout: 30 * time.Minute,
+		Instances: []workload.InstancePlan{{Index: pic.index, Incarnation: 1, Runners: pic.runners}}, WorkerSizeByRevision: pic.widths}
+	var rows []workload.InstanceStatus
+	if pic.row != nil {
+		rows = []workload.InstanceStatus{*pic.row}
+	}
+	writer := &finishWriter{rows: rowsByIndex(rows)}
+	input := finishPassInput(rows, writer)
+	deps := workload.Deps{Recorder: record.NewFakeRecorder(16), Expectations: workload.NewExpectations()}
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: createFinishRevision, Namespace: createNamesNamespace}}
+	byInstance := map[int32][]*corev1.Pod{pic.index: pic.pods}
+	pass, err := newCreatePass(ctx, deps, input, plan, target, keepEveryIndex, byInstance)
+	if err != nil {
+		t.Fatalf("newCreatePass: %v", err)
+	}
+	c := createCandidate{pass: pass, planned: plan.Instances[0], index: pic.index, observed: input.ObservedState.Instance(pic.index), existing: pic.pods}
+	if next, err := c.readPodSet(ctx); !next || err != nil {
+		t.Fatalf("readPodSet: next=%t err=%v", next, err)
+	}
+	missing = targetNames(c.missing)
+	if workload.StateOf(c.observed) != workload.StateFailed {
+		return missing, nil
+	}
+	c.adoptFailedRow(ctx)
+	podSet = make([]string, 0, len(c.podSet))
+	for _, pod := range c.podSet {
+		podSet = append(podSet, pod.Name)
+	}
+	return missing, podSet
+}
+
+// Matching pod names must give the same answer as building each expected name.
+
+// The pod set is read against the pods' names as they stand; the form it
+// replaces built every name of the set and compared the pods' names with
+// them through an index. The reference below is that form, kept beside the
+// reading, and the test holds the two to the same answers over random
+// pictures of an Instance and its pods.
+
+// builtPodNames is the reference reading: every name of the set built, as
+// expectedPodNamesForInstance built it.
+func builtPodNames(input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan) []podTarget {
+	total := inst.TotalPods()
+	if total <= 0 {
+		return nil
+	}
+	targets := make([]podTarget, 0, total)
+	for _, runner := range inst.Runners {
+		if runner.Size == 1 {
+			ordinal := activeOrdinalForInstance(input, inst.Index)
+			targets = append(targets, podTarget{Name: query.PodName(input.Key.OwnerName, plan.Component, inst.Index, runner.Name, ordinal), Runner: runner, Ordinal: ordinal})
+			continue
+		}
+		for o := int32(0); o < runner.Size; o++ {
+			targets = append(targets, podTarget{Name: query.PodName(input.Key.OwnerName, plan.Component, inst.Index, runner.Name, o), Runner: runner, Ordinal: o})
+		}
+	}
+	return targets
+}
+
+// missingByBuiltNames is the reference diff: the built names indexed against
+// the live pods' names.
+func missingByBuiltNames(desired []podTarget, existing []*corev1.Pod) []podTarget {
+	existingByName := query.IndexPodsByName(query.ExcludeTerminalPods(existing))
+	missing := make([]podTarget, 0)
+	for _, target := range desired {
+		if _, ok := existingByName[target.Name]; !ok {
+			missing = append(missing, target)
+		}
+	}
+	return missing
+}
+
+// podsAtBuiltNames is the reference subset: the pods whose name is among the
+// built names.
+func podsAtBuiltNames(existing []*corev1.Pod, targets []podTarget) []*corev1.Pod {
+	names := make(map[string]struct{}, len(targets))
+	for _, t := range targets {
+		names[t.Name] = struct{}{}
+	}
+	out := make([]*corev1.Pod, 0, len(existing))
+	for _, pod := range existing {
+		if pod == nil {
+			continue
+		}
+		if _, ok := names[pod.Name]; ok {
+			out = append(out, pod)
+		}
+	}
+	return out
+}
+
+var (
+	podSetIndexes = []int32{0, 1, 7, 10, 11, 70, 100, 2147483647}
+	podSetRunners = []string{workload.RunnerDefault, workload.RunnerLeader, workload.RunnerWorker, "workers", "worker-2"}
+	podSetOwners  = []string{createNamesOwner, createNamesOwner + "x", "llama", "svc-engine"}
+)
+
+// randomPodSetPicture draws an Instance (its index, its runners of random
+// names and sizes, among them a size of none, of 70 and of 300, which sends
+// the set past its marks, and the ordinal its row records) and a pod list
+// around it:
+// the set's own pods, pods named for a neighbouring Instance, another
+// runner, ordinal or spelling, another service or Component, terminal pods,
+// nil entries and duplicates.
+func randomPodSetPicture(rng *rand.Rand) (workload.ReconcileInput, workload.ComponentPlan, workload.InstancePlan, []*corev1.Pod) {
+	index := podSetIndexes[rng.IntN(len(podSetIndexes))]
+	inst := workload.InstancePlan{Index: index, Incarnation: 1}
+	for n := rng.IntN(4); n > 0; n-- {
+		size := int32(rng.IntN(5))
+		switch rng.IntN(40) {
+		case 0:
+			size = -2
+		case 1:
+			size = 70
+		case 2:
+			size = 300
+		}
+		inst.Runners = append(inst.Runners, workload.RunnerPlan{Name: podSetRunners[rng.IntN(len(podSetRunners))], Size: size})
+	}
+	var rows []workload.InstanceStatus
+	if rng.IntN(3) > 0 {
+		row := readyRow(index, createFinishRevision)
+		row.ActiveOrdinal = int32(rng.IntN(3))
+		rows = append(rows, row)
+	}
+	input := workload.ReconcileInput{Key: workload.Key{Namespace: createNamesNamespace, OwnerName: createNamesOwner, Component: workload.ComponentEngine},
+		ObservedState: workload.WorkloadObservedState{InstanceStatuses: rows}}
+	input.ObservedState.IndexRows()
+	plan := workload.ComponentPlan{Component: workload.ComponentEngine, Replicas: 1, Instances: []workload.InstancePlan{inst}}
+	own := builtPodNames(input, plan, inst)
+	var pods []*corev1.Pod
+	for n := rng.IntN(8); n > 0; n-- {
+		var name string
+		switch kind := rng.IntN(10); {
+		case kind < 4 && len(own) > 0:
+			name = own[rng.IntN(len(own))].Name
+		case kind == 4:
+			name = podSetName(podSetIndexes[rng.IntN(len(podSetIndexes))], podSetRunners[rng.IntN(len(podSetRunners))], []int32{0, 1, 2, 3, 4, 69, 70, 299, 300, -1}[rng.IntN(10)])
+		case kind == 5:
+			name = query.PodName(podSetOwners[rng.IntN(len(podSetOwners))], []workload.ComponentType{workload.ComponentEngine, workload.ComponentDecoder}[rng.IntN(2)], index, podSetRunners[rng.IntN(len(podSetRunners))], int32(rng.IntN(3)))
+		case kind == 6 && len(own) > 0:
+			name = own[rng.IntN(len(own))].Name + []string{"0", "-x", "x", ""}[rng.IntN(4)]
+		case kind == 7:
+			pods = append(pods, nil)
+			continue
+		default:
+			name = podSetName(index, podSetRunners[rng.IntN(len(podSetRunners))], int32(rng.IntN(3)))
+		}
+		pod := podNamed(index, name)
+		switch rng.IntN(6) {
+		case 0:
+			pod.Status.Phase = corev1.PodFailed
+		case 1:
+			pod.Status.Phase = corev1.PodSucceeded
+		}
+		pods = append(pods, pod)
+	}
+	return input, plan, inst, pods
+}
+
+// TestPodSetNames_AgreesWithTheBuiltNamesOnRandomPictures holds, over
+// random pictures, that the set reads as the built names read: the same
+// targets built, the same pods short, the same pods at the set's names and
+// the same answer on every pod's name.
+func TestPodSetNames_AgreesWithTheBuiltNamesOnRandomPictures(t *testing.T) {
+	rng := rand.New(rand.NewPCG(30, 1107))
+	draws, short, held, named := 100000, 0, 0, 0
+	for i := 0; i < draws; i++ {
+		input, plan, inst, pods := randomPodSetPicture(rng)
+		set := podSetNamesOf(input, plan, inst)
+		built := builtPodNames(input, plan, inst)
+		if got := set.targets(); !reflect.DeepEqual(got, built) {
+			t.Fatalf("draw %d: the set builds %+v, the reference %+v", i, got, built)
+		}
+		if got := expectedPodNamesForInstance(input, plan, inst); !reflect.DeepEqual(got, built) {
+			t.Fatalf("draw %d: expectedPodNamesForInstance builds %+v, the reference %+v", i, got, built)
+		}
+		missing, wantMissing := missingPodTargets(set, pods), missingByBuiltNames(built, pods)
+		if !reflect.DeepEqual(missing, wantMissing) {
+			t.Fatalf("draw %d: the set is short of %+v, the reference of %+v (pods %v)", i, missing, wantMissing, podNamesOrNil(pods))
+		}
+		short += len(missing)
+		at, wantAt := podsAtTargets(pods, set), podsAtBuiltNames(pods, built)
+		if !samePods(at, wantAt) {
+			t.Fatalf("draw %d: the pods at the set's names are %v, the reference's %v", i, podNamesOrNil(at), podNamesOrNil(wantAt))
+		}
+		held += len(at)
+		for _, pod := range pods {
+			if pod == nil {
+				continue
+			}
+			if got, want := set.holds(pod.Name), builtNamesHold(built, pod.Name); got != want {
+				t.Fatalf("draw %d: the set holds %q: %t, the built names: %t", i, pod.Name, got, want)
+			}
+			named++
+		}
+	}
+	t.Logf("%d draws: %d pods short, %d pods at the set's names, %d names read", draws, short, held, named)
+	if short == 0 || held == 0 {
+		t.Fatalf("the draws are one-sided: %d short, %d at the set's names", short, held)
+	}
+}
+
+func builtNamesHold(targets []podTarget, name string) bool {
+	for _, target := range targets {
+		if target.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func samePods(got, want []*corev1.Pod) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func podNamesOrNil(pods []*corev1.Pod) []string {
+	names := make([]string, 0, len(pods))
+	for _, pod := range pods {
+		if pod == nil {
+			names = append(names, "<nil>")
+			continue
+		}
+		names = append(names, pod.Name)
+	}
+	return names
+}
+
+// Pod naming and phase checks have allocation budgets for large sets of ready instances.
+
+var updateCreateNamesGoldens = flag.Bool("update-create-names", false, "re-record testdata/create_names_allocations.json from this run")
+
+// createNamesShape is one Component at rest the Create pass reads its pod
+// names over: its Instances and the runners of each.
+type createNamesShape struct {
+	name      string
+	instances int
+	runners   []workload.RunnerPlan
+}
+
+// createNamesShapes are the budget's shapes: the largest reference replica
+// at 4,000 single-pod Instances, 160 gangs of a leader and seven workers,
+// and the largest reference gang service, 1,725 gangs of a leader
+// and one worker.
+func createNamesShapes() []createNamesShape {
+	return []createNamesShape{
+		{name: "4000x1", instances: 4000, runners: []workload.RunnerPlan{{Name: workload.RunnerDefault, Size: 1}}},
+		{name: "160x8", instances: 160, runners: []workload.RunnerPlan{{Name: workload.RunnerLeader, Size: 1}, {Name: workload.RunnerWorker, Size: 7}}},
+		{name: "1725x2", instances: 1725, runners: []workload.RunnerPlan{{Name: workload.RunnerLeader, Size: 1}, {Name: workload.RunnerWorker, Size: 1}}},
+	}
+}
+
+// createNamesFixture is one Component at rest: every Instance Ready on one
+// revision with its row indexed as a pass indexes it, every pod of every
+// Instance Running and reported Ready by its kubelet, and the force-delete
+// policy of the reference shapes, under which a Running pod whose Ready the control
+// plane took away is read too.
+type createNamesFixture struct {
+	input      workload.ReconcileInput
+	plan       workload.ComponentPlan
+	byInstance map[int32][]*corev1.Pod
+}
+
+func newCreateNamesFixture(shape createNamesShape) *createNamesFixture {
+	component := workload.ComponentEngine
+	plan := workload.ComponentPlan{
+		Component:            component,
+		Replicas:             int32(shape.instances),
+		Instances:            make([]workload.InstancePlan, shape.instances),
+		InstanceReadyTimeout: 30 * time.Minute,
+	}
+	rows := make([]workload.InstanceStatus, shape.instances)
+	byInstance := make(map[int32][]*corev1.Pod, shape.instances)
+	for i := range plan.Instances {
+		index := int32(i)
+		plan.Instances[i] = workload.InstancePlan{Index: index, Incarnation: 1, Runners: shape.runners}
+		rows[i] = workload.InstanceStatus{Index: index, Incarnation: 1, Phase: workload.InstancePhaseReady, RunningRevision: createNamesRevision}
+		for _, runner := range shape.runners {
+			for ordinal := int32(0); ordinal < runner.Size; ordinal++ {
+				byInstance[index] = append(byInstance[index], reportedReadyPod(query.PodName(createNamesOwner, component, index, runner.Name, ordinal)))
+			}
+		}
+	}
+	input := workload.ReconcileInput{
+		Key:           workload.Key{Namespace: createNamesNamespace, OwnerName: createNamesOwner, Component: component},
+		ObservedState: workload.WorkloadObservedState{InstanceStatuses: rows},
+		ForceDelete:   &workload.ForceDeletePolicy{OverdueSlack: 2 * time.Minute, NodeUnreachableThreshold: 5 * time.Minute},
+		Clock:         clocktesting.NewFakeClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)),
+	}
+	input.ObservedState.IndexRows()
+	return &createNamesFixture{input: input, plan: plan, byInstance: byInstance}
+}
+
+// lastInstance is the Instance with the highest index, whose names carry
+// the most digits.
+func (f *createNamesFixture) lastInstance() workload.InstancePlan {
+	return f.plan.Instances[len(f.plan.Instances)-1]
+}
+
+// sweep is the Create pass's sweep of pods with no report from their
+// kubelet over the whole Component, as every Create pass runs it.
+func (f *createNamesFixture) sweep(tb testing.TB) (map[int32]bool, time.Time) {
+	tb.Helper()
+	held, at, err := recoverUnknownPhaseInstances(context.Background(), workload.Deps{}, f.input, f.plan, f.byInstance)
+	if err != nil {
+		tb.Fatalf("recoverUnknownPhaseInstances: %v", err)
+	}
+	return held, at
+}
+
+// BenchmarkExpectedPodNames is the cost of reading one Instance's pod names,
+// as the Create pass reads them for every Instance on every pass.
+func BenchmarkExpectedPodNames(b *testing.B) {
+	for _, shape := range createNamesShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newCreateNamesFixture(shape)
+			inst := f.lastInstance()
+			b.ReportAllocs()
+			for b.Loop() {
+				expectedPodNamesForInstance(f.input, f.plan, inst)
+			}
+		})
+	}
+}
+
+// BenchmarkUnknownPhaseSweepAtRest is the cost of the Create pass's sweep
+// of unreported pods over a Component whose every pod reports.
+func BenchmarkUnknownPhaseSweepAtRest(b *testing.B) {
+	for _, shape := range createNamesShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newCreateNamesFixture(shape)
+			b.ReportAllocs()
+			for b.Loop() {
+				f.sweep(b)
+			}
+		})
+	}
+}
+
+// TestCreateNamesAtRestStayWithinBudget holds, per shape, the allocations
+// and the bytes of reading one Instance's pod names and of the Create
+// pass's sweep of unreported pods over the whole Component at rest, to the
+// recorded golden. Beside the golden: the names read are the Instance's
+// pods' names in runner and ordinal order, and the sweep over a Component
+// whose every pod reports holds no Instance and names no next moment.
+func TestCreateNamesAtRestStayWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "create_names_allocations.json"), *updateCreateNamesGoldens)
+	defer golden.Close()
+	for _, shape := range createNamesShapes() {
+		f := newCreateNamesFixture(shape)
+		inst := f.lastInstance()
+		f.holdNames(t, shape, inst)
+		golden.Check(shape.name+"/names-of-one-instance/allocations", func() { expectedPodNamesForInstance(f.input, f.plan, inst) })
+		golden.CheckBytes(shape.name+"/names-of-one-instance/bytes", func() { expectedPodNamesForInstance(f.input, f.plan, inst) })
+		if held, at := f.sweep(t); len(held) != 0 || !at.IsZero() {
+			t.Errorf("%s: the sweep over a Component whose every pod reports held %d Instance(s) and named %v; it holds none and names no moment", shape.name, len(held), at)
+		}
+		golden.Check(shape.name+"/sweep/allocations", func() { f.sweep(t) })
+		golden.CheckBytes(shape.name+"/sweep/bytes", func() { f.sweep(t) })
+	}
+}
+
+// holdNames holds the names read for inst to the pods' names: one per
+// runner and ordinal, in that order, each the formatted form.
+func (f *createNamesFixture) holdNames(t *testing.T, shape createNamesShape, inst workload.InstancePlan) {
+	t.Helper()
+	got := expectedPodNamesForInstance(f.input, f.plan, inst)
+	if len(got) != int(inst.TotalPods()) {
+		t.Fatalf("%s: %d names read for an Instance of %d pods", shape.name, len(got), inst.TotalPods())
+	}
+	i := 0
+	for _, runner := range inst.Runners {
+		for ordinal := int32(0); ordinal < runner.Size; ordinal++ {
+			want := fmt.Sprintf("%s-%s-%d-%s-%d", createNamesOwner, f.plan.Component, inst.Index, runner.Name, ordinal)
+			if got[i].Name != want || got[i].Ordinal != ordinal || got[i].Runner != runner {
+				t.Errorf("%s: name %d read as %+v, want %q at ordinal %d of runner %s", shape.name, i, got[i], want, ordinal, runner.Name)
+			}
+			i++
+		}
+	}
+}
+
+// Reading the members of a ready pod set has an allocation budget.
+
+var updateCreatePodSetGoldens = flag.Bool("update-create-pod-set", false, "re-record testdata/create_pod_set_allocations.json from this run")
+
+// readPodSet is the Create pass's reading of one planned Instance's pod
+// set, as decide makes it before any decision: the revision the attempt
+// renders, the runners at that revision, the names the set asks for and
+// the names no live pod holds.
+func (f *createFinishFixture) readPodSet(tb testing.TB, pass *createPass, planned workload.InstancePlan, existing []*corev1.Pod) createCandidate {
+	tb.Helper()
+	c := createCandidate{
+		pass:     pass,
+		planned:  planned,
+		index:    planned.Index,
+		observed: pass.input.ObservedState.Instance(planned.Index),
+		existing: existing,
+	}
+	if next, err := c.readPodSet(context.Background()); !next || err != nil {
+		tb.Fatalf("readPodSet of Instance %d: next=%t err=%v", planned.Index, next, err)
+	}
+	return c
+}
+
+// readPodSets reads every planned Instance's pod set against its own pods.
+func (f *createFinishFixture) readPodSets(tb testing.TB, pass *createPass) {
+	tb.Helper()
+	for _, planned := range f.plan.Instances {
+		f.readPodSet(tb, pass, planned, pass.byInstance[planned.Index])
+	}
+}
+
+// pass is the pass the readings run on, built once as createFilteredBatched
+// builds it before deciding anything.
+func (f *createFinishFixture) pass(tb testing.TB) *createPass {
+	tb.Helper()
+	pass, err := newCreatePass(context.Background(), f.deps, f.input, f.plan, f.target, keepEveryIndex, f.byInstance)
+	if err != nil {
+		tb.Fatalf("newCreatePass: %v", err)
+	}
+	return pass
+}
+
+// BenchmarkCreatePodSetReadingAtRest is the cost of reading every planned
+// Instance's pod set over a Component at rest, as every Create pass does.
+func BenchmarkCreatePodSetReadingAtRest(b *testing.B) {
+	for _, shape := range createFinishShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newCreateFinishFixture(shape)
+			pass := f.pass(b)
+			b.ReportAllocs()
+			for b.Loop() {
+				f.readPodSets(b, pass)
+			}
+		})
+	}
+}
+
+// TestCreatePodSetReadingAtRestStaysWithinBudget holds, per shape, the
+// allocations and the bytes of reading every planned Instance's pod set
+// over a Component at rest, to the recorded golden. Beside the golden:
+// every Instance renders the spec revision with the plan's runners and is
+// short of no pod, and an Instance read against no pod at all is short of
+// every pod of its set, named in runner and ordinal order.
+func TestCreatePodSetReadingAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "create_pod_set_allocations.json"), *updateCreatePodSetGoldens)
+	defer golden.Close()
+	for _, shape := range createFinishShapes() {
+		f := newCreateFinishFixture(shape)
+		pass := f.pass(t)
+		f.holdPodSetsAtRest(t, shape, pass)
+		golden.Check(shape.name+"/pod-set/allocations", func() { f.readPodSets(t, pass) })
+		golden.CheckBytes(shape.name+"/pod-set/bytes", func() { f.readPodSets(t, pass) })
+	}
+}
+
+// holdPodSetsAtRest holds the reading of every Instance at rest to the spec
+// revision, the plan's runners and no missing pod, and the reading of the
+// first and the last Instance against no pod to every name of the set.
+func (f *createFinishFixture) holdPodSetsAtRest(t *testing.T, shape createNamesShape, pass *createPass) {
+	t.Helper()
+	for _, planned := range f.plan.Instances {
+		c := f.readPodSet(t, pass, planned, pass.byInstance[planned.Index])
+		if c.revision != createFinishRevision || !reflect.DeepEqual(c.inst.Runners, shape.runners) || len(c.missing) != 0 {
+			t.Errorf("%s: Instance %d reads revision %q, runners %v and %d missing pods; want %q, %v and none",
+				shape.name, planned.Index, c.revision, c.inst.Runners, len(c.missing), createFinishRevision, shape.runners)
+		}
+	}
+	for _, planned := range []workload.InstancePlan{f.plan.Instances[0], f.plan.Instances[len(f.plan.Instances)-1]} {
+		c := f.readPodSet(t, pass, planned, nil)
+		if got, want := targetNames(c.missing), setNames(planned); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: Instance %d read against no pod is short of %v, want %v", shape.name, planned.Index, got, want)
+		}
+	}
+}
+
+// targetNames spells each target as runner/ordinal=name.
+func targetNames(targets []podTarget) []string {
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, targetName(target.Runner.Name, target.Ordinal, target.Name))
+	}
+	return names
+}
+
+func targetName(runner string, ordinal int32, name string) string {
+	return runner + "/" + strconv.Itoa(int(ordinal)) + "=" + name
+}
+
+// setNames is every name of the Instance's pod set in runner and ordinal
+// order, the single-pod runners at ordinal 0.
+func setNames(planned workload.InstancePlan) []string {
+	var names []string
+	for _, runner := range planned.Runners {
+		for ordinal := int32(0); ordinal < runner.Size; ordinal++ {
+			names = append(names, targetName(runner.Name, ordinal, query.PodName(createNamesOwner, workload.ComponentEngine, planned.Index, runner.Name, ordinal)))
+		}
+	}
+	return names
+}
+
+// Readiness determines when the create pass can finish an instance.
+
+// The finish of a Create pass: for every Instance holding the pods its
+// plan entry asks for, the pass writes the serving gate on any pod that
+// lost it, and once the whole set is PodReady past its availability window
+// it hands the writer one Ready mutation per Instance, batched in plan
+// order with the neighbours that answer alike on whether the write changes
+// the row. The pictures below say what reaches the writer, what the writer
+// holds afterwards, which gates are written, which events and retry record
+// prunes follow, and what the pass asks for next.
+
+const (
+	finishRevisionA = createFinishRevision
+	finishRevisionB = "llama-70b-engine-" + fixture.RevisionHashB
+)
+
+var finishGang = []workload.RunnerPlan{{Name: workload.RunnerLeader, Size: 1}, {Name: workload.RunnerWorker, Size: 1}}
+
+// finishRowView is what a picture reads off a row the writer holds.
+type finishRowView struct {
+	phase                 workload.InstancePhase
+	running, target       string
+	operation, readySince bool
+	readySinceAtTheClock  bool
+}
+
+func viewOf(row workload.InstanceStatus) finishRowView {
+	return finishRowView{
+		phase: row.Phase, running: row.RunningRevision, target: row.TargetRevision,
+		operation: row.Operation != nil, readySince: row.ReadySince != nil,
+		readySinceAtTheClock: row.ReadySince != nil && row.ReadySince.Time.Equal(createFinishNow),
+	}
+}
+
+// finishPicture is one Component as the Create pass meets it: the rows the
+// pass observed, each Instance's pods, the roll's target and partition, the
+// availability window, and the rows the writer itself holds when a picture
+// wants them to differ from the pass's copy.
+type finishPicture struct {
+	name       string
+	runners    []workload.RunnerPlan
+	rows       []workload.InstanceStatus
+	pods       map[int32][]*corev1.Pod
+	target     string
+	partition  *int32
+	minReady   int32
+	writerRows map[int32]workload.InstanceStatus
+	want       finishWant
+}
+
+// finishWant is what one pass does with the picture.
+type finishWant struct {
+	batches [][]finishMutationRecord
+	rows    map[int32]finishRowView
+	gates   []string
+	events  []string
+	prunes  []string
+	result  ctrl.Result
+	err     string
+}
+
+// finishOutcome is what one pass did.
+type finishOutcome struct {
+	batches [][]finishMutationRecord
+	rows    map[int32]finishRowView
+	gates   []string
+	events  []string
+	prunes  []string
+	result  ctrl.Result
+	err     string
+}
+
+func creatingRow(index int32, rev string) workload.InstanceStatus {
+	started := metav1.NewTime(createFinishNow.Add(-5 * time.Minute))
+	return workload.InstanceStatus{Index: index, Incarnation: 1, Phase: workload.InstancePhaseCreating, TargetRevision: rev, Admitted: true,
+		Operation: &workload.InstanceOperation{ID: fmt.Sprintf("create-%d", index), Type: workload.InstanceOperationCreate, Step: "CreatePods",
+			StartedAt: started, LastProgressAt: started, Deadline: metav1.NewTime(started.Add(30 * time.Minute)), TargetRevision: rev}}
+}
+
+func withTargetField(row workload.InstanceStatus, rev string) workload.InstanceStatus {
+	row.TargetRevision = rev
+	return row
+}
+
+// readyFor makes the pod PodReady since ago before the pass's clock.
+func readyFor(ago time.Duration) func(*corev1.Pod) {
+	return func(pod *corev1.Pod) {
+		fixture.SetCondition(pod, corev1.PodReady, corev1.ConditionTrue, createFinishNow.Add(-ago))
+	}
+}
+
+func unchanged(index int32) finishMutationRecord {
+	return finishMutationRecord{index: index, unchangedOnCopy: true}
+}
+func changed(index int32) finishMutationRecord {
+	return finishMutationRecord{index: index, changedTheRow: true}
+}
+
+func readyView(rev string) finishRowView {
+	return finishRowView{phase: workload.InstancePhaseReady, running: rev, readySince: true}
+}
+
+func promotedView(rev string) finishRowView {
+	return finishRowView{phase: workload.InstancePhaseReady, running: rev, readySince: true, readySinceAtTheClock: true}
+}
+
+func cadence() ctrl.Result { return ctrl.Result{RequeueAfter: 10 * time.Second} }
+
+func finishPicturesAtRest() []finishPicture {
+	one := int32(1)
+	return []finishPicture{
+		{name: "a settled Instance", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}}, target: finishRevisionA,
+			want: finishWant{batches: [][]finishMutationRecord{{unchanged(0)}}, rows: map[int32]finishRowView{0: readyView(finishRevisionA)}}},
+		{name: "a settled gang", runners: finishGang, rows: []workload.InstanceStatus{readyRow(0, finishRevisionA)},
+			pods: map[int32][]*corev1.Pod{0: {gangPodOf(0, workload.RunnerLeader, fixture.RevisionHashA), gangPodOf(0, workload.RunnerWorker, fixture.RevisionHashA)}}, target: finishRevisionA,
+			want: finishWant{batches: [][]finishMutationRecord{{unchanged(0)}}, rows: map[int32]finishRowView{0: readyView(finishRevisionA)}}},
+		{name: "a settled Instance on the revision behind the roll", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}}, target: finishRevisionB,
+			want: finishWant{batches: [][]finishMutationRecord{{unchanged(0)}}, rows: map[int32]finishRowView{0: readyView(finishRevisionA)}}},
+		{name: "a settled Instance the partition holds behind the roll", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}}, target: finishRevisionB, partition: &one,
+			want: finishWant{batches: [][]finishMutationRecord{{unchanged(0)}}, rows: map[int32]finishRowView{0: readyView(finishRevisionA)}}},
+		{name: "two settled Instances on two revisions share a batch", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA), readyRow(1, finishRevisionB)},
+			pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}, 1: {podOf(1, fixture.RevisionHashB)}}, target: finishRevisionB,
+			want: finishWant{batches: [][]finishMutationRecord{{unchanged(0), unchanged(1)}}, rows: map[int32]finishRowView{0: readyView(finishRevisionA), 1: readyView(finishRevisionB)}}},
+		{name: "pods naming no revision leave a settled row as it is", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA, fixture.NoRevision)}}, target: finishRevisionA,
+			want: finishWant{rows: map[int32]finishRowView{0: readyView(finishRevisionA)}}},
+	}
+}
+
+func finishPicturesOfAPromote() []finishPicture {
+	return []finishPicture{
+		{name: "an attempt whose set serves promotes", rows: []workload.InstanceStatus{creatingRow(0, finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}}, target: finishRevisionA,
+			want: finishWant{batches: [][]finishMutationRecord{{changed(0)}}, rows: map[int32]finishRowView{0: promotedView(finishRevisionA)}, events: []string{"InstanceReady"}, prunes: []string{finishRevisionA}}},
+		{name: "a settled row still naming a target is written once", rows: []workload.InstanceStatus{withTargetField(readyRow(0, finishRevisionA), finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}}, target: finishRevisionA,
+			want: finishWant{batches: [][]finishMutationRecord{{changed(0)}}, rows: map[int32]finishRowView{0: readyView(finishRevisionA)}}},
+		{name: "finishes commit in plan order, a changed one alone", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA), creatingRow(1, finishRevisionA), readyRow(2, finishRevisionA)},
+			pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}, 1: {podOf(1, fixture.RevisionHashA)}, 2: {podOf(2, fixture.RevisionHashA)}}, target: finishRevisionA,
+			want: finishWant{batches: [][]finishMutationRecord{{unchanged(0)}, {changed(1)}, {unchanged(2)}},
+				rows: map[int32]finishRowView{0: readyView(finishRevisionA), 1: promotedView(finishRevisionA), 2: readyView(finishRevisionA)}, events: []string{"InstanceReady"}, prunes: []string{finishRevisionA}}},
+		{name: "adjacent unchanged finishes share a batch", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA), readyRow(1, finishRevisionA), creatingRow(2, finishRevisionA)},
+			pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}, 1: {podOf(1, fixture.RevisionHashA)}, 2: {podOf(2, fixture.RevisionHashA)}}, target: finishRevisionA,
+			want: finishWant{batches: [][]finishMutationRecord{{unchanged(0), unchanged(1)}, {changed(2)}},
+				rows: map[int32]finishRowView{0: readyView(finishRevisionA), 1: readyView(finishRevisionA), 2: promotedView(finishRevisionA)}, events: []string{"InstanceReady"}, prunes: []string{finishRevisionA}}},
+		{name: "a finish unchanged on the copy still promotes the row the writer holds", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA), readyRow(1, finishRevisionA)},
+			pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}, 1: {podOf(1, fixture.RevisionHashA)}}, target: finishRevisionA,
+			writerRows: map[int32]workload.InstanceStatus{0: creatingRow(0, finishRevisionA), 1: readyRow(1, finishRevisionA)},
+			want: finishWant{batches: [][]finishMutationRecord{{{index: 0, unchangedOnCopy: true, changedTheRow: true}, unchanged(1)}},
+				rows: map[int32]finishRowView{0: promotedView(finishRevisionA), 1: readyView(finishRevisionA)}}},
+	}
+}
+
+func finishPicturesHeldBelowTheBar() []finishPicture {
+	return []finishPicture{
+		{name: "a serving pod that lost its gate gets it back", rows: []workload.InstanceStatus{readyRow(0, finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA, gateLost)}}, target: finishRevisionA,
+			want: finishWant{rows: map[int32]finishRowView{0: readyView(finishRevisionA)}, gates: []string{query.PodName(createNamesOwner, workload.ComponentEngine, 0, workload.RunnerDefault, 0)}, result: cadence()}},
+		{name: "a gang member that lost its gate gets it back alone", runners: finishGang, rows: []workload.InstanceStatus{readyRow(0, finishRevisionA)},
+			pods: map[int32][]*corev1.Pod{0: {gangPodOf(0, workload.RunnerLeader, fixture.RevisionHashA), gangPodOf(0, workload.RunnerWorker, fixture.RevisionHashA, gateLost)}}, target: finishRevisionA,
+			want: finishWant{rows: map[int32]finishRowView{0: readyView(finishRevisionA)}, gates: []string{query.PodName(createNamesOwner, workload.ComponentEngine, 0, workload.RunnerWorker, 0)}, result: cadence()}},
+		{name: "a set inside its availability window waits for the window", rows: []workload.InstanceStatus{creatingRow(0, finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA, readyFor(10*time.Second))}}, target: finishRevisionA, minReady: 30,
+			want: finishWant{rows: map[int32]finishRowView{0: viewOf(creatingRow(0, finishRevisionA))}, result: ctrl.Result{RequeueAfter: 20 * time.Second}}},
+		{name: "pods naming no revision hold an open attempt and report it", rows: []workload.InstanceStatus{creatingRow(0, finishRevisionA)}, pods: map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA, fixture.NoRevision)}}, target: finishRevisionA,
+			want: finishWant{rows: map[int32]finishRowView{0: viewOf(creatingRow(0, finishRevisionA))}, result: cadence(), err: "instance 0 cannot become Ready from its pod labels"}},
+	}
+}
+
+// TestCreateFinishes_OnEveryPicture holds what one Create pass does with
+// each picture's finishes: the batches that reach the writer in plan order
+// with each mutation's answer, the rows the writer holds afterwards, the
+// gates written, the events and prunes that follow, and the requeue.
+func TestCreateFinishes_OnEveryPicture(t *testing.T) {
+	pictures := append(append(finishPicturesAtRest(), finishPicturesOfAPromote()...), finishPicturesHeldBelowTheBar()...)
+	for _, pic := range pictures {
+		t.Run(pic.name, func(t *testing.T) {
+			got := runFinishPicture(t, pic)
+			want := finishOutcome(pic.want)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the pass did\n  %+v\nwant\n  %+v", got, want)
+			}
+		})
+	}
+}
+
+// runFinishPicture runs one Create pass over the picture, the pods already
+// listed and bucketed as the pass buckets them and held by a fake apiserver
+// for the gate writes, under the replay store's rule for the writer.
+func runFinishPicture(t *testing.T, pic finishPicture) finishOutcome {
+	t.Helper()
+	ctx := context.Background()
+	runners := pic.runners
+	if runners == nil {
+		runners = []workload.RunnerPlan{{Name: workload.RunnerDefault, Size: 1}}
+	}
+	instances := len(pic.rows)
+	for index := range pic.pods {
+		if int(index) >= instances {
+			instances = int(index) + 1
+		}
+	}
+	plan := workload.ComponentPlan{Component: workload.ComponentEngine, Replicas: int32(instances), InstanceReadyTimeout: 30 * time.Minute, MinReadySeconds: pic.minReady,
+		UpdateStrategy: workload.UpdateStrategy{Type: workload.UpdateStrategyRecreatePod, RollingUpdate: &workload.RollingUpdate{Partition: pic.partition}}}
+	for i := 0; i < instances; i++ {
+		plan.Instances = append(plan.Instances, workload.InstancePlan{Index: int32(i), Incarnation: 1, Runners: runners})
+	}
+	writerRows := pic.writerRows
+	if writerRows == nil {
+		writerRows = rowsByIndex(pic.rows)
+	}
+	writer := &finishWriter{rows: writerRows, appliesUnchanged: true, recording: true}
+	input := finishPassInput(pic.rows, writer)
+	var objects []client.Object
+	for _, pods := range pic.pods {
+		for _, pod := range pods {
+			objects = append(objects, pod.DeepCopy())
+		}
+	}
+	apiserver := fakeclient.New(t, fakeclient.WithObjects(objects...), fakeclient.WithStatusSubresource(&corev1.Pod{}))
+	recorder := record.NewFakeRecorder(16)
+	deps := workload.Deps{Client: apiserver, Recorder: recorder, Expectations: workload.NewExpectations()}
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: pic.target, Namespace: createNamesNamespace}}
+	res, err := createFilteredBatched(ctx, deps, input, plan, target, keepEveryIndex, pic.pods)
+	out := finishOutcome{batches: writer.batches, rows: map[int32]finishRowView{}, prunes: writer.prunes, result: res}
+	if err != nil {
+		out.err = err.Error()
+	}
+	if pic.want.err != "" && strings.Contains(out.err, pic.want.err) {
+		out.err = pic.want.err
+	}
+	for index, row := range writer.rows {
+		out.rows[index] = viewOf(row)
+	}
+	out.gates = gatesWritten(t, ctx, apiserver, pic.pods)
+	out.events = eventReasons(recorder)
+	return out
+}
+
+// gatesWritten names the pods whose serving gate the pass wrote True.
+func gatesWritten(t *testing.T, ctx context.Context, c client.Client, pods map[int32][]*corev1.Pod) []string {
+	t.Helper()
+	var written []string
+	for _, list := range pods {
+		for _, pod := range list {
+			live := &corev1.Pod{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(pod), live); err != nil {
+				t.Fatalf("read pod %s: %v", pod.Name, err)
+			}
+			if podreadiness.IsServing(live) && !podreadiness.IsServing(pod) {
+				written = append(written, pod.Name)
+			}
+		}
+	}
+	sort.Strings(written)
+	return written
+}
+
+func eventReasons(recorder *record.FakeRecorder) []string {
+	var reasons []string
+	for {
+		select {
+		case event := <-recorder.Events:
+			if fields := strings.Fields(event); len(fields) > 1 {
+				reasons = append(reasons, fields[1])
+			}
+		default:
+			return reasons
+		}
+	}
+}
+
+// Both ways of deciding when a create finishes must agree for every instance status.
+
+// finishByTrial is the finish decided the copying way: the Ready mutation
+// built for the Instance and tried on a copy of its row, the answer kept
+// as the mutation's mark. The pass decides on the row first instead; this
+// form is kept here to hold the two together.
+func finishByTrial(observed *workload.InstanceStatus, idx int32, rev string, now time.Time) (workload.InstanceMutation, bool) {
+	row := workload.InstanceStatus{Index: idx}
+	if observed != nil {
+		row = *observed
+	}
+	mutation := status.ReadyOnRevisionMutation(idx, rev, now)
+	changes := mutation.Mutate(&row)
+	mutation.UnchangedOnCopy = !changes
+	return mutation, changes
+}
+
+// TestCreateFinish_AgreesWithTheTrialFormOnRandomRows holds the pass's
+// reading of a finish and the mutation it hands the writer to the copying
+// form over random rows and revisions: the same answer on whether the row
+// changes, the same mark on the mutation, and, applied to any row the
+// writer may hold, the same answer and the same row afterwards, whichever
+// Instance of the pass the shared mutation was handed to first.
+func TestCreateFinish_AgreesWithTheTrialFormOnRandomRows(t *testing.T) {
+	rng := rand.New(rand.NewPCG(2026, 1107))
+	now := createFinishNow
+	revisions := []string{"", finishRevisionA, finishRevisionB, "unnamed"}
+	pass := &createPass{input: workload.ReconcileInput{Clock: clocktesting.NewFakeClock(now)}}
+	var unchanged, changed, applied int
+	for draw := 0; draw < 250000; draw++ {
+		if draw%5000 == 0 {
+			pass.readyOnRevision = nil
+		}
+		idx := int32(rng.IntN(6))
+		rev := revisions[rng.IntN(len(revisions))]
+		observed := randomFinishRow(rng, revisions)
+		trial, changes := finishByTrial(observed, idx, rev, now)
+		if got := !status.ReadyOnRevisionUnchanged(observed, rev); got != changes {
+			t.Fatalf("draw %d: row %+v rev %q: the reading says changes=%t, the trial %t", draw, observed, rev, got, changes)
+		}
+		if changes {
+			changed++
+			continue
+		}
+		unchanged++
+		shared := pass.unchangedFinishMutation(idx, rev)
+		if shared.Index != idx || !shared.UnchangedOnCopy || shared.Mutate == nil || shared.Precondition == nil {
+			t.Fatalf("draw %d: the shared mutation is %+v, want Instance %d marked unchanged with its closures", draw, shared, idx)
+		}
+		for _, held := range []*workload.InstanceStatus{observed, randomFinishRow(rng, revisions)} {
+			applied++
+			holdSameEffect(t, draw, trial, shared, held)
+		}
+	}
+	t.Logf("250,000 draws: %d unchanged (each applied to two rows, %d in all), %d changed", unchanged, applied, changed)
+}
+
+// holdSameEffect applies the two mutations to copies of the row the writer
+// holds and holds them to the same precondition answer, the same change
+// answer and the same row afterwards.
+func holdSameEffect(t *testing.T, draw int, trial, shared workload.InstanceMutation, held *workload.InstanceStatus) {
+	t.Helper()
+	byTrial, byShared := workload.InstanceStatus{Index: trial.Index}, workload.InstanceStatus{Index: shared.Index}
+	if held != nil {
+		byTrial, byShared = status.Clone(*held), status.Clone(*held)
+	}
+	if trial.Precondition(&byTrial) != shared.Precondition(&byShared) {
+		t.Fatalf("draw %d: the preconditions disagree on %+v", draw, held)
+	}
+	if trial.Mutate(&byTrial) != shared.Mutate(&byShared) || !reflect.DeepEqual(byTrial, byShared) {
+		t.Fatalf("draw %d: applied to %+v the trial form leaves %+v and the shared mutation %+v", draw, held, byTrial, byShared)
+	}
+}
+
+// randomFinishRow is nil one draw in six, else a row in any phase on any
+// revision or none, with or without an open operation, a target and a
+// Ready time.
+func randomFinishRow(rng *rand.Rand, revisions []string) *workload.InstanceStatus {
+	if rng.IntN(6) == 0 {
+		return nil
+	}
+	phases := []workload.InstancePhase{"", workload.InstancePhasePending, workload.InstancePhaseCreating, workload.InstancePhaseReady,
+		workload.InstancePhaseUpdating, workload.InstancePhaseRestarting, workload.InstancePhaseFailed, workload.InstancePhaseDeleting}
+	row := &workload.InstanceStatus{Index: int32(rng.IntN(6)), Incarnation: int64(rng.IntN(3)), Phase: phases[rng.IntN(len(phases))],
+		RunningRevision: revisions[rng.IntN(len(revisions))], Admitted: rng.IntN(2) == 0}
+	if rng.IntN(2) == 0 {
+		row.TargetRevision = revisions[rng.IntN(len(revisions))]
+	}
+	if rng.IntN(2) == 0 {
+		at := metav1.NewTime(createFinishNow.Add(-time.Duration(rng.IntN(3600)) * time.Second))
+		row.ReadySince = &at
+	}
+	if rng.IntN(3) == 0 {
+		kinds := []workload.InstanceOperationType{workload.InstanceOperationCreate, workload.InstanceOperationUpdate, workload.InstanceOperationRestart}
+		row.Operation = &workload.InstanceOperation{ID: "op", Type: kinds[rng.IntN(len(kinds))], TargetRevision: revisions[rng.IntN(len(revisions))]}
+	}
+	return row
+}
+
+// Finishing creates for ready instances has an allocation budget.
+
+var updateCreateFinishGoldens = flag.Bool("update-create-finishes", false, "re-record testdata/create_finish_allocations.json from this run")
+
+// createFinishRevision is the one revision every Instance of the fixture
+// runs; its pods carry the hash the fixture's serving pod carries.
+const createFinishRevision = "llama-70b-engine-" + fixture.RevisionHashA
+
+// createFinishShapes are the budget's shapes: 1,000 and 4,000 single-pod
+// Instances, 160 gangs of a leader and seven workers, and 1,725 gangs of a
+// leader and one worker.
+func createFinishShapes() []createNamesShape {
+	single := []workload.RunnerPlan{{Name: workload.RunnerDefault, Size: 1}}
+	return append([]createNamesShape{{name: "1000x1", instances: 1000, runners: single}}, createNamesShapes()...)
+}
+
+// keepEveryIndex is the admission of the whole Create pass: every planned
+// Instance is the pass's to build or finish.
+func keepEveryIndex(int32, []*corev1.Pod) bool { return true }
+
+// createFinishFixture is one Component at rest as the Create pass meets
+// it: every Instance Ready on the spec revision, every pod of every
+// Instance serving on that revision and past its availability window, the
+// pods bucketed by Instance as the pass buckets them, and a status writer
+// that answers a batch whose every finish the pass found unchanged on its
+// copy as the controller's writer does, with no read and no write.
+type createFinishFixture struct {
+	deps       workload.Deps
+	input      workload.ReconcileInput
+	plan       workload.ComponentPlan
+	target     *appsv1.ControllerRevision
+	byInstance map[int32][]*corev1.Pod
+	writer     *finishWriter
+	recorder   *record.FakeRecorder
+}
+
+func newCreateFinishFixture(shape createNamesShape) *createFinishFixture {
+	component := workload.ComponentEngine
+	plan := workload.ComponentPlan{
+		Component:            component,
+		Replicas:             int32(shape.instances),
+		Instances:            make([]workload.InstancePlan, shape.instances),
+		InstanceReadyTimeout: 30 * time.Minute,
+	}
+	rows := make([]workload.InstanceStatus, shape.instances)
+	byInstance := make(map[int32][]*corev1.Pod, shape.instances)
+	for i := range plan.Instances {
+		index := int32(i)
+		plan.Instances[i] = workload.InstancePlan{Index: index, Incarnation: 1, Runners: shape.runners}
+		rows[i] = readyRow(index, createFinishRevision)
+		for _, runner := range shape.runners {
+			for ordinal := int32(0); ordinal < runner.Size; ordinal++ {
+				byInstance[index] = append(byInstance[index], servingPodOf(component, index, runner.Name, ordinal))
+			}
+		}
+	}
+	writer := &finishWriter{rows: rowsByIndex(rows)}
+	recorder := record.NewFakeRecorder(16)
+	f := &createFinishFixture{
+		deps:       workload.Deps{Recorder: recorder, Expectations: workload.NewExpectations()},
+		input:      finishPassInput(rows, writer),
+		plan:       plan,
+		target:     &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: createFinishRevision, Namespace: createNamesNamespace}},
+		byInstance: byInstance,
+		writer:     writer,
+		recorder:   recorder,
+	}
+	return f
+}
+
+// readyRow is the row of an Instance Ready on rev for an hour, as the
+// controller leaves it after a promote.
+func readyRow(index int32, rev string) workload.InstanceStatus {
+	readySince := metav1.NewTime(createFinishNow.Add(-time.Hour))
+	return workload.InstanceStatus{Index: index, Incarnation: 1, Phase: workload.InstancePhaseReady,
+		RunningRevision: rev, Admitted: true, ReadySince: &readySince}
+}
+
+func rowsByIndex(rows []workload.InstanceStatus) map[int32]workload.InstanceStatus {
+	byIndex := make(map[int32]workload.InstanceStatus, len(rows))
+	for _, row := range rows {
+		byIndex[row.Index] = row
+	}
+	return byIndex
+}
+
+// finishPassInput is the engine's input to one Create pass over rows: the
+// clock, the operator's cadence and force-delete policy, the per-pass
+// records the engine's entry gives a pass, and writer behind every status
+// seam the pass writes through.
+func finishPassInput(rows []workload.InstanceStatus, writer *finishWriter) workload.ReconcileInput {
+	owner := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: createNamesOwner, Namespace: createNamesNamespace, UID: "owner-uid"}}
+	input := workload.ReconcileInput{
+		OwnerObject:   owner,
+		Key:           workload.Key{Namespace: createNamesNamespace, OwnerName: createNamesOwner, Component: workload.ComponentEngine},
+		DesiredSpec:   workload.WorkloadDesiredSpec{PodSpec: &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "serving:v1"}}}},
+		ObservedState: workload.WorkloadObservedState{InstanceStatuses: rows},
+		ForceDelete:   &workload.ForceDeletePolicy{OverdueSlack: 2 * time.Minute, NodeUnreachableThreshold: 5 * time.Minute},
+		Clock:         clocktesting.NewFakeClock(createFinishNow),
+		Requeue:       workload.RequeueIntervals{Operation: 10 * time.Second, Gate: 10 * time.Second},
+		Pacing:        &workload.APIPacing{},
+		PromoteWindow: &workload.PromoteWindow{},
+		PassWake:      &workload.PassWake{},
+		Swept:         &workload.SweptPods{},
+		Held:          &workload.HeldInstances{},
+	}
+	input.ApplyInstanceMutationsWithRetryBlock = writer.apply
+	input.ApplyInstanceMutations = func(ctx context.Context, muts []workload.InstanceMutation) error {
+		return writer.apply(ctx, muts, "", nil)
+	}
+	input.MutateRetryBlock = writer.pruneRetryBlock
+	input.ObservedState.IndexRows()
+	return input
+}
+
+// finishMutationRecord is what the writer saw of one mutation: the Instance,
+// whether the pass found it unchanged on its copy, and whether applying it
+// to the writer's own row changed that row.
+type finishMutationRecord struct {
+	index           int32
+	unchangedOnCopy bool
+	changedTheRow   bool
+}
+
+// finishWriter is the status writer behind the Create pass in these tests.
+// Under the controller's rule a batch whose every mutation the pass found
+// unchanged on its copy is answered with no read and no write; under the
+// replay store's rule (appliesUnchanged) every mutation is applied to the
+// writer's own rows all the same. A committed batch moves the rows and
+// calls each committed mutation's callback as the controller's writer does.
+// When recording, every batch is kept, mutation by mutation.
+type finishWriter struct {
+	rows             map[int32]workload.InstanceStatus
+	appliesUnchanged bool
+	recording        bool
+	batches          [][]finishMutationRecord
+	unchangedBatches int
+	writes           int
+	prunes           []string
+}
+
+func (w *finishWriter) apply(_ context.Context, muts []workload.InstanceMutation, _ string, mutateRetryBlock func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+	if mutateRetryBlock != nil {
+		return errors.New("the finish writer takes no retry record with a batch")
+	}
+	var records []finishMutationRecord
+	if w.recording {
+		records = make([]finishMutationRecord, 0, len(muts))
+	}
+	if everyFinishUnchanged(muts) && !w.appliesUnchanged {
+		w.unchangedBatches++
+		for i := range muts {
+			records = w.record(records, muts[i], false)
+		}
+		w.batches = appendRecorded(w.batches, records, w.recording)
+		return nil
+	}
+	type commit struct {
+		callback          func(previous, current *workload.InstanceStatus)
+		previous, current *workload.InstanceStatus
+	}
+	next := make(map[int32]workload.InstanceStatus, len(w.rows))
+	for index, row := range w.rows {
+		next[index] = row
+	}
+	var commits []commit
+	for i := range muts {
+		if muts[i].Remove || muts[i].Mutate == nil {
+			return errors.New("the Create pass commits no removal and no empty mutation")
+		}
+		row, found := next[muts[i].Index]
+		if !found {
+			row = workload.InstanceStatus{Index: muts[i].Index}
+		}
+		if muts[i].Precondition != nil && !muts[i].Precondition(&row) {
+			records = w.record(records, muts[i], false)
+			continue
+		}
+		var previous *workload.InstanceStatus
+		if found {
+			before := row
+			previous = &before
+		}
+		if !muts[i].Mutate(&row) {
+			records = w.record(records, muts[i], false)
+			continue
+		}
+		next[muts[i].Index] = row
+		current := row
+		commits = append(commits, commit{callback: muts[i].OnCommit, previous: previous, current: &current})
+		records = w.record(records, muts[i], true)
+	}
+	w.batches = appendRecorded(w.batches, records, w.recording)
+	if len(commits) == 0 {
+		return nil
+	}
+	w.rows = next
+	w.writes++
+	for _, c := range commits {
+		if c.callback != nil {
+			c.callback(c.previous, c.current)
+		}
+	}
+	return nil
+}
+
+func (w *finishWriter) record(records []finishMutationRecord, m workload.InstanceMutation, changed bool) []finishMutationRecord {
+	if !w.recording {
+		return records
+	}
+	return append(records, finishMutationRecord{index: m.Index, unchangedOnCopy: m.UnchangedOnCopy, changedTheRow: changed})
+}
+
+func appendRecorded(batches [][]finishMutationRecord, records []finishMutationRecord, recording bool) [][]finishMutationRecord {
+	if !recording {
+		return batches
+	}
+	return append(batches, records)
+}
+
+// pruneRetryBlock is the retry record seam: the pass asks it to drop the
+// record of a revision an Instance converged on, and the writer keeps the
+// revisions asked for.
+func (w *finishWriter) pruneRetryBlock(_ context.Context, rev string, mutate func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+	block := workload.RetryBlock{TargetRevision: rev}
+	mutate(&block)
+	w.prunes = append(w.prunes, rev)
+	return nil
+}
+
+func everyFinishUnchanged(muts []workload.InstanceMutation) bool {
+	for i := range muts {
+		if !muts[i].UnchangedOnCopy {
+			return false
+		}
+	}
+	return true
+}
+
+// decide is the pass's decision over every planned Instance, as
+// createFilteredBatched makes it before committing anything.
+func (f *createFinishFixture) decide(tb testing.TB) *createPass {
+	tb.Helper()
+	ctx := context.Background()
+	pass, err := newCreatePass(ctx, f.deps, f.input, f.plan, f.target, keepEveryIndex, f.byInstance)
+	if err != nil {
+		tb.Fatalf("newCreatePass: %v", err)
+	}
+	for _, planned := range f.plan.Instances {
+		if err := pass.decide(ctx, planned); err != nil {
+			tb.Fatalf("decide instance %d: %v", planned.Index, err)
+		}
+	}
+	return pass
+}
+
+// commit commits what the pass decided, group by group, and returns the
+// pass's one requeue.
+func (f *createFinishFixture) commit(tb testing.TB, pass *createPass) ctrl.Result {
+	tb.Helper()
+	ownerPresent, err := pass.commitActions(context.Background())
+	if err != nil || !ownerPresent {
+		tb.Fatalf("commitActions: ownerPresent=%t err=%v", ownerPresent, err)
+	}
+	return pass.requeue()
+}
+
+// BenchmarkCreateFinishesAtRest is the cost of deciding and committing the
+// finish of every Instance of a Component at rest, as every Create pass
+// does, with the pods already listed and bucketed.
+func BenchmarkCreateFinishesAtRest(b *testing.B) {
+	for _, shape := range createFinishShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newCreateFinishFixture(shape)
+			b.ReportAllocs()
+			for b.Loop() {
+				f.commit(b, f.decide(b))
+			}
+		})
+	}
+}
+
+// TestCreateFinishesAtRestStayWithinBudget holds, per shape, the
+// allocations and the bytes of deciding the finish of every Instance of a
+// Component at rest and of committing those finishes, to the recorded
+// golden. Beside the golden: every Instance's finish is a promote found
+// unchanged on the pass's copy, the one batch handed to the writer names
+// every Instance once in plan order with every mutation marked unchanged,
+// the writer reads and writes nothing, no event is recorded, and the pass
+// asks for no requeue.
+func TestCreateFinishesAtRestStayWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "create_finish_allocations.json"), *updateCreateFinishGoldens)
+	defer golden.Close()
+	for _, shape := range createFinishShapes() {
+		f := newCreateFinishFixture(shape)
+		f.holdFinishesAtRest(t, shape)
+		golden.Check(shape.name+"/decide/allocations", func() { f.decide(t) })
+		golden.CheckBytes(shape.name+"/decide/bytes", func() { f.decide(t) })
+		golden.Check(shape.name+"/pass/allocations", func() { f.commit(t, f.decide(t)) })
+		golden.CheckBytes(shape.name+"/pass/bytes", func() { f.commit(t, f.decide(t)) })
+	}
+}
+
+// holdFinishesAtRest holds one pass over the fixture to what a pass at rest
+// does: a finish per Instance, unchanged on the copy, one unchanged batch
+// in plan order, nothing written, no event, no requeue.
+func (f *createFinishFixture) holdFinishesAtRest(t *testing.T, shape createNamesShape) {
+	t.Helper()
+	f.writer.recording = true
+	defer func() { f.writer.recording = false; f.writer.batches = nil }()
+	pass := f.decide(t)
+	if len(pass.actions) != shape.instances || !pass.allReady {
+		t.Fatalf("%s: %d actions decided for %d Instances, allReady=%t", shape.name, len(pass.actions), shape.instances, pass.allReady)
+	}
+	podsPerInstance := int(f.plan.Instances[0].TotalPods())
+	for i, action := range pass.actions {
+		planned := f.plan.Instances[i]
+		ready := action.ready
+		if action.start != nil || ready == nil || ready.instance.Index != planned.Index {
+			t.Fatalf("%s: action %d is %+v, want the finish of Instance %d", shape.name, i, action, planned.Index)
+		}
+		if !ready.promote || !ready.wasReady || ready.statusChanges || !ready.statusMutation.UnchangedOnCopy ||
+			ready.statusMutation.Index != planned.Index || ready.pruneRevision != "" || len(ready.existing) != podsPerInstance {
+			t.Errorf("%s: finish of Instance %d: promote=%t wasReady=%t statusChanges=%t unchangedOnCopy=%t mutation.index=%d prune=%q pods=%d; want a promote found unchanged on the copy over %d pods",
+				shape.name, planned.Index, ready.promote, ready.wasReady, ready.statusChanges, ready.statusMutation.UnchangedOnCopy, ready.statusMutation.Index, ready.pruneRevision, len(ready.existing), podsPerInstance)
+		}
+	}
+	if res := f.commit(t, pass); res != (ctrl.Result{}) {
+		t.Errorf("%s: a pass at rest asked for %+v, want no requeue", shape.name, res)
+	}
+	if f.writer.writes != 0 || f.writer.unchangedBatches != 1 || len(f.writer.batches) != 1 || len(f.writer.prunes) != 0 {
+		t.Fatalf("%s: writes=%d unchangedBatches=%d batches=%d prunes=%v; want one unchanged batch and nothing written", shape.name, f.writer.writes, f.writer.unchangedBatches, len(f.writer.batches), f.writer.prunes)
+	}
+	for i, record := range f.writer.batches[0] {
+		if want := f.plan.Instances[i].Index; record.index != want || !record.unchangedOnCopy || record.changedTheRow {
+			t.Errorf("%s: batch entry %d is %+v, want Instance %d unchanged", shape.name, i, record, want)
+		}
+	}
+	select {
+	case event := <-f.recorder.Events:
+		t.Errorf("%s: a pass at rest recorded %q, want no event", shape.name, event)
+	default:
+	}
+}
+
+// A failed replacement can remain beside the pods that complete a create.
+
+// A Create attempt's finish is decided on the pods at the names the set
+// asks for. A pod of the Instance at another name is what a surge left
+// behind: it neither holds the finish back nor gets the serving gate.
+
+// leftoverRevision is a third revision: the corrected push after the one
+// that failed.
+const leftoverRevision = "llama-70b-engine-8c9d0e1f"
+
+// rebuiltSourceRow is Instance 1 as the Create pass meets it after its
+// surge toward revision B failed twice with the source pod gone: the row
+// still records the target B, and a Create attempt rebuilds the set on
+// revision A, the revision the Instance served.
+func rebuiltSourceRow() workload.InstanceStatus {
+	row := creatingRow(1, finishRevisionA)
+	row.RunningRevision = finishRevisionA
+	row.TargetRevision = finishRevisionB
+	row.LastFailure = &workload.InstanceTermination{Reason: "ImagePullBackOff", PodName: podSetName(1, workload.RunnerDefault, 1),
+		Time: metav1.NewTime(createFinishNow.Add(-time.Minute))}
+	return row
+}
+
+// rebuiltPod is the pod the attempt built at ordinal 0: Running, its
+// containers Ready, no serving gate written yet, so PodReady is False.
+func rebuiltPod() *corev1.Pod {
+	pod := podOf(1, fixture.RevisionHashA, gateLost, fixture.GateAbsent)
+	pod.CreationTimestamp = metav1.NewTime(createFinishNow.Add(-2 * time.Minute))
+	return pod
+}
+
+// leftoverReplacement is the pod the last surge attempt left at ordinal 1
+// on revision B: Pending, its image cannot be pulled.
+func leftoverReplacement() *corev1.Pod {
+	pod := podAt(1, workload.RunnerDefault, 1, fixture.ContainerWaiting("ImagePullBackOff"), fixture.GateAbsent)
+	pod.Labels[query.LabelRevisionHash] = fixture.RevisionHashB
+	pod.Status.Phase = corev1.PodPending
+	return pod
+}
+
+// leftoverOutcome is what one Create pass did with the picture.
+type leftoverOutcome struct {
+	rows   map[int32]workload.InstanceStatus
+	gates  []string
+	events []string
+	// replacementRemoved reports whether the pass deleted the pod the surge
+	// left behind; replacementServing whether it wrote its serving gate.
+	replacementRemoved bool
+	replacementServing bool
+}
+
+// runLeftoverPass runs one Create pass over Instance 0, Ready on revision
+// A, and Instance 1 as the rows say, with the pods bucketed under Instance
+// 1 and held by a fake apiserver for the gate writes; held adds the retry
+// record that holds revision B after its failed attempts.
+func runLeftoverPass(t *testing.T, rows []workload.InstanceStatus, instanceOnePods []*corev1.Pod, target string, held bool) leftoverOutcome {
+	t.Helper()
+	ctx := context.Background()
+	single := []workload.RunnerPlan{{Name: workload.RunnerDefault, Size: 1}}
+	plan := workload.ComponentPlan{Component: workload.ComponentEngine, Replicas: 2, InstanceReadyTimeout: 30 * time.Minute,
+		UpdateStrategy: workload.UpdateStrategy{Type: workload.UpdateStrategySurgeThenDrain},
+		Instances:      []workload.InstancePlan{{Index: 0, Incarnation: 1, Runners: single}, {Index: 1, Incarnation: 1, Runners: single}}}
+	pods := map[int32][]*corev1.Pod{0: {podOf(0, fixture.RevisionHashA)}, 1: instanceOnePods}
+	writer := &finishWriter{rows: rowsByIndex(rows), appliesUnchanged: true}
+	input := finishPassInput(rows, writer)
+	if held {
+		input.ObservedState.RetryBlocks = []workload.RetryBlock{{TargetRevision: finishRevisionB, State: workload.RetryBlockHeld, AttemptsStarted: 2}}
+	}
+	var objects []client.Object
+	for _, list := range pods {
+		for _, pod := range list {
+			objects = append(objects, pod.DeepCopy())
+		}
+	}
+	apiserver := fakeclient.New(t, fakeclient.WithObjects(objects...), fakeclient.WithStatusSubresource(&corev1.Pod{}))
+	for _, group := range pods {
+		for _, pod := range group {
+			if err := apiserver.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	recorder := record.NewFakeRecorder(16)
+	deps := workload.Deps{Client: apiserver, Recorder: recorder, Expectations: workload.NewExpectations()}
+	revision := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: target, Namespace: createNamesNamespace}}
+	if _, err := createFilteredBatched(ctx, deps, input, plan, revision, keepEveryIndex, pods); err != nil {
+		t.Fatalf("the Create pass failed: %v", err)
+	}
+	out := leftoverOutcome{rows: writer.rows, gates: gatesWrittenAmongTheRemaining(t, ctx, apiserver, pods), events: eventReasons(recorder)}
+	replacement := &corev1.Pod{}
+	switch err := apiserver.Get(ctx, client.ObjectKey{Namespace: createNamesNamespace, Name: podSetName(1, workload.RunnerDefault, 1)}, replacement); {
+	case apierrors.IsNotFound(err):
+		out.replacementRemoved = true
+	case err != nil:
+		t.Fatalf("read the replacement: %v", err)
+	default:
+		out.replacementServing = podreadiness.IsServing(replacement)
+	}
+	return out
+}
+
+// TestCreate_ARebuiltSetBesideAFailedSurgeReplacement:
+// two Instances of one side under SurgeThenDrain; the pushed revision B
+// cannot be pulled. Instance 1's surge attempt is open when its node stops
+// reporting, and the force-delete policy removes its revision A pod while
+// the revision B replacement waits in ImagePullBackOff. The attempt fails
+// twice, revision B is held, and the Create pass rebuilds Instance 1 on
+// revision A at its own ordinal, beside the replacement the last attempt
+// left at the other ordinal. The rebuilt pod runs with its containers
+// Ready. The pass that sees that writes its serving gate, the pass that
+// sees PodReady promotes the row Ready on revision A, and the leftover gets
+// no gate, whether the roll is still held on revision B or a corrected
+// revision C has been pushed. An Instance whose own set is healthy does not
+// wait on a pod the set never asked for.
+func TestCreate_ARebuiltSetBesideAFailedSurgeReplacement(t *testing.T) {
+	rebuilt := podSetName(1, workload.RunnerDefault, 0)
+	for _, tc := range []struct {
+		name   string
+		target string
+		held   bool
+	}{
+		{name: "while the roll is held on the revision that failed", target: finishRevisionB, held: true},
+		{name: "after the corrected push", target: leftoverRevision, held: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []workload.InstanceStatus{readyRow(0, finishRevisionA), rebuiltSourceRow()}
+			first := runLeftoverPass(t, rows, []*corev1.Pod{rebuiltPod(), leftoverReplacement()}, tc.target, tc.held)
+			if !reflect.DeepEqual(first.gates, []string{rebuilt}) {
+				t.Fatalf("the pass that saw the rebuilt pod's containers Ready wrote the serving gate on %v, want %v; the row reads %s with its attempt %v",
+					first.gates, []string{rebuilt}, first.rows[1].Phase, first.rows[1].Operation != nil)
+			}
+			if row := first.rows[1]; row.Phase != workload.InstancePhaseCreating || row.Operation == nil {
+				t.Fatalf("the gate pass moved the row before PodReady folded the gate in: %+v", row)
+			}
+			if !first.replacementRemoved {
+				t.Fatalf("the replacement the failed attempt left at the other ordinal still stands after the gate pass")
+			}
+
+			// The kubelet folds the gate into PodReady; the next pass promotes.
+			served := rebuiltPod()
+			fixture.SetCondition(served, podreadiness.ConditionType, corev1.ConditionTrue, createFinishNow)
+			fixture.SetCondition(served, corev1.PodReady, corev1.ConditionTrue, createFinishNow)
+			second := runLeftoverPass(t, []workload.InstanceStatus{first.rows[0], first.rows[1]}, []*corev1.Pod{served}, tc.target, tc.held)
+			row := second.rows[1]
+			if row.Phase != workload.InstancePhaseReady || row.RunningRevision != finishRevisionA || row.Operation != nil {
+				t.Fatalf("the pass that saw the rebuilt pod PodReady left the row %s on %q with its attempt %v, want Ready on %q with no attempt",
+					row.Phase, row.RunningRevision, row.Operation != nil, finishRevisionA)
+			}
+			if !reflect.DeepEqual(second.events, []string{"InstanceReady"}) {
+				t.Fatalf("the promote recorded %v, want [InstanceReady]", second.events)
+			}
+			if first.replacementServing {
+				t.Fatalf("the replacement the failed attempt left behind was put into service")
+			}
+		})
+	}
+}
+
+// gatesWrittenAmongTheRemaining names the pods whose serving gate the pass
+// wrote True, leaving out a pod the pass deleted.
+func gatesWrittenAmongTheRemaining(t *testing.T, ctx context.Context, c client.Client, pods map[int32][]*corev1.Pod) []string {
+	t.Helper()
+	remaining := map[int32][]*corev1.Pod{}
+	for index, list := range pods {
+		for _, pod := range list {
+			if err := c.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{}); apierrors.IsNotFound(err) {
+				continue
+			}
+			remaining[index] = append(remaining[index], pod)
+		}
+	}
+	return gatesWritten(t, ctx, c, remaining)
 }

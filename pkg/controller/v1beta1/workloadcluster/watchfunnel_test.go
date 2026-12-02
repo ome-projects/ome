@@ -13,21 +13,10 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-// originResolver is a test resolver: it accepts objects carrying a non-empty
-// "origin" label and maps them to their own namespace/name (mirroring how the
-// real derived-ISVC resolver works), and rejects the rest.
-func originResolver(obj client.Object) (types.NamespacedName, bool) {
-	if obj == nil || obj.GetLabels()["origin"] == "" {
-		return types.NamespacedName{}, false
-	}
-	return types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}, true
-}
 
 func testFunnel(buffer int) *StatusFunnel {
 	return NewStatusFunnel(NewManager(nil), FunnelConfig{

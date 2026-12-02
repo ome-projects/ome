@@ -13,12 +13,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+	kubernetesfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/utils/ptr"
 	knapis "knative.dev/pkg/apis"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlclientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -55,27 +55,13 @@ func runnersReplica(name string, c v1beta1.ComponentType, port int32) *v1beta1.I
 	}
 }
 
-func newReferencedReconciler(t *testing.T, objs ...client.Object) (*InferenceServiceReconciler, *record.FakeRecorder) {
-	t.Helper()
-	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := v1beta1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
-	recorder := record.NewFakeRecorder(10)
-	return &InferenceServiceReconciler{Client: c, APIReader: c, Scheme: scheme, Log: ctrl.Log.WithName("test"), Recorder: recorder}, recorder
-}
-
 func TestFrontReferencedReplicaFromRunners(t *testing.T) {
 	g := gomega.NewWithT(t)
 	isvc := referencingService("pool-a", "router-a")
 	r, _ := newReferencedReconciler(t, isvc, runnersReplica("pool-a", v1beta1.EngineComponent, 9000), runnersReplica("router-a", v1beta1.RouterComponent, 8000))
 	cfg := &controllerconfig.InferenceServicesConfig{}
 	for _, c := range []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.RouterComponent} {
-		fronted, err := r.frontReferencedReplica(context.Background(), isvc, cfg, c)
+		fronted, err := r.frontReferencedReplica(context.Background(), isvc, cfg, nil, c)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(fronted).To(gomega.BeTrue())
 	}
@@ -120,7 +106,7 @@ func TestFrontReferencedReplicasRouterEngineDecoder(t *testing.T) {
 	roles := irprojector.ReferencedRoles(isvc)
 	g.Expect(roles).To(gomega.HaveLen(3))
 	for _, c := range roles {
-		fronted, err := r.frontReferencedReplica(context.Background(), isvc, &controllerconfig.InferenceServicesConfig{}, c)
+		fronted, err := r.frontReferencedReplica(context.Background(), isvc, &controllerconfig.InferenceServicesConfig{}, nil, c)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(fronted).To(gomega.BeTrue())
 		svc := &corev1.Service{}
@@ -131,6 +117,94 @@ func TestFrontReferencedReplicasRouterEngineDecoder(t *testing.T) {
 			query.LabelManagedBy:                  query.ManagedByOMENative,
 		}), string(c))
 		g.Expect(metav1.IsControlledBy(svc, isvc)).To(gomega.BeTrue())
+	}
+}
+
+func TestReferencedReplicaServiceUsesConfiguredPort(t *testing.T) {
+	g := gomega.NewWithT(t)
+	isvc := referencingService("pool-a", "")
+	ir := runnersReplica("pool-a", v1beta1.EngineComponent, 9000)
+	ir.Spec.Runners[0].Template.Spec.Containers[0].Ports = nil
+	r := newReplicaPortWaitReconciler(t, isvc, ir)
+
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(isvc)})
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	for _, name := range []string{constants.EngineServiceName(isvc.Name), isvc.Name} {
+		svc := &corev1.Service{}
+		g.Expect(r.Get(t.Context(), client.ObjectKey{Namespace: isvc.Namespace, Name: name}, svc)).To(gomega.Succeed())
+		g.Expect(svc.Spec.Ports).To(gomega.HaveLen(1))
+		g.Expect(svc.Spec.Ports[0].Port).To(gomega.Equal(int32(9200)))
+		g.Expect(svc.Spec.Ports[0].TargetPort.IntVal).To(gomega.Equal(int32(9200)))
+	}
+}
+
+func TestMissingReferencedReplicaReportsItsConditionBeforeItsServiceExists(t *testing.T) {
+	g := gomega.NewWithT(t)
+	isvc := referencingService("pool-a", "")
+	r := newReplicaPortWaitReconciler(t, isvc)
+	key := client.ObjectKeyFromObject(isvc)
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	g.Expect(err).To(gomega.HaveOccurred())
+	stored := &v1beta1.InferenceService{}
+	g.Expect(r.Get(t.Context(), key, stored)).To(gomega.Succeed())
+	condition := stored.Status.GetCondition(v1beta1.EngineReady)
+	g.Expect(condition).NotTo(gomega.BeNil())
+	g.Expect(condition.Reason).To(gomega.Equal(ReasonReplicaRefMissing))
+	g.Expect(stored.Status.URL).To(gomega.BeNil())
+}
+
+func newReplicaPortWaitReconciler(t *testing.T, objects ...client.Object) *InferenceServiceReconciler {
+	t.Helper()
+	r, _ := newReferencedReconciler(t, objects...)
+	r.Clientset = kubernetesfake.NewClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.OMENamespace},
+		Data: map[string]string{
+			controllerconfig.DeployConfigName:     `{"defaultDeploymentMode":"RawDeployment","defaultContainerPort":9200}`,
+			controllerconfig.IngressConfigKeyName: `{"disableIngressCreation":true,"urlScheme":"http"}`,
+		},
+	})
+	return r
+}
+
+func TestReplicaPortWaitKeepsStatusForTheCurrentReference(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		uid        types.UID
+		generation int64
+	}{
+		{"edited service", "svc-uid", 4},
+		{"recreated service", "second-uid", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			cached := referencingService("pool-a", "")
+			cached.Finalizers = []string{inferenceServiceFinalizer}
+			live := referencingService("pool-b", "")
+			live.Finalizers = []string{inferenceServiceFinalizer}
+			live.UID, live.Generation = tc.uid, tc.generation
+			live.Status.SetCondition(v1beta1.EngineReady, &knapis.Condition{
+				Type: v1beta1.EngineReady, Status: corev1.ConditionTrue, Message: "pool-b is ready",
+			})
+			r := newReplicaPortWaitReconciler(t, live, runnersReplica("pool-b", v1beta1.EngineComponent, 9200))
+			key := client.ObjectKeyFromObject(live)
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, requested client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if service, ok := obj.(*v1beta1.InferenceService); ok && requested == key {
+						cached.DeepCopyInto(service)
+						return nil
+					}
+					return c.Get(ctx, requested, obj, opts...)
+				},
+			})
+			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(constants.EngineServiceName(live.Name))))
+			stored := &v1beta1.InferenceService{}
+			g.Expect(r.APIReader.Get(t.Context(), key, stored)).To(gomega.Succeed())
+			condition := stored.Status.GetCondition(v1beta1.EngineReady)
+			g.Expect(condition).NotTo(gomega.BeNil())
+			g.Expect(condition.Message).To(gomega.Equal("pool-b is ready"))
+			g.Expect(condition.Status).To(gomega.Equal(corev1.ConditionTrue))
+		})
 	}
 }
 
@@ -151,7 +225,7 @@ func TestFrontReferencedReplicaFromRevision(t *testing.T) {
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	cr := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "pool-m-engine-0a1b2c3d", Namespace: "team-a"}, Data: runtime.RawExtension{Raw: raw}}
 	r, _ := newReferencedReconciler(t, isvc, ir, cr)
-	fronted, err := r.frontReferencedReplica(context.Background(), isvc, &controllerconfig.InferenceServicesConfig{}, v1beta1.EngineComponent)
+	fronted, err := r.frontReferencedReplica(context.Background(), isvc, &controllerconfig.InferenceServicesConfig{}, nil, v1beta1.EngineComponent)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(fronted).To(gomega.BeTrue())
 	svc := &corev1.Service{}
@@ -178,7 +252,8 @@ func TestFrontReferencedReplicaKeepsServiceWhileRevisionUnread(t *testing.T) {
 		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 8080}}},
 	}
 	r, _ := newReferencedReconciler(t, isvc, ir, existing)
-	fronted, err := r.frontReferencedReplica(context.Background(), isvc, &controllerconfig.InferenceServicesConfig{}, v1beta1.EngineComponent)
+	deploy := &controllerconfig.DeployConfig{DefaultContainerPort: ptr.To[int32](9200)}
+	fronted, err := r.frontReferencedReplica(context.Background(), isvc, &controllerconfig.InferenceServicesConfig{}, deploy, v1beta1.EngineComponent)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(fronted).To(gomega.BeTrue())
 	svc := &corev1.Service{}
@@ -202,7 +277,7 @@ func TestFrontReferencedReplicaMissingOrInvalid(t *testing.T) {
 		{v1beta1.EngineComponent, v1beta1.EngineReady, ReasonReplicaRefMissing},
 		{v1beta1.RouterComponent, v1beta1.RouterReady, ReasonReplicaRefInvalid},
 	} {
-		fronted, err := r.frontReferencedReplica(context.Background(), isvc, cfg, tc.c)
+		fronted, err := r.frontReferencedReplica(context.Background(), isvc, cfg, nil, tc.c)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(fronted).To(gomega.BeFalse())
 		cond := isvc.Status.GetCondition(tc.cond)
@@ -213,16 +288,4 @@ func TestFrontReferencedReplicaMissingOrInvalid(t *testing.T) {
 	}
 	err := r.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: "svc-engine"}, &corev1.Service{})
 	g.Expect(err).To(gomega.HaveOccurred(), "no Service is created for a role without a replica")
-}
-
-func TestServicesReferencingReplica(t *testing.T) {
-	g := gomega.NewWithT(t)
-	inline := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "inline", Namespace: "team-a"}, Spec: v1beta1.InferenceServiceSpec{Engine: &v1beta1.EngineSpec{}}}
-	r, _ := newReferencedReconciler(t, referencingService("pool-a", ""), inline)
-	reqs := r.servicesReferencingReplica(context.Background(), runnersReplica("pool-a", v1beta1.EngineComponent, 8080))
-	g.Expect(reqs).To(gomega.ConsistOf(ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: "svc"}}))
-	g.Expect(r.servicesReferencingReplica(context.Background(), runnersReplica("pool-b", v1beta1.EngineComponent, 8080))).To(gomega.BeEmpty())
-	projected := runnersReplica("pool-a", v1beta1.EngineComponent, 8080)
-	projected.Spec.ParentRef = &v1beta1.ParentReference{Name: "other"}
-	g.Expect(r.servicesReferencingReplica(context.Background(), projected)).To(gomega.BeEmpty())
 }

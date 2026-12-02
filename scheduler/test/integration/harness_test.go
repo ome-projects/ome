@@ -80,7 +80,7 @@ func startScheduler(t *testing.T, cfg *restclient.Config, opts ...scheduler.Opti
 		CancelFn:    cancel,
 	}
 
-	tc.informers = scheduler.NewInformerFactory(cs, 0)
+	tc.informers = newTestInformers(cs)
 	dynClient := dynamic.NewForConfigOrDie(cfg)
 	tc.dynInformers = dynamicinformer.NewFilteredDynamicSharedInformerFactory(dynClient, 0, v1.NamespaceAll, nil)
 
@@ -106,6 +106,16 @@ func startScheduler(t *testing.T, cfg *restclient.Config, opts ...scheduler.Opti
 	tc.dynInformers.Start(ctx.Done())
 	tc.informers.WaitForCacheSync(ctx.Done())
 	tc.dynInformers.WaitForCacheSync(ctx.Done())
+	// Like kube-scheduler, wait for the handlers to account for every existing
+	// Pod and Node. The informer stores can be ready before the scheduler has
+	// counted the Pods that already occupy a node.
+	syncCtx, cancelSync := context.WithTimeout(ctx, 30*time.Second)
+	err = sched.WaitForHandlersSync(syncCtx)
+	cancelSync()
+	if err != nil {
+		cancel()
+		t.Fatalf("sync scheduler event handlers before scheduling: %v", err)
+	}
 
 	// Same steps as the scheduler's Run, except the scheduling loop goroutine is
 	// one stop can wait for: Run starts it detached, so a caller could never tell

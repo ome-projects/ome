@@ -630,6 +630,19 @@ func RegisterReferenceIndexes(ctx context.Context, indexer client.FieldIndexer) 
 	return nil
 }
 
+// The watch maps both versions of a service so replicas it stops referencing also get a turn.
+func composerToReplicas(_ context.Context, obj client.Object) []reconcile.Request {
+	isvc, ok := obj.(*v1beta1.InferenceService)
+	if !ok {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, name := range irprojector.ReferencedReplicaNames(isvc) {
+		reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: isvc.Namespace, Name: name}})
+	}
+	return reqs
+}
+
 // runtimeToReplicas maps a ServingRuntime or ClusterServingRuntime event
 // onto the replicas that render from it: those naming it or a runtime that
 // inherits from it (the chain is merged into what a replica renders), and

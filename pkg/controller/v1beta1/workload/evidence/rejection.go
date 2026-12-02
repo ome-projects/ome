@@ -11,24 +11,14 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
-// quotaExceededMarker is the phrase the apiserver's ResourceQuota
-// admission plugin puts in the Forbidden message it returns. Matching on
-// it is what separates "out of quota" (capacity, transient) from an RBAC
-// refusal (which stays an opaque error). Fixed upstream wording, like
-// the kubelet waiting reasons — not a tunable.
-const quotaExceededMarker = "exceeded quota"
+// Kubernetes uses these phrases in errors from its quota admission plugin and webhook dispatcher.
+const (
+	quotaExceededPhrase     = "exceeded quota"
+	webhookCallFailedPhrase = "failed calling webhook"
+)
 
-// webhookCallFailedMarker is the phrase the apiserver's webhook
-// dispatcher puts in the error it fails closed with when it cannot call
-// an admission webhook. Fixed upstream wording, like the quota marker.
-const webhookCallFailedMarker = "failed calling webhook"
-
-// AdmissionUnavailable reports whether err is the apiserver failing to
-// consult an admission webhook, as opposed to any answer admission gave
-// about the object. The dispatcher carries that failure on an
-// InternalError, a Timeout or a ServiceUnavailable whose message names
-// the webhook it could not call; the same codes without that phrase are
-// the apiserver's own trouble and stay unclassified.
+// AdmissionUnavailable reports whether an internal error, timeout or service unavailable
+// response says the API server could not call an admission webhook.
 func AdmissionUnavailable(err error) bool {
 	if err == nil {
 		return false
@@ -36,60 +26,50 @@ func AdmissionUnavailable(err error) bool {
 	if !apierrors.IsInternalError(err) && !apierrors.IsTimeout(err) && !apierrors.IsServiceUnavailable(err) {
 		return false
 	}
-	return strings.Contains(apiErrorMessage(err), webhookCallFailedMarker)
+	return strings.Contains(apiErrorMessage(err), webhookCallFailedPhrase)
 }
 
-// ClassifyAPIError reads one apiserver error into the policy the
-// workload engine applies to it. Pure: every branch is a statement about
-// Kubernetes API semantics, so the same error classifies identically on
-// every cluster.
-//
-// Order matters. A namespace-terminating refusal is also a 403 Forbidden,
-// so it is recognized by its status cause before the quota-message match
-// can claim it, and an unreachable webhook can arrive as a 503, so it is
-// recognized by its message before the throttled reading can claim it.
+// ClassifyAPIError identifies why the API server refused a pod write and how long it asked the caller to wait.
 func ClassifyAPIError(err error) types.APIRejection {
 	if err == nil {
 		return types.APIRejection{}
 	}
-	message := apiErrorMessage(err)
+	rejection := types.APIRejection{Message: apiErrorMessage(err)}
+	// A terminating namespace can also report a quota error, and a failed webhook call can return HTTP 503.
 	switch {
 	case apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause):
-		return types.APIRejection{
-			Class:   types.APIRejectionPermanentEnvironment,
-			Reason:  types.RejectionReasonNamespaceTerminating,
-			Message: message,
-		}
+		rejection.Class, rejection.Reason = types.APIRejectionPermanentEnvironment, types.RejectionReasonNamespaceTerminating
 	case apierrors.IsInvalid(err):
-		return types.APIRejection{
-			Class:   types.APIRejectionPermanentWorkload,
-			Reason:  types.RejectionReasonInvalidPodSpec,
-			Message: message,
-		}
-	case apierrors.IsForbidden(err) && strings.Contains(message, quotaExceededMarker):
-		return types.APIRejection{
-			Class:   types.APIRejectionCapacityBlocked,
-			Reason:  types.RejectionReasonQuotaExceeded,
-			Message: message,
-		}
+		rejection.Class, rejection.Reason = types.APIRejectionPermanentWorkload, types.RejectionReasonInvalidPodSpec
+	case quotaExceeded(err, rejection.Message):
+		rejection.Class, rejection.Reason = types.APIRejectionCapacityBlocked, types.RejectionReasonQuotaExceeded
 	case AdmissionUnavailable(err):
-		return types.APIRejection{
-			Class:   types.APIRejectionAdmissionUnavailable,
-			Reason:  types.RejectionReasonAdmissionUnavailable,
-			Message: message,
-		}
-	case apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err):
-		rejection := types.APIRejection{
-			Class:   types.APIRejectionThrottled,
-			Reason:  types.RejectionReasonThrottled,
-			Message: message,
-		}
-		if seconds, ok := apierrors.SuggestsClientDelay(err); ok && seconds > 0 {
-			rejection.RetryAfter = time.Duration(seconds) * time.Second
-		}
-		return rejection
+		rejection.Class, rejection.Reason = types.APIRejectionAdmissionUnavailable, types.RejectionReasonAdmissionUnavailable
+	case serverThrottledRequest(err):
+		rejection.Class, rejection.Reason = types.APIRejectionThrottled, types.RejectionReasonThrottled
+		rejection.RetryAfter = serverRetryDelay(err)
+	default:
+		return types.APIRejection{}
 	}
-	return types.APIRejection{}
+	return rejection
+}
+
+// quotaExceeded recognizes a forbidden write whose message names an exceeded quota.
+func quotaExceeded(err error, message string) bool {
+	return apierrors.IsForbidden(err) && strings.Contains(message, quotaExceededPhrase)
+}
+
+// serverThrottledRequest treats too many requests and service unavailability as requests to slow down.
+func serverThrottledRequest(err error) bool {
+	return apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err)
+}
+
+// serverRetryDelay returns the positive delay the API server suggested, in seconds.
+func serverRetryDelay(err error) time.Duration {
+	if seconds, ok := apierrors.SuggestsClientDelay(err); ok && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return 0
 }
 
 // apiErrorMessage returns the apiserver's Status message when the error

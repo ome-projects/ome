@@ -60,7 +60,7 @@ spec:
         image: {{ include "ome-scheduler.image" (dict "values" .Values "repository" .Values.scheduler.image.repository "tag" .Values.scheduler.image.tag) }}
         imagePullPolicy: {{ .Values.scheduler.image.pullPolicy }}
         command:
-        - /ome-scheduler
+        - {{ include "ome-scheduler.binary" . }}
         args:
         - --config=/etc/kubernetes/ome-scheduler/config.yaml
         - --v={{ .Values.scheduler.verbosity }}

@@ -9,8 +9,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // TestScaleManyGangsAcrossManyDomains is the macro scale proof for OMEGangPack:
@@ -120,7 +118,7 @@ func TestScaleManyGangsAcrossManyDomains(t *testing.T) {
 	// via the never-binds wall-clock wait below.
 	pgTimeout := int32(schedTimeout.Seconds()) + 60
 	for gi := 0; gi < gangs; gi++ {
-		pg := schedutil.MakePG(gangName(gi), ns, int32(gangSize), nil, nil)
+		pg := testPodGroup(gangName(gi), ns, int32(gangSize))
 		pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 		pg.Spec.ScheduleTimeoutSeconds = &pgTimeout
 		if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {

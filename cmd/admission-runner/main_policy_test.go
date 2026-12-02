@@ -24,10 +24,7 @@ import (
 )
 
 func TestPolicyAdmissionAndDependencyStorage(t *testing.T) {
-	env, err := loadEnvironment(policyTestRoot(t), os.Getenv("KUBEBUILDER_ASSETS"), "127.0.0.1", time.Minute, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	env := admissionTestEnvironment(t, policyTestRoot(t))
 	// Only policy writes are probed; keep their configurations from the loader.
 	env.WebhookInstallOptions.MutatingWebhooks = nil
 	hooks := env.WebhookInstallOptions.ValidatingWebhooks[:0]

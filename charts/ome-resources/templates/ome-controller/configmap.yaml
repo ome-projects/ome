@@ -2,6 +2,9 @@
 {{- if and $routingEnabled (or (not .Values.ome.multicluster.enabled) (ne (.Values.ome.multicluster.role | default "") "control-plane")) -}}
 {{- fail "ome.multicluster.config.routing.enabled=true requires ome.multicluster.enabled=true and ome.multicluster.role=control-plane" -}}
 {{- end -}}
+{{- if and (eq (.Values.ome.multicluster.role | default "") "control-plane") (not (.Values.ome.multicluster.config.placement.memberOperatorNamespace | default "" | trim)) -}}
+{{- fail "ome.multicluster.role=control-plane requires ome.multicluster.config.placement.memberOperatorNamespace, the namespace of each member's inferenceservice-config" -}}
+{{- end -}}
 {{- $routingPublisher := .Values.ome.multicluster.config.routing.publisher | default dict -}}
 {{- /* enigma init container's INSTANCE_TYPE_MAP env: single source in values.yaml (modelAgent.instanceTypeMap) via the ome.instanceTypeMap helper. */ -}}
 {{- $instanceTypeMap := include "ome.instanceTypeMap" . -}}
@@ -44,7 +47,9 @@ data:
       "terminationGracePeriodSeconds": {{ . }}{{- end }}{{- if not (kindIs "invalid" .Values.ome.controller.minReadySeconds) }},
       "minReadySeconds": {{ .Values.ome.controller.minReadySeconds }}{{- end }}{{- with .Values.ome.controller.updateStrategy }},
       "updateStrategy": {{ toJson . }}{{- end }}{{- if not (kindIs "invalid" .Values.ome.controller.defaultCPUUtilizationPercent) }},
-      "defaultCPUUtilizationPercent": {{ toJson .Values.ome.controller.defaultCPUUtilizationPercent }}{{- end }}
+      "defaultCPUUtilizationPercent": {{ toJson .Values.ome.controller.defaultCPUUtilizationPercent }}{{- end }}{{- if not (kindIs "invalid" .Values.ome.controller.defaultContainerPort) }},
+      "defaultContainerPort": {{ toJson .Values.ome.controller.defaultContainerPort }}{{- end }}{{- if not (kindIs "invalid" .Values.ome.controller.defaultReadinessProbe) }},
+      "defaultReadinessProbe": {{ toJson .Values.ome.controller.defaultReadinessProbe }}{{- end }}
     }
 {{- with .Values.ome.controller.podDisruptionBudget }}
   podDisruptionBudget: |-

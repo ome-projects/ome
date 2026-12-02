@@ -124,9 +124,8 @@ var pairingComponents = []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1
 // simulation. A pod of a surge counts only while the drain-time gate would
 // keep it in rotation (withoutSurgePodsLetGo).
 //
-// A start that would put the first new-cohort Instance on its side waits
-// while no step of the other side to the new cohort keeps this side at its
-// floor (strandsFirstMover): the new Instance would wait for a partner.
+// A server moving to the new protocol waits if it would have no partner
+// and every possible partner update would leave too few servers paired.
 //
 // Four liveness escapes keep the gate deadlock-free:
 //   - When no pairable pair exists BEFORE the step, there is nothing left to
@@ -619,8 +618,9 @@ func (p pairingPicture) judge(c candidateStart, sim map[v1beta1.ComponentType]ma
 		if !c.leavesRotationNow {
 			return startAllowed, ""
 		}
-		if held, reason := startBreaksPairFloor(p.serving, sim, c.side, other, p.floors, p.target, c.from); held {
-			return heldByFloor, reason
+		if side, remaining := startBreaksPairFloor(p.serving, sim, c.side, other, p.floors); side != "" {
+			return heldByFloor, fmt.Sprintf("pairing protocol transition to %q: updating a serving %s of cohort %q would leave the %s with %d pairable serving Instance(s), below its %s; holding until cohort %q serves on both Components",
+				p.target, c.side, c.from, side, remaining, p.floors[side], p.target)
 		}
 		if held, reason := p.strandsFirstMover(c, sim); held {
 			return heldAsFirstMover, reason
@@ -657,13 +657,12 @@ func (p pairingPicture) surgeOfTheOtherSideKeepsThePair(c candidateStart) bool {
 	return p.firstSide == "" && c.leavesRotationNow && p.known[other] && !p.mechanics[other].leavesRotationNow
 }
 
-// strandsFirstMover holds a start that would put the first target-cohort
-// Instance on its side while no start of the drain-first or in-place other
-// side to the target keeps this side at its floor: no step could pair it.
+// strandsFirstMover checks whether any partner can move once this server returns.
+// Other servers on the new protocol may also be waiting for a partner.
 func (p pairingPicture) strandsFirstMover(c candidateStart, sim map[v1beta1.ComponentType]map[string]int32) (bool, string) {
 	side, other := c.side, pairingPeer(c.side)
-	floor := p.floors[side]
-	if !floor.Applies() || !p.known[other] || !p.mechanics[other].leavesRotationNow || pairsWithPeer(sim[other], p.target) {
+	minimums := p.floors
+	if !minimums[side].Applies() || !p.known[other] || !p.mechanics[other].leavesRotationNow || pairsWithPeer(sim[other], p.target) {
 		return false, ""
 	}
 	// The picture once this start's replacement serves.
@@ -671,24 +670,34 @@ func (p pairingPicture) strandsFirstMover(c candidateStart, sim map[v1beta1.Comp
 	if c.credit == 0 {
 		after[side][p.target]++
 	}
+	shortSide := side
 	for cohort, n := range after[other] {
 		if cohort == p.target || n <= 0 {
 			continue
 		}
 		answer := candidateStart{side: other, from: cohort, stepMechanics: p.mechanics[other]}
 		asim := answer.simulate(after, p.target)
-		if pairableServingPairExists(asim) {
-			if held, _ := startBreaksPairFloor(after, asim, other, side, p.floors, p.target, cohort); !held {
+		if !pairableServingPairExists(asim) {
+			if mutualPairingWall(after, other, side, p.target) || lastHopEscape(after, other, side, p.target) {
 				return false, ""
 			}
 			continue
 		}
-		if mutualPairingWall(after, other, side, p.target) || lastHopEscape(after, other, side, p.target) {
+		short, _ := startBreaksPairFloor(after, asim, other, side, minimums)
+		if short == "" {
 			return false, ""
 		}
+		// If a drain keeps the requesting side at its minimum, the other
+		// side is short. Each drain costs it one compatible server.
+		if short == other {
+			shortSide = other
+		}
 	}
-	return true, fmt.Sprintf("pairing protocol transition to %q: updating a serving %s of cohort %q would put a %s on cohort %q with no %s to pair with, and every %s step to cohort %q would then take the %s below its %s; holding until a serving %s runs cohort %q",
-		p.target, side, c.from, side, p.target, other, other, p.target, side, floor, other, p.target)
+	minimum := minimums[shortSide]
+	return true, fmt.Sprintf("pairing protocol transition to %q needs a partner for the %s server moving from %q. "+
+		"After it moves, the next %s update would leave fewer than %d %s servers with partners (%d desired, %d allowed unavailable). "+
+		"Wait for the %s side to serve %q or restore enough compatible servers for both updates.",
+		p.target, side, c.from, other, minimum.floor, shortSide, minimum.desired, minimum.maxUnavailable, other, p.target)
 }
 
 // candidates lists every start either side could open, engine first and
@@ -1071,11 +1080,9 @@ func servingRevisions(inst *v1beta1.OMENativeInstanceStatus) []string {
 	return []string{inst.RunningRevision}
 }
 
-// startBreaksPairFloor reports whether the simulated step pushes a pairing
-// Component below its pairable floor: fewer of its serving Instances have a
-// partner after the step than its floor allows, and fewer than before it. A
-// Component already short for another reason is not held on that shortfall.
-func startBreaksPairFloor(serving, sim map[v1beta1.ComponentType]map[string]int32, component, peer v1beta1.ComponentType, floors map[v1beta1.ComponentType]pairFloor, target, fromProto string) (bool, string) {
+// startBreaksPairFloor names the side that would lose partners and fall short
+// of its minimum, and counts its remaining compatible servers.
+func startBreaksPairFloor(serving, sim map[v1beta1.ComponentType]map[string]int32, component, peer v1beta1.ComponentType, floors map[v1beta1.ComponentType]pairFloor) (v1beta1.ComponentType, int32) {
 	for _, side := range []v1beta1.ComponentType{peer, component} {
 		floor := floors[side]
 		if !floor.Applies() {
@@ -1087,10 +1094,9 @@ func startBreaksPairFloor(serving, sim map[v1beta1.ComponentType]map[string]int3
 		if after >= floor.floor || after >= before {
 			continue
 		}
-		return true, fmt.Sprintf("pairing protocol transition to %q: updating a serving %s of cohort %q would leave the %s with %d pairable serving Instance(s), below its %s; holding until cohort %q serves on both Components",
-			target, component, fromProto, side, after, floor, target)
+		return side, after
 	}
-	return false, ""
+	return "", 0
 }
 
 // targetPairingProtocol is the cohort protocol a step of this Component

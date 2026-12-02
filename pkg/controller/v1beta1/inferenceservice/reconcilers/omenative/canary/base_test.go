@@ -1,13 +1,18 @@
 package canary
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/rollout"
 )
 
@@ -306,4 +311,228 @@ func TestBaseKeepsFirstWaitWarningsWithTheirTraffic(t *testing.T) {
 	if _, found := isvc.Status.Annotations[key]; found {
 		t.Fatal("the stale write kept the warning after the first split")
 	}
+}
+
+// A stale service read preserves the rollback while each replica observes its settings.
+
+// newPassSim starts an engine and decoder on a new pairing protocol.
+// Both replicas have the first step's partition and one Ready pod per revision.
+func newPassSim(t *testing.T, name string) *passSim {
+	t.Helper()
+	ns := "default"
+	n2 := 2
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	isvc.Spec.Engine = &v1beta1.EngineSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: &n2}}
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: &n2}}
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+		Canary:     &v1beta1.GroupCanary{Steps: twoStep()},
+	}}}
+	pinActiveRun(isvc)
+	isvc.Status.Rollout.ActiveRun.TargetRevisions = []v1beta1.RolloutRunTarget{
+		{Component: v1beta1.EngineComponent, Revision: simEngineCanary, StableRevision: simEngineStable},
+		{Component: v1beta1.DecoderComponent, Revision: simDecoderCanary, StableRevision: simDecoderStable},
+	}
+	one := int32(1)
+	replica := func(comp v1beta1.ComponentType, stable, canary string) *v1beta1.InferenceReplica {
+		r := ir(ns, name, comp, canary)
+		r.Spec.Component = comp
+		r.Generation = 1
+		r.Status.ObservedGeneration = 1
+		r.Status.CurrentRevision = name + "-" + string(comp) + "-" + stable
+		r.Spec.Pacing = &v1beta1.InferenceReplicaPacing{Partition: &one}
+		return r
+	}
+	objs := []client.Object{isvc,
+		replica(v1beta1.EngineComponent, simEngineStable, simEngineCanary),
+		replica(v1beta1.DecoderComponent, simDecoderStable, simDecoderCanary),
+		canaryPod(ns, name, "engine", simEngineStable, name+"-engine-0"),
+		canaryPod(ns, name, "engine", simEngineCanary, name+"-engine-1"),
+		canaryPod(ns, name, "decoder", simDecoderStable, name+"-decoder-0"),
+		canaryPod(ns, name, "decoder", simDecoderCanary, name+"-decoder-1"),
+		pairedRevision(ns, name, "engine", simEngineStable, 1, pdStableProtocol),
+		pairedRevision(ns, name, "engine", simEngineCanary, 2, pdCanaryProtocol),
+		pairedRevision(ns, name, "decoder", simDecoderStable, 1, pdStableProtocol),
+		pairedRevision(ns, name, "decoder", simDecoderCanary, 2, pdCanaryProtocol),
+	}
+	return newPassSimWith(t, ns, name, []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, objs)
+}
+
+// Each replica gets a rollback target and a released partition exactly once,
+// even when the next pass reads an older copy of the service.
+func TestPDRollbackHoldsAcrossStalePasses(t *testing.T) {
+	s := newPassSim(t, "swap")
+	s.pass("serve", false)
+	if got := s.persisted().Status.Components[v1beta1.EngineComponent].RolloutPhase; got != v1beta1.RolloutPhasePaused {
+		t.Fatalf("the first split must serve before the rollback, got %q", got)
+	}
+	entered := rollout.CanaryStatusFor(&s.persisted().Status, v1beta1.EngineComponent).StepEnteredTime
+
+	s.annotate(constants.RolloutRollbackAnnotation, "true")
+	s.pass("roll back", false)
+	s.expectHold("roll back")
+	if s.specWrites[v1beta1.EngineComponent] != 1 || s.specWrites[v1beta1.DecoderComponent] != 1 {
+		t.Fatalf("rollback must update each replica's spec once, got %v writes", s.specWrites)
+	}
+
+	// The replicas observe the rollback one at a time. The cache can serve
+	// the previous service version until it catches up.
+	members := []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent}
+	for i := 0; i < 8; i++ {
+		s.catchUp(members[i%2])
+		s.pass(fmt.Sprintf("stale %d", i), true)
+		s.expectHold(fmt.Sprintf("stale pass %d", i))
+	}
+	s.catchUp(v1beta1.EngineComponent)
+	s.catchUp(v1beta1.DecoderComponent)
+	s.pass("current", false)
+	s.expectHold("current pass")
+
+	if cs := rollout.CanaryStatusFor(&s.persisted().Status, v1beta1.EngineComponent); !cs.StepEnteredTime.Equal(entered) {
+		t.Fatalf("the step start time changed during rollback from %v to %v", entered, cs.StepEnteredTime)
+	}
+	// Each replica gets two writes across all these passes.
+	if s.specWrites[v1beta1.EngineComponent] != 2 || s.specWrites[v1beta1.DecoderComponent] != 2 {
+		t.Fatalf("a replica's spec moves once per decided change, got %v writes", s.specWrites)
+	}
+	for _, comp := range members {
+		if got := irprojector.IRPartition(s.replica(comp)); got != 0 {
+			t.Fatalf("%s must release its partition for the revert, got %d", comp, got)
+		}
+	}
+}
+
+// A rollback finishes when the replica observes its new settings and the last pod returns.
+
+const (
+	simRetargetStable   = "a"
+	simRetargetPartial  = "b"
+	simRetargetCanary   = "c"
+	simRetargetReplicas = 4
+)
+
+// newRetargetRollbackSim is a single-Component [engine] canary group after a
+// mid-canary retarget: stable a, the first target b replaced by c while the
+// first step held, the run recorded toward c over stable a, two ready pods on
+// each of a and c, and the first step's partition projected on the replica.
+func newRetargetRollbackSim(t *testing.T, name string) *passSim {
+	t.Helper()
+	ns := "default"
+	n := simRetargetReplicas
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	isvc.Spec.Engine = &v1beta1.EngineSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: &n}}
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
+		Canary:     &v1beta1.GroupCanary{Steps: twoStep()},
+	}}}
+	pinActiveRun(isvc)
+	isvc.Status.Rollout.ActiveRun.TargetRevisions = []v1beta1.RolloutRunTarget{
+		{Component: v1beta1.EngineComponent, Revision: simRetargetCanary, StableRevision: simRetargetStable},
+	}
+	closed := metav1.NewTime(isvc.Status.Rollout.ActiveRun.OpenedAt.Add(-time.Minute))
+	isvc.Status.Rollout.LastRun = &v1beta1.RolloutRunRecord{
+		Outcome:  v1beta1.RolloutRunSuperseded,
+		OpenedAt: &closed,
+		ClosedAt: &closed,
+		TargetRevisions: []v1beta1.RolloutRunTarget{
+			{Component: v1beta1.EngineComponent, Revision: simRetargetPartial, StableRevision: simRetargetStable},
+		},
+	}
+	partition := int32(2)
+	replica := ir(ns, name, v1beta1.EngineComponent, simRetargetCanary)
+	replica.Spec.Component = v1beta1.EngineComponent
+	replica.Generation = 1
+	replica.Status.ObservedGeneration = 1
+	replica.Status.CurrentRevision = name + "-engine-" + simRetargetStable
+	replica.Spec.Pacing = &v1beta1.InferenceReplicaPacing{Partition: &partition}
+	objs := []client.Object{isvc, replica,
+		canaryPod(ns, name, "engine", simRetargetStable, name+"-engine-0"),
+		canaryPod(ns, name, "engine", simRetargetStable, name+"-engine-1"),
+		canaryPod(ns, name, "engine", simRetargetCanary, name+"-engine-2"),
+		canaryPod(ns, name, "engine", simRetargetCanary, name+"-engine-3"),
+		canaryControllerRevision(ns, name, "engine", simRetargetStable, 1),
+		canaryControllerRevision(ns, name, "engine", simRetargetPartial, 2),
+		canaryControllerRevision(ns, name, "engine", simRetargetCanary, 3),
+	}
+	return newPassSimWith(t, ns, name, []v1beta1.ComponentType{v1beta1.EngineComponent}, objs)
+}
+
+// After a target change, the replica replaces pods on the rejected revision.
+// The service must record RolledBack by the pass after the last pod returns
+// and keep that phase on later reads.
+func TestRetargetRollbackWritesRolledBackAsReplicaConverges(t *testing.T) {
+	s := newRetargetRollbackSim(t, "retarget")
+	s.pass("serve", false)
+	if got := s.persistedPhase(); got != v1beta1.RolloutPhasePaused {
+		t.Fatalf("the first split must serve before the rollback, got %q", got)
+	}
+	s.annotate(constants.RolloutRollbackAnnotation, "true")
+	s.pass("roll back", false)
+	if cs := rollout.CanaryStatusFor(&s.persisted().Status, v1beta1.EngineComponent); cs == nil ||
+		cs.RolledBackRevisionHash != simRetargetCanary || s.persistedPhase() != v1beta1.RolloutPhaseRollingBack {
+		t.Fatalf("the rollback must record the rejected revision and hold RollingBack, got %+v phase=%q", cs, s.persistedPhase())
+	}
+	if !s.pinnedAtStable(v1beta1.EngineComponent, simRetargetStable) {
+		t.Fatal("the rollback pass must set the replica to stable")
+	}
+
+	const budget = 24
+	converged, landed := -1, -1
+	var trace []string
+	for i := 0; i < budget; i++ {
+		// The replica controller observes the last spec write between passes,
+		// except that the pass re-enqueued by the stable write runs first.
+		if i > 0 {
+			s.catchUp(v1beta1.EngineComponent)
+		}
+		remaining := true
+		if s.revertObserved(v1beta1.EngineComponent) {
+			remaining = s.revertTick(simRetargetStable)
+		}
+		if !remaining && converged < 0 {
+			converged = i
+		}
+		s.pass(fmt.Sprintf("pass %d", i), true)
+		r := s.replica(v1beta1.EngineComponent)
+		cs := rollout.CanaryStatusFor(&s.persisted().Status, v1beta1.EngineComponent)
+		rejected := ""
+		if cs != nil {
+			rejected = cs.RolledBackRevisionHash
+		}
+		trace = append(trace, fmt.Sprintf("pass %d: offStable=%v gen=%d observed=%d partition=%d rejected=%q phase=%s",
+			i, remaining, r.Generation, r.Status.ObservedGeneration, irprojector.IRPartition(r), rejected, s.persistedPhase()))
+		if s.persistedPhase() == v1beta1.RolloutPhaseRolledBack {
+			if landed < 0 {
+				landed = i
+			}
+		} else if landed >= 0 {
+			t.Fatalf("the rolled-back hold regressed at pass %d:\n%s", i, strings.Join(trace, "\n"))
+		}
+		// The hold is checked across passes after the terminal write.
+		if landed >= 0 && i >= landed+3 {
+			break
+		}
+	}
+	if converged < 0 {
+		t.Fatalf("the replica never converged on stable within %d passes:\n%s", budget, strings.Join(trace, "\n"))
+	}
+	if landed < 0 {
+		t.Fatalf("RolledBack never persisted within %d passes, the replica converged at pass %d:\n%s",
+			budget, converged, strings.Join(trace, "\n"))
+	}
+	if landed > converged+1 {
+		t.Fatalf("RolledBack must land on the first pass that reads the current record after convergence (pass %d), landed at pass %d:\n%s",
+			converged, landed, strings.Join(trace, "\n"))
+	}
+	if cs := rollout.CanaryStatusFor(&s.persisted().Status, v1beta1.EngineComponent); cs.RolledBackRevisionHash != simRetargetCanary {
+		t.Fatalf("the hold must keep its rejection, got %+v", cs)
+	}
+	if !s.pinnedAtStable(v1beta1.EngineComponent, simRetargetStable) {
+		t.Fatal("the rolled-back hold must keep the replica at stable")
+	}
+	if s.specWrites[v1beta1.EngineComponent] != 2 {
+		t.Fatalf("the replica's spec moves once per decided change, the stable write and the released partition, got %d writes:\n%s",
+			s.specWrites[v1beta1.EngineComponent], strings.Join(trace, "\n"))
+	}
+	t.Logf("converged at pass %d, RolledBack persisted at pass %d\n%s", converged, landed, strings.Join(trace, "\n"))
 }

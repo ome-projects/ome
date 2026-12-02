@@ -27,34 +27,54 @@ func ScaleDownPodFootprint(statuses []InstanceStatus, podsByInstance map[int32][
 	return int32(min(total, math.MaxInt32))
 }
 
-// ResolveScaleDownPodBatchSize validates the policy and resolves percentages
-// against the current Component footprint, rounding up so work can progress.
-// Nil preserves unbounded selection. No API reads are needed.
+// ResolveScaleDownPodBatchSize returns the pod limit for one scale-down pass.
+// An absent policy leaves the pass unbounded.
 func ResolveScaleDownPodBatchSize(configured *intstr.IntOrString, footprint int32) (*int32, error) {
 	if configured == nil {
 		return nil, nil
 	}
-	var resolved int32
 	switch configured.Type {
 	case intstr.Int:
-		resolved = configured.IntVal
+		return fixedScaleDownPodBatchSize(configured.IntVal)
 	case intstr.String:
-		raw := configured.StrVal
-		digits, found := strings.CutSuffix(raw, "%")
-		if !found || digits == "" || strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-			return nil, fmt.Errorf("scaleDownPodBatchSize %q must be a positive integer or percentage from 1%% to 100%%", raw)
-		}
-		percent, err := strconv.Atoi(digits)
-		if err != nil || percent < 1 || percent > 100 {
-			return nil, fmt.Errorf("scaleDownPodBatchSize %q must be between 1%% and 100%%", raw)
-		}
-		// Widen before multiplying; the cost-1 floor permits statusless cleanup.
-		resolved = int32(max(1, (int64(footprint)*int64(percent)+99)/100))
+		return percentageScaleDownPodBatchSize(configured.StrVal, footprint)
 	default:
 		return nil, fmt.Errorf("scaleDownPodBatchSize has unsupported IntOrString type %d", configured.Type)
 	}
-	if resolved <= 0 {
-		return nil, fmt.Errorf("scaleDownPodBatchSize: must be > 0, got %d", resolved)
+}
+
+// fixedScaleDownPodBatchSize accepts any positive pod count, even when fewer pods remain.
+func fixedScaleDownPodBatchSize(pods int32) (*int32, error) {
+	if pods <= 0 {
+		return nil, fmt.Errorf("scaleDownPodBatchSize: must be > 0, got %d", pods)
 	}
-	return &resolved, nil
+	return &pods, nil
+}
+
+// percentageScaleDownPodBatchSize rounds the requested share up and allows at least one unit of cleanup.
+func percentageScaleDownPodBatchSize(value string, footprint int32) (*int32, error) {
+	digits, valid := wholePercentageDigits(value)
+	if !valid {
+		return nil, fmt.Errorf("scaleDownPodBatchSize %q must be a positive integer or percentage from 1%% to 100%%", value)
+	}
+	percent, err := strconv.Atoi(digits)
+	if err != nil || percent < 1 || percent > 100 {
+		return nil, fmt.Errorf("scaleDownPodBatchSize %q must be between 1%% and 100%%", value)
+	}
+	pods := int32(max(1, (int64(footprint)*int64(percent)+99)/100))
+	return &pods, nil
+}
+
+// wholePercentageDigits accepts the characters '0' through '9' followed by one percent sign.
+func wholePercentageDigits(value string) (string, bool) {
+	digits, found := strings.CutSuffix(value, "%")
+	if !found || digits == "" {
+		return "", false
+	}
+	for _, digit := range digits {
+		if digit < '0' || digit > '9' {
+			return "", false
+		}
+	}
+	return digits, true
 }

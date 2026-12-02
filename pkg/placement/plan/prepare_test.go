@@ -624,3 +624,122 @@ func TestSinglePlacementDecisions(t *testing.T) {
 		})
 	}
 }
+
+// Capacity assignments require a complete specification of component demand.
+
+func TestCanonicalCapacity(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		nilInput, invalid bool
+	}{
+		{name: "canonical copy"},
+		{name: "nil evidence", nilInput: true},
+		{name: "partial evidence", invalid: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := capacityFixture()
+			if tt.nilInput {
+				input = nil
+			}
+			if tt.invalid {
+				input.DemandContract.Fingerprint = "invalid"
+			}
+			before := input.DeepCopy()
+			got, err := CanonicalCapacity(input)
+			if diff := cmp.Diff(tt.nilInput || tt.invalid, err != nil); diff != "" {
+				t.Fatalf("error: %s: %v", diff, err)
+			}
+			if err != nil {
+				if diff := cmp.Diff((*v1beta1.PlacementCapacitySample)(nil), got); diff != "" {
+					t.Fatal(diff)
+				}
+			} else {
+				want := before.DeepCopy()
+				slices.Reverse(want.DemandContract.Components)
+				if diff := cmp.Diff(want, got); diff != "" {
+					t.Fatal(diff)
+				}
+				got.DemandContract.Components[0].RenderingHash = "changed"
+				got.Pools[0].Attribution.FlavorUID = "changed"
+			}
+			if diff := cmp.Diff(before, input); diff != "" {
+				t.Fatalf("input changed: %s", diff)
+			}
+		})
+	}
+}
+
+func TestCapacityPlanRequiresCompleteDemand(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		edit    func(*v1beta1.InferenceService, *v1beta1.CandidateAllocationStatus)
+		wantErr bool
+	}{
+		{name: "engine and decoder"},
+		{name: "missing capacity", edit: func(_ *v1beta1.InferenceService, a *v1beta1.CandidateAllocationStatus) { a.Capacity = nil }, wantErr: true},
+		{name: "missing decoder contract", edit: func(_ *v1beta1.InferenceService, a *v1beta1.CandidateAllocationStatus) {
+			a.Capacity.DemandContract.Components = a.Capacity.DemandContract.Components[:1]
+		}, wantErr: true},
+		{name: "undeclared decoder", edit: func(s *v1beta1.InferenceService, _ *v1beta1.CandidateAllocationStatus) { s.Spec.Decoder = nil }, wantErr: true},
+		{name: "outgoing home retains old inventory", edit: func(s *v1beta1.InferenceService, a *v1beta1.CandidateAllocationStatus) {
+			s.Spec.Decoder = nil
+			a.DesiredReplicas = 0
+		}},
+		{name: "outgoing static home has no contract", edit: func(_ *v1beta1.InferenceService, a *v1beta1.CandidateAllocationStatus) {
+			a.Capacity = nil
+			a.DesiredReplicas = 0
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := sourceFixture()
+			source.Spec.Placement.Mode = v1beta1.PlacementModeSplitByCapacity
+			source.Spec.Engine, source.Spec.Decoder = &v1beta1.EngineSpec{}, &v1beta1.DecoderSpec{}
+			a := v1beta1.CandidateAllocationStatus{ClusterUID: "registration-a", CurrentReplicas: 1, DesiredReplicas: 1, Capacity: capacityFixture()}
+			if tt.edit != nil {
+				tt.edit(source, &a)
+			}
+			proposal := Proposal{InputDigest: "intent", Assignments: map[string]v1beta1.CandidateAllocationStatus{"member-a": a}}
+			got, err := prepare(source, proposal)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("error: %s: %v", diff, err)
+			}
+			if err != nil && got != nil {
+				t.Fatal("invalid plan returned authority")
+			}
+		})
+	}
+}
+
+// Each assigned cluster retains the replica counts its components require.
+
+func TestFullHomeReservationValidation(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		edit    func(*v1beta1.CandidateAllocationStatus)
+		wantErr bool
+	}{
+		{name: "complete home"},
+		{name: "partial current floor", edit: func(a *v1beta1.CandidateAllocationStatus) { a.CurrentReplicas = 2 }, wantErr: true},
+		{name: "partial draining floor", edit: func(a *v1beta1.CandidateAllocationStatus) { a.CurrentReplicas = 2; a.DrainRequested = true }, wantErr: true},
+		{name: "drained whole home", edit: func(a *v1beta1.CandidateAllocationStatus) { a.CurrentReplicas = 0; a.DrainRequested = true }},
+		{name: "zero before drain", edit: func(a *v1beta1.CandidateAllocationStatus) { a.CurrentReplicas = 0 }, wantErr: true},
+		{name: "wrong desired floor", edit: func(a *v1beta1.CandidateAllocationStatus) { a.DesiredReplicas = 4 }, wantErr: true},
+		{name: "unidentified source policy", edit: func(a *v1beta1.CandidateAllocationStatus) { a.CurrentHome.InputDigest = "" }, wantErr: true},
+		{name: "missing current policy", edit: func(a *v1beta1.CandidateAllocationStatus) { a.CurrentHome = nil }, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := sourceFixture()
+			source.Spec.Placement.Mode = v1beta1.PlacementModeAll
+			proposal := fullHomeProposal()
+			a := proposal.Assignments["member-a"]
+			if tt.edit != nil {
+				tt.edit(&a)
+			}
+			proposal.Assignments["member-a"] = a
+			_, err := prepare(source, proposal)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("%s: %v", diff, err)
+			}
+		})
+	}
+}

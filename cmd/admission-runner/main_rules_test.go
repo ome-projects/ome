@@ -22,6 +22,7 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	"sigs.k8s.io/ome/pkg/utils/testing/testetcd"
 	"sigs.k8s.io/ome/pkg/version"
 )
 
@@ -527,6 +528,10 @@ func TestLoadEnvironmentReportsManifestsItCannotRead(t *testing.T) {
 // The test binary can stand in for the manager's webhook listener.
 // A schema-only probe reaches the report without calling a webhook handler.
 func TestMain(tests *testing.M) {
+	if err := testetcd.SetEnvironment(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if slices.Contains(os.Args[1:], "--webhook-only") {
 		if err := serveTestManager(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)

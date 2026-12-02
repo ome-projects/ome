@@ -37,8 +37,8 @@ type GCReconciler struct {
 	OMENamespace        string
 	RetentionPerRuntime int
 	GracePeriod         time.Duration
-	// Resync caps the gap between event-driven runs so a Mark whose
-	// grace expires without any other event still gets a Delete pass.
+	// Resync schedules a pass when a revision's grace period can expire between
+	// events. Zero runs the collector on events alone.
 	Resync time.Duration
 	// Clock is injectable for tests.
 	Clock clock.Clock
@@ -150,9 +150,6 @@ func (r *GCReconciler) enqueueGC(_ context.Context, _ client.Object) []reconcile
 }
 
 func (r *GCReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.Resync == 0 {
-		r.Resync = 5 * time.Minute
-	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("runtime-revision-gc").
 		Watches(&appsv1.ControllerRevision{},

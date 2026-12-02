@@ -62,41 +62,24 @@ type InstanceStatusRepairOutcome struct {
 	ResourceVersion string
 }
 
-// RepairInstanceStatus is the break-glass entry on the status writer
-// boundary. It is not registered with any reconciler. It validates the
-// replacement with the codec, installs the rows on a copy of the live object
-// whose other status fields are preserved, selects the representation the
-// configured target selects for any write, and, when apply is set, persists
-// it once with the resourceVersion precondition and no conflict retry. When
-// apply is false nothing is written and c is not used.
+// RepairInstanceStatus validates an operator's replacement rows and selects their stored form on a copy of the live object.
+// A preview reports the result without contacting the client. Apply writes once with the supplied resourceVersion.
+// Every other status field comes from the live object. A conflict requires a fresh read.
 func RepairInstanceStatus(ctx context.Context, c client.Client, target irstatus.Encoding, bound uint64, repair InstanceStatusRepair, apply bool) (*InstanceStatusRepairOutcome, error) {
-	if repair.Live == nil {
-		return nil, fmt.Errorf("%w: the live object is required", ErrInstanceStatusRepairRefused)
+	rows, err := repair.validatedRows(bound)
+	if err != nil {
+		return nil, err
 	}
-	if repair.ResourceVersion == "" {
-		return nil, fmt.Errorf("%w: a live resourceVersion precondition is required", ErrInstanceStatusRepairRefused)
-	}
-	rows, err := validateRepairReplacement(repair.Replacement, bound)
+	outcome, err := repair.describeStoredStatus(bound, len(rows))
 	if err != nil {
 		return nil, err
 	}
 
-	storedBytes, err := json.Marshal(&repair.Live.Status)
-	if err != nil {
-		return nil, fmt.Errorf("serialize stored status: %w", err)
-	}
-	outcome := &InstanceStatusRepairOutcome{
-		StoredBytes:     len(storedBytes),
-		ReplacementRows: len(rows),
-		ResourceVersion: repair.ResourceVersion,
-	}
-	outcome.StoredEncoding, outcome.StoredRows = describeStoredRepresentation(&repair.Live.Status, bound)
-
-	repaired := repair.Live.DeepCopy()
-	repaired.ResourceVersion = repair.ResourceVersion
+	repaired := repair.copyAtSuppliedVersion()
 	repaired.Status.InstanceStatuses = rows
 	repaired.Status.InstanceStatusEncoding = nil
 	repaired.Status.InstanceStatusColumns = nil
+
 	writer := statusWriter{Client: c, decoder: irstatus.NewDecoder(bound), target: target}
 	candidate, err := writer.selectCandidate(repaired)
 	if err != nil {
@@ -109,16 +92,57 @@ func RepairInstanceStatus(ctx context.Context, c client.Client, target irstatus.
 	if c == nil {
 		return nil, fmt.Errorf("%w: a client is required to apply", ErrInstanceStatusRepairRefused)
 	}
-	if err := persistInferenceReplicaStatus(ctx, writer, repaired, candidate); err != nil {
-		if apierrors.IsConflict(err) {
-			return nil, fmt.Errorf("%w: %s/%s changed since resourceVersion %s was read; repeat the repair from a fresh live read: %w",
-				ErrInstanceStatusRepairRefused, repaired.Namespace, repaired.Name, repair.ResourceVersion, err)
-		}
-		return nil, err
+	err = persistInferenceReplicaStatus(ctx, writer, repaired, candidate)
+	return outcome.reportWriteResult(repaired, err)
+}
+
+// validatedRows requires a live object and its write precondition before checking the replacement.
+func (repair InstanceStatusRepair) validatedRows(bound uint64) ([]v1beta1.OMENativeInstanceStatus, error) {
+	if repair.Live == nil {
+		return nil, fmt.Errorf("%w: the live object is required", ErrInstanceStatusRepairRefused)
 	}
-	outcome.Applied = true
-	outcome.ResourceVersion = repaired.ResourceVersion
-	return outcome, nil
+	if repair.ResourceVersion == "" {
+		return nil, fmt.Errorf("%w: a live resourceVersion precondition is required", ErrInstanceStatusRepairRefused)
+	}
+	return validateRepairReplacement(repair.Replacement, bound)
+}
+
+// describeStoredStatus reports the size and encoding of the original status, even when its rows cannot be decoded.
+func (repair InstanceStatusRepair) describeStoredStatus(bound uint64, replacementRows int) (*InstanceStatusRepairOutcome, error) {
+	stored := &repair.Live.Status
+	storedBytes, err := json.Marshal(stored)
+	if err != nil {
+		return nil, fmt.Errorf("serialize stored status: %w", err)
+	}
+	encoding, rows := describeStoredRepresentation(stored, bound)
+	return &InstanceStatusRepairOutcome{
+		StoredEncoding:  encoding,
+		StoredRows:      rows,
+		StoredBytes:     len(storedBytes),
+		ReplacementRows: replacementRows,
+		ResourceVersion: repair.ResourceVersion,
+	}, nil
+}
+
+// copyAtSuppliedVersion keeps the caller's object intact and sets the version the API server must match.
+func (repair InstanceStatusRepair) copyAtSuppliedVersion() *v1beta1.InferenceReplica {
+	repaired := repair.Live.DeepCopy()
+	repaired.ResourceVersion = repair.ResourceVersion
+	return repaired
+}
+
+// reportWriteResult reports the version the server returned on success. A conflict identifies the read the operator must repeat.
+func (outcome *InstanceStatusRepairOutcome) reportWriteResult(repaired *v1beta1.InferenceReplica, err error) (*InstanceStatusRepairOutcome, error) {
+	if err == nil {
+		outcome.Applied = true
+		outcome.ResourceVersion = repaired.ResourceVersion
+		return outcome, nil
+	}
+	if apierrors.IsConflict(err) {
+		return nil, fmt.Errorf("%w: %s/%s changed since resourceVersion %s was read; repeat the repair from a fresh live read: %w",
+			ErrInstanceStatusRepairRefused, repaired.Namespace, repaired.Name, outcome.ResourceVersion, err)
+	}
+	return nil, err
 }
 
 // validateRepairReplacement accepts exactly one shape: a status whose only

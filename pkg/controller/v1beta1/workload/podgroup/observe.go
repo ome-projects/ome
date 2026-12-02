@@ -47,6 +47,8 @@ func ObserveGang(name string, pg *schedulingv1alpha1.PodGroup, found bool, owner
 		obs.State = workload.GangStateFailed
 		obs.Message = fmt.Sprintf("PodGroup %s reported phase %s: %d of %d members failed",
 			name, pg.Status.Phase, pg.Status.Failed, pg.Spec.MinMember)
+	} else {
+		obs.RunningDomain = pg.Annotations[AnnotationRunningDomain]
 	}
 	return obs
 }

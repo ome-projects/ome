@@ -635,3 +635,242 @@ func pendingGangStarts(m *member, row *rowState) int {
 	}
 	return n
 }
+
+// A gang starts replacement pods when its replica admits them.
+
+func TestGangReplacementWaitsAtThePartition(t *testing.T) {
+	const revision = `  - tick: 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+`
+	const start = `  - tick: 3
+    events: [{member.surgePodCreated: {component: engine, index: 0, replacement: 2, runner: worker}}]
+`
+	base := strings.Replace(gangWalkWithHeadlessEndpoints(), "headlessEndpoints: true", "headlessEndpoints: true, workloadResize: true", 1)
+	walk := strings.Replace(base, "engine: {replicas: 2", "engine: {partition: 2, replicas: 2", 1) + revision
+	runGangTicks(t, walk, func(d *driver, tick int) {
+		if tick != 2 {
+			return
+		}
+		ir, err := d.replica(t.Context(), v1beta1.EngineComponent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pass, err := d.replicaConsult(t.Context(), ir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range pass.rows {
+			if row.Index == 2 || (row.Operation != nil && row.Operation.SurgeIndex != nil) {
+				t.Fatalf("the replica started work inside its partition: %+v", row)
+			}
+		}
+	})
+	if _, err := runWalk(t, walk+start, nil); err == nil {
+		t.Fatal("the walk started gang 2 while the replica kept both existing gangs on version 1")
+	}
+}
+
+func TestGangGroupedStartWaitsForAnotherRequest(t *testing.T) {
+	const starts = `  - tick: 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.replicas: {component: engine, to: 3}
+  - tick: 3
+    events:
+      - member.surgePodCreated: {component: engine, index: 2, runner: leader}
+      - member.surgePodCreated: {component: engine, index: 2, runner: worker}
+  - tick: 4
+    events:
+      - member.held[set]: {component: engine, attempts: 3}
+      - member.capacityLost: {component: engine, index: 2, runner: worker, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+`
+	if _, err := runWalk(t, gangWalk+starts, nil); err == nil {
+		t.Fatal("a grouped start replaced worker 0 after its revision stopped accepting new requests")
+	}
+}
+
+func TestGangGroupedStartNeedsAReplicaPass(t *testing.T) {
+	const push = `  - tick: 2
+    events: [{"spec.revision[new]": {component: engine, image: example.com/engine:v2}}]
+  - tick: 3
+  - tick: 4
+    events:
+`
+	const deferPass = "      - ir.stale: {component: engine, lag: status}\n"
+	const start = "      - member.surgePodCreated: {component: engine, index: 0, replacement: 2}\n"
+	for _, events := range []string{deferPass + start, start + deferPass} {
+		checkGangRefusal(t, gangWalk+push+events, "must run")
+	}
+	walk := gangWalk + push + deferPass + "  - tick: 5\n    events:\n" + start
+	views := recreateViews(t, walk)
+	if before, after := len(enginePods(views[3])), len(enginePods(views[4])); before != 8 || after != 12 {
+		t.Errorf("expected 8 pods while the replica waited and 12 after it ran, got %d and %d", before, after)
+	}
+}
+
+func TestGangLostWorkerNeedsAReplicaPass(t *testing.T) {
+	const lost = `  - tick: 2
+    events:
+      - member.capacityLost: {component: engine, index: 1, runner: worker, ordinal: 2, gone: true}
+      - ir.stale: {component: engine, lag: status}
+`
+	const refill = "      - member.surgePodCreated: {component: engine, index: 1}\n"
+	checkGangRefusal(t, gangWalk+lost+refill, "must run")
+	views := recreateViews(t, gangWalk+lost+"  - tick: 3\n    events:\n"+refill)
+	const pod = "svc-a-engine-1-worker-2"
+	before, during, after := enginePods(views[0])[pod], enginePods(views[1])[pod], enginePods(views[2])[pod]
+	if before == nil || during != nil || after == nil || after.UID == before.UID {
+		t.Fatal("the missing worker must receive a new UID after the replica runs")
+	}
+}
+
+func TestGangPendingWorkerCanStartDuringAnImageEdit(t *testing.T) {
+	const edit = `  - tick: 7
+    events:
+      - spec.revision[new]: {component: engine, image: example.com/engine:v3}
+      - ir.stale: {component: engine, lag: status}
+      - member.surgePodCreated: {component: engine, index: 4, runner: worker}
+`
+	walk := strings.Split(growingGangs, "  - tick: 7")[0] + edit
+	views := recreateViews(t, walk)
+	const name = "svc-a-engine-4-worker-0"
+	before, after := enginePods(views[5])[name], enginePods(views[6])[name]
+	if before == nil || after == nil || before.UID == "" || before.UID != after.UID {
+		t.Fatal("the worker must report against the pod the replica already created")
+	}
+	if before.Status.Phase != corev1.PodPending || after.Status.Phase != corev1.PodRunning {
+		t.Errorf("expected the waiting worker to start, got %s and %s", before.Status.Phase, after.Status.Phase)
+	}
+}
+
+// A gang member reports its probe after its kubelet and replica can act.
+
+func TestGangProbeWaitsForTheReplicaToRun(t *testing.T) {
+	const last = "      - member.readyOnTarget: {component: engine, index: 5, runner: worker, containersOnly: true}\n"
+	walk := strings.Split(growingGangs, "  - tick: 8")[0]
+	const delayed = "      - ir.stale: {component: engine, lag: status}\n"
+	walk = strings.Replace(walk, last, last+delayed, 1) + "  - tick: 8\n"
+	runGangTicks(t, walk, func(d *driver, tick int) {
+		if tick < 7 {
+			return
+		}
+		for _, name := range []string{"svc-a-engine-5-leader-0", "svc-a-engine-5-worker-0"} {
+			p := gangWalkPods(t, d)[name]
+			if p == nil {
+				t.Fatalf("tick %d: the API lost pod %s", tick, name)
+			}
+			if !podreadiness.IsContainersReady(p) || podreadiness.IsServing(p) != (tick == 8) || isReady(p) {
+				t.Errorf("tick %d: both probes passed, %s should open its serving gate on tick 8: %+v", tick, name, p.Status.Conditions)
+			}
+		}
+	})
+}
+
+func TestGangContainerRestartKeepsTheServingGate(t *testing.T) {
+	walk := strings.Replace(gangWalk, "  service:\n", "  service:\n    containerName: ome-container\n", 1) + `  - tick: 2
+    events:
+      - clock.advance: 5s
+      - pod.canaryRestarted: {component: engine, index: 0, reason: Error, waiting: CrashLoopBackOff}
+      - ir.stale: {component: engine, lag: status}
+`
+	runGangTicks(t, walk, func(d *driver, tick int) {
+		if tick != 2 {
+			return
+		}
+		p := gangWalkPods(t, d)["svc-a-engine-0-leader-0"]
+		if isReady(p) || podreadiness.IsContainersReady(p) || !podreadiness.IsServing(p) {
+			t.Fatalf("the kubelet reported the exit while the replica waited: %+v", p.Status.Conditions)
+		}
+	})
+}
+
+func TestGangProbesOnAGroupedStart(t *testing.T) {
+	walk := strings.Replace(gangWalk, "  config:", "  replicas:\n    engine: {current: none}\n  config:", 1) + `  - tick: 2
+    events:
+      - member.readyOnTarget: {component: engine, index: 0, runner: leader, containersOnly: true}
+      - member.readyOnTarget: {component: engine, index: 0, runner: worker, ordinal: 0, containersOnly: true}
+      - member.readyOnTarget: {component: engine, index: 0, runner: worker, ordinal: 1, containersOnly: true}
+      - member.readyOnTarget: {component: engine, index: 0, runner: worker, ordinal: 2, containersOnly: true}
+  - tick: 3
+    events: [{member.readyOnTarget: {component: engine, index: 0, runner: leader}}]
+`
+	runGangTicks(t, walk, func(d *driver, tick int) {
+		if tick < 2 {
+			return
+		}
+		p := gangWalkPods(t, d)["svc-a-engine-0-leader-0"]
+		if p == nil || !podreadiness.IsServing(p) || isReady(p) != (tick == 3) {
+			t.Fatalf("tick %d: the leader should report Ready after the replica opens its gate", tick)
+		}
+	})
+}
+
+func TestGangProbeLossNeedsAReportingKubelet(t *testing.T) {
+	walk := strings.Replace(gangWalk, "  config:", "  replicas:\n    engine: {nodeName: node-a}\n  config:", 1) + `  - tick: 2
+    events:
+      - member.capacityLost: {component: engine, index: 0, runner: leader, kubeletStopped: true, containersOnly: true}
+`
+	if _, err := runWalk(t, walk, nil); err == nil || !strings.Contains(err.Error(), "stopped kubelet cannot report") {
+		t.Fatalf("a stopped kubelet must keep its last probe report, got %v", err)
+	}
+}
+
+// A probe report applies to the gang member on the named revision.
+
+func TestGangProbeUsesTheNamedRevision(t *testing.T) {
+	const start = `  - tick: 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    events: [{member.surgePodCreated: {component: engine, index: 0, replacement: 2, runner: leader}}]
+  - tick: 4
+    events:
+`
+	const probe = "      - member.readyOnTarget: {component: engine, index: 2, runner: leader, image: registry.example.com/runtime:v1, containersOnly: true}\n"
+	_, err := runWalk(t, gangWalk+start+probe, nil)
+	if err == nil || !strings.Contains(err.Error(), "has no leader pod") {
+		t.Fatalf("the new leader on version 2 accepted a probe for version 1: %v", err)
+	}
+	const recover = "      - member.capacityLost[oldRevision]: {component: engine, index: 1, runner: leader, containersOnly: true}\n" +
+		"      - member.readyOnTarget: {component: engine, index: 1, runner: leader, image: registry.example.com/runtime:v1}\n"
+	if _, err := runWalk(t, gangWalk+start+recover, nil); err != nil {
+		t.Fatalf("the surviving leader should regain readiness on version 1: %v", err)
+	}
+}
+
+// Refilling a gang preserves the time its readiness window began.
+
+func TestGangRefillKeepsItsReadyWindow(t *testing.T) {
+	const extra = `  - tick: 2
+    events: [{member.capacityLost: {component: engine, index: 1, runner: worker, gone: true}}]
+  - tick: 3
+    events: [{member.surgePodCreated: {component: engine, index: 1, runner: worker}}]
+  - tick: 4
+    events:
+      - member.readyOnTarget: {component: engine, index: 1, runner: worker, containersOnly: true}
+      - member.readyOnTarget: {component: engine, index: 1, runner: worker}
+  - tick: 5
+    events: [{clock.advance: 11s}]
+`
+	walk := gangWalkWithHeadlessEndpoints() + extra
+	runGangTicks(t, walk, func(d *driver, tick int) {
+		ir, err := d.replica(t.Context(), v1beta1.EngineComponent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tick == 3 || tick == 4 {
+			ir.Spec.MinReadySeconds = 10
+			if err := d.cluster.cli.Update(t.Context(), ir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tick >= 4 {
+			row, _ := engineGangRow(t, d, 1)
+			if (row.Operation != nil) != (tick == 4) {
+				t.Errorf("tick %d: a worker must keep Ready for ten seconds before its Create ends, got phase=%s operation=%+v", tick, row.Phase, row.Operation)
+			}
+		}
+	})
+}

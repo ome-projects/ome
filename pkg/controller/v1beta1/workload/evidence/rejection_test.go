@@ -2,6 +2,7 @@ package evidence
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +217,110 @@ func TestClassifyAPIError_AdmissionUnavailable(t *testing.T) {
 			}
 			if got.Class.Permanent() && got.Class == types.APIRejectionAdmissionUnavailable {
 				t.Error("an admission outage must never end the attempt")
+			}
+		})
+	}
+}
+
+// podWriteError builds the status a caller receives, including answers with only an HTTP code.
+func podWriteError(code int32, reason metav1.StatusReason, message string, details *metav1.StatusDetails) error {
+	return &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status: metav1.StatusFailure, Code: code, Reason: reason, Message: message, Details: details,
+	}}
+}
+
+const (
+	quotaMessage   = "pod create exceeded quota for the namespace"
+	webhookMessage = "pod create failed calling webhook for validation"
+	denialMessage  = "admission webhook denied the annotation value 'exceeded quota'"
+)
+
+var (
+	oneSecond   = &metav1.StatusDetails{RetryAfterSeconds: 1}
+	terminating = &metav1.StatusDetails{RetryAfterSeconds: 5, Causes: []metav1.StatusCause{
+		{Type: metav1.CauseTypeFieldValueInvalid}, {Type: corev1.NamespaceTerminatingCause},
+	}}
+)
+
+var podWriteRejectionRules = []struct {
+	name    string
+	err     error
+	reason  string
+	message string
+	delay   time.Duration
+}{
+	{"nil has no rejection", nil, "", "", 0},
+	{"transport error with webhook text", errors.New(webhookMessage), "", "", 0},
+	{"conflict with a delay", podWriteError(409, "Conflict", "pod changed", oneSecond), "", "", 0},
+	{"pod already exists", podWriteError(409, "AlreadyExists", "pod exists", nil), "", "", 0},
+	{"pod was not found", podWriteError(404, "NotFound", "pod missing", nil), "", "", 0},
+
+	{"namespace cause precedes quota", podWriteError(403, "Forbidden", quotaMessage, terminating), "NamespaceTerminating", quotaMessage, 0},
+	{"namespace cause precedes invalid", podWriteError(422, "Invalid", "invalid pod", terminating), "NamespaceTerminating", "invalid pod", 0},
+	{"namespace cause precedes webhook and delay", podWriteError(503, "ServiceUnavailable", webhookMessage, terminating), "NamespaceTerminating", webhookMessage, 0},
+	{"namespace cause needs no known code", podWriteError(400, "BadRequest", "namespace closing", terminating), "NamespaceTerminating", "namespace closing", 0},
+	{"cause text alone cannot identify a terminating namespace", podWriteError(403, "Forbidden", "refused",
+		&metav1.StatusDetails{Causes: []metav1.StatusCause{{Message: "NamespaceTerminating"}}}), "", "", 0},
+
+	{"invalid pod keeps its trimmed message", podWriteError(422, "Invalid", "  invalid field\n", oneSecond), "InvalidPodSpec", "invalid field", 0},
+	{"invalid reason precedes a busy code", podWriteError(429, "Invalid", "invalid field", oneSecond), "InvalidPodSpec", "invalid field", 0},
+	{"unprocessable code with an unknown reason", podWriteError(422, "Other", "invalid field", nil), "InvalidPodSpec", "invalid field", 0},
+	{"known conflict reason wins over an invalid code", podWriteError(422, "Conflict", "pod changed", nil), "", "", 0},
+
+	{"forbidden quota", podWriteError(403, "Forbidden", quotaMessage, oneSecond), "QuotaExceeded", quotaMessage, 0},
+	{"forbidden code with no reason", podWriteError(403, "", quotaMessage, nil), "QuotaExceeded", quotaMessage, 0},
+	{"forbidden quota precedes a busy code", podWriteError(429, "Forbidden", quotaMessage, oneSecond), "QuotaExceeded", quotaMessage, 0},
+	{"webhook denies a pod", podWriteError(403, "Forbidden", "admission webhook denied this pod", nil), "", "", 0},
+	{"forbidden with webhook call text", podWriteError(403, "Forbidden", webhookMessage, nil), "", "", 0},
+	{"quota phrase in a webhook denial", podWriteError(403, "Forbidden", denialMessage, nil), "QuotaExceeded", denialMessage, 0},
+	{"quota text is case sensitive", podWriteError(403, "Forbidden", "Exceeded quota", nil), "", "", 0},
+	{"quota text without forbidden", podWriteError(409, "Conflict", quotaMessage, nil), "", "", 0},
+	{"wrapped quota uses the status message", fmt.Errorf("create pod: %w", podWriteError(403, "Forbidden", "\t"+quotaMessage+"\n", nil)), "QuotaExceeded", quotaMessage, 0},
+	{"wrapper cannot override a status message", fmt.Errorf("exceeded quota: %w", podWriteError(403, "Forbidden", "denied", nil)), "", "", 0},
+	{"blank status uses the trimmed outer error", fmt.Errorf("  exceeded quota %w", podWriteError(403, "Forbidden", "\t", nil)), "QuotaExceeded", "exceeded quota", 0},
+
+	{"internal error calling a webhook", podWriteError(500, "InternalError", webhookMessage, nil), "AdmissionUnavailable", webhookMessage, 0},
+	{"timeout calling a webhook", podWriteError(504, "Timeout", webhookMessage, oneSecond), "AdmissionUnavailable", webhookMessage, 0},
+	{"webhook failure precedes service throttling", podWriteError(503, "ServiceUnavailable", webhookMessage, oneSecond), "AdmissionUnavailable", webhookMessage, 0},
+	{"webhook timeout precedes a busy code", podWriteError(429, "Timeout", webhookMessage, oneSecond), "AdmissionUnavailable", webhookMessage, 0},
+	{"internal code with no reason", podWriteError(500, "", webhookMessage, nil), "AdmissionUnavailable", webhookMessage, 0},
+	{"timeout code with no reason", podWriteError(504, "", webhookMessage, nil), "AdmissionUnavailable", webhookMessage, 0},
+	{"unavailable code with no reason", podWriteError(503, "", webhookMessage, nil), "AdmissionUnavailable", webhookMessage, 0},
+	{"ordinary server fault", podWriteError(500, "InternalError", "storage error", nil), "", "", 0},
+	{"ordinary timeout", podWriteError(504, "Timeout", "request timed out", oneSecond), "", "", 0},
+	{"server timeout differs from request timeout", podWriteError(500, "ServerTimeout", webhookMessage, oneSecond), "", "", 0},
+	{"webhook text is case sensitive", podWriteError(500, "InternalError", "Failed calling webhook", nil), "", "", 0},
+
+	{"too many requests without details", podWriteError(429, "TooManyRequests", "slow down", nil), "Throttled", "slow down", 0},
+	{"too many requests with zero seconds", podWriteError(429, "TooManyRequests", "slow down", &metav1.StatusDetails{}), "Throttled", "slow down", 0},
+	{"too many requests with one second", podWriteError(429, "TooManyRequests", "slow down", oneSecond), "Throttled", "slow down", time.Second},
+	{"too many requests reason on another code", podWriteError(400, "TooManyRequests", "slow down", nil), "Throttled", "slow down", 0},
+	{"busy code with a known conflict reason", podWriteError(429, "Conflict", "pod changed", oneSecond), "Throttled", "pod changed", time.Second},
+	{"busy code with a negative server timeout delay", podWriteError(429, "ServerTimeout", "slow down", &metav1.StatusDetails{RetryAfterSeconds: -1}), "Throttled", "slow down", 0},
+	{"service unavailable without a delay", podWriteError(503, "ServiceUnavailable", "try again", nil), "Throttled", "try again", 0},
+	{"service unavailable with a delay", podWriteError(503, "ServiceUnavailable", "try again", &metav1.StatusDetails{RetryAfterSeconds: 7}), "Throttled", "try again", 7 * time.Second},
+	{"wrapped busy response keeps its delay when the wrapper mentions a webhook",
+		fmt.Errorf("failed calling webhook: %w", podWriteError(503, "ServiceUnavailable", "server busy", &metav1.StatusDetails{RetryAfterSeconds: 7})),
+		"Throttled", "server busy", 7 * time.Second},
+	{"unavailable code with unknown reason and a delay", podWriteError(503, "Other", "try again", oneSecond), "Throttled", "try again", time.Second},
+	{"known conflict reason wins over an unavailable code", podWriteError(503, "Conflict", "pod changed", oneSecond), "", "", 0},
+}
+
+// TestClassifyAPIErrorRules checks what a caller receives when several parts of a refusal can match.
+func TestClassifyAPIErrorRules(t *testing.T) {
+	classes := map[string]types.APIRejectionClass{
+		"":                     types.APIRejectionTransient,
+		"NamespaceTerminating": types.APIRejectionPermanentEnvironment,
+		"InvalidPodSpec":       types.APIRejectionPermanentWorkload,
+		"QuotaExceeded":        types.APIRejectionCapacityBlocked,
+		"AdmissionUnavailable": types.APIRejectionAdmissionUnavailable,
+		"Throttled":            types.APIRejectionThrottled,
+	}
+	for _, row := range podWriteRejectionRules {
+		t.Run(row.name, func(t *testing.T) {
+			want := types.APIRejection{Class: classes[row.reason], Reason: row.reason, Message: row.message, RetryAfter: row.delay}
+			if got := ClassifyAPIError(row.err); got != want {
+				t.Errorf("ClassifyAPIError(%v) = %+v, want %+v", row.err, got, want)
 			}
 		})
 	}

@@ -40,6 +40,8 @@ data:
     {"inheritMaxDepth": 5}
 
   # The deploy block supplies omitted replica bounds, worker counts and HPA CPU targets.
+  # A component without a container port uses defaultContainerPort for its Service.
+  # Routes wait for the Service to declare its port before publishing a destination.
   deploy: |-
     {
       "defaultDeploymentMode": "RawDeployment",
@@ -53,7 +55,9 @@ data:
         },
         "defaultWorkerSize": 1
       },
-      "defaultCPUUtilizationPercent": 80
+      "defaultCPUUtilizationPercent": 80,
+      "defaultContainerPort": 8080,
+      "defaultReadinessProbe": {"timeoutSeconds": 1, "periodSeconds": 10, "successThreshold": 1, "failureThreshold": 3}
     }
 
   podDisruptionBudget: |-

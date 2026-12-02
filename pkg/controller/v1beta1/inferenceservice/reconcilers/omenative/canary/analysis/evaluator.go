@@ -41,63 +41,66 @@ type MetricResult struct {
 	Message   string // reason when not passed or not evaluated ("no data", an error)
 }
 
-// Evaluate runs every metric once via q and combines them with AND semantics and
-// Fail > Inconclusive > Pass precedence. It never returns an error: a
-// query/template failure becomes an Inconclusive metric, surfaced in
-// MetricResult.Message, so the caller always gets a usable per-sample verdict
-// rather than having to distinguish "sample failed" from "Evaluate errored."
-func Evaluate(ctx context.Context, q Querier, a *v1beta1.RolloutAnalysis, tc TemplateContext) Result {
-	res := Result{Outcome: Pass, Metrics: make([]MetricResult, 0, len(a.Metrics))}
-	anyFail, anyInconclusive := false, false
-	for i := range a.Metrics {
-		m := &a.Metrics[i]
-		mr := MetricResult{Name: m.Name, Threshold: m.Threshold, Operator: m.Operator}
-
-		query, err := RenderQuery(m.Query, tc)
-		if err != nil {
-			mr.Message = "template error: " + err.Error()
-			anyInconclusive = true
-			res.Metrics = append(res.Metrics, mr)
-			continue
-		}
-		vals, err := q.Query(ctx, query)
-		if err != nil || len(vals) == 0 {
-			if err == nil {
-				err = ErrNoData
-			}
-			mr.Message = queryErrMessage(err)
-			anyInconclusive = true
-			res.Metrics = append(res.Metrics, mr)
-			continue
-		}
-		threshold, perr := strconv.ParseFloat(m.Threshold, 64)
-		if perr != nil {
-			// Admission validates Threshold is numeric; treat a slip as inconclusive
-			// rather than panicking the reconcile.
-			mr.Message = "invalid threshold: " + m.Threshold
-			anyInconclusive = true
-			res.Metrics = append(res.Metrics, mr)
-			continue
-		}
-
-		val := worstValue(vals, m.Operator)
-		mr.Value = strconv.FormatFloat(val, 'g', 6, 64)
-		mr.Passed = compare(val, m.Operator, threshold)
-		if !mr.Passed {
-			anyFail = true
-		}
-		res.Metrics = append(res.Metrics, mr)
+// Evaluate checks every metric in order and records each reading or error.
+// A breach fails the sample. If nothing breaches, any unreadable metric makes it inconclusive.
+func Evaluate(queryContext context.Context, querier Querier, analysis *v1beta1.RolloutAnalysis, templateContext TemplateContext) Result {
+	sample := Result{Outcome: Pass, Metrics: make([]MetricResult, 0, len(analysis.Metrics))}
+	for index := range analysis.Metrics {
+		metric, outcome := evaluateMetric(queryContext, querier, &analysis.Metrics[index], templateContext)
+		sample.recordMetricAndUpdateOutcome(metric, outcome)
 	}
+	return sample
+}
 
+// evaluateMetric keeps the configured name and condition with the reading
+// or the reason the metric could not be evaluated.
+func evaluateMetric(queryContext context.Context, querier Querier, metric *v1beta1.AnalysisMetric, templateContext TemplateContext) (MetricResult, Outcome) {
+	result := MetricResult{Name: metric.Name, Threshold: metric.Threshold, Operator: metric.Operator}
+	query, renderError := RenderQuery(metric.Query, templateContext)
+	if renderError != nil {
+		result.Message = "template error: " + renderError.Error()
+		return result, Inconclusive
+	}
+	values, queryError := queryValuesOrNoData(queryContext, querier, query)
+	if queryError != nil {
+		result.Message = queryErrMessage(queryError)
+		return result, Inconclusive
+	}
+	outcome := result.compareWorstValueToThreshold(values, metric)
+	return result, outcome
+}
+
+func queryValuesOrNoData(queryContext context.Context, querier Querier, query string) ([]float64, error) {
+	values, queryError := querier.Query(queryContext, query)
+	if queryError == nil && len(values) == 0 {
+		return nil, ErrNoData
+	}
+	return values, queryError
+}
+
+func (result *MetricResult) compareWorstValueToThreshold(values []float64, metric *v1beta1.AnalysisMetric) Outcome {
+	threshold, thresholdError := strconv.ParseFloat(metric.Threshold, 64)
+	if thresholdError != nil {
+		result.Message = "invalid threshold: " + metric.Threshold
+		return Inconclusive
+	}
+	value := worstValue(values, metric.Operator)
+	result.Value = strconv.FormatFloat(value, 'g', 6, 64)
+	result.Passed = compare(value, metric.Operator, threshold)
+	if result.Passed {
+		return Pass
+	}
+	return Fail
+}
+
+func (sample *Result) recordMetricAndUpdateOutcome(metric MetricResult, outcome Outcome) {
+	sample.Metrics = append(sample.Metrics, metric)
 	switch {
-	case anyFail:
-		res.Outcome = Fail
-	case anyInconclusive:
-		res.Outcome = Inconclusive
-	default:
-		res.Outcome = Pass
+	case outcome == Fail:
+		sample.Outcome = Fail
+	case outcome == Inconclusive && sample.Outcome == Pass:
+		sample.Outcome = Inconclusive
 	}
-	return res
 }
 
 // worstValue selects the series value hardest to pass for op, so a multi-series

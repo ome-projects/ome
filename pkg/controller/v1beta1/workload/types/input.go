@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -16,6 +17,9 @@ import (
 
 // UpdateGate checks whether one instance may start on this pass.
 type UpdateGate func(index int32, fromRevision string, strategy UpdateStrategyType, inFlight InFlightStarts) (allowed bool, gate RolloutHoldGate, denyReason string)
+
+// DrainGate checks whether the listed pods may leave rotation together.
+type DrainGate func(sourcePods []string) (allowed bool, gate RolloutHoldGate, denyReason string)
 
 // ReconcileInput carries everything a workload reconcile needs as
 // plain data. Callers populate this struct from their source-of-truth
@@ -276,7 +280,10 @@ type ReconcileInput struct {
 	// abandon proceed.
 	//
 	// Nil is treated as always-allowed.
-	DrainGate func(sourcePods []string) (allowed bool, gate RolloutHoldGate, denyReason string)
+	DrainGate DrainGate
+
+	// A move can finish on an earlier version while the rollout targets another.
+	DrainGateForRevision func(*appsv1.ControllerRevision) DrainGate
 
 	// DrainHolds receives the holds DrainGate produced this pass, and the
 	// hold of an in-place start not made on a copy of the row older than
@@ -375,14 +382,8 @@ type ReconcileInput struct {
 	// InstanceReadyTimeout clock for as long as it lasts.
 	UnschedulableGrace time.Duration
 
-	// GangDomainFullGrace is the shorter grace for a gang member the
-	// scheduler cannot place because the gang is held to the topology
-	// domain where its other members run and that domain cannot take it
-	// (SchedulerReportsGangDomainFull). Waiting on cluster capacity does
-	// not free such a gang; ending the attempt rebuilds it elsewhere.
-	// Measured from the same start as UnschedulableGrace. Operator config
-	// (lifecycle.gangDomainFullGracePeriod); zero or negative
-	// leaves such a hold on UnschedulableGrace.
+	// GangDomainFullGrace bounds placement in a full domain. A positive wait
+	// also lets a rebuilt gang request its previous domain for one attempt.
 	GangDomainFullGrace time.Duration
 	// SchedulingRetry bounds the writes that ask the scheduler again for a
 	// pod of a multi-pod Instance left Pending with no node. Operator

@@ -3,6 +3,7 @@ package replay
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,29 +16,6 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
-
-const routingProtocolWalk = `scenario: routing-service-protocol
-cells: ["run/example-cell"]
-initial:
-  service:
-    components:
-      engine: &side
-        replicas: 3
-        image: registry.example.com/runtime:v1
-        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
-      decoder: *side
-    groups: [{components: [engine, decoder], blueGreen: {}}]
-timeline:
-  - tick: 1
-  - tick: 2
-    events: [{spec.pairingProtocol: {protocol: pair-v1}}]
-  - tick: 3
-  - tick: 4
-    events: [{member.surgePodCreated: {component: decoder, index: 0}}]
-  - tick: 5
-    events: [{member.readyOnTarget: {component: decoder, index: 0}}]
-  - tick: 6
-`
 
 func TestRoutingServiceProtocolOnEachPass(t *testing.T) {
 	for _, tc := range []struct {
@@ -120,40 +98,321 @@ func TestHeadlessServiceCannotSelectPodsByProtocol(t *testing.T) {
 	}
 }
 
-func splitDecoderTraffic(t *testing.T, protocol string) (*driver, *corev1.Service, Tick) {
-	t.Helper()
-	s, err := Parse([]byte(routingProtocolWalk), Vocabulary{})
-	if err != nil {
-		t.Fatal(err)
-	}
+// Traffic targets identify routing Services even after a protocol change.
+
+func TestRoutingTargetAfterTheProtocolIsCleared(t *testing.T) {
+	d, svc, _ := splitDecoderTraffic(t, "")
 	ctx := t.Context()
-	d, err := newDriver(ctx, s, Options{})
-	if err != nil {
+	svc.Labels[query.LabelPairingProtocol] = ""
+	if err := d.cluster.cli.Update(ctx, svc); err != nil {
 		t.Fatal(err)
-	}
-	last := len(s.Timeline) - 1
-	for _, tick := range s.Timeline[:last] {
-		if err := d.runTick(ctx, tick); err != nil {
-			t.Fatal(err)
-		}
 	}
 	isvc, err := d.liveService(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets := isvc.Status.Components[v1beta1.DecoderComponent].Traffic
-	if len(targets) != 2 {
-		t.Fatalf("decoder publishes %v, want traffic on both revisions", targets)
+	if err := d.checkRoutingServiceProtocols(ctx, isvc); err == nil || !strings.Contains(err.Error(), svc.Name) {
+		t.Fatalf("target with no protocol names Service %s with an empty label: got %v", svc.Name, err)
 	}
-	for _, target := range targets {
-		if target.PairingProtocol == protocol {
-			svc := &corev1.Service{}
-			if err := d.cluster.cli.Get(ctx, client.ObjectKey{Namespace: isvc.Namespace, Name: target.RevisionName}, svc); err != nil {
-				t.Fatal(err)
-			}
-			return d, svc, s.Timeline[last]
+}
+
+func TestTrafficTargetCannotNameAHeadlessService(t *testing.T) {
+	d, svc, _ := splitDecoderTraffic(t, "")
+	isvc, err := d.liveService(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	side := v1beta1.DecoderComponent
+	name := coordination.PerRevisionHeadlessServiceName(isvc.Name, side, svc.Labels[query.LabelRevisionHash])
+	status := isvc.Status.Components[side]
+	status.Traffic = []v1beta1.ComponentTrafficTarget{{RevisionName: name, Percent: 100}}
+	isvc.Status.Components[side] = status
+	if err := d.checkRoutingServiceProtocols(t.Context(), isvc); err == nil || !strings.Contains(err.Error(), "headless Service "+name) {
+		t.Fatalf("decoder traffic names headless Service %s: got %v", name, err)
+	}
+}
+
+func TestCollectedRoutingServiceKeepsItsSideAndProtocol(t *testing.T) {
+	d, svc, _ := splitDecoderTraffic(t, "")
+	ctx := t.Context()
+	revisionPods := client.MatchingLabels{
+		constants.InferenceServicePodLabelKey: d.opts.ServiceName,
+		query.LabelRevisionHash:               svc.Labels[query.LabelRevisionHash],
+	}
+	if err := d.cluster.cli.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(svc.Namespace), revisionPods); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.cluster.cli.Delete(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	isvc, err := d.liveService(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.checkRoutingServiceProtocols(ctx, isvc); err != nil {
+		t.Fatalf("the previous decoder Service can be collected once its last pod is gone: %v", err)
+	}
+	for _, tc := range []struct {
+		side     v1beta1.ComponentType
+		protocol string
+	}{
+		{v1beta1.DecoderComponent, "another-protocol"},
+		{v1beta1.EngineComponent, ""},
+	} {
+		view := isvc.DeepCopy()
+		status := view.Status.Components[tc.side]
+		status.Traffic = []v1beta1.ComponentTrafficTarget{{RevisionName: svc.Name, PairingProtocol: tc.protocol, Percent: 100}}
+		view.Status.Components[tc.side] = status
+		if err := d.checkRoutingServiceProtocols(ctx, view); err == nil || !strings.Contains(err.Error(), "missing routing Service "+svc.Name) {
+			t.Errorf("%s names collected decoder Service %s with protocol %q: got %v", tc.side, svc.Name, tc.protocol, err)
 		}
 	}
-	t.Fatalf("decoder traffic %v has no target using protocol %q", targets, protocol)
-	return nil, nil, Tick{}
+}
+
+func TestWorkloadLabelIncludesServicesOutsideTheTrafficTable(t *testing.T) {
+	d, routed, _ := splitDecoderTraffic(t, "")
+	ctx := t.Context()
+	isvc, err := d.liveService(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "other-service", Namespace: isvc.Namespace,
+			Labels: map[string]string{constants.InferenceServicePodLabelKey: isvc.Name},
+		},
+		Spec: corev1.ServiceSpec{Selector: map[string]string{query.LabelPairingProtocol: ""}, Ports: routed.Spec.Ports},
+	}
+	if err := d.cluster.cli.Create(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.checkRoutingServiceProtocols(ctx, isvc); err == nil || !strings.Contains(err.Error(), svc.Name+" selects pods by pairing protocol") {
+		t.Fatalf("Service %s selects pods by protocol outside the traffic table: got %v", svc.Name, err)
+	}
+}
+
+// A traffic target must belong to the expected workload and component.
+
+func TestPrefillTrafficRequiresAPrefillService(t *testing.T) {
+	d, decoder, _ := splitDecoderTraffic(t, "")
+	isvc, err := d.liveService(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := isvc.Status.Components[v1beta1.EngineComponent].Traffic
+	if len(targets) != 1 || targets[0].Percent != 100 || targets[0].PairingProtocol != "" {
+		t.Fatalf("want one prefill target with 100 percent of traffic and no protocol, got %+v", targets)
+	}
+	targets[0].RevisionName = decoder.Name
+	err = d.checkRoutingServiceProtocols(t.Context(), isvc)
+	if err == nil || !strings.Contains(err.Error(), decoder.Name) {
+		t.Fatalf("prefill sends 100 percent of traffic to decoder Service %s: got %v", decoder.Name, err)
+	}
+}
+
+func TestAnotherWorkloadsServiceAtAFormerTarget(t *testing.T) {
+	d, svc, _ := splitDecoderTraffic(t, "")
+	ctx := t.Context()
+	isvc, err := d.liveService(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.cluster.cli.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(svc.Namespace), client.MatchingLabels(svc.Spec.Selector)); err != nil {
+		t.Fatal(err)
+	}
+	delete(svc.Labels, constants.InferenceServicePodLabelKey)
+	svc.OwnerReferences = nil
+	svc.Labels[query.LabelPairingProtocol] = "different-protocol"
+	if err := d.cluster.cli.Update(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	err = d.checkRoutingServiceProtocols(ctx, isvc)
+	if err == nil || !strings.Contains(err.Error(), svc.Name) {
+		t.Fatalf("a published target names the existing Service %s with another protocol: got %v", svc.Name, err)
+	}
+}
+
+func TestRoutingTargetRejectsAnotherWorkloadsController(t *testing.T) {
+	d, svc, next := splitDecoderTraffic(t, "pair-v1")
+	ctx := t.Context()
+	owner := metav1.GetControllerOfNoCopy(svc)
+	if owner == nil {
+		t.Fatal("the decoder Service has no controller")
+	}
+	owner.Name = "other-service"
+	owner.UID = "other-service-uid"
+	svc.Spec.Selector[constants.InferenceServicePodLabelKey] = owner.Name
+	if err := d.cluster.cli.Update(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	d.cluster.armRejection("update", "services", 1, errors.New("Service update refused"), "refused repair")
+	err := d.runTick(ctx, next)
+	stored := &corev1.Service{}
+	if readErr := d.cluster.cli.Get(ctx, client.ObjectKeyFromObject(svc), stored); readErr != nil {
+		t.Fatal(readErr)
+	}
+	storedOwner := metav1.GetControllerOf(stored)
+	if storedOwner == nil || storedOwner.UID != owner.UID ||
+		stored.Spec.Selector[constants.InferenceServicePodLabelKey] != owner.Name ||
+		stored.Labels[constants.InferenceServicePodLabelKey] != d.opts.ServiceName {
+		t.Fatalf("expected the Service write to be refused for %s", svc.Name)
+	}
+	if err == nil || !strings.Contains(err.Error(), "Service "+svc.Name+" outside its workload") {
+		t.Fatalf("tick %d accepted a decoder Service controlled by %s or reported the wrong target: %v", next.Tick, owner.Name, err)
+	}
+}
+
+// A routing Service is needed while its revision still has users.
+
+func TestMissingServiceWhileTheReplicaStillTargetsItsRevision(t *testing.T) {
+	for _, published := range []bool{true, false} {
+		name := "traffic names the revision"
+		if !published {
+			name = "only the replica names the revision"
+		}
+		t.Run(name, func(t *testing.T) {
+			d, svc, next := splitDecoderTraffic(t, "pair-v1")
+			ctx := t.Context()
+			split, err := d.liveService(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.cluster.cli.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(svc.Namespace), client.MatchingLabels(svc.Spec.Selector)); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.cluster.cli.Delete(ctx, svc); err != nil {
+				t.Fatal(err)
+			}
+			if !published {
+				runWithOnlyOldDecodersServing(t, d, next, svc.Name)
+			}
+			err = d.checkRoutingServiceProtocols(ctx, split)
+			if err == nil || !strings.Contains(err.Error(), "missing routing Service "+svc.Name) {
+				t.Fatalf("traffic names %s after a protected Service disappeared: got %v", svc.Name, err)
+			}
+		})
+	}
+}
+
+func runWithOnlyOldDecodersServing(t *testing.T, d *driver, next Tick, newService string) {
+	t.Helper()
+	ctx := t.Context()
+	next.Events = []TimelineEvent{{ID: "member.capacityLost", Args: EventArgs{Component: string(v1beta1.DecoderComponent), Gone: true}}}
+	if err := d.runTick(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	live, err := d.liveService(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := live.Status.Components[v1beta1.DecoderComponent].Traffic
+	if len(targets) != 1 || targets[0].RevisionName == newService || targets[0].Percent != 100 {
+		t.Fatalf("want all decoder traffic on the three old pods, got %+v", targets)
+	}
+}
+
+func TestMissingServiceWithAReferencedDecodersPod(t *testing.T) {
+	d, _, _ := splitDecoderTraffic(t, "")
+	ctx := t.Context()
+	isvc, err := d.liveService(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	side := v1beta1.DecoderComponent
+	replica, err := d.replica(ctx, side)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica.ObjectMeta = metav1.ObjectMeta{Name: "decoder-pool", Namespace: isvc.Namespace}
+	if err := d.cluster.cli.Create(ctx, replica); err != nil {
+		t.Fatal(err)
+	}
+	isvc.Spec.Engine = nil
+	isvc.Spec.Decoder = nil
+	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"engine-pool"}, Decoder: []string{replica.Name}}
+	podSpec := d.podTemplate("example-runtime", nil)
+	svc, err := coordination.BuildPerRevisionRoutingService(isvc, side, "1234abcd", coordination.RevisionRoutingSelector{}, podSpec.Containers[0].Ports, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "previous-decoder", Namespace: svc.Namespace, Labels: svc.Spec.Selector}, Spec: *podSpec}
+	if err := d.cluster.cli.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.cluster.cli.Create(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	status := isvc.Status.Components[side]
+	clear(isvc.Status.Components)
+	status.Traffic = []v1beta1.ComponentTrafficTarget{{RevisionName: svc.Name, Percent: 100}}
+	isvc.Status.Components[side] = status
+	if err := d.checkRoutingServiceProtocols(ctx, isvc); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.cluster.cli.Delete(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.checkRoutingServiceProtocols(ctx, isvc); err == nil || !strings.Contains(err.Error(), "missing routing Service "+svc.Name) {
+		t.Fatalf("the referenced decoder still has a pod for missing Service %s: got %v", svc.Name, err)
+	}
+}
+
+func TestMissingServiceWhileOnlyItsOldPodsNeedIt(t *testing.T) {
+	d, svc, _ := splitDecoderTraffic(t, "")
+	ctx := t.Context()
+	split, err := d.liveService(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	side := v1beta1.DecoderComponent
+	replica, err := d.replica(ctx, side)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := coordination.ReplicaRollTargetHash(ctx, d.cluster.cli, replica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target == "" || target == svc.Labels[query.LabelRevisionHash] {
+		t.Fatalf("the decoder must be rolling toward a different revision, got %q", target)
+	}
+	selector := client.MatchingLabels(svc.Spec.Selector)
+	podCount := func() int {
+		t.Helper()
+		var pods corev1.PodList
+		if err := d.cluster.cli.List(ctx, &pods, client.InNamespace(svc.Namespace), selector); err != nil {
+			t.Fatal(err)
+		}
+		return len(pods.Items)
+	}
+	podsAtDeletion := podCount()
+	if podsAtDeletion == 0 {
+		t.Fatal("the old decoder Service must still select pods when it disappears")
+	}
+	if err := d.cluster.cli.Delete(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	onlyNew := split.DeepCopy()
+	status := onlyNew.Status.Components[side]
+	status.Traffic = slices.DeleteFunc(status.Traffic, func(entry v1beta1.ComponentTrafficTarget) bool {
+		return entry.RevisionName == svc.Name
+	})
+	if len(status.Traffic) != 1 {
+		t.Fatalf("want one new decoder target, got %v", status.Traffic)
+	}
+	status.Traffic[0].Percent = 100
+	onlyNew.Status.Components[side] = status
+	if err := d.checkRoutingServiceProtocols(ctx, onlyNew); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.cluster.cli.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(svc.Namespace), selector); err != nil {
+		t.Fatal(err)
+	}
+	if remaining := podCount(); remaining != 0 {
+		t.Fatalf("want zero old pods when traffic returns to the missing Service, got %d", remaining)
+	}
+	err = d.checkRoutingServiceProtocols(ctx, split)
+	if err == nil || !strings.Contains(err.Error(), "missing routing Service "+svc.Name) {
+		t.Fatalf("traffic names %s after it disappeared with %d old decoder pods: got %v", svc.Name, podsAtDeletion, err)
+	}
 }

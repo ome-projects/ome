@@ -2,7 +2,12 @@ package controllerconfig
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,8 +23,151 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"sigs.k8s.io/ome/pkg/constants"
+	settings "sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig/testdata"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	testingutils "sigs.k8s.io/ome/pkg/utils/testing"
 )
+
+func TestDeploySettingsWhenAnInstallationKeepsItsConfigMap(t *testing.T) {
+	checkInstallationSettings(t, DeployConfigName, ParseDeployConfig)
+}
+
+func TestPodMonitorSettingsWhenAnInstallationKeepsItsConfigMap(t *testing.T) {
+	checkInstallationSettings(t, PodMonitorConfigName, func(cm *v1.ConfigMap) (*PodMonitorConfig, error) {
+		cfg, err := inferenceServicesConfigFromConfigMap(cm)
+		if err != nil {
+			return nil, err
+		}
+		return &cfg.PodMonitor, nil
+	})
+}
+
+func chartSettingsBlock(t *testing.T, name string) *v1.ConfigMap {
+	t.Helper()
+	var block map[string]any
+	switch name {
+	case DeployConfigName:
+		return settings.ChartDeployConfigMap(t, reflect.TypeFor[DeployConfig]())
+	case PodMonitorConfigName:
+		require.NoError(t, testingutils.ShippedChartValue("ome.podMonitor", &block))
+	case ServingRuntimeConfigName:
+		require.NoError(t, testingutils.ShippedChartValue("ome.controller.servingRuntime", &block))
+	}
+	data, err := json.Marshal(block)
+	require.NoError(t, err)
+	return &v1.ConfigMap{Data: map[string]string{name: string(data)}}
+}
+
+func checkInstallationSettings[T any](t *testing.T, block string, load func(*v1.ConfigMap) (*T, error)) {
+	t.Helper()
+	manifest, err := testingutils.ShippedInferenceServiceConfigMap()
+	require.NoError(t, err)
+	chart := chartSettingsBlock(t, block)
+	rows := settings.Rows(t)
+	checkShippedBlock(t, block, manifest, rows, func(r settings.Row) string { return r.Manifest }, load)
+	checkShippedBlock(t, block, chart, rows, func(r settings.Row) string { return r.Chart }, load)
+	for _, key := range slices.Sorted(maps.Keys(rows)) {
+		row := rows[key]
+		if key != block && !strings.HasPrefix(key, block+".") {
+			continue
+		}
+		input := chart
+		if list, field, item := strings.Cut(key, "[]."); item {
+			// A replace rule needs a destination. A labeldrop rule can omit it.
+			rule := `[{"sourceLabels":["role"],"targetLabel":"component"}]`
+			if field == "targetLabel" {
+				rule = `[{"action":"labeldrop","regex":"unused"}]`
+			}
+			input = settings.WithValue(t, chart, list, rule)
+		}
+		t.Run(key+"/absent", func(t *testing.T) {
+			checkLoadedSetting(t, block, row.Key, settings.WithValue(t, input, key, ""), row.Absent, false, load)
+		})
+		t.Run(key+"/empty", func(t *testing.T) {
+			checkLoadedSetting(t, block, row.Key, settings.WithValue(t, input, key, row.Zero), row.Empty, true, load)
+		})
+	}
+}
+
+func checkShippedBlock[T any](t *testing.T, block string, cm *v1.ConfigMap, rows map[string]settings.Row,
+	shipped func(settings.Row) string, load func(*v1.ConfigMap) (*T, error)) {
+	t.Helper()
+	got, err := load(cm)
+	require.NoError(t, err)
+	// Compare the loader's whole result, including unset pointers, with the installed JSON.
+	var installed T
+	decoder := json.NewDecoder(strings.NewReader(cm.Data[block]))
+	decoder.DisallowUnknownFields()
+	require.NoError(t, decoder.Decode(&installed), "the installed %s block contains a key the manager cannot read", block)
+	require.Equal(t, &installed, got)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[block]), &raw))
+	for _, key := range slices.Sorted(maps.Keys(settings.Fields(block, got))) {
+		path := strings.Split(key, ".")[1:]
+		var value any = raw
+		for _, part := range path {
+			obj, _ := value.(map[string]any)
+			value = obj[strings.TrimSuffix(part, "[]")]
+			if strings.HasSuffix(part, "[]") {
+				list, _ := value.([]any)
+				value = nil
+				if len(list) > 0 {
+					value = list[0]
+				}
+			}
+		}
+		want := shipped(rows[key])
+		if want == "-" {
+			require.Nil(t, value, "%s in the shipped %s block", key, block)
+		} else {
+			require.Equal(t, want, settingValue(t, value), "%s in the shipped %s block", key, block)
+		}
+	}
+}
+
+func checkLoadedSetting[T any](t *testing.T, block, key string, cm *v1.ConfigMap, want string, empty bool, load func(*v1.ConfigMap) (*T, error)) {
+	t.Helper()
+	got, err := load(cm)
+	if message, stops := strings.CutPrefix(want, "stop: "); stops {
+		require.EqualError(t, err, message)
+		return
+	}
+	require.NoError(t, err)
+	if strings.HasPrefix(want, "later: ") {
+		require.NotEmpty(t, settings.ErrorAfterStartup(t, want))
+		switch key {
+		case "deploy.replicas":
+			// The engine render checks both inputs.
+		case "deploy.replicas.defaultMinReplicas", "deploy.replicas.defaultWorkerSize", "deploy.defaultContainerPort":
+			require.False(t, empty, "%s has a service test for omission only", key)
+		default:
+			t.Fatalf("%s needs a component test that checks the reported error", key)
+		}
+		var installed T
+		if raw, ok := cm.Data[block]; ok {
+			require.NoError(t, json.Unmarshal([]byte(raw), &installed))
+		}
+		require.Equal(t, &installed, got)
+		return
+	}
+	fields := settings.Fields(block, got)
+	require.Contains(t, fields, key)
+	require.Equal(t, want, settingValue(t, fields[key]))
+}
+
+func settingValue(t *testing.T, value any) string {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	require.NoError(t, err)
+	switch {
+	case string(raw) == "null":
+		return "unset"
+	case len(raw) > 2 && raw[0] == '{':
+		return "object"
+	default:
+		return string(raw)
+	}
+}
 
 const (
 	DefaultModelLocalMountPath = "/mnt/models"
@@ -52,6 +200,27 @@ var (
 		Domain, IngressClassName,
 		AdditionalDomain, AdditionalDomainExtra)
 )
+
+// A ConfigMap stores text. An empty value and an empty JSON object are different inputs.
+func TestConfigMapWithBlankBlockText(t *testing.T) {
+	for _, tc := range []struct{ name, text string }{{"empty string", ""}, {"whitespace", "  "}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := &v1.ConfigMap{Data: map[string]string{DeployConfigName: tc.text}}
+			_, err := ParseDeployConfig(cm)
+			require.EqualError(t, err, "unable to parse deploy config json: unexpected end of JSON input")
+
+			cm.Data = map[string]string{ServingRuntimeConfigName: tc.text}
+			runtime, err := ParseServingRuntimeConfig(cm)
+			require.NoError(t, err)
+			require.Zero(t, runtime.InheritMaxDepth)
+
+			cm.Data = map[string]string{PodMonitorConfigName: tc.text}
+			services, err := inferenceServicesConfigFromConfigMap(cm)
+			require.NoError(t, err)
+			require.Equal(t, PodMonitorConfig{}, services.PodMonitor)
+		})
+	}
+}
 
 func TestNewInferenceServicesConfig(t *testing.T) {
 	tests := []struct {

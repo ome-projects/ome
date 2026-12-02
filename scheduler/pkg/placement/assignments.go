@@ -5,6 +5,8 @@
 package placement
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,14 +38,24 @@ type DomainAssignments struct {
 	mu      sync.Mutex
 	byGroup map[string]*commitment
 	nextID  uint64
-	// reserved is the running per-domain sum of outstanding reservations. Choose
-	// uses it as an exclusive-domain barrier for heterogeneous forming gangs.
+	// New gangs and preemption plans look for domains outside every reservation.
 	reserved map[Domain]int
 	// reservedNodes is the physical-node projection of every outstanding domain
 	// reservation. Topology keys are only alternate ways to partition the same
 	// nodes, so reservations must conflict by node identity as well as by
 	// (topologyKey, domain) metadata.
 	reservedNodes map[string]int
+	// A reservation without node names covers nodes by their topology label.
+	labelReservations map[Domain]int
+	// Eviction holds keep overlapping domains separate while lower-priority pods leave.
+	evictions map[uint64]evictionHold
+	// Rebuilding gangs can share a domain by leaving each other these nodes.
+	// A gang awaiting its first node, or holding a domain for preemption, needs
+	// the full domain until the scheduler can name its siblings' places.
+	nodeOwner   map[string]uint64
+	domainOwner map[Domain]uint64
+	// Assignments without node names can overlap until the bound pods are observed.
+	unnamedOwners map[Domain][]uint64
 }
 
 // Domain identifies one topology domain without assuming that domain values are
@@ -62,6 +74,8 @@ type Gang struct {
 	Group       string
 	Owner       string
 	TopologyKey string
+	// PreviousDomain is where this PodGroup placed its last gang. A rebuild prefers it when all members fit.
+	PreviousDomain string
 }
 
 // commitment is a group's placement decision: the domain it is committed to plus
@@ -76,6 +90,9 @@ type commitment struct {
 	remaining int
 	id        uint64
 	nodes     map[string]struct{}
+	// promised names nodes that can take every member still to arrive. Until the
+	// scheduler has such a match, the gang needs its whole domain to itself.
+	promised []string
 	// soleFit records that the domain was the only choice when the commitment
 	// was made: no other domain free of reservations had room for the gang, or
 	// bound members imposed it. A member vetoed there has nowhere else to go.
@@ -89,9 +106,14 @@ type commitment struct {
 // New returns an empty assignment store.
 func New() *DomainAssignments {
 	return &DomainAssignments{
-		byGroup:       make(map[string]*commitment),
-		reserved:      make(map[Domain]int),
-		reservedNodes: make(map[string]int),
+		byGroup:           make(map[string]*commitment),
+		reserved:          make(map[Domain]int),
+		reservedNodes:     make(map[string]int),
+		labelReservations: make(map[Domain]int),
+		evictions:         make(map[uint64]evictionHold),
+		nodeOwner:         make(map[string]uint64),
+		domainOwner:       make(map[Domain]uint64),
+		unnamedOwners:     make(map[Domain][]uint64),
 	}
 }
 
@@ -112,10 +134,10 @@ func nodeSet(nodes []string) map[string]struct{} {
 
 // addReservation adjusts the per-domain aggregate by delta, dropping the key when
 // it reaches zero so the map stays bounded by live domains. Caller holds the lock.
-func (p *DomainAssignments) addReservation(domain Domain, delta int) {
-	p.reserved[domain] += delta
-	if p.reserved[domain] <= 0 {
-		delete(p.reserved, domain)
+func addReservation(reservations map[Domain]int, domain Domain, delta int) {
+	reservations[domain] += delta
+	if reservations[domain] <= 0 {
+		delete(reservations, domain)
 	}
 }
 
@@ -127,11 +149,22 @@ func (p *DomainAssignments) setRemaining(c *commitment, remaining int) {
 	}
 	wasReserved := c.remaining > 0
 	willReserve := remaining > 0
-	p.addReservation(c.domain, remaining-c.remaining)
+	addReservation(p.reserved, c.domain, remaining-c.remaining)
 	if wasReserved != willReserve {
+		p.indexClaims(c, willReserve)
+		if !c.heldUntil.IsZero() {
+			if willReserve {
+				p.evictions[c.id] = evictionHold{domain: c.domain, currentNodes: make(map[string]struct{})}
+			} else {
+				delete(p.evictions, c.id)
+			}
+		}
 		delta := -1
 		if willReserve {
 			delta = 1
+		}
+		if len(c.nodes) == 0 {
+			addReservation(p.labelReservations, c.domain, delta)
 		}
 		for node := range c.nodes {
 			p.reservedNodes[node] += delta
@@ -141,20 +174,16 @@ func (p *DomainAssignments) setRemaining(c *commitment, remaining int) {
 		}
 	}
 	c.remaining = remaining
+	if remaining == 0 {
+		// A completed gang needs only its domain. A fresh reservation reads the current nodes.
+		c.nodes = nil
+		c.promised = nil
+	}
 }
 
-// Choose returns the domain the gang is committed to and the id that owns the
-// commitment. A gang that already holds a commitment under the same owner gets
-// its domain back as-is, regardless of the current free counts, because members
-// are already reserved there; a gang that can no longer complete there is
-// released by the caller and chosen again. A commitment held under another
-// owner answers nothing. A gang without a commitment is best-fitted over the
-// domains without an outstanding reservation, by reservation metadata and by
-// the physical nodes nodesByDomain lists, so heterogeneous claims are never
-// treated as fungible slots and two topology keys cannot reserve overlapping
-// nodes; the chosen domain becomes the commitment and size whole nodes are
-// reserved there. ok is false only when the gang holds no commitment and no
-// domain currently fits it (the gang waits, unassigned).
+// Choose follows the owner's current reservation or makes one for the whole gang.
+// A rebuild prefers its previous domain. Other choices use the tightest fit.
+// A domain with reserved nodes is unavailable even under a different topology key.
 func (p *DomainAssignments) Choose(gang Gang, free topology.FreeByDomain, nodesByDomain map[string][]string, size int) (domain string, id uint64, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -166,10 +195,8 @@ func (p *DomainAssignments) Choose(gang Gang, free topology.FreeByDomain, nodesB
 		return c.domain.Name, c.id, true
 	}
 
-	// A forming gang exclusively owns its domain. Integer slot subtraction is not
-	// sound for heterogeneous pods: a reservation for a large or selector-bound
-	// member cannot be replaced by an arbitrary smaller slot. Hold the domain until
-	// the reservation drains into real snapshot occupancy.
+	// A new gang avoids every reserved domain. Subtracting a count could let it
+	// take the only node that fits another gang's large or selector-bound member.
 	eff := make(topology.FreeByDomain, len(free))
 	for d, f := range free {
 		if p.blocked(Domain{TopologyKey: gang.TopologyKey, Name: d}, nodesByDomain[d]) {
@@ -182,6 +209,9 @@ func (p *DomainAssignments) Choose(gang Gang, free topology.FreeByDomain, nodesB
 	d, fit := topology.BestFit(eff, size)
 	if !fit {
 		return "", 0, false
+	}
+	if gang.PreviousDomain != "" && eff[gang.PreviousDomain] >= size {
+		d = gang.PreviousDomain
 	}
 	dom := Domain{TopologyKey: gang.TopologyKey, Name: d}
 	c := &commitment{domain: dom, owner: gang.Owner, id: p.nextCommitmentID(), nodes: nodeSet(nodesByDomain[d]),
@@ -198,7 +228,7 @@ func (p *DomainAssignments) blocked(domain Domain, nodes []string) bool {
 		return true
 	}
 	for _, node := range nodes {
-		if p.reservedNodes[node] > 0 {
+		if p.reservedNodes[node] > 0 || p.claimedByAnother(0, node) {
 			return true
 		}
 	}
@@ -249,18 +279,22 @@ func (p *DomainAssignments) HeldUntil(group string) (until time.Time, id uint64,
 	return c.heldUntil, c.id, true
 }
 
+// EndCompletedHold keeps the previous domain when the PodGroup has no pods.
+// A later set of pods can choose that domain without inheriting the eviction deadline.
+func (p *DomainAssignments) EndCompletedHold(group string, id uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c := p.byGroup[group]; c != nil && c.id == id && c.remaining == 0 {
+		c.heldUntil = time.Time{}
+	}
+}
+
 // Holding counts the commitments made by preemption whose gangs have not yet
 // placed every member: the preemptions still in flight.
 func (p *DomainAssignments) Holding() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	n := 0
-	for _, c := range p.byGroup {
-		if !c.heldUntil.IsZero() && c.remaining > 0 {
-			n++
-		}
-	}
-	return n
+	return len(p.evictions)
 }
 
 // Reserving reports whether the group holds a commitment with room still
@@ -289,18 +323,22 @@ func fittingDomains(free topology.FreeByDomain, gangSize int) int {
 // gang's bound pods sit, remaining is the whole nodes still owed to members not
 // yet placed, and nodes is the domain's physical membership, recorded so another
 // topology key cannot reserve the same nodes while remaining is above zero. A
-// commitment the group held before gives up its reservation first. A rebuilt
-// commitment reports no alternative domain.
+// commitment the group held before gives up its reservation on success.
+// Assignments known only by label can overlap. Named nodes have a single owner.
 func (p *DomainAssignments) Set(gang Gang, domain string, remaining int, nodes []string) uint64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if remaining < 0 {
 		remaining = 0
 	}
-	if old, ok := p.byGroup[gang.Group]; ok {
+	dom := Domain{TopologyKey: gang.TopologyKey, Name: domain}
+	old := p.byGroup[gang.Group]
+	if remaining > 0 && p.reservedByAnother(old, dom, nodes) {
+		return 0
+	}
+	if old != nil {
 		p.setRemaining(old, 0)
 	}
-	dom := Domain{TopologyKey: gang.TopologyKey, Name: domain}
 	c := &commitment{domain: dom, owner: gang.Owner, id: p.nextCommitmentID(), nodes: nodeSet(nodes), soleFit: true}
 	p.byGroup[gang.Group] = c
 	p.setRemaining(c, remaining)
@@ -316,11 +354,42 @@ func (p *DomainAssignments) Set(gang Gang, domain string, remaining int, nodes [
 func (p *DomainAssignments) Place(group string, id uint64) (placed, drained bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if c, ok := p.byGroup[group]; ok && c.id == id && c.remaining > 0 {
-		p.setRemaining(c, c.remaining-1)
-		return true, c.remaining == 0
+	c := p.byGroup[group]
+	if c == nil || c.id != id || c.remaining == 0 {
+		return false, false
 	}
-	return false, false
+	p.setRemaining(c, c.remaining-1)
+	return true, c.remaining == 0
+}
+
+// PlaceWithNodes accepts the selected node and promises places for the siblings.
+// A pod rejoining a completed gang checks the node without consuming a reservation.
+func (p *DomainAssignments) PlaceWithNodes(group string, id uint64, node string, siblings []string) (accepted, drained bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c := p.byGroup[group]
+	if c == nil || c.id != id || p.claimedByAnother(id, node) {
+		return false, false
+	}
+	if c.remaining == 0 {
+		return true, false
+	}
+	for _, name := range siblings {
+		if p.claimedByAnother(id, name) {
+			return false, false
+		}
+	}
+	if c.remaining > 1 && c.heldUntil.IsZero() && (len(siblings) > 0 || len(c.promised) > 0) {
+		// A changed member can need the whole domain. Check its nodes before taking them back.
+		if len(siblings) == 0 && (p.reserved[c.domain] > c.remaining || len(p.otherClaims(id, c.domain, slices.Collect(maps.Keys(c.nodes)))) > 0) {
+			return false, false
+		}
+		p.indexClaims(c, false)
+		c.promised = siblings
+		p.indexClaims(c, true)
+	}
+	p.setRemaining(c, c.remaining-1)
+	return true, c.remaining == 0
 }
 
 // Release drops the commitment id owns together with its reservation, on gang
@@ -423,11 +492,16 @@ func (p *DomainAssignments) Len() int {
 func (p *DomainAssignments) BlocksNode(name string, nodeLabels map[string]string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.reservedNodes[name] > 0 {
+	if p.reservedNodes[name] > 0 || p.nodeOwner[name] != 0 {
 		return true
 	}
-	for _, c := range p.byGroup {
-		if c.remaining > 0 && len(c.nodes) == 0 && nodeLabels[c.domain.TopologyKey] == c.domain.Name {
+	for _, hold := range p.evictions {
+		if nodeLabels[hold.domain.TopologyKey] == hold.domain.Name {
+			return true
+		}
+	}
+	for domain := range p.labelReservations {
+		if nodeLabels[domain.TopologyKey] == domain.Name {
 			return true
 		}
 	}

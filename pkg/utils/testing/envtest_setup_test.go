@@ -2,6 +2,7 @@ package testing
 
 import (
 	"errors"
+	"os"
 	gotesting "testing"
 	"time"
 
@@ -10,7 +11,19 @@ import (
 )
 
 func TestForBusyHosts_RaisesTheWaitsItIsNotGiven(t *gotesting.T) {
+	timingKeys := []string{"ETCD_HEARTBEAT_INTERVAL", "ETCD_ELECTION_TIMEOUT"}
+	for _, key := range timingKeys {
+		t.Setenv(key, "") // Restore the caller's environment when the test ends.
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
 	env := ForBusyHosts(&envtest.Environment{})
+	for _, key := range timingKeys {
+		if _, set := os.LookupEnv(key); set {
+			t.Errorf("configuring one server set %s for the whole test process", key)
+		}
+	}
 	if env.ControlPlaneStartTimeout != busyHostStartTimeout {
 		t.Errorf("start timeout = %s, want %s", env.ControlPlaneStartTimeout, busyHostStartTimeout)
 	}
@@ -20,10 +33,7 @@ func TestForBusyHosts_RaisesTheWaitsItIsNotGiven(t *gotesting.T) {
 	if env.CRDInstallOptions.MaxTime != busyHostCRDWait {
 		t.Errorf("CRD wait = %s, want %s", env.CRDInstallOptions.MaxTime, busyHostCRDWait)
 	}
-	args := env.ControlPlane.Etcd.Configure()
-	if got := args.Get("election-timeout").Get(nil); len(got) != 1 || got[0] != "5000" {
-		t.Errorf("election-timeout = %v, want [5000]", got)
-	}
+	CheckSharedHostEtcdTimings(t, env.ControlPlane.Etcd)
 	if got := CRDInstallForBusyHosts(nil).MaxTime; got != busyHostCRDWait {
 		t.Errorf("CRD install wait = %s, want %s", got, busyHostCRDWait)
 	}
@@ -61,7 +71,7 @@ func TestStartOrRebuild(t *gotesting.T) {
 			var stopped []int
 			configs := map[*envtest.Environment]*rest.Config{}
 			newEnv := func() *envtest.Environment {
-				env := &envtest.Environment{}
+				env := ForBusyHosts(&envtest.Environment{})
 				built = append(built, env)
 				configs[env] = &rest.Config{Host: tt.name}
 				return env

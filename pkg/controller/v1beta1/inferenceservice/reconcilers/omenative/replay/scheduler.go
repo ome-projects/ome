@@ -23,10 +23,15 @@ func (d *driver) schedulerName() string {
 	return d.service.Runtime.SchedulerName
 }
 
+// Single pods inherit the runtime runner's rendered image even when it supplies no arguments or environment.
+func (r *runtimeFixture) rendersRunner(c v1beta1.ComponentType, workers int32) bool {
+	return r != nil && (workers == 0 || r.hasRunnerFields(c))
+}
+
 // The service controller merges the runtime into each declared component before projecting its runner.
 func (d *driver) projectionTemplate(isvc *v1beta1.InferenceService, c v1beta1.ComponentType) (revision.Template, error) {
 	cs := d.service.Components[string(c)]
-	if cs.singleRunner || d.runtime.hasRunnerFields(c) {
+	if cs.singleRunner || d.runtime.rendersRunner(c, cs.Workers) {
 		return d.projectPushedRunner(isvc, c, cs)
 	}
 	tmpl := d.memberTemplate(cs.Workers, d.imageOf(c), cs.Env)
@@ -98,7 +103,7 @@ func (d *driver) versionFromTemplate(m *member, protocol string, tmpl revision.T
 
 func (d *driver) requestedRunnerVersion(isvc *v1beta1.InferenceService, m *member, image, protocol string) (*memberVersion, error) {
 	cs := d.service.Components[string(m.component)]
-	if m.workers == 0 && !d.runtime.hasRunnerFields(m.component) {
+	if m.workers == 0 && d.runtime == nil {
 		return m.version(image, protocol, cs), nil
 	}
 	tmpl, err := d.projectionTemplate(isvc, m.component)

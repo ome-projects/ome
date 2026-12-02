@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 
+	settings "sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig/testdata"
 	testingutils "sigs.k8s.io/ome/pkg/utils/testing"
 )
 
@@ -30,6 +31,13 @@ func TestParseServingRuntimeConfig(t *testing.T) {
 		_, err := ParseServingRuntimeConfig(&corev1.ConfigMap{Data: map[string]string{ServingRuntimeConfigName: raw}})
 		require.ErrorContains(t, err, ServingRuntimeConfigName)
 	}
+}
+
+func TestRuntimeDepthWhenAnInstallationKeepsItsConfigMap(t *testing.T) {
+	checkInstallationSettings(t, ServingRuntimeConfigName, ParseServingRuntimeConfig)
+	cfg, err := ParseServingRuntimeConfig(settings.EarlierConfigMap())
+	require.NoError(t, err)
+	require.Zero(t, cfg.InheritMaxDepth)
 }
 
 func TestShippedRuntimeInheritanceLimit(t *testing.T) {

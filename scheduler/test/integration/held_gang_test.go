@@ -3,6 +3,9 @@ package integration
 import (
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // A gang the cluster cannot place yet is watched for holdWindow from the
@@ -59,15 +62,33 @@ func TestHeldGangWaitsForAChange(t *testing.T) {
 
 	const ns = "tsc-held"
 	createNamespace(t, tc, ns)
-	balanceThreeGangs(t, tc, ns, "th-")
-
-	held, busy := watchHeldGang(t, patches, holdWindow, func() { createHeldGang(t, tc, ns) })
+	firstRack, _ := balanceThreeGangs(t, tc, ns, "th-")
+	pods := tc.ClientSet.CoreV1().Pods(ns)
+	originals := map[string]types.UID{}
+	held, busy := watchHeldGang(t, patches, holdWindow, func() {
+		createHeldGang(t, tc, ns)
+		for _, name := range []string{"b3-0", "b3-1"} {
+			p, err := pods.Get(tc.Ctx, name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			originals[name] = p.UID
+		}
+	})
 	t.Logf("held gang over %s, scheduler busy for %s: %s", holdWindow, busy.Round(time.Millisecond), held)
 	if busy > 0 {
 		t.Logf("while busy: %.0f attempts/s, %.0f status patches/s, %.0f gate waits/s, %.0f unwinds/s",
 			held.attempts/busy.Seconds(), float64(held.patches)/busy.Seconds(), held.gateWaits/busy.Seconds(), held.unwinds/busy.Seconds())
 	}
-	ensureNotBound(t, tc, ns, "b3-0", 0)
+	for name, uid := range originals {
+		p, err := pods.Get(tc.Ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.UID != uid || p.Spec.NodeName != "" {
+			t.Fatalf("held Pod %s was replaced or bound: UID %s, node %q", name, p.UID, p.Spec.NodeName)
+		}
+	}
 
 	if held.attempts > maxHeldAttempts {
 		t.Errorf("held gang was tried %.0f times in %s with nothing changed, want at most %d", held.attempts, holdWindow, maxHeldAttempts)
@@ -78,5 +99,27 @@ func TestHeldGangWaitsForAChange(t *testing.T) {
 	if held.discards != 0 {
 		t.Errorf("the scheduler discarded a held pod %d times in %s; such a pod is in no queue until it is deleted, recreated or the scheduler restarts",
 			held.discards, holdWindow)
+	}
+
+	// Release the two occupied nodes in rack b without touching the waiting gang.
+	occupant := "b1"
+	if firstRack == "b" {
+		occupant = "b0"
+	}
+	zero := int64(0)
+	for _, suffix := range []string{"-0", "-1"} {
+		if err := pods.Delete(tc.Ctx, occupant+suffix, metav1.DeleteOptions{GracePeriodSeconds: &zero}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, uid := range originals {
+		node := waitForPodBound(t, tc, ns, name, 60*time.Second)
+		p, err := pods.Get(tc.Ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.UID != uid || domainOfNode(t, tc, node) != "b" {
+			t.Errorf("original Pod %s did not recover in rack b: UID %s, node %s", name, p.UID, node)
+		}
 	}
 }

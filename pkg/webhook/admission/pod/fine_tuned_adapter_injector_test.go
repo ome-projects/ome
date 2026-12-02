@@ -548,7 +548,7 @@ func TestFineTunedAdapterNamesMissingDownloadAndTFewPaths(t *testing.T) {
 			pod := adapterTestPod("weight", map[string]string{
 				constants.BaseModelVendorAnnotationKey: string(constants.Cohere), constants.FineTunedWeightFTStrategyKey: string(constants.TFewTrainingStrategy),
 			})
-			require.ErrorContains(t, injector.InjectFineTunedAdapter(pod), "modelPaths."+tc.name)
+			require.EqualError(t, injector.InjectFineTunedAdapter(pod), "modelPaths."+tc.name+" is not set in inferenceservice-config")
 			require.Empty(t, pod.Spec.InitContainers)
 		})
 	}

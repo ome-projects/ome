@@ -1,13 +1,18 @@
 package coordination
 
 import (
+	"context"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
 // helper: build an idle observation set (no rollout in flight).
@@ -1350,4 +1355,1362 @@ func fourWide(m ComponentObservation) ComponentObservation {
 	m.ServingPods = 4
 	m.ReadyPods = 4
 	return m
+}
+
+// The group phase reflects each member's progress through a blue-green rollout.
+
+// blueGreenTransition reads a BlueGreen group as one gang: a Failed member
+// fails the group, no roll in flight is Idle, a member without a pod on the
+// target revision makes the group Surging, a target pod that is not Ready
+// makes it Waiting, rolling members at the shape a partition asks for rest
+// at Staged, old pods still serving beside Ready target pods are Shifting,
+// and none left is ScalingDown. Every member is read for its target pods,
+// rolling or not, where a RollingUpdate group reads only the rolling ones.
+// The ratio gate's held start is named in the phases where a start may
+// still be asked. One row per rule: the members as observed and the whole
+// decision the pass writes.
+
+// blueGreenRow is one shape of members, either built directly or as the
+// 12:8 pair the ratio gate paces.
+type blueGreenRow struct {
+	name string
+	// members are the observations the group reads.
+	members []ComponentObservation
+	// pair is the engine and router pair under maintainRatio at tolerance
+	// 20, with the given counts on version 2; edit changes the observations
+	// before the pass.
+	pair map[v1beta1.ComponentType]batchMemberFixture
+	edit func(map[v1beta1.ComponentType]*ComponentObservation)
+	want GroupTransition
+}
+
+var (
+	blueGreenFailed      = phaseOf(v1beta1.CoordinationPhaseFailed, "one or more Components in the BlueGreen group failed")
+	blueGreenIdle        = phaseOf(v1beta1.CoordinationPhaseIdle, "no rollout in flight")
+	blueGreenSurging     = phaseOf(v1beta1.CoordinationPhaseSurging, "creating new-revision pods")
+	blueGreenWaiting     = phaseOf(v1beta1.CoordinationPhaseWaiting, "waiting for new-revision pods to be Ready")
+	blueGreenStaged      = phaseOf(v1beta1.CoordinationPhaseStaged, "converged to partitioned target; holding old-revision pods by design")
+	blueGreenShifting    = phaseOf(v1beta1.CoordinationPhaseShifting, "shifting traffic; old-revision pods still serving")
+	blueGreenScalingDown = phaseOf(v1beta1.CoordinationPhaseScalingDown, "scaling down old-revision pods")
+)
+
+// atShape is the member with its replica reporting the desired shape reached.
+func atShape(m ComponentObservation) ComponentObservation {
+	return edited(m, func(m *ComponentObservation) { m.AtDesiredShape = true })
+}
+
+// withPartition is the member with a spec that keeps partition Instances on
+// the old revision.
+func withPartition(m ComponentObservation, partition int32) ComponentObservation {
+	return edited(m, func(m *ComponentObservation) { m.Partition = partition })
+}
+
+// emptyAtRest is a member at rest whose replica manages no Instance, so it
+// has no pod on any revision.
+func emptyAtRest(c v1beta1.ComponentType) ComponentObservation {
+	return edited(settledOn(c, "rev2"), func(m *ComponentObservation) {
+		m.DesiredReplicas, m.TotalPods, m.ReadyPods, m.ServingPods = 0, 0, 0, 0
+		m.NewRevisionPods, m.NewRevisionReadyPods = 0, 0
+	})
+}
+
+var blueGreenRows = []blueGreenRow{
+	{
+		name:    "a Failed member fails the group whatever its peer does",
+		members: []ComponentObservation{flaggedFailed(v1beta1.EngineComponent), rollingTo(v1beta1.DecoderComponent, 2, 0, 0)},
+		want:    blueGreenFailed,
+	},
+	{
+		name:    "a Failed member at rest reads Failed before Idle",
+		members: []ComponentObservation{flaggedFailed(v1beta1.EngineComponent), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    blueGreenFailed,
+	},
+	{
+		name: "the held start is named beside a Failed router",
+		pair: skewPair(4, 1, 1),
+		want: withEngineHeld(blueGreenFailed),
+	},
+	{
+		name:    "no member in flight is Idle",
+		members: []ComponentObservation{settledOn(v1beta1.EngineComponent, "rev2"), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    blueGreenIdle,
+	},
+	{
+		name:    "a member at rest without a pod is still Idle",
+		members: []ComponentObservation{settledOn(v1beta1.EngineComponent, "rev2"), emptyAtRest(v1beta1.DecoderComponent)},
+		want:    blueGreenIdle,
+	},
+	{
+		name:    "a member without a target pod makes the group Surging",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 0, 0), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    blueGreenSurging,
+	},
+	{
+		name:    "a surging member outranks a waiting peer",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 0, 0), rollingTo(v1beta1.DecoderComponent, 3, 1, 0)},
+		want:    blueGreenSurging,
+	},
+	{
+		name:    "a member at rest without a pod holds a rolling peer at Surging",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 2, 2), emptyAtRest(v1beta1.DecoderComponent)},
+		want:    blueGreenSurging,
+	},
+	{
+		name:    "a target pod that is not Ready makes the group Waiting",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 3, 1, 0), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    blueGreenWaiting,
+	},
+	{
+		name:    "a waiting member outranks a peer with old pods beside Ready target pods",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 3, 1, 0), rollingTo(v1beta1.DecoderComponent, 3, 1, 1)},
+		want:    blueGreenWaiting,
+	},
+	{
+		name: "a level pair at the start of the roll holds nothing while Surging",
+		pair: skewPair(0, 0, 0),
+		want: blueGreenSurging,
+	},
+	{
+		name: "the held start is named while a router has no target pod yet",
+		pair: skewPair(4, 0, 0),
+		want: withEngineHeld(blueGreenSurging),
+	},
+	{
+		name: "the held start is named while a router's target pod is not Ready",
+		pair: skewPair(4, 1, 0),
+		edit: func(m map[v1beta1.ComponentType]*ComponentObservation) {
+			m[v1beta1.RouterComponent].NewRevisionReadyPods--
+		},
+		want: withEngineHeld(blueGreenWaiting),
+	},
+	{
+		name:    "rolling members at the shape their partitions ask for rest at Staged",
+		members: []ComponentObservation{stagedMember(v1beta1.EngineComponent), stagedMember(v1beta1.DecoderComponent)},
+		want:    blueGreenStaged,
+	},
+	{
+		name: "a member at rest is not read for its shape",
+		members: []ComponentObservation{
+			stagedMember(v1beta1.EngineComponent),
+			edited(settledOn(v1beta1.DecoderComponent, "rev2"), func(m *ComponentObservation) { m.AtDesiredShape = false }),
+		},
+		want: blueGreenStaged,
+	},
+	{
+		name: "a partition on a member at rest does not make the group Staged",
+		members: []ComponentObservation{
+			withPartition(settledOn(v1beta1.EngineComponent, "rev2"), 1),
+			atShape(rollingTo(v1beta1.DecoderComponent, 2, 2, 2)),
+		},
+		want: blueGreenScalingDown,
+	},
+	{
+		name: "a rolling member below the shape its partition asks for is not Staged",
+		members: []ComponentObservation{
+			withPartition(rollingTo(v1beta1.EngineComponent, 2, 1, 1), 1),
+			stagedMember(v1beta1.DecoderComponent),
+		},
+		want: blueGreenShifting,
+	},
+	{
+		name: "members at their shape without a partition scale down",
+		members: []ComponentObservation{
+			atShape(rollingTo(v1beta1.EngineComponent, 2, 2, 2)),
+			atShape(rollingTo(v1beta1.DecoderComponent, 2, 2, 2)),
+		},
+		want: blueGreenScalingDown,
+	},
+	{
+		name:    "a staged member beside a surging peer is Surging",
+		members: []ComponentObservation{stagedMember(v1beta1.EngineComponent), rollingTo(v1beta1.DecoderComponent, 2, 0, 0)},
+		want:    blueGreenSurging,
+	},
+	{
+		name:    "a staged member beside a waiting peer is Waiting",
+		members: []ComponentObservation{stagedMember(v1beta1.EngineComponent), rollingTo(v1beta1.DecoderComponent, 3, 1, 0)},
+		want:    blueGreenWaiting,
+	},
+	{
+		name: "a member whose partition covers every Instance reads Surging before Staged",
+		members: []ComponentObservation{
+			atShape(withPartition(rollingTo(v1beta1.EngineComponent, 2, 0, 0), 2)),
+			settledOn(v1beta1.DecoderComponent, "rev2"),
+		},
+		want: blueGreenSurging,
+	},
+	{
+		name: "a target pod that is not Ready reads Waiting before Staged, whatever shape the replica last reported",
+		members: []ComponentObservation{
+			atShape(withPartition(rollingTo(v1beta1.EngineComponent, 3, 1, 0), 1)),
+			stagedMember(v1beta1.DecoderComponent),
+		},
+		want: blueGreenWaiting,
+	},
+	{
+		name: "a group at rest on a partition holds nothing",
+		pair: skewPair(4, 1, 0),
+		edit: func(m map[v1beta1.ComponentType]*ComponentObservation) {
+			for _, co := range m {
+				co.Partition, co.AtDesiredShape = 1, true
+			}
+		},
+		want: blueGreenStaged,
+	},
+	{
+		name:    "old pods beside Ready target pods are Shifting",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 1, 1), rollingTo(v1beta1.DecoderComponent, 2, 1, 1)},
+		want:    blueGreenShifting,
+	},
+	{
+		name:    "a member at rest does not hold the group from Shifting",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 1, 1), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    blueGreenShifting,
+	},
+	{
+		name: "the engine the ratio gate holds is named while the group shifts",
+		pair: skewPair(4, 1, 0),
+		want: withEngineHeld(blueGreenShifting),
+	},
+	{
+		name:    "every pod on the target and Ready is ScalingDown",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 2, 2), rollingTo(v1beta1.DecoderComponent, 2, 2, 2)},
+		want:    blueGreenScalingDown,
+	},
+	{
+		name: "nothing left to start holds nothing while scaling down",
+		pair: skewPair(4, 1, 0),
+		edit: func(m map[v1beta1.ComponentType]*ComponentObservation) {
+			for _, co := range m {
+				co.NewRevisionPods, co.NewRevisionReadyPods = co.TotalPods, co.TotalPods
+			}
+		},
+		want: blueGreenScalingDown,
+	},
+}
+
+func TestBlueGreenTransition(t *testing.T) {
+	t.Parallel()
+	for _, row := range blueGreenRows {
+		t.Run(row.name, func(t *testing.T) {
+			var got GroupTransition
+			if row.pair != nil {
+				got = skewTransition(t, v1beta1.CoordinationPolicyBlueGreen, row.pair, row.edit)
+			} else {
+				got = blueGreenTransition(groupOf(v1beta1.CoordinationPolicyBlueGreen, row.members...))
+			}
+			if diff := cmp.Diff(row.want, got); diff != "" {
+				t.Errorf("decision (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// A blue-green rollout can finish its current step at a partition.
+
+// A blueGreen group of 12 prefill with a partition of 2 and 8 decode rolls
+// to version 2. The prefill side rests at its partition, every decoder runs
+// version 2, and the decoder's spec carries a partition of 8 set after its
+// roll, so that no later push moves a decoder. The decoder has no roll in
+// flight, so it neither holds the group from Staged nor counts as holding
+// Instances: the group reads Staged, the way a rollingUpdate group reads
+// the same picture, and the run's close reads the rest.
+func TestComputeTransition_BlueGreenStagedLeavesAConvergedMemberWithAPartitionOut(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []v1beta1.CoordinationPolicy{v1beta1.CoordinationPolicyBlueGreen, v1beta1.CoordinationPolicyRollingUpdate} {
+		g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: policy}
+		obs := idleObs(g)
+		engine := obs.Components[v1beta1.EngineComponent]
+		engine.RolloutInFlight = true
+		engine.AtDesiredShape = true
+		engine.Partition = 2
+		engine.DesiredReplicas = 12
+		engine.TotalPods = 12
+		engine.ReadyPods, engine.ServingPods = 12, 12
+		engine.NewRevisionPods, engine.NewRevisionReadyPods = 10, 10
+		engine.CurrentRevisionHash, engine.TargetRevisionHash = "rev1", "rev2"
+		obs.Components[v1beta1.EngineComponent] = engine
+		decoder := obs.Components[v1beta1.DecoderComponent]
+		decoder.RolloutInFlight = false
+		decoder.AtDesiredShape = false // every Instance runs the target; the shape reading needs a held one
+		decoder.Partition = 8
+		decoder.DesiredReplicas = 8
+		decoder.TotalPods = 8
+		decoder.ReadyPods, decoder.ServingPods = 8, 8
+		decoder.NewRevisionPods, decoder.NewRevisionReadyPods = 8, 8
+		decoder.CurrentRevisionHash, decoder.TargetRevisionHash = "rev2", "rev2"
+		obs.Components[v1beta1.DecoderComponent] = decoder
+		if tr := ComputeTransition(obs); tr.Phase != v1beta1.CoordinationPhaseStaged {
+			t.Errorf("%s: a converged member with a partition leaves the group's Staged reading to the member resting at its partition; got %q (%s)", policy, tr.Phase, tr.Message)
+		}
+	}
+}
+
+// The group phase follows the members of a rolling update.
+
+// rollingUpdateTransition reads a RollingUpdate group as the union of its
+// members' rolls: a Failed member fails the group, no roll in flight is Idle,
+// a member without a new pod makes the group Surging, one whose new pod is
+// not Ready makes it Waiting, old pods beside Ready new ones make it
+// ScalingDown, every pod new and Ready is Shifting, and rolling members at
+// the shape a partition asks for rest at Staged. The ratio gate's held start
+// is named in the phases where a start may still be asked. One row per rule:
+// the members as observed and the whole decision the pass writes.
+
+// rollingUpdateRow is one shape of members, either built directly or as the
+// 12:8 pair the ratio gate paces.
+type rollingUpdateRow struct {
+	name string
+	// members are the observations the group reads.
+	members []ComponentObservation
+	// pair is the engine and router pair under maintainRatio at tolerance
+	// 20, with the given counts on version 2; edit changes the observations
+	// before the pass.
+	pair map[v1beta1.ComponentType]batchMemberFixture
+	edit func(map[v1beta1.ComponentType]*ComponentObservation)
+	want GroupTransition
+}
+
+// phaseOf is a decision with the phase and its message and no held start.
+func phaseOf(phase v1beta1.CoordinationPhase, message string) GroupTransition {
+	return GroupTransition{Phase: phase, CompositePhase: string(phase), Message: message}
+}
+
+// withEngineHeld adds the engine's surge start as the one the ratio gate holds.
+func withEngineHeld(decision GroupTransition) GroupTransition {
+	decision.RatioSkewRejected = true
+	decision.RatioHeldStarts = []HeldStart{{Component: v1beta1.EngineComponent, Strategy: workloadtypes.UpdateStrategySurgeThenDrain}}
+	return decision
+}
+
+var (
+	rollingFailed      = phaseOf(v1beta1.CoordinationPhaseFailed, "one or more Components in the RollingUpdate group failed")
+	rollingIdle        = phaseOf(v1beta1.CoordinationPhaseIdle, "no rollout in flight")
+	rollingSurging     = phaseOf(v1beta1.CoordinationPhaseSurging, "at least one Component is surging")
+	rollingWaiting     = phaseOf(v1beta1.CoordinationPhaseWaiting, "waiting for new-revision pods to be Ready")
+	rollingScalingDown = phaseOf(v1beta1.CoordinationPhaseScalingDown, "scaling down old-revision pods")
+	rollingShifting    = phaseOf(v1beta1.CoordinationPhaseShifting, "writing per-Component traffic weights")
+	rollingStaged      = phaseOf(v1beta1.CoordinationPhaseStaged, "converged to partitioned target; holding old-revision pods by design")
+)
+
+// flaggedFailed is a member at rest whose reconciler flagged a terminal failure.
+func flaggedFailed(c v1beta1.ComponentType) ComponentObservation {
+	return edited(settledOn(c, "rev2"), func(m *ComponentObservation) { m.Failed = true })
+}
+
+var rollingUpdateRows = []rollingUpdateRow{
+	{
+		name:    "a Failed member fails the group whatever its peer does",
+		members: []ComponentObservation{flaggedFailed(v1beta1.EngineComponent), rollingTo(v1beta1.DecoderComponent, 2, 0, 0)},
+		want:    rollingFailed,
+	},
+	{
+		name:    "no member in flight is Idle",
+		members: []ComponentObservation{settledOn(v1beta1.EngineComponent, "rev2"), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    rollingIdle,
+	},
+	{
+		name:    "a member without a new pod makes the group Surging",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 0, 0), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    rollingSurging,
+	},
+	{
+		name:    "a surging member outranks a waiting peer",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 0, 0), rollingTo(v1beta1.DecoderComponent, 3, 1, 0)},
+		want:    rollingSurging,
+	},
+	{
+		name:    "a member whose new pod is not Ready makes the group Waiting",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 3, 1, 0), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    rollingWaiting,
+	},
+	{
+		name:    "a waiting member outranks a peer scaling down",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 3, 1, 0), rollingTo(v1beta1.DecoderComponent, 3, 1, 1)},
+		want:    rollingWaiting,
+	},
+	{
+		name:    "old pods beside Ready new ones make the group ScalingDown",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 3, 1, 1), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    rollingScalingDown,
+	},
+	{
+		name:    "members with every pod new and Ready are Shifting",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 2, 2), rollingTo(v1beta1.DecoderComponent, 2, 2, 2)},
+		want:    rollingShifting,
+	},
+	{
+		name:    "a member at rest does not hold the group from Shifting",
+		members: []ComponentObservation{rollingTo(v1beta1.EngineComponent, 2, 2, 2), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    rollingShifting,
+	},
+	{
+		name: "a member at rest is not read for its pods",
+		members: []ComponentObservation{
+			rollingTo(v1beta1.EngineComponent, 2, 2, 2),
+			edited(settledOn(v1beta1.DecoderComponent, "rev2"), func(m *ComponentObservation) { m.NewRevisionPods = 0 }),
+		},
+		want: rollingShifting,
+	},
+	{
+		name:    "a rolling member at the shape its partition asks for rests the group at Staged",
+		members: []ComponentObservation{stagedMember(v1beta1.EngineComponent), settledOn(v1beta1.DecoderComponent, "rev2")},
+		want:    rollingStaged,
+	},
+	{
+		name:    "two members at their staged shapes rest at Staged",
+		members: []ComponentObservation{stagedMember(v1beta1.EngineComponent), stagedMember(v1beta1.DecoderComponent)},
+		want:    rollingStaged,
+	},
+	{
+		name:    "a staged member beside a peer still scaling down is ScalingDown",
+		members: []ComponentObservation{stagedMember(v1beta1.EngineComponent), rollingTo(v1beta1.DecoderComponent, 3, 1, 1)},
+		want:    rollingScalingDown,
+	},
+	{
+		name:    "a staged member beside a surging peer is Surging",
+		members: []ComponentObservation{stagedMember(v1beta1.EngineComponent), rollingTo(v1beta1.DecoderComponent, 2, 0, 0)},
+		want:    rollingSurging,
+	},
+	{
+		name:    "a staged member beside a waiting peer is Waiting",
+		members: []ComponentObservation{stagedMember(v1beta1.EngineComponent), rollingTo(v1beta1.DecoderComponent, 3, 1, 0)},
+		want:    rollingWaiting,
+	},
+	{
+		name: "a member at its shape without a partition is not Staged",
+		members: []ComponentObservation{
+			edited(stagedMember(v1beta1.EngineComponent), func(m *ComponentObservation) { m.Partition = 0 }),
+			settledOn(v1beta1.DecoderComponent, "rev2"),
+		},
+		want: rollingScalingDown,
+	},
+	{
+		name: "a member whose partition covers every Instance reads Surging before Staged",
+		members: []ComponentObservation{
+			edited(rollingTo(v1beta1.EngineComponent, 2, 0, 0), func(m *ComponentObservation) { m.Partition, m.AtDesiredShape = 2, true }),
+			settledOn(v1beta1.DecoderComponent, "rev2"),
+		},
+		want: rollingSurging,
+	},
+	{
+		name: "a partition on a member at rest does not make the group Staged",
+		members: []ComponentObservation{
+			edited(settledOn(v1beta1.EngineComponent, "rev2"), func(m *ComponentObservation) { m.Partition = 1 }),
+			edited(rollingTo(v1beta1.DecoderComponent, 2, 2, 2), func(m *ComponentObservation) { m.AtDesiredShape = true }),
+		},
+		want: rollingShifting,
+	},
+	{
+		name: "the engine the ratio gate holds is named while the group scales down",
+		pair: skewPair(4, 1, 0),
+		want: withEngineHeld(rollingScalingDown),
+	},
+	{
+		name: "the held start is named beside a Failed router",
+		pair: skewPair(4, 1, 1),
+		want: withEngineHeld(rollingFailed),
+	},
+	{
+		name: "a level pair at the start of the roll holds nothing while Surging",
+		pair: skewPair(0, 0, 0),
+		want: rollingSurging,
+	},
+	{
+		name: "the engine the ratio gate holds is named while the router surges",
+		pair: skewPair(4, 0, 0),
+		want: withEngineHeld(rollingSurging),
+	},
+	{
+		name: "the held start is named while a router's new pod is not Ready",
+		pair: skewPair(4, 1, 0),
+		edit: func(m map[v1beta1.ComponentType]*ComponentObservation) {
+			m[v1beta1.RouterComponent].NewRevisionReadyPods--
+		},
+		want: withEngineHeld(rollingWaiting),
+	},
+	{
+		name: "nothing left to start holds nothing while Shifting",
+		pair: skewPair(4, 1, 0),
+		edit: func(m map[v1beta1.ComponentType]*ComponentObservation) {
+			for _, co := range m {
+				co.NewRevisionPods, co.NewRevisionReadyPods = co.TotalPods, co.TotalPods
+			}
+		},
+		want: rollingShifting,
+	},
+	{
+		name: "a group at rest on a partition holds nothing",
+		pair: skewPair(4, 1, 0),
+		edit: func(m map[v1beta1.ComponentType]*ComponentObservation) {
+			for _, co := range m {
+				co.Partition, co.AtDesiredShape = 1, true
+			}
+		},
+		want: rollingStaged,
+	},
+}
+
+func TestRollingUpdateTransition(t *testing.T) {
+	t.Parallel()
+	for _, row := range rollingUpdateRows {
+		t.Run(row.name, func(t *testing.T) {
+			var got GroupTransition
+			if row.pair != nil {
+				got = skewTransition(t, v1beta1.CoordinationPolicyRollingUpdate, row.pair, row.edit)
+			} else {
+				got = rollingUpdateTransition(groupOf(v1beta1.CoordinationPolicyRollingUpdate, row.members...))
+			}
+			if diff := cmp.Diff(row.want, got); diff != "" {
+				t.Errorf("decision (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// The group phase follows the active member of a sequential rollout.
+
+// sequentialTransition reads a Sequential group one member at a time: a
+// Failed member in the order blocks the group, the first member still
+// rolling drives the phase once the wait since the previous member finished
+// has run, and a group with nothing rolling is complete, between members, or
+// waiting for its first change. One row per rule: the order, the wait, the
+// members as observed, the finish record the status carries, and the whole
+// decision the pass writes.
+
+// sequentialRow is one shape of order, wait, members and carried record.
+type sequentialRow struct {
+	name string
+	// wait is the operator's wait after a member finishes; zero means none.
+	wait time.Duration
+	// order lists the members in the order they roll.
+	order []v1beta1.ComponentType
+	// members are the observations; a member of the order may be missing.
+	members []ComponentObservation
+	// record is the finish the previously written status carries.
+	record MemberFinish
+	// want is the decision; its Message is empty when wantMessageParts is set.
+	want GroupTransition
+	// wantMessageParts holds the message text before and after the one word
+	// the engine names the wait with, which the rows leave to the engine.
+	wantMessageParts []string
+}
+
+// sequentialNow is the instant every row reads as now.
+var sequentialNow = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
+// earlier is the instant the given duration before sequentialNow.
+func earlier(d time.Duration) time.Time { return sequentialNow.Add(-d) }
+
+// restingAt is a member at rest on the target revision whose replica
+// recorded its roll done at the instant.
+func restingAt(c v1beta1.ComponentType, at time.Time) ComponentObservation {
+	return edited(settledOn(c, "rev2"), func(m *ComponentObservation) { m.ReadyAt = at })
+}
+
+// failedMember is a member whose reconciler flagged a terminal failure.
+func failedMember(c v1beta1.ComponentType) ComponentObservation {
+	return edited(settledOn(c, "rev2"), func(m *ComponentObservation) {
+		m.Failed, m.FailureMessage = true, "ready timeout"
+	})
+}
+
+var (
+	decoderEngine       = []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent}
+	decoderEngineRouter = []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent, v1beta1.RouterComponent}
+	tenMinutes          = 10 * time.Minute
+)
+
+// blocked is the decision for a Failed member, with the member before it in
+// the order.
+func blocked(failed, previous v1beta1.ComponentType) GroupTransition {
+	return GroupTransition{
+		Phase: v1beta1.CoordinationPhaseFailed, CompositePhase: v1beta1.CompositePhaseSequentialFailed,
+		CurrentComponent: failed, PreviousComponent: previous,
+		Message: "Sequential group blocked by Failed Component: " + string(failed),
+	}
+}
+
+// rolls is the decision while the member drives the group's phase.
+func rolls(c v1beta1.ComponentType, phase v1beta1.CoordinationPhase, message string, previous v1beta1.ComponentType) GroupTransition {
+	return GroupTransition{
+		Phase: phase, CompositePhase: string(c) + "." + string(phase),
+		CurrentComponent: c, PreviousComponent: previous, Message: message,
+	}
+}
+
+// awaits is the decision while the member waits for the one before it.
+func awaits(c, previous v1beta1.ComponentType) GroupTransition {
+	return GroupTransition{
+		Phase: v1beta1.CoordinationPhaseIdle, CompositePhase: v1beta1.CompositePhaseSequentialAwaiting,
+		CurrentComponent: c, PreviousComponent: previous,
+	}
+}
+
+// withFinish adds the finish record the decision carries.
+func withFinish(decision GroupTransition, c v1beta1.ComponentType, at time.Time) GroupTransition {
+	decision.MemberFinished = MemberFinish{Component: c, At: at}
+	return decision
+}
+
+var complete = GroupTransition{Phase: v1beta1.CoordinationPhaseIdle, CompositePhase: "Idle", Message: "Sequential group complete"}
+
+var sequentialRows = []sequentialRow{
+	{
+		name:    "a Failed first member blocks the group",
+		order:   decoderEngine,
+		members: []ComponentObservation{failedMember(v1beta1.DecoderComponent), settledOn(v1beta1.EngineComponent, "rev2")},
+		want:    blocked(v1beta1.DecoderComponent, ""),
+	},
+	{
+		name:    "a Failed later member outranks the first member's roll",
+		order:   decoderEngine,
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 2, 0, 0), failedMember(v1beta1.EngineComponent)},
+		want:    blocked(v1beta1.EngineComponent, v1beta1.DecoderComponent),
+	},
+	{
+		name:    "the first Failed member in the order is named",
+		order:   decoderEngine,
+		members: []ComponentObservation{failedMember(v1beta1.DecoderComponent), failedMember(v1beta1.EngineComponent)},
+		want:    blocked(v1beta1.DecoderComponent, ""),
+	},
+	{
+		name:    "a Failed member outside the order does not block",
+		order:   []v1beta1.ComponentType{v1beta1.DecoderComponent},
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 2, 0, 0), failedMember(v1beta1.EngineComponent)},
+		want:    rolls(v1beta1.DecoderComponent, v1beta1.CoordinationPhaseSurging, "creating new-revision pods", ""),
+	},
+	{
+		name:    "an unobserved member of the order is skipped on the way to a Failed one",
+		order:   decoderEngine,
+		members: []ComponentObservation{failedMember(v1beta1.EngineComponent)},
+		want:    blocked(v1beta1.EngineComponent, v1beta1.DecoderComponent),
+	},
+	{
+		name:    "a Failed group keeps the recorded finish of a done member",
+		wait:    tenMinutes,
+		order:   decoderEngine,
+		members: []ComponentObservation{settledOn(v1beta1.DecoderComponent, "rev2"), failedMember(v1beta1.EngineComponent)},
+		record:  MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(5 * time.Minute)},
+		want:    withFinish(blocked(v1beta1.EngineComponent, v1beta1.DecoderComponent), v1beta1.DecoderComponent, earlier(5*time.Minute)),
+	},
+	{
+		name:    "a Failed group drops the record of a member that rolls again",
+		wait:    tenMinutes,
+		order:   decoderEngine,
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 2, 0, 0), failedMember(v1beta1.EngineComponent)},
+		record:  MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(5 * time.Minute)},
+		want:    blocked(v1beta1.EngineComponent, v1beta1.DecoderComponent),
+	},
+	{
+		name:    "the first member's surge is the group's phase",
+		order:   decoderEngine,
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 2, 0, 0), settledOn(v1beta1.EngineComponent, "rev2")},
+		want:    rolls(v1beta1.DecoderComponent, v1beta1.CoordinationPhaseSurging, "creating new-revision pods", ""),
+	},
+	{
+		name:    "the first member waiting for Ready pods is the group's phase",
+		order:   decoderEngine,
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 4, 2, 1), settledOn(v1beta1.EngineComponent, "rev2")},
+		want:    rolls(v1beta1.DecoderComponent, v1beta1.CoordinationPhaseWaiting, "waiting for new-revision pods to be Ready", ""),
+	},
+	{
+		name:    "the first member shifting traffic is the group's phase",
+		order:   decoderEngine,
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 4, 2, 2), settledOn(v1beta1.EngineComponent, "rev2")},
+		want:    rolls(v1beta1.DecoderComponent, v1beta1.CoordinationPhaseShifting, "shifting traffic; old-revision pods still serving", ""),
+	},
+	{
+		name:    "the first member scaling down is the group's phase",
+		order:   decoderEngine,
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 2, 2, 2), settledOn(v1beta1.EngineComponent, "rev2")},
+		want:    rolls(v1beta1.DecoderComponent, v1beta1.CoordinationPhaseScalingDown, "scaling down old-revision pods", ""),
+	},
+	{
+		name:    "the next member starts at once when the group has no wait",
+		order:   decoderEngine,
+		members: []ComponentObservation{restingAt(v1beta1.DecoderComponent, earlier(time.Minute)), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		want:    rolls(v1beta1.EngineComponent, v1beta1.CoordinationPhaseSurging, "creating new-revision pods", v1beta1.DecoderComponent),
+	},
+	{
+		name:    "a member at its staged shape lets the next member roll",
+		order:   decoderEngine,
+		members: []ComponentObservation{stagedMember(v1beta1.DecoderComponent), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		want:    rolls(v1beta1.EngineComponent, v1beta1.CoordinationPhaseSurging, "creating new-revision pods", v1beta1.DecoderComponent),
+	},
+	{
+		name:             "the next member waits out the time since the previous member's Ready",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		members:          []ComponentObservation{restingAt(v1beta1.DecoderComponent, earlier(4*time.Minute)), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		want:             withFinish(awaits(v1beta1.EngineComponent, v1beta1.DecoderComponent), v1beta1.DecoderComponent, earlier(4*time.Minute)),
+		wantMessageParts: []string{"Sequential ", ": 6m0s remaining before engine starts"},
+	},
+	{
+		name:             "a done member without a Ready instant starts the wait now",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		members:          []ComponentObservation{settledOn(v1beta1.DecoderComponent, "rev2"), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		want:             withFinish(awaits(v1beta1.EngineComponent, v1beta1.DecoderComponent), v1beta1.DecoderComponent, sequentialNow),
+		wantMessageParts: []string{"Sequential ", ": 10m0s remaining before engine starts"},
+	},
+	{
+		name:             "the recorded finish measures the wait, not the member's Ready instant",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		members:          []ComponentObservation{restingAt(v1beta1.DecoderComponent, earlier(time.Minute)), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		record:           MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(9 * time.Minute)},
+		want:             withFinish(awaits(v1beta1.EngineComponent, v1beta1.DecoderComponent), v1beta1.DecoderComponent, earlier(9*time.Minute)),
+		wantMessageParts: []string{"Sequential ", ": 1m0s remaining before engine starts"},
+	},
+	{
+		name:  "a record of an earlier member gives way to the member before the active one",
+		wait:  tenMinutes,
+		order: decoderEngineRouter,
+		members: []ComponentObservation{
+			settledOn(v1beta1.DecoderComponent, "rev2"), restingAt(v1beta1.EngineComponent, earlier(3*time.Minute)), rollingTo(v1beta1.RouterComponent, 2, 0, 0),
+		},
+		record:           MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(9 * time.Minute)},
+		want:             withFinish(awaits(v1beta1.RouterComponent, v1beta1.EngineComponent), v1beta1.EngineComponent, earlier(3*time.Minute)),
+		wantMessageParts: []string{"Sequential ", ": 7m0s remaining before router starts"},
+	},
+	{
+		name:    "the next member starts when the wait has elapsed",
+		wait:    tenMinutes,
+		order:   decoderEngine,
+		members: []ComponentObservation{settledOn(v1beta1.DecoderComponent, "rev2"), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		record:  MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(11 * time.Minute)},
+		want: withFinish(
+			rolls(v1beta1.EngineComponent, v1beta1.CoordinationPhaseSurging, "creating new-revision pods", v1beta1.DecoderComponent),
+			v1beta1.DecoderComponent, earlier(11*time.Minute)),
+	},
+	{
+		name:    "the next member starts when the wait has elapsed exactly",
+		wait:    tenMinutes,
+		order:   decoderEngine,
+		members: []ComponentObservation{settledOn(v1beta1.DecoderComponent, "rev2"), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		record:  MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(tenMinutes)},
+		want: withFinish(
+			rolls(v1beta1.EngineComponent, v1beta1.CoordinationPhaseSurging, "creating new-revision pods", v1beta1.DecoderComponent),
+			v1beta1.DecoderComponent, earlier(tenMinutes)),
+	},
+	{
+		name:             "the next member holds while the finished member is not Ready within the wait",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		members:          []ComponentObservation{darkened(settledOn(v1beta1.DecoderComponent, "rev2")), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		record:           MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(4 * time.Minute)},
+		want:             heldBy(withFinish(awaits(v1beta1.EngineComponent, v1beta1.DecoderComponent), v1beta1.DecoderComponent, earlier(4*time.Minute)), v1beta1.DecoderComponent),
+		wantMessageParts: []string{"Sequential ", ": decoder not Ready; 6m0s remaining before engine starts, once decoder is Ready"},
+	},
+	{
+		name:             "the next member holds with no time remaining while the finished member is not Ready at the end of the wait",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		members:          []ComponentObservation{darkened(settledOn(v1beta1.DecoderComponent, "rev2")), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		record:           MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(tenMinutes)},
+		want:             heldBy(withFinish(awaits(v1beta1.EngineComponent, v1beta1.DecoderComponent), v1beta1.DecoderComponent, earlier(tenMinutes)), v1beta1.DecoderComponent),
+		wantMessageParts: []string{"Sequential ", ": decoder not Ready; engine starts once decoder is Ready"},
+	},
+	{
+		name:             "the next member holds while the finished member is not Ready after the wait",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		members:          []ComponentObservation{darkened(settledOn(v1beta1.DecoderComponent, "rev2")), rollingTo(v1beta1.EngineComponent, 2, 0, 0)},
+		record:           MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(11 * time.Minute)},
+		want:             heldBy(withFinish(awaits(v1beta1.EngineComponent, v1beta1.DecoderComponent), v1beta1.DecoderComponent, earlier(11*time.Minute)), v1beta1.DecoderComponent),
+		wantMessageParts: []string{"Sequential ", ": decoder not Ready; engine starts once decoder is Ready"},
+	},
+	{
+		name:    "the first member starts at once and keeps the record of a done member",
+		wait:    tenMinutes,
+		order:   decoderEngine,
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 2, 0, 0), settledOn(v1beta1.EngineComponent, "rev2")},
+		record:  MemberFinish{Component: v1beta1.EngineComponent, At: earlier(time.Minute)},
+		want: withFinish(rolls(v1beta1.DecoderComponent, v1beta1.CoordinationPhaseSurging, "creating new-revision pods", ""),
+			v1beta1.EngineComponent, earlier(time.Minute)),
+	},
+	{
+		name:    "a record of a member that rolls again is dropped",
+		wait:    tenMinutes,
+		order:   decoderEngine,
+		members: []ComponentObservation{rollingTo(v1beta1.DecoderComponent, 2, 0, 0), settledOn(v1beta1.EngineComponent, "rev2")},
+		record:  MemberFinish{Component: v1beta1.DecoderComponent, At: earlier(5 * time.Minute)},
+		want:    rolls(v1beta1.DecoderComponent, v1beta1.CoordinationPhaseSurging, "creating new-revision pods", ""),
+	},
+	{
+		name:    "a group with every member done is complete",
+		order:   decoderEngine,
+		members: []ComponentObservation{restingAt(v1beta1.DecoderComponent, earlier(time.Minute)), settledOn(v1beta1.EngineComponent, "rev2")},
+		want:    complete,
+	},
+	{
+		name:    "a complete group keeps the recorded finish of a done member",
+		wait:    tenMinutes,
+		order:   decoderEngine,
+		members: []ComponentObservation{settledOn(v1beta1.DecoderComponent, "rev2"), settledOn(v1beta1.EngineComponent, "rev2")},
+		record:  MemberFinish{Component: v1beta1.EngineComponent, At: earlier(time.Minute)},
+		want:    withFinish(complete, v1beta1.EngineComponent, earlier(time.Minute)),
+	},
+	{
+		name:    "a complete group drops the record of a member that left the group",
+		wait:    tenMinutes,
+		order:   decoderEngine,
+		members: []ComponentObservation{settledOn(v1beta1.DecoderComponent, "rev2"), settledOn(v1beta1.EngineComponent, "rev2")},
+		record:  MemberFinish{Component: v1beta1.RouterComponent, At: earlier(time.Minute)},
+		want:    complete,
+	},
+	{
+		name:             "a group with no member observed waits for the first change",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		want:             GroupTransition{Phase: v1beta1.CoordinationPhaseIdle, CompositePhase: "Idle"},
+		wantMessageParts: []string{"Sequential group awaiting first Component spec ", ""},
+	},
+	{
+		name:             "a group waiting for its first change keeps the record of a done later member",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		members:          []ComponentObservation{settledOn(v1beta1.EngineComponent, "rev2")},
+		record:           MemberFinish{Component: v1beta1.EngineComponent, At: earlier(time.Minute)},
+		want:             withFinish(GroupTransition{Phase: v1beta1.CoordinationPhaseIdle, CompositePhase: "Idle"}, v1beta1.EngineComponent, earlier(time.Minute)),
+		wantMessageParts: []string{"Sequential group awaiting first Component spec ", ""},
+	},
+	{
+		name:             "a done member before an unobserved member is between members",
+		order:            decoderEngine,
+		members:          []ComponentObservation{restingAt(v1beta1.DecoderComponent, earlier(2*time.Minute))},
+		want:             awaits(v1beta1.EngineComponent, v1beta1.DecoderComponent),
+		wantMessageParts: []string{"Sequential group in ", " window between Components"},
+	},
+	{
+		name:             "the wait between members records the done member's Ready instant",
+		wait:             tenMinutes,
+		order:            decoderEngine,
+		members:          []ComponentObservation{restingAt(v1beta1.DecoderComponent, earlier(2*time.Minute))},
+		want:             withFinish(awaits(v1beta1.EngineComponent, v1beta1.DecoderComponent), v1beta1.DecoderComponent, earlier(2*time.Minute)),
+		wantMessageParts: []string{"Sequential group in ", " window between Components"},
+	},
+	{
+		name:    "a member at its staged shape counts as done for the group",
+		order:   decoderEngine,
+		members: []ComponentObservation{stagedMember(v1beta1.DecoderComponent), settledOn(v1beta1.EngineComponent, "rev2")},
+		want:    complete,
+	},
+}
+
+// heldBy names the finished member whose readiness holds the decision.
+func heldBy(decision GroupTransition, member v1beta1.ComponentType) GroupTransition {
+	decision.MemberNotReady = member
+	return decision
+}
+
+// messageAround reports whether message is the two parts joined by one
+// lower-case word.
+func messageAround(parts []string, message string) bool {
+	pattern := "^" + regexp.QuoteMeta(parts[0]) + "[a-z]+" + regexp.QuoteMeta(parts[1]) + "$"
+	return regexp.MustCompile(pattern).MatchString(message)
+}
+
+func TestSequentialTransition(t *testing.T) {
+	t.Parallel()
+	for _, row := range sequentialRows {
+		t.Run(row.name, func(t *testing.T) {
+			obs := groupOf(v1beta1.CoordinationPolicySequential, row.members...)
+			obs.Group.Components, obs.Group.Order, obs.Group.Soak = row.order, row.order, row.wait
+			obs.Now, obs.MemberFinished = sequentialNow, row.record
+
+			got := sequentialTransition(obs)
+
+			if row.wantMessageParts != nil {
+				if !messageAround(row.wantMessageParts, got.Message) {
+					t.Errorf("message %q, want %q and %q around one word", got.Message, row.wantMessageParts[0], row.wantMessageParts[1])
+				}
+				got.Message = ""
+			}
+			if diff := cmp.Diff(row.want, got); diff != "" {
+				t.Errorf("decision (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Group status reports when the ratio prevents another start.
+
+// The group's skew signal, the RatioSkewRejected event and the status field
+// surgeHeldByRatio, in every phase of a roll. The replica-side ratio gate
+// runs for every start, whatever phase the group reads, so the group
+// computes the signal wherever a start may still be asked: while a rolling
+// member keeps a pod on an old revision. A group with nothing left to
+// start, or at rest, raises none.
+
+// skewPair is the pair the band and the lockstep pace on their own, with no
+// batch step: 12 engines beside 8 routers, both SurgeThenDrain under
+// maintainRatio at tolerance 20, with the given Instances on version 2 on
+// each side and routerFailed router Instances whose surge ended Failed.
+func skewPair(enginePromoted, routerPromoted, routerFailed int32) map[v1beta1.ComponentType]batchMemberFixture {
+	surge := v1beta1.UpdateStrategySurgeThenDrain
+	return map[v1beta1.ComponentType]batchMemberFixture{
+		v1beta1.EngineComponent: {desired: 12, surge: "10%", strategy: surge, promoted: enginePromoted},
+		v1beta1.RouterComponent: {desired: 8, surge: "10%", strategy: surge, promoted: routerPromoted, failed: routerFailed},
+	}
+}
+
+// skewTransition runs the group machine under policy over the engine and
+// the router as the coordination pass observes them from their replicas
+// and pods, the group under maintainRatio at tolerance 20 with its
+// reference at the members' counts; edit changes the observations before
+// the pass.
+func skewTransition(t *testing.T, policy v1beta1.CoordinationPolicy, members map[v1beta1.ComponentType]batchMemberFixture, edit func(map[v1beta1.ComponentType]*ComponentObservation)) GroupTransition {
+	t.Helper()
+	return skewTransitionOver(t, policy, []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.RouterComponent}, members, edit)
+}
+
+// skewTransitionOver is skewTransition over the listed members, in the
+// group's order.
+func skewTransitionOver(t *testing.T, policy v1beta1.CoordinationPolicy, components []v1beta1.ComponentType, members map[v1beta1.ComponentType]batchMemberFixture, edit func(map[v1beta1.ComponentType]*ComponentObservation)) GroupTransition {
+	t.Helper()
+	group := ResolvedGroup{
+		Name: "0", Policy: policy, Components: components,
+		Pacing: v1beta1.CoordinationPacing{Type: v1beta1.CoordinationPacingRatioBalanced, RatioTolerancePercent: ptr.To(int32(20))},
+	}
+	isvc := batchService(batchGroupFixture{tolerance: ptr.To(int32(20)), components: group.Components, blueGreen: policy == v1beta1.CoordinationPolicyBlueGreen}, members)
+	pods := map[v1beta1.ComponentType]map[string]int32{}
+	for comp, m := range members {
+		pods[comp] = map[string]int32{batchRevision(comp, "old"): m.desired - m.promoted, batchRevision(comp, "target"): m.promoted}
+	}
+	obs, err := buildGroupObservation(context.Background(), batchClient(t, members), isvc, group, pods)
+	if err != nil {
+		t.Fatalf("observe the group: %v", err)
+	}
+	obs.OriginalReplicas = map[v1beta1.ComponentType]int32{}
+	byComponent := map[v1beta1.ComponentType]*ComponentObservation{}
+	for comp, m := range members {
+		co := obs.Components[comp]
+		byComponent[comp] = &co
+		obs.OriginalReplicas[comp] = m.desired
+	}
+	if edit != nil {
+		edit(byComponent)
+	}
+	for comp, co := range byComponent {
+		obs.Components[comp] = *co
+	}
+	return ComputeTransition(obs)
+}
+
+// TestComputeTransition_SkewSignalFollowsTheRatioGateIntoEveryPhase is the
+// operator's story: 12 engines beside 8 routers under maintainRatio at
+// tolerance 20, both SurgeThenDrain, 4 engines and 1 router on version 2,
+// every new pod Ready and the old pods still serving. The engine runs ahead
+// of the router by more than the tolerance, so the ratio gate holds its next
+// surge whatever the group reads: ScalingDown under RollingUpdate, Shifting
+// under BlueGreen, and Failed beside a router Instance whose surge ended
+// Failed. The group's skew signal says so in each of them, naming the
+// engine's surge start as the held move, so the event RatioSkewRejected and
+// the status field surgeHeldByRatio follow the hold as they do in Surging
+// and Waiting.
+func TestComputeTransition_SkewSignalFollowsTheRatioGateIntoEveryPhase(t *testing.T) {
+	t.Parallel()
+	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
+	cases := []struct {
+		name    string
+		policy  v1beta1.CoordinationPolicy
+		members map[v1beta1.ComponentType]batchMemberFixture
+		phase   v1beta1.CoordinationPhase
+	}{
+		{"between-two-steps-under-rollingupdate", rolling, skewPair(4, 1, 0), v1beta1.CoordinationPhaseScalingDown},
+		{"between-two-steps-under-bluegreen", blueGreen, skewPair(4, 1, 0), v1beta1.CoordinationPhaseShifting},
+		{"beside-a-failed-router-under-rollingupdate", rolling, skewPair(4, 1, 1), v1beta1.CoordinationPhaseFailed},
+		{"beside-a-failed-router-under-bluegreen", blueGreen, skewPair(4, 1, 1), v1beta1.CoordinationPhaseFailed},
+	}
+	engineHeld := []HeldStart{{Component: v1beta1.EngineComponent, Strategy: workloadtypes.UpdateStrategySurgeThenDrain}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc := batchService(batchGroupFixture{tolerance: ptr.To(int32(20)), components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.RouterComponent}, blueGreen: tc.policy == blueGreen}, tc.members)
+			allowed, gate, reason := batchGate(t, isvc, batchClient(t, tc.members), v1beta1.EngineComponent, workloadtypes.UpdateStrategySurgeThenDrain, 0)
+			if allowed || gate != v1beta1.RolloutHoldGateRatio || !strings.Contains(reason, "outpace") {
+				t.Fatalf("the gate answers allowed=%v gate=%q reason=%q, want the engine held by the lockstep", allowed, gate, reason)
+			}
+			tr := skewTransition(t, tc.policy, tc.members, nil)
+			if tr.Phase != tc.phase {
+				t.Fatalf("phase %s, want %s", tr.Phase, tc.phase)
+			}
+			if !tr.RatioSkewRejected {
+				t.Errorf("the group reads %s with the engine held by the ratio gate and raises no skew signal; RatioSkewRejected and surgeHeldByRatio would not be recorded", tr.Phase)
+			}
+			if !slices.Equal(tr.RatioHeldStarts, engineHeld) {
+				t.Errorf("the group names %v as held in %s, want the engine's surge start alone", tr.RatioHeldStarts, tr.Phase)
+			}
+		})
+	}
+}
+
+// TestComputeTransition_NoSkewSignalWhereNoStartCanBeAsked holds the signal
+// to the starts the gate can still be asked for. In Surging a level pair at
+// the start of the roll raises none; in Waiting the same lead raises it
+// while a router's new pod is not yet Ready. Where no start can be asked it
+// is never raised: a RollingUpdate group reading Shifting with every pod of
+// both members on version 2 and nothing converged yet, the same picture
+// under BlueGreen reading ScalingDown, a group at rest on a partition
+// (Staged), an Idle group, and a paused one. The held starts the signal
+// names are empty exactly when it is not raised.
+func TestComputeTransition_NoSkewSignalWhereNoStartCanBeAsked(t *testing.T) {
+	t.Parallel()
+	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
+	routerNewPodNotReady := func(m map[v1beta1.ComponentType]*ComponentObservation) {
+		m[v1beta1.RouterComponent].NewRevisionReadyPods--
+	}
+	allOnVersionTwo := func(m map[v1beta1.ComponentType]*ComponentObservation) {
+		for _, co := range m {
+			co.NewRevisionPods, co.NewRevisionReadyPods = co.TotalPods, co.TotalPods
+		}
+	}
+	staged := func(m map[v1beta1.ComponentType]*ComponentObservation) {
+		for _, co := range m {
+			co.Partition, co.AtDesiredShape = 1, true
+		}
+	}
+	cases := []struct {
+		name   string
+		policy v1beta1.CoordinationPolicy
+		edit   func(map[v1beta1.ComponentType]*ComponentObservation)
+		phase  v1beta1.CoordinationPhase
+		skew   bool
+	}{
+		{"surging-level-pair-no-skew", rolling, nil, v1beta1.CoordinationPhaseSurging, false},
+		{"waiting-engine-ahead-skew", rolling, routerNewPodNotReady, v1beta1.CoordinationPhaseWaiting, true},
+		{"shifting-nothing-left-to-start", rolling, allOnVersionTwo, v1beta1.CoordinationPhaseShifting, false},
+		{"scalingdown-nothing-left-to-start-under-bluegreen", blueGreen, allOnVersionTwo, v1beta1.CoordinationPhaseScalingDown, false},
+		{"staged-under-rollingupdate", rolling, staged, v1beta1.CoordinationPhaseStaged, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			members := skewPair(4, 1, 0)
+			if tc.phase == v1beta1.CoordinationPhaseSurging {
+				members = skewPair(0, 0, 0)
+			}
+			tr := skewTransition(t, tc.policy, members, tc.edit)
+			if tr.Phase != tc.phase {
+				t.Fatalf("phase %s, want %s", tr.Phase, tc.phase)
+			}
+			if tr.RatioSkewRejected != tc.skew {
+				t.Errorf("RatioSkewRejected=%v in %s, want %v", tr.RatioSkewRejected, tr.Phase, tc.skew)
+			}
+			if (len(tr.RatioHeldStarts) > 0) != tr.RatioSkewRejected {
+				t.Errorf("held starts %v beside RatioSkewRejected=%v in %s; the signal names a held start exactly when it is raised", tr.RatioHeldStarts, tr.RatioSkewRejected, tr.Phase)
+			}
+		})
+	}
+	t.Run("idle-and-paused-raise-none", func(t *testing.T) {
+		members := map[v1beta1.ComponentType]batchMemberFixture{
+			v1beta1.EngineComponent: {desired: 12, surge: "10%", strategy: v1beta1.UpdateStrategySurgeThenDrain, promoted: 12},
+			v1beta1.RouterComponent: {desired: 8, surge: "10%", strategy: v1beta1.UpdateStrategySurgeThenDrain, promoted: 8},
+		}
+		settled := func(m map[v1beta1.ComponentType]*ComponentObservation) {
+			for _, co := range m {
+				co.RolloutInFlight, co.AtDesiredShape = false, true
+			}
+		}
+		if tr := skewTransition(t, rolling, members, settled); tr.Phase != v1beta1.CoordinationPhaseIdle || tr.RatioSkewRejected || len(tr.RatioHeldStarts) > 0 {
+			t.Errorf("settled pair reads %s with RatioSkewRejected=%v held=%v, want Idle and no signal", tr.Phase, tr.RatioSkewRejected, tr.RatioHeldStarts)
+		}
+		obs := GroupObservation{PausedGlobal: true, Group: ResolvedGroup{Name: "0", Policy: rolling}}
+		if tr := ComputeTransition(obs); tr.Phase != v1beta1.CoordinationPhasePaused || tr.RatioSkewRejected || len(tr.RatioHeldStarts) > 0 {
+			t.Errorf("paused group reads %s with RatioSkewRejected=%v held=%v, want Paused and no signal", tr.Phase, tr.RatioSkewRejected, tr.RatioHeldStarts)
+		}
+	})
+}
+
+// The reported ratio counts serving instances during a surge.
+
+// The group's skew signal, the RatioSkewRejected event and its counter, on
+// an engine of gangs rolled under SurgeThenDrain beside a decoder, in one
+// rollingUpdate group that keeps their ratio within 20 percent. A gang's
+// replacement is a row of its own beside its source until the old gang
+// leaves, so the replica publishes 5 rows for 4 gangs and, once the
+// replacement serves, counts 5 serving. The signal reads the fleet in
+// Instances, as the replica-side gate does: the step it proposes for a
+// member is a share of the Instance count the spec asks for, and a
+// replacement gang serving beside its source counts once with that source.
+// A gang surge alone therefore raises no signal; a real skew still does.
+
+// skewGroup is the group of the engine and the decoder under maintainRatio
+// at tolerance 20 that names no budget, so the proposed step is the default
+// quarter.
+func skewGroup() ResolvedGroup {
+	tol := int32(20)
+	return ResolvedGroup{
+		Name:       "0",
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+		Policy:     v1beta1.CoordinationPolicyRollingUpdate,
+		Pacing:     v1beta1.CoordinationPacing{Type: v1beta1.CoordinationPacingRatioBalanced, RatioTolerancePercent: &tol},
+	}
+}
+
+// observeMember reads a member the way the coordination pass reads it: the
+// observation built from the replica's status, with the spec's count beside
+// it. The pod counts per revision only feed TotalPods, which the signal does
+// not read, so one pod per row on the current revision stands in for them.
+func observeMember(ir *v1beta1.InferenceReplica) ComponentObservation {
+	pods := map[string]int32{ir.Status.CurrentRevision: ir.Status.Replicas}
+	co := buildComponentObservation(&ir.Status, ir.Spec.Component, pods, 0)
+	co.SpecReplicas = specReplicasOf(ir)
+	return co
+}
+
+// skewSignal runs the group machine over the two members with the anchor at
+// 4:4 and reports the phase and whether the pass would raise the signal.
+func skewSignal(engine, decoder *v1beta1.InferenceReplica) GroupTransition {
+	return ComputeTransition(GroupObservation{
+		Group: skewGroup(),
+		Components: map[v1beta1.ComponentType]ComponentObservation{
+			v1beta1.EngineComponent:  observeMember(engine),
+			v1beta1.DecoderComponent: observeMember(decoder),
+		},
+		OriginalReplicas: map[v1beta1.ComponentType]int32{v1beta1.EngineComponent: 4, v1beta1.DecoderComponent: 4},
+	})
+}
+
+// replacementGangsServing marks every open pair's replacement gang as
+// serving beside its source, the moment before the old gang leaves, and
+// counts it the way the replica does.
+func replacementGangsServing(ir *v1beta1.InferenceReplica) *v1beta1.InferenceReplica {
+	for i := range ir.Status.InstanceStatuses {
+		row := &ir.Status.InstanceStatuses[i]
+		if row.Operation == nil || row.Operation.Step != workloadtypes.UpdateStepGangSurgeTarget {
+			continue
+		}
+		row.ReadyPodCount, row.ServingPodCount, row.AvailablePodCount = gangPods, gangPods, gangPods
+		ir.Status.ServingReplicas++
+		ir.Status.ReadyReplicas++
+	}
+	return ir
+}
+
+// sourceGangsLeaving takes every open pair's source gang out of rotation, the
+// window after the replacement took over and before it is promoted in the
+// source's place.
+func sourceGangsLeaving(ir *v1beta1.InferenceReplica) *v1beta1.InferenceReplica {
+	for i := range ir.Status.InstanceStatuses {
+		row := &ir.Status.InstanceStatuses[i]
+		if row.Operation == nil || row.Operation.Step != workloadtypes.UpdateStepSurge {
+			continue
+		}
+		row.ServingPodCount, row.AvailablePodCount = 0, 0
+		ir.Status.ServingReplicas--
+	}
+	return ir
+}
+
+// singlePodDecoder is a decoder of four single-pod Instances with promoted
+// of them already on the new version.
+func singlePodDecoder(promoted int32) *v1beta1.InferenceReplica {
+	return batchReplica(v1beta1.DecoderComponent, batchMemberFixture{desired: 4, strategy: v1beta1.UpdateStrategySurgeThenDrain, promoted: promoted})
+}
+
+// TestComputeTransition_AReplacementGangServingBesideItsSourceRaisesNoSkew
+// is the operator's story: 4 engine gangs of one leader and one worker
+// beside 4 decoders, in a group that keeps their ratio within 20 percent.
+// Version 2 is pushed under SurgeThenDrain. The first gang's replacement is
+// built as a row of its own and comes up serving beside its source, so the
+// replica publishes 5 rows and counts 5 serving for 4 gangs, and the decoder
+// has not moved yet. The fleet still serves 4 gangs beside 4 decoders, so the
+// group records no skew: the replacement and its source are one Instance,
+// and the step the signal proposes is a quarter of the 4 gangs the spec asks
+// for, not of the 5 rows. Once the old gang leaves rotation and before the
+// replacement is promoted in its place, the engine serves 4 again and the
+// answer is the same.
+func TestComputeTransition_AReplacementGangServingBesideItsSourceRaisesNoSkew(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		engine *v1beta1.InferenceReplica
+	}{
+		{name: "replacement-gang-serving-beside-its-source-5-rows", engine: replacementGangsServing(gangRollReplica(gangRollFixture{desired: 4, open: 1}))},
+		{name: "replacement-gang-not-yet-serving-5-rows", engine: gangRollReplica(gangRollFixture{desired: 4, open: 1})},
+		{name: "source-gang-left-replacement-not-yet-promoted-5-rows", engine: sourceGangsLeaving(replacementGangsServing(gangRollReplica(gangRollFixture{desired: 4, open: 1})))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := skewSignal(tc.engine, singlePodDecoder(0))
+			if tr.Phase != v1beta1.CoordinationPhaseSurging {
+				t.Fatalf("phase %s, want Surging: the first pair is open and nothing is promoted yet", tr.Phase)
+			}
+			if tr.RatioSkewRejected {
+				t.Errorf("the pass would raise RatioSkewRejected on 4 gangs serving beside 4 decoders; a gang surge alone is no skew (engine rows %d, serving %d)",
+					tc.engine.Status.Replicas, tc.engine.Status.ServingReplicas)
+			}
+		})
+	}
+}
+
+// TestComputeTransition_ARealSkewWithoutAGangSurgeStillRaisesTheSignal keeps
+// the signal where it belongs, on the same 4 gangs beside 4 decoders with no
+// gang surge open. With 2 gangs already on version 2 and no decoder moved,
+// the engine runs ahead of the decoder by half its count, past the tolerance
+// of a fifth, and the signal says so. With one gang's pods down and no surge
+// open, 3 gangs serve beside 4 decoders, and the decoder's next step would
+// widen the gap to 3:5, so the signal says so as well.
+func TestComputeTransition_ARealSkewWithoutAGangSurgeStillRaisesTheSignal(t *testing.T) {
+	t.Parallel()
+	gangDown := gangRollReplica(gangRollFixture{desired: 4})
+	gangDown.Status.InstanceStatuses[0].ServingPodCount, gangDown.Status.InstanceStatuses[0].AvailablePodCount = 0, 0
+	gangDown.Status.ServingReplicas--
+	cases := []struct {
+		name   string
+		engine *v1beta1.InferenceReplica
+	}{
+		{name: "two-gangs-on-the-new-version-ahead-of-the-decoder", engine: gangRollReplica(gangRollFixture{desired: 4, promoted: 2})},
+		{name: "one-gang-down-the-decoder-step-would-widen-the-gap", engine: gangDown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := skewSignal(tc.engine, singlePodDecoder(0))
+			if tr.Phase != v1beta1.CoordinationPhaseSurging {
+				t.Fatalf("phase %s, want Surging: the decoder has no Instance on the new version", tr.Phase)
+			}
+			if !tr.RatioSkewRejected {
+				t.Errorf("the pass would raise no RatioSkewRejected; the skew is real (engine rows %d, serving %d, on the new version %d)",
+					tc.engine.Status.Replicas, tc.engine.Status.ServingReplicas, tc.engine.Status.UpdatedReplicas)
+			}
+		})
+	}
+}
+
+// A member with no remaining starts cannot be waiting to start.
+
+// The group's skew signal names a member only while the ratio gate may still
+// be asked about a start of it. A member that keeps its template, one whose
+// movable Instances are all on the target and one resting at its partition
+// have no next start, so a change of one member alone, or the tail of a roll
+// one side finished first, writes no surgeHeldByRatio and records no
+// RatioSkewRejected.
+
+// prefillDecodeSurge is the reference pair the band and the lockstep pace
+// on their own: 12 prefill beside 8 decode, both SurgeThenDrain at maxSurge
+// 10 percent under maintainRatio at tolerance 20, with the given Instances
+// on version 2 on each side.
+func prefillDecodeSurge(enginePromoted, decoderPromoted int32) map[v1beta1.ComponentType]batchMemberFixture {
+	surge := v1beta1.UpdateStrategySurgeThenDrain
+	return map[v1beta1.ComponentType]batchMemberFixture{
+		v1beta1.EngineComponent:  {desired: 12, surge: "10%", strategy: surge, promoted: enginePromoted},
+		v1beta1.DecoderComponent: {desired: 8, surge: "10%", strategy: surge, promoted: decoderPromoted},
+	}
+}
+
+// withRouter adds 4 routers, SurgeThenDrain at maxSurge 10 percent, with
+// the given Instances on version 2.
+func withRouter(members map[v1beta1.ComponentType]batchMemberFixture, promoted int32) map[v1beta1.ComponentType]batchMemberFixture {
+	members[v1beta1.RouterComponent] = batchMemberFixture{desired: 4, surge: "10%", strategy: v1beta1.UpdateStrategySurgeThenDrain, promoted: promoted}
+	return members
+}
+
+// standing marks the named members as keeping their template, the way the
+// pass observes a member whose replica rests: no roll in flight and every
+// Instance on the one revision it runs and serving.
+func standing(comps ...v1beta1.ComponentType) func(map[v1beta1.ComponentType]*ComponentObservation) {
+	return func(m map[v1beta1.ComponentType]*ComponentObservation) {
+		for _, c := range comps {
+			co := m[c]
+			co.RolloutInFlight, co.AtDesiredShape = false, true
+			co.NewRevisionPods, co.NewRevisionReadyPods, co.ServingPods = co.TotalPods, co.TotalPods, co.TotalPods
+		}
+	}
+}
+
+// standingScaledUp marks the engine as keeping its template with a scale-up
+// of two Instances pending: 14 asked for, 12 on the one revision it runs.
+func standingScaledUp(m map[v1beta1.ComponentType]*ComponentObservation) {
+	standing(v1beta1.EngineComponent)(m)
+	m[v1beta1.EngineComponent].SpecReplicas = 14
+}
+
+// restingAtPartition marks the engine as resting at a partition of four:
+// eight Instances on version 2, the four the partition holds on version 1,
+// the replica's current revision still version 1.
+func restingAtPartition(m map[v1beta1.ComponentType]*ComponentObservation) {
+	m[v1beta1.EngineComponent].Partition, m[v1beta1.EngineComponent].AtDesiredShape = 4, true
+}
+
+// TestComputeTransition_AMemberWithNoStartLeftIsNeverNamedHeld is the
+// operator's story: 12 prefill beside 8 decode under maintainRatio at
+// tolerance 20, both SurgeThenDrain, and the decode image alone is pushed.
+// The prefill side keeps its template, so its progress reads 12 of 12 and
+// the lockstep would hold its next surge start against a decoder at 0 of 8,
+// a start no replica will ever ask for. The group names no held start and
+// the service writes no surgeHeldByRatio, whichever member stands and under
+// either policy; the same holds for a side that finished while its peer
+// trails, for one resting at its partition and for a standing side with a
+// scale-up pending. A member with a start left that runs ahead is still
+// named.
+func TestComputeTransition_AMemberWithNoStartLeftIsNeverNamedHeld(t *testing.T) {
+	t.Parallel()
+	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
+	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
+	pair := []v1beta1.ComponentType{eng, dec}
+	trio := []v1beta1.ComponentType{eng, dec, rtr}
+	engineSurge := []HeldStart{{Component: eng, Strategy: workloadtypes.UpdateStrategySurgeThenDrain}}
+	cases := []struct {
+		name       string
+		policy     v1beta1.CoordinationPolicy
+		components []v1beta1.ComponentType
+		members    map[v1beta1.ComponentType]batchMemberFixture
+		edit       func(map[v1beta1.ComponentType]*ComponentObservation)
+		phase      v1beta1.CoordinationPhase
+		held       []HeldStart
+	}{
+		{"decoder-changes-alone-under-rollingupdate", rolling, pair, prefillDecodeSurge(12, 0), standing(eng), v1beta1.CoordinationPhaseSurging, nil},
+		{"decoder-changes-alone-under-bluegreen", blueGreen, pair, prefillDecodeSurge(12, 0), standing(eng), v1beta1.CoordinationPhaseSurging, nil},
+		{"engine-changes-alone-the-decoder-standing", rolling, pair, prefillDecodeSurge(0, 8), standing(dec), v1beta1.CoordinationPhaseSurging, nil},
+		{"engine-standing-with-a-scale-up-pending", rolling, pair, prefillDecodeSurge(12, 0), standingScaledUp, v1beta1.CoordinationPhaseSurging, nil},
+		{"router-changes-alone-in-a-three-member-group", rolling, trio, withRouter(prefillDecodeSurge(12, 8), 0), standing(eng, dec), v1beta1.CoordinationPhaseSurging, nil},
+		{"engine-finished-while-the-decoder-trails-under-rollingupdate", rolling, pair, prefillDecodeSurge(12, 1), nil, v1beta1.CoordinationPhaseScalingDown, nil},
+		{"engine-finished-while-the-decoder-trails-under-bluegreen", blueGreen, pair, prefillDecodeSurge(12, 1), nil, v1beta1.CoordinationPhaseShifting, nil},
+		{"engine-resting-at-its-partition-beside-the-trailing-decoder", rolling, pair, prefillDecodeSurge(8, 1), restingAtPartition, v1beta1.CoordinationPhaseScalingDown, nil},
+		{"engine-ahead-with-starts-left-is-named", rolling, pair, prefillDecodeSurge(4, 0), nil, v1beta1.CoordinationPhaseSurging, engineSurge},
+		{"a-standing-router-hides-no-lead-of-the-pair", rolling, trio, withRouter(prefillDecodeSurge(4, 0), 4), standing(rtr), v1beta1.CoordinationPhaseSurging, engineSurge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := skewTransitionOver(t, tc.policy, tc.components, tc.members, tc.edit)
+			if tr.Phase != tc.phase {
+				t.Fatalf("phase %s, want %s", tr.Phase, tc.phase)
+			}
+			if tr.RatioSkewRejected != (len(tc.held) > 0) {
+				t.Errorf("RatioSkewRejected=%v in %s, want %v: the signal names a member only while a start of it may still be asked", tr.RatioSkewRejected, tr.Phase, len(tc.held) > 0)
+			}
+			if !slices.Equal(tr.RatioHeldStarts, tc.held) {
+				t.Errorf("held starts %v in %s, want %v", tr.RatioHeldStarts, tr.Phase, tc.held)
+			}
+		})
+	}
+}
+
+// An observation records whether a member has instances left to update.
+
+// TestComponentObservation_StartsRemain reads the one rule the signal
+// applies per member: a roll in flight with an Instance beyond the partition
+// not yet on the target.
+func TestComponentObservation_StartsRemain(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		obs  ComponentObservation
+		want bool
+	}{
+		{"keeps its template", ComponentObservation{SpecReplicas: 12, NewRevisionPods: 12}, false},
+		{"rolling with Instances left", ComponentObservation{RolloutInFlight: true, SpecReplicas: 12, NewRevisionPods: 4}, true},
+		{"rolling with every Instance on the target", ComponentObservation{RolloutInFlight: true, SpecReplicas: 12, NewRevisionPods: 12}, false},
+		{"resting at its partition", ComponentObservation{RolloutInFlight: true, SpecReplicas: 12, Partition: 4, NewRevisionPods: 8}, false},
+		{"one movable Instance left under a partition", ComponentObservation{RolloutInFlight: true, SpecReplicas: 12, Partition: 4, NewRevisionPods: 7}, true},
+		{"spec not yet observed, rows count", ComponentObservation{RolloutInFlight: true, DesiredReplicas: 3, NewRevisionPods: 2}, true},
+		{"scaled below its promoted count", ComponentObservation{RolloutInFlight: true, SpecReplicas: 6, NewRevisionPods: 7}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.obs.startsRemain(); got != tc.want {
+				t.Errorf("startsRemain=%v, want %v", got, tc.want)
+			}
+		})
+	}
 }

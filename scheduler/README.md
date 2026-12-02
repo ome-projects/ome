@@ -8,7 +8,7 @@ plugins.
 
 Building the Kubernetes scheduler as a library requires importing
 `k8s.io/kubernetes`, which needs the staging `replace` block in `go.mod` (pinning
-every `k8s.io/*` to the target Kubernetes version — currently 1.35). That block,
+every staging module to the matching Kubernetes libraries). That block,
 and the large transitive graph it pulls in, would poison the root
 `sigs.k8s.io/ome` module (which pins k8s via controller-runtime on a
 different cadence). So the scheduler is its **own module**, pinned and bumped
@@ -54,6 +54,35 @@ export KUBEBUILDER_ASSETS="$(../bin/setup-envtest use "$(cat ../.envtest-k8s-ver
 go test ./test/integration/... -v
 ```
 
+## One image for Kubernetes 1.35, 1.36 and 1.37
+
+The image contains two static executables built from this module's source.
+`/ome-scheduler` is the image entrypoint and uses `go.mod` (Kubernetes 1.35.4).
+The chart runs it on 1.35 and 1.36 API servers. On 1.37 it selects
+`/ome-scheduler-kube137`, built with `kube137.mod` (Kubernetes 1.37.2).
+A scheduler can be [one minor older than the API server, but not newer](https://kubernetes.io/releases/version-skew-policy/#kube-scheduler-kube-controller-manager-and-cloud-controller-manager).
+Both executables use the same OMEGangPack plugin and external PodGroup API.
+
+The chart selects at render time. When a 1.36 control plane is upgraded to
+1.37, re-render and sync the chart to switch the Deployment. An offline
+renderer can pass the destination's `--kube-version` or explicitly select
+`scheduler.binaryVersion`. See the [chart](../charts/ome-scheduler/README.md).
+
+To build the 1.37 executable and run its suite, start in `scheduler/`. Point
+`KUBEBUILDER_ASSETS` at local etcd and Kubernetes 1.37.2 API server binaries.
+The `kube137` tag registers the 1.37 plugin and selects its test adapters. On
+1.37, clearing a pending Pod's nominated node is reported as a deletion. The
+plugin ignores this notification for that same Pod: it freed no capacity for
+itself. Other Pods and actual capacity changes keep the usual queueing hints.
+Use an absolute module path
+because the integration harness starts a child `go list` to locate the CRD.
+
+```sh
+CGO_ENABLED=0 go build -mod=readonly -modfile=kube137.mod -tags=kube137 -o bin/ome-scheduler-kube137 ./cmd/ome-scheduler-kube137
+export GOFLAGS="-mod=readonly -modfile=$PWD/kube137.mod -tags=kube137"
+go test -race ./... -count=1
+```
+
 ## Status
 
 The placement loop is live end to end: `PreFilter` best-fits and
@@ -97,11 +126,10 @@ freed domain. Covered by the `TestGangPreemption*` cases in
 
 ## Version policy
 
-Pinned to the target Kubernetes minor version (currently 1.35 →
-`k8s.io/kubernetes v1.35.4`). The plugin framework API changes between k8s
-minors, so version bumps are deliberate, reviewed changes: regenerate the
-`replace` block from the matching `sigs.k8s.io/scheduler-plugins` release.
-Kubernetes 1.35 currently requires the published `v0.35.4-devel` tag because no
-stable scheduler-plugins v0.35 tag is available; note the supply-chain caveat:
-`v0.35.4-devel` is a pre-release tag — move to the stable scheduler-plugins
-v0.35 tag when one is published.
+The two module files hold the scheduler libraries at 1.35.4 and 1.37.2.
+The plugin framework API changes between minors; update the staging `replace`
+entries together and test each supported binary and API server combination.
+Both use the same external PodGroup types and clients from the
+`scheduler-plugins v0.35.4-devel` dependency. Note the supply-chain caveat:
+`v0.35.4-devel` is a pre-release tag. Moving both module files to a stable
+scheduler-plugins release is a deliberate, reviewed change of its own.
