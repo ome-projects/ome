@@ -589,7 +589,7 @@ func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
 	// End-to-end through ParseModelConfigFromFiles: config.json (no
 	// quantization_config) + hf_quant_config.json (NVFP4) + a synthetic
 	// safetensors file with one packed U8 tensor + one excluded F16
-	// tensor + one scale. Verify the resulting metadata.ModelParameterSize
+	// tensor + block and scalar scales. Verify the resulting metadata.ModelParameterSize
 	// reflects the quant-aware count, not the legacy naive sum.
 	logger := zap.NewNop().Sugar()
 	parser := &ModelConfigParser{
@@ -600,17 +600,20 @@ func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
 	// Tensors:
 	//   layers.0.self_attn.k_proj.weight: F16 [4, 8] = 32 params, EXCLUDED → naive
 	//   layers.30.mlp.gate_proj.weight:   U8  [8, 8] = 64 storage, NVFP4 → ×2 = 128 logical
-	//   layers.30.mlp.gate_proj.weight_scale: F32 [8] = scale, SKIPPED
+	//   The F32 block scales and scalar scale occupy 36 bytes together.
 	// Quant-aware total: 32 + 128 = 160. Legacy naive: 32 + 64 + 8 = 104.
 	safetensorsBytes := safetensorsHeaderBytesForTest(t, map[string]map[string]any{
 		"model.layers.0.self_attn.k_proj.weight": {
 			"shape": []int64{4, 8}, "dtype": "F16", "data_offsets": []int64{0, 64},
 		},
 		"model.layers.30.mlp.gate_proj.weight": {
-			"shape": []int64{8, 8}, "dtype": "U8", "data_offsets": []int64{0, 64},
+			"shape": []int64{8, 8}, "dtype": "U8", "data_offsets": []int64{64, 128},
 		},
 		"model.layers.30.mlp.gate_proj.weight_scale": {
-			"shape": []int64{8}, "dtype": "F32", "data_offsets": []int64{0, 32},
+			"shape": []int64{8}, "dtype": "F32", "data_offsets": []int64{128, 160},
+		},
+		"model.layers.30.mlp.gate_proj.weight_scale_2": {
+			"shape": []int64{}, "dtype": "F32", "data_offsets": []int64{160, 164},
 		},
 	})
 
@@ -638,7 +641,7 @@ func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
 		"sanity: spec.Quantization should also be set from the same hf_quant_config.json")
 	var snapshot modelConfigurationSnapshot
 	require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
-	assert.Equal(t, int64(128), snapshot.ModelSizeBytes) // 32 F16 weights + 128 NVFP4 weights.
+	assert.Equal(t, int64(164), snapshot.ModelSizeBytes) // 64 F16 bytes + 64 NVFP4 bytes + 36 scale bytes.
 }
 
 func TestParseModelConfigMixedPrecisionWeightSize(t *testing.T) {

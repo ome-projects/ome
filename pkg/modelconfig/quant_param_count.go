@@ -206,14 +206,14 @@ func CountTensorParams(name string, shape []int64, dtype string, quantConfig *HF
 	return params
 }
 
-// classifyTensorParams returns the logical count and whether the tensor keeps
-// its stored precision under the model's module exclusions.
-func classifyTensorParams(name string, count int64, dtype string, quantConfig *HFQuantConfig) (params int64, excluded bool) {
+// classifyTensorParams returns the logical count and whether to size the
+// tensor at its stored precision (excluded weights and quantization metadata).
+func classifyTensorParams(name string, count int64, dtype string, quantConfig *HFQuantConfig) (params int64, useStoredSize bool) {
 	if quantConfig == nil {
 		return count, false
 	}
 	if IsScaleTensor(name) {
-		return 0, false
+		return 0, true
 	}
 	if IsExcludedTensor(name, quantConfig.Quantization.ExcludeModules) {
 		return count, true

@@ -36,17 +36,17 @@ type SafetensorsFileInput struct {
 type SafetensorsWeights struct {
 	ParameterCount int64
 	excludedParams int64
-	excludedBytes  int64
+	storedBytes    int64 // Excluded weights and quantization metadata.
 }
 
-// EstimateSizeBytes combines the stored bytes of excluded weights with the
-// estimated size of the remaining weights at the configured precision.
+// EstimateSizeBytes adds the stored bytes of excluded weights and quantization
+// metadata to the estimated size of the quantized weights.
 func (w SafetensorsWeights) EstimateSizeBytes(dtype string, quantConfig *HFQuantConfig) int64 {
 	remainingBytes := EstimateModelSizeBytesWithQuantConfig(w.ParameterCount-w.excludedParams, dtype, quantConfig)
-	if remainingBytes < 0 || remainingBytes > math.MaxInt64-w.excludedBytes {
+	if remainingBytes < 0 || remainingBytes > math.MaxInt64-w.storedBytes {
 		return 0
 	}
-	return w.excludedBytes + remainingBytes
+	return w.storedBytes + remainingBytes
 }
 
 type safetensorsCounter struct {
@@ -296,9 +296,9 @@ func (c safetensorsCounter) countHeader(headerBytes []byte, label string) (int64
 	}
 
 	var raw map[string]struct {
-		Shape       []int64  `json:"shape"`
-		Dtype       string   `json:"dtype"`
-		DataOffsets [2]int64 `json:"data_offsets"`
+		Shape       []int64         `json:"shape"`
+		Dtype       string          `json:"dtype"`
+		DataOffsets json.RawMessage `json:"data_offsets"`
 	}
 
 	if err := json.Unmarshal(headerBytes, &raw); err != nil {
@@ -311,7 +311,7 @@ func (c safetensorsCounter) countHeader(headerBytes []byte, label string) (int64
 			continue
 		}
 		// Validate the storage shape before applying any packing factor.
-		if len(tensor.Shape) == 0 {
+		if tensor.Shape == nil {
 			continue
 		}
 		var dimProduct int64 = 1
@@ -327,31 +327,59 @@ func (c safetensorsCounter) countHeader(headerBytes []byte, label string) (int64
 			dimProduct *= dim
 		}
 
-		count, excluded := classifyTensorParams(tensorName, dimProduct, tensor.Dtype, c.quantConfig)
-		if count == 0 {
-			continue
+		count, useStoredSize := classifyTensorParams(tensorName, dimProduct, tensor.Dtype, c.quantConfig)
+		if len(tensor.Shape) == 0 {
+			// Keep the existing logical count for scalars. A scalar scale still stores one element.
+			count = 0
 		}
 		if total > math.MaxInt64-count {
 			return 0, fmt.Errorf("parameter count overflow in '%s': total would exceed maximum value", label)
 		}
 		total += count
-		if c.weights == nil || !excluded {
+		if c.weights == nil || !useStoredSize {
 			continue
 		}
-		// Offsets give the stored size, including for header-only object reads.
-		start, end := tensor.DataOffsets[0], tensor.DataOffsets[1]
-		if start < 0 || end <= start {
-			continue
+		size, ok := tensorStorageBytes(dimProduct, tensor.Dtype, tensor.DataOffsets)
+		if !ok || c.weights.storedBytes > math.MaxInt64-size {
+			return 0, fmt.Errorf("stored tensor size overflow for %q in %s", tensorName, label)
 		}
-		size := end - start
-		if c.weights.excludedBytes > math.MaxInt64-size {
-			return 0, fmt.Errorf("excluded weight size overflow in %s", label)
-		}
-		c.weights.excludedBytes += size
+		c.weights.storedBytes += size
 		c.weights.excludedParams += count
 	}
 
 	return total, nil
+}
+
+// A known storage dtype and shape determine the payload size even if the
+// offsets are missing or inconsistent. For newer dtypes use the recorded span.
+func tensorStorageBytes(elements int64, dtype string, rawOffsets json.RawMessage) (int64, bool) {
+	var bytesPerElement int64
+	switch strings.ToUpper(dtype) {
+	case "F4":
+		return elements/2 + elements%2, true
+	case "F6_E2M3", "F6_E3M2":
+		// Four 6-bit elements occupy three bytes. Round up a partial group.
+		return elements/4*3 + (elements%4*6+7)/8, true
+	case "BOOL", "U8", "I8", "F8_E4M3", "F8_E5M2", "F8_E8M0", "F8_E4M3FNUZ", "F8_E5M2FNUZ":
+		bytesPerElement = 1
+	case "BF16", "F16", "I16", "U16":
+		bytesPerElement = 2
+	case "F32", "I32", "U32":
+		bytesPerElement = 4
+	case "F64", "C64", "I64", "U64":
+		bytesPerElement = 8
+	default:
+		var offsets []int64
+		if json.Unmarshal(rawOffsets, &offsets) == nil && len(offsets) == 2 && offsets[0] >= 0 && offsets[1] > offsets[0] {
+			return offsets[1] - offsets[0], true
+		}
+		size := EstimateModelSizeBytes(elements, dtype)
+		return size, size >= 0
+	}
+	if elements > math.MaxInt64/bytesPerElement {
+		return 0, false
+	}
+	return elements * bytesPerElement, true
 }
 
 // ParseSafetensorsIndex parses model.safetensors.index.json for
