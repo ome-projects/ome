@@ -89,8 +89,8 @@ func (p *ModelConfigParser) ParseModelConfig(modelDir string, baseModel *v1beta1
 		return nil, fmt.Errorf("no model_index.json or config.json found in %s", modelDir)
 	}
 	quantConfig := resolveQuantConfig(standaloneQuantConfig, hfModel)
-	parameterCount := p.quantAwareParameterCount(modelConfigPath, quantConfig)
-	return p.finishParse(hfModel, quantConfig, parameterCount, baseModel, clusterBaseModel), nil
+	weights := p.quantAwareWeights(modelConfigPath, quantConfig)
+	return p.finishParse(hfModel, quantConfig, weights, baseModel, clusterBaseModel), nil
 }
 
 // ParseModelConfigFromFiles parses model metadata from an explicit set
@@ -141,15 +141,15 @@ func (p *ModelConfigParser) ParseModelConfigFromFiles(ctx context.Context, files
 	}
 	quantConfig := resolveQuantConfig(standaloneQuantConfig, hfModel)
 
-	var parameterCount *int64
+	var weights *modelconfig.SafetensorsWeights
 	if len(safetensorsFiles) > 0 {
-		count, perr := modelconfig.FindAndParseSafetensorsFilesWithQuantConfig(safetensorsFiles, quantConfig)
+		parsed, perr := modelconfig.ReadSafetensorsWeightsFromFiles(safetensorsFiles, quantConfig)
 		if perr != nil {
 			return nil, fmt.Errorf("parse safetensors metadata from file inputs: %w", perr)
 		}
-		parameterCount = &count
+		weights = &parsed
 	}
-	return p.finishParse(hfModel, quantConfig, parameterCount, baseModel, clusterBaseModel), nil
+	return p.finishParse(hfModel, quantConfig, weights, baseModel, clusterBaseModel), nil
 }
 
 // resolveQuantConfig selects the quantization config used for the parameter
@@ -164,28 +164,27 @@ func resolveQuantConfig(standalone *modelconfig.HFQuantConfig, hfModel modelconf
 	return hfModel.GetHFQuantConfig()
 }
 
-// quantAwareParameterCount counts the safetensors beside configPath with
+// quantAwareWeights reads the weights beside configPath with
 // the resolved quantization config, including any standalone override.
 // It returns nil when there is no quantization config or counting fails.
-func (p *ModelConfigParser) quantAwareParameterCount(configPath string, quantConfig *modelconfig.HFQuantConfig) *int64 {
+func (p *ModelConfigParser) quantAwareWeights(configPath string, quantConfig *modelconfig.HFQuantConfig) *modelconfig.SafetensorsWeights {
 	if quantConfig == nil || configPath == "" {
 		return nil
 	}
-	count, err := modelconfig.FindAndParseSafetensorsWithQuantConfig(configPath, quantConfig)
-	if err != nil || count <= 0 {
+	weights, err := modelconfig.ReadSafetensorsWeights(configPath, quantConfig)
+	if err != nil || weights.ParameterCount <= 0 {
 		return nil
 	}
 	p.logger.Debugw("using quant-aware safetensors count",
-		"count", count, "algo", quantConfig.Quantization.QuantAlgo)
-	return &count
+		"count", weights.ParameterCount, "algo", quantConfig.Quantization.QuantAlgo)
+	return &weights
 }
 
 // finishParse turns a parsed config into the model's metadata, writes the
 // quantization read from quantConfig and fills the unset spec fields of
-// the model the caller passed. A non-nil parameterCount replaces the
-// config's own count.
-func (p *ModelConfigParser) finishParse(hfModel modelconfig.HuggingFaceModel, quantConfig *modelconfig.HFQuantConfig, parameterCount *int64, baseModel *v1beta1.BaseModel, clusterBaseModel *v1beta1.ClusterBaseModel) *ModelMetadata {
-	metadata := p.extractModelMetadata(hfModel, quantConfig, parameterCount)
+// the model the caller passed.
+func (p *ModelConfigParser) finishParse(hfModel modelconfig.HuggingFaceModel, quantConfig *modelconfig.HFQuantConfig, weights *modelconfig.SafetensorsWeights, baseModel *v1beta1.BaseModel, clusterBaseModel *v1beta1.ClusterBaseModel) *ModelMetadata {
+	metadata := p.extractModelMetadata(hfModel, quantConfig, weights)
 	applyQuantizationFromConfig(&metadata, quantConfig, p.logger)
 	p.updateParsedModelMetadata(baseModel, clusterBaseModel, metadata)
 	return &metadata
@@ -435,21 +434,17 @@ func (p *ModelConfigParser) loadHFQuantConfig(modelDir string) *modelconfig.HFQu
 	return cfg
 }
 
-// extractModelMetadata reads the metadata of a parsed config. A non-nil
-// parameterCountOverride replaces the config's own count for the weight
-// size estimate. The resolved quantConfig supplies the weight precision.
-func (p *ModelConfigParser) extractModelMetadata(hfModel modelconfig.HuggingFaceModel, quantConfig *modelconfig.HFQuantConfig, parameterCountOverride *int64) ModelMetadata {
+// extractModelMetadata prefers safetensors weight metadata when available.
+func (p *ModelConfigParser) extractModelMetadata(hfModel modelconfig.HuggingFaceModel, quantConfig *modelconfig.HFQuantConfig, weights *modelconfig.SafetensorsWeights) ModelMetadata {
 	var diffusionModel *modelconfig.DiffusionPipelineSpec
 	if dm, ok := hfModel.(modelconfig.HuggingFaceDiffusionModel); ok {
 		diffusionModel = dm.GetDiffusionModel()
 	}
 
-	var parameterCount int64
-	if parameterCountOverride != nil {
-		parameterCount = *parameterCountOverride
-	} else {
-		parameterCount = hfModel.GetParameterCount()
+	if weights == nil {
+		weights = &modelconfig.SafetensorsWeights{ParameterCount: hfModel.GetParameterCount()}
 	}
+	parameterCount := weights.ParameterCount
 
 	metadata := ModelMetadata{
 		ModelType:          hfModel.GetModelType(),
@@ -460,7 +455,7 @@ func (p *ModelConfigParser) extractModelMetadata(hfModel modelconfig.HuggingFace
 	}
 	p.populateFormatAndFramework(&metadata, hfModel, diffusionModel)
 
-	modelSizeBytes := modelconfig.EstimateModelSizeBytesWithQuantConfig(parameterCount, hfModel.GetTorchDtype(), quantConfig)
+	modelSizeBytes := weights.EstimateSizeBytes(hfModel.GetTorchDtype(), quantConfig)
 	configJSON, err := marshalModelConfiguration(hfModel, parameterCount, modelSizeBytes)
 	if err != nil {
 		p.logger.Warnw("marshal model configuration failed", "error", err)

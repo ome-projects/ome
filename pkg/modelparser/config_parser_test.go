@@ -636,6 +636,43 @@ func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
 		"hf_quant_config.json + NVFP4 + excluded module + scale tensor must yield quant-aware count, not naive sum")
 	assert.Equal(t, v1beta1.ModelQuantizationNVFP4, metadata.Quantization,
 		"sanity: spec.Quantization should also be set from the same hf_quant_config.json")
+	var snapshot modelConfigurationSnapshot
+	require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
+	assert.Equal(t, int64(128), snapshot.ModelSizeBytes) // 32 F16 weights + 128 NVFP4 weights.
+}
+
+func TestParseModelConfigMixedPrecisionWeightSize(t *testing.T) {
+	parser := NewModelConfigParser(zap.NewNop().Sugar())
+	files := []ModelConfigFileInput{
+		{Path: DefaultConfigFileName, Data: []byte(`{"model_type":"llama","dtype":"float32",
+			"quantization_config":{"quant_method":"gptq","bits":8,"modules_to_not_convert":["lm_head"]}}`)},
+		{Path: modelconfig.SafetensorsIndexFileName, Data: []byte(`{"weight_map":{
+			"proj.qweight":"a.safetensors","lm_head.weight":"b.safetensors"}}`)},
+		{Path: "a.safetensors", Data: safetensorsHeaderBytesForTest(t, map[string]map[string]any{
+			"proj.qweight": {"shape": []int64{25}, "dtype": "I32", "data_offsets": []int64{0, 100}},
+		})},
+		{Path: "b.safetensors", Data: safetensorsHeaderBytesForTest(t, map[string]map[string]any{
+			"lm_head.weight": {"shape": []int64{100}, "dtype": "BF16", "data_offsets": []int64{0, 200}},
+		})},
+	}
+	dir := t.TempDir()
+	for _, file := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file.Path), file.Data, 0o600))
+	}
+	model, err := modelconfig.LoadModelConfig(filepath.Join(dir, DefaultConfigFileName))
+	require.NoError(t, err)
+	assert.Equal(t, int64(300), model.GetModelSizeBytes())
+
+	fromDir, err := parser.ParseModelConfig(dir, nil, nil)
+	require.NoError(t, err)
+	fromFiles, err := parser.ParseModelConfigFromFiles(context.Background(), files, nil, nil)
+	require.NoError(t, err)
+	for _, metadata := range []*ModelMetadata{fromDir, fromFiles} {
+		var snapshot modelConfigurationSnapshot
+		require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
+		assert.Equal(t, "200", metadata.ModelParameterSize)
+		assert.Equal(t, int64(300), snapshot.ModelSizeBytes) // 100 packed INT8 + 100 excluded BF16.
+	}
 }
 
 func TestParseModelConfigDir_HFQuantConfigFallbackFromDisk(t *testing.T) {

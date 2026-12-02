@@ -60,6 +60,10 @@ func (c *GenericModelConfig) GetParameterCount() int64 {
 		}
 	}
 
+	return c.estimatedParameterCount()
+}
+
+func (c *GenericModelConfig) estimatedParameterCount() int64 {
 	if c.HiddenSize > 0 && c.NumHiddenLayers > 0 {
 		if c.NRoutedExperts > 0 {
 			return estimateMoEParams(c.HiddenSize, c.NumHiddenLayers, c.IntermediateSize,
@@ -335,7 +339,14 @@ func (c *GenericModelConfig) GetCapabilities() []Capability {
 }
 
 func (c *GenericModelConfig) GetModelSizeBytes() int64 {
-	return EstimateModelSizeBytesWithQuantConfig(c.GetParameterCount(), c.TorchDtype, c.GetHFQuantConfig())
+	quant := c.GetHFQuantConfig()
+	if c.ConfigPath != "" {
+		weights, err := ReadSafetensorsWeights(c.ConfigPath, quant)
+		if err == nil && weights.ParameterCount > 0 {
+			return weights.EstimateSizeBytes(c.TorchDtype, quant)
+		}
+	}
+	return EstimateModelSizeBytesWithQuantConfig(c.estimatedParameterCount(), c.TorchDtype, quant)
 }
 
 // parseGenericModelConfig dispatches between transformer config.json

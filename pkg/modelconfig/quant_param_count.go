@@ -202,18 +202,25 @@ func CountTensorParams(name string, shape []int64, dtype string, quantConfig *HF
 		count *= dim
 	}
 
+	params, _ := classifyTensorParams(name, count, dtype, quantConfig)
+	return params
+}
+
+// classifyTensorParams returns the logical count and whether the tensor keeps
+// its stored precision under the model's module exclusions.
+func classifyTensorParams(name string, count int64, dtype string, quantConfig *HFQuantConfig) (params int64, excluded bool) {
 	if quantConfig == nil {
-		return count
+		return count, false
 	}
 	if IsScaleTensor(name) {
-		return 0
+		return 0, false
 	}
 	if IsExcludedTensor(name, quantConfig.Quantization.ExcludeModules) {
-		return count
+		return count, true
 	}
 	factor := QuantPackingFactor(quantConfig.Quantization.QuantAlgo, dtype)
 	if factor > 1 && count > math.MaxInt64/factor {
-		return 0
+		return 0, false
 	}
-	return count * factor
+	return count * factor, false
 }
