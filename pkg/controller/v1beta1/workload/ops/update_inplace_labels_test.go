@@ -4,10 +4,8 @@ import (
 	"context"
 	"testing"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
@@ -20,37 +18,6 @@ import (
 // foreign labels are left alone, and the workload's own labels stand.
 
 const tierLabel = "example.com/tier"
-
-// labelRoll is a single-pod Instance, Ready and serving, whose running and
-// target revisions record the same image under previous and target: a
-// metadata-only diff an in-place step applies without replacing a container.
-type labelRoll struct {
-	isvc   *v1beta1.InferenceService
-	pod    *corev1.Pod
-	c      client.Client
-	target *appsv1.ControllerRevision
-	spec   *corev1.PodSpec
-	plan   workload.ComponentPlan
-}
-
-func newLabelRoll(t *testing.T, podLabels, podAnnotations map[string]string, previous, target *metav1.ObjectMeta) *labelRoll {
-	t.Helper()
-	fixture.ResetExpectations(t)
-	isvc, ir := fixture.ServiceWithReadyInstance("llama-70b", "prod", 1)
-	spec := fixture.PodSpecWithImage("example.com/app:v1")
-	pod := fixture.ServingPodWithImage(isvc, 0, 1, "example.com/app:v1")
-	for k, v := range podLabels {
-		pod.Labels[k] = v
-	}
-	pod.Annotations = podAnnotations
-	c := fixture.FakeClient(t, isvc, ir, pod)
-	fixture.SeedRunningRevisionWithMeta(t, c, isvc, workload.ComponentEngine, 0, spec, previous)
-	targetCR := fixture.EnsureTargetRevisionWithMeta(t, c, isvc, spec, target)
-	markNotReady := false
-	plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible,
-		&workload.InPlaceUpdateStrategy{MarkNotReadyDuringLifecycle: &markNotReady})
-	return &labelRoll{isvc: isvc, pod: pod, c: c, target: targetCR, spec: spec, plan: plan}
-}
 
 // roll drives Update until the Instance is promoted on the target within
 // a bounded number of passes and returns the live pod as promoted.
@@ -73,15 +40,6 @@ func (r *labelRoll) roll(t *testing.T) *corev1.Pod {
 	}
 	t.Fatalf("the in-place roll did not promote within 6 passes; pod labels %v", r.livePod(t).Labels)
 	return nil
-}
-
-func (r *labelRoll) livePod(t *testing.T) *corev1.Pod {
-	t.Helper()
-	got := &corev1.Pod{}
-	if err := r.c.Get(context.Background(), client.ObjectKeyFromObject(r.pod), got); err != nil {
-		t.Fatalf("get pod: %v", err)
-	}
-	return got
 }
 
 // TestUpdateInPlace_TemplateLabelAddedIsWrittenToTheLivePod: the target

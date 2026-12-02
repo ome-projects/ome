@@ -87,19 +87,26 @@ func applyPairingProtocol(ctx context.Context, d *driver, ev TimelineEvent) (str
 		err := d.writeOwnerSpec(ctx, func(spec *v1beta1.InferenceReplicaSpec) {
 			spec.PairingProtocol = token
 			if editAnnotations {
-				for i := range spec.Runners {
-					meta := &spec.Runners[i].Template.ObjectMeta
-					meta.Annotations = mergeProtocolAnnotations(meta.Annotations, changes)
-				}
+				patchRunnerAnnotations(spec.Runners, changes)
 			}
 		})
 		if err != nil {
 			return "", err
 		}
+		if editAnnotations {
+			patchRunnerAnnotations(d.runtimeRunners, changes)
+		}
 		d.spec.PairingProtocol = token
 		d.spec.PodAnnotations = annotations
 	}
 	return fmt.Sprintf("protocol=%q generation=%d", ptr.Deref(token, ""), d.owner.Generation), nil
+}
+
+func patchRunnerAnnotations(runners []v1beta1.Runner, changes map[string]*string) {
+	for i := range runners {
+		meta := &runners[i].Template.ObjectMeta
+		meta.Annotations = mergeProtocolAnnotations(meta.Annotations, changes)
+	}
 }
 
 func mergeProtocolAnnotations(current map[string]string, patch map[string]*string) map[string]string {

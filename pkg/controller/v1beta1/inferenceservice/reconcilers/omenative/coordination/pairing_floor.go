@@ -31,7 +31,7 @@ func (f pairFloor) String() string {
 // resolvePairFloor reads the floor off the Component's replica and the
 // resolved group pacing.
 func resolvePairFloor(ir *v1beta1.InferenceReplica, pacing v1beta1.CoordinationPacing) pairFloor {
-	desired := effectiveDesiredReplicas(ir)
+	desired := EffectiveDesiredReplicas(ir)
 	if desired <= 0 {
 		return pairFloor{}
 	}
@@ -44,7 +44,7 @@ func resolvePairFloor(ir *v1beta1.InferenceReplica, pacing v1beta1.CoordinationP
 // declares none rolls under no unavailability cap and keeps no minimum
 // beyond the one pair the gate always protects.
 func ownPairableMinimum(ir *v1beta1.InferenceReplica) pairFloor {
-	desired := effectiveDesiredReplicas(ir)
+	desired := EffectiveDesiredReplicas(ir)
 	if desired <= 0 {
 		return pairFloor{}
 	}

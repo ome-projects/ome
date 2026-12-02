@@ -79,33 +79,18 @@ func TargetServicePort(ctx context.Context, c client.Client, isvc *v1beta1.Infer
 	if hasRouter {
 		serviceName = constants.RouterServiceName(isvc.Name)
 	}
-	ports, err := servicePorts(ctx, c, isvc.Namespace, serviceName)
-	if err != nil {
-		return 0, err
-	}
-	if len(ports) == 0 {
-		return 0, fmt.Errorf("service %s/%s declares no port", isvc.Namespace, serviceName)
-	}
-	return ports[0].Port, nil
+	return ResolveServicePort(ctx, c, isvc.Namespace, serviceName)
 }
 
 // servicePorts reads the ports of the named Service. Service names are
 // truncated to 63 characters on creation, so the lookup truncates too.
 func servicePorts(ctx context.Context, c client.Client, namespace, serviceName string) ([]corev1.ServicePort, error) {
 	service := &corev1.Service{}
-	key := types.NamespacedName{Name: constants.TruncateNameWithMaxLength(serviceName, 63), Namespace: namespace}
+	key := types.NamespacedName{Name: constants.ServiceObjectName(serviceName), Namespace: namespace}
 	if err := c.Get(ctx, key, service); err != nil {
 		return nil, err
 	}
 	return service.Spec.Ports, nil
-}
-
-// firstPort returns the first port of a Service, or fallback when it has none.
-func firstPort(ports []corev1.ServicePort, fallback int32) int32 {
-	if len(ports) == 0 {
-		return fallback
-	}
-	return ports[0].Port
 }
 
 // MergedRunnerPorts collects the container ports each merged Component's
@@ -180,20 +165,32 @@ func ServiceHasPort(ctx context.Context, c client.Client, namespace, serviceName
 	return slices.ContainsFunc(ports, func(p corev1.ServicePort) bool { return p.Port == port })
 }
 
-// ResolveServicePort returns the first port of the named Service, which is
-// the authoritative serving port a component exposes (Services are built
-// from the merged runner's containerPort before ingress runs). It falls
-// back to defaultPort when the client is nil or the Service can't be read
-// — e.g. during early reconciles before the Service exists.
-func ResolveServicePort(ctx context.Context, c client.Client, namespace, serviceName string, defaultPort int32) int32 {
+// ServicePortError identifies a backend whose serving port cannot be read.
+type ServicePortError struct {
+	Service types.NamespacedName
+	Err     error
+}
+
+func (e *ServicePortError) Error() string {
+	return fmt.Sprintf("service %s %v", e.Service, e.Err)
+}
+
+func (e *ServicePortError) Unwrap() error { return e.Err }
+
+// ResolveServicePort reads the first port of the named Service.
+func ResolveServicePort(ctx context.Context, c client.Client, namespace, serviceName string) (int32, error) {
+	key := types.NamespacedName{Namespace: namespace, Name: constants.ServiceObjectName(serviceName)}
 	if c == nil {
-		return defaultPort
+		return 0, &ServicePortError{Service: key, Err: fmt.Errorf("cannot be read without a client")}
 	}
 	ports, err := servicePorts(ctx, c, namespace, serviceName)
 	if err != nil {
-		return defaultPort
+		return 0, &ServicePortError{Service: key, Err: err}
 	}
-	return firstPort(ports, defaultPort)
+	if len(ports) == 0 {
+		return 0, &ServicePortError{Service: key, Err: fmt.Errorf("declares no port")}
+	}
+	return ports[0].Port, nil
 }
 
 // AddNodeSelectorForModelReadyNode adds a node selector to the pod spec

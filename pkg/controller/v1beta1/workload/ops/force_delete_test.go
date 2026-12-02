@@ -8,50 +8,22 @@ import (
 	"time"
 
 	"github.com/go-logr/logr/funcr"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
-	clockutils "k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/audit"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/evidence"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	fixture "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
-
-// fdNow is the pinned "wall clock" every force-delete test runs at.
-var fdNow = time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
-
-type fdSteppingClock struct {
-	clockutils.RealClock
-	next time.Time
-	step time.Duration
-}
-
-func (c *fdSteppingClock) Now() time.Time {
-	now := c.next
-	c.next = c.next.Add(c.step)
-	return now
-}
-
-func fdPolicy() *workload.ForceDeletePolicy {
-	return &workload.ForceDeletePolicy{
-		OverdueSlack:             2 * time.Minute,
-		NodeUnreachableThreshold: 5 * time.Minute,
-	}
-}
 
 // fdSkipGracePolicy is fdPolicy with SkipGracePeriodOnUnreachableNode set.
 func fdSkipGracePolicy() *workload.ForceDeletePolicy {
@@ -65,182 +37,6 @@ func fdSkipGracePolicy() *workload.ForceDeletePolicy {
 func fdClassify(c client.Reader, pod *corev1.Pod, policy *workload.ForceDeletePolicy) evidence.TerminatingResult {
 	return evidence.StuckTerminating(context.Background(), workload.NodeReaders{Cache: c, Live: c}, pod, policy, workload.Lifecycle{}, fdNow)
 }
-
-// fdFakeClient builds a fake client with the schemes the force-delete
-// tests touch, optionally wrapped in interceptor funcs.
-func fdFakeClient(t *testing.T, funcs *interceptor.Funcs, objs ...client.Object) client.Client {
-	t.Helper()
-	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add corev1: %v", err)
-	}
-	if err := discoveryv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add discoveryv1: %v", err)
-	}
-	if err := appsv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add appsv1: %v", err)
-	}
-	if err := v1beta1.AddToScheme(scheme); err != nil {
-		t.Fatalf("add v1beta1: %v", err)
-	}
-	b := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&v1beta1.InferenceService{}, &v1beta1.InferenceReplica{}).
-		WithObjects(objs...)
-	if funcs != nil {
-		b = b.WithInterceptorFuncs(*funcs)
-	}
-	return b.Build()
-}
-
-// recordedDeleteOpts is one Delete RPC as the escalation issued it —
-// the options are reconstructed by applying every client.DeleteOption
-// to a fresh client.DeleteOptions, which is exactly how the real client
-// serializes them, so asserting on grace/uid here asserts what the
-// apiserver would have received.
-type recordedDeleteOpts struct {
-	name  string
-	grace *int64
-	uid   *k8stypes.UID
-}
-
-// fdDeleteRecorder returns interceptor funcs that record every Pod deletion
-// RPC's applied options before delegating to the inner client.
-func fdDeleteRecorder(rec *[]recordedDeleteOpts) interceptor.Funcs {
-	return interceptor.Funcs{
-		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			if _, ok := obj.(*corev1.Pod); ok {
-				do := &client.DeleteOptions{}
-				for _, o := range opts {
-					o.ApplyToDelete(do)
-				}
-				var uid *k8stypes.UID
-				if do.Preconditions != nil {
-					uid = do.Preconditions.UID
-				}
-				*rec = append(*rec, recordedDeleteOpts{name: obj.GetName(), grace: do.GracePeriodSeconds, uid: uid})
-			}
-			return cl.Delete(ctx, obj, opts...)
-		},
-	}
-}
-
-// fdTerminatingPod fabricates the pod object as the live List would
-// present it: Terminating since deletionTS, optionally finalizer-pinned.
-func fdTerminatingPod(name, node string, deletionTS time.Time, finalizers ...string) *corev1.Pod {
-	dt := metav1.NewTime(deletionTS)
-	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              name,
-			Namespace:         "prod",
-			UID:               k8stypes.UID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001"),
-			DeletionTimestamp: &dt,
-			Finalizers:        finalizers,
-		},
-		Spec: corev1.PodSpec{
-			NodeName:   node,
-			Containers: []corev1.Container{{Name: "main", Image: "test:v1"}},
-		},
-	}
-}
-
-// fdStoredCopy strips the fields the fake client refuses to store
-// (DeletionTimestamp without finalizers) so the same pod can be seeded
-// as a deletable object while escalate receives the Terminating view.
-func fdStoredCopy(pod *corev1.Pod) *corev1.Pod {
-	stored := pod.DeepCopy()
-	stored.DeletionTimestamp = nil
-	stored.Finalizers = nil
-	return stored
-}
-
-func fdNodeReady(name string) *corev1.Node {
-	return &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
-			Type:               corev1.NodeReady,
-			Status:             corev1.ConditionTrue,
-			LastTransitionTime: metav1.NewTime(fdNow.Add(-24 * time.Hour)),
-		}}},
-	}
-}
-
-func fdNodeNotReady(name string, since time.Duration) *corev1.Node {
-	return &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
-			Type:               corev1.NodeReady,
-			Status:             corev1.ConditionUnknown,
-			LastTransitionTime: metav1.NewTime(fdNow.Add(-since)),
-		}}},
-	}
-}
-
-func fdNodeUnreachable(name string, since time.Duration) *corev1.Node {
-	added := metav1.NewTime(fdNow.Add(-since))
-	node := fdNodeNotReady(name, since)
-	node.Spec.Taints = []corev1.Taint{{
-		Key:       corev1.TaintNodeUnreachable,
-		Effect:    corev1.TaintEffectNoExecute,
-		TimeAdded: &added,
-	}}
-	return node
-}
-
-func fdISVC(name string) *v1beta1.InferenceService {
-	return fixture.MinimalInferenceService(name, "prod", 1)
-}
-
-func fdInput(isvc *v1beta1.InferenceService, policy *workload.ForceDeletePolicy) workload.ReconcileInput {
-	return workload.ReconcileInput{
-		OwnerObject: isvc,
-		OwnerGVK:    v1beta1.SchemeGroupVersion.WithKind("InferenceService"),
-		EventTarget: isvc,
-		Key: workload.Key{
-			Namespace: isvc.Namespace,
-			OwnerName: isvc.Name,
-			Component: workload.ComponentEngine,
-		},
-		ForceDelete: policy,
-		Clock:       clocktesting.NewFakeClock(fdNow),
-	}
-}
-
-// fdDrainEvents empties the fake recorder's channel.
-func fdDrainEvents(rec *record.FakeRecorder) []string {
-	var out []string
-	for {
-		select {
-		case e := <-rec.Events:
-			out = append(out, e)
-		default:
-			return out
-		}
-	}
-}
-
-func fdCountEvents(events []string, reason workload.EventReason) int {
-	n := 0
-	for _, e := range events {
-		if strings.Contains(e, string(reason)) {
-			n++
-		}
-	}
-	return n
-}
-
-func fdAuditEntries(t *testing.T, c client.Client, isvc *v1beta1.InferenceService) []audit.Entry {
-	t.Helper()
-	auditRecord, err := audit.LoadLedgerForOwner(context.Background(), c, isvc)
-	if err != nil {
-		t.Fatalf("load the audit record: %v", err)
-	}
-	return auditRecord.Entries
-}
-
-// overdueTS is a DeletionTimestamp far enough in the past to be
-// overdue under fdPolicy's 2m slack.
-var overdueTS = fdNow.Add(-10 * time.Minute)
 
 func TestForceDeleteRequeueTracksExactPolicyBoundaries(t *testing.T) {
 	isvc := fdISVC("deadline-requeue")
@@ -1545,5 +1341,45 @@ func TestForceDeleteNeverRanPods_CacheScreensAndTheLiveNodeDecides(t *testing.T)
 				t.Errorf("audit rows = %d, want %d", len(rows), wantRows)
 			}
 		})
+	}
+}
+
+// Force deletion gives the kubelet time to stop a worker after its leader is gone.
+
+func TestForceDeleteOfATerminatingPod_AShortenedWorkerIsReadOnItsKubeletsCount(t *testing.T) {
+	policy := &workload.ForceDeletePolicy{OverdueSlack: 10 * time.Second, NodeUnreachableThreshold: time.Minute}
+	// look runs the force-delete on the worker as it stands past after its
+	// deletion time, and returns the next look, the deletes and the events.
+	look := func(past time.Duration) (time.Time, []recordedDeleteOpts, []string) {
+		t.Helper()
+		worker := endingIn(memberPod("svc-engine-0-worker-0", workload.RunnerWorker, 1), 30, -past)
+		var deletes []recordedDeleteOpts
+		funcs := fdDeleteRecorder(&deletes)
+		rec := record.NewFakeRecorder(4)
+		input := fdInput(fdISVC("svc"), policy)
+		input.DesiredSpec.Lifecycle.LeaderGoneGracePeriod = &metav1.Duration{Duration: leaderGoneBound}
+		deps := workload.Deps{Client: fdFakeClient(t, &funcs, fdStoredCopy(worker)), Recorder: rec}
+		next, err := escalateStuckTerminatingWithDeadline(context.Background(), deps, input, worker, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return next, deletes, fdDrainEvents(rec)
+	}
+
+	next, deletes, events := look(20 * time.Second)
+	if len(deletes) != 0 || len(events) != 0 {
+		t.Fatalf("20 s past the deletion time: deletes %+v, events %v, want none while the kubelet may still be counting", deletes, events)
+	}
+	if want := fdNow.Add(20*time.Second + time.Nanosecond); !next.Equal(want) {
+		t.Fatalf("the next look is %s from now, want %s: 40 s after the deletion time", next.Sub(fdNow), want.Sub(fdNow))
+	}
+
+	_, deletes, events = look(45 * time.Second)
+	if len(deletes) != 1 || deletes[0].grace == nil || *deletes[0].grace != 0 {
+		t.Fatalf("45 s past the deletion time: deletes %+v, want one with a grace of 0", deletes)
+	}
+	const waited = "node-gone, 15s past the pod's own deletion deadline"
+	if len(events) != 1 || !strings.Contains(events[0], waited) {
+		t.Fatalf("events %v, want one that says %q", events, waited)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/record"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -31,6 +33,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	fixture "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // inPlaceRollWithoutPods seeds an Instance whose in-place roll is in
@@ -2082,5 +2085,886 @@ func TestUpdateWithPods_InPlaceRetargetAcrossPairingProtocolsFinishesOnTheAdmitt
 				t.Fatalf("the pass must say why the Instance promotes onto a revision the spec no longer names: %v", events)
 			}
 		})
+	}
+}
+
+// Patching a pod in place preserves the copy in the pod list.
+
+func TestInPlacePatchesLeaveListedPodUnchanged(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "engine", Namespace: "ns", Labels: map[string]string{query.LabelRevisionHash: "v1"}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "model", Image: "model:v1"}}},
+	}
+	c := fakeclient.New(t, fakeclient.WithObjects(pod))
+	key := client.ObjectKeyFromObject(pod)
+	annotation := constants.InferenceServiceInPlaceImageTransitionAnnotationKey
+	read := func() *corev1.Pod {
+		t.Helper()
+		list := &corev1.PodList{}
+		if err := c.List(t.Context(), list); err != nil || len(list.Items) != 1 {
+			t.Fatalf("list pods: %v, got %d pods", err, len(list.Items))
+		}
+		return &list.Items[0]
+	}
+	check := func(before, listed *corev1.Pod) *corev1.Pod {
+		t.Helper()
+		if !reflect.DeepEqual(before, listed) {
+			t.Errorf("patch changed the listed pod %s at version %s", key, before.ResourceVersion)
+		}
+		return read()
+	}
+	listed := read()
+	before := listed.DeepCopy()
+	if err := patchInPlaceImageTransition(t.Context(), c, listed, &inPlaceImageTransition{TargetImages: map[string]string{"model": "model:v2"}}); err != nil {
+		t.Fatal(err)
+	}
+	listed = check(before, listed)
+	if listed.Annotations[annotation] == "" {
+		t.Fatal("the stored pod needs the image transition")
+	}
+	before = listed.DeepCopy()
+	target := podTemplateChanges{revisionHash: "v2", spec: &corev1.PodSpec{Containers: []corev1.Container{{Name: "model", Image: "model:v2"}}}}
+	if issued, err := patchPodTemplate(t.Context(), c, listed, target); !issued || err != nil {
+		t.Fatalf("patch onto v2: issued %t, error %v", issued, err)
+	}
+	listed = check(before, listed)
+	if listed.Spec.Containers[0].Image != "model:v2" || listed.Labels[query.LabelRevisionHash] != "v2" {
+		t.Fatal("the stored pod needs the requested image and revision")
+	}
+	before = listed.DeepCopy()
+	if err := removeInPlaceImageTransition(t.Context(), c, listed); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := check(before, listed).Annotations[annotation]; present {
+		t.Fatal("the stored pod still has the completed image transition")
+	}
+}
+
+// A refused patch can still be waiting for admission when its endpoints change.
+
+type patchWaitCase struct {
+	name          string
+	cachedServing bool
+	cachedDrain   bool
+	extraStarts   bool
+	extraFails    bool
+	keepExit      bool
+}
+
+func TestInPlacePatchKeepsItsAdmissionWaitWhileEndpointSlicesChange(t *testing.T) {
+	for _, tc := range []patchWaitCase{
+		{name: "current pod list"},
+		{name: "cached list still shows the pod serving", cachedServing: true},
+		{name: "cached replica still reports the refused drain", cachedDrain: true},
+		{name: "another drain is refused with a cached replica", cachedDrain: true, extraStarts: true},
+		{name: "another pod starts draining", extraStarts: true},
+		{name: "another pod drains beside a saved container exit", extraStarts: true, keepExit: true},
+		{name: "another pod is deleted while the patch still waits", extraFails: true},
+		{name: "another pod is deleted beside a saved container exit", extraFails: true, keepExit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPatchWaitAcrossSliceGap(t, tc)
+		})
+	}
+}
+
+func checkPatchWaitAcrossSliceGap(t *testing.T, tc patchWaitCase) {
+	t.Helper()
+	ctx := t.Context()
+	fixture.ResetExpectations(t)
+	isvc, ir := fixture.ServiceWithReadyInstance("example-model", "team-a", 1)
+	pod := fixture.ServingPodWithImage(isvc, 0, 1, "test:v1")
+	pod.UID = "original"
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name: query.RoutedServiceForPod(isvc.Name, workload.ComponentEngine, pod), Namespace: isvc.Namespace,
+	}}
+	slice := fixture.EndpointSliceForPod(isvc.Namespace, "endpoints", service.Name, pod, false)
+	admission := patchAdmission{unavailable: true, refuseExtraDelete: tc.extraFails, refuseDrain: tc.cachedDrain}
+	c := fixture.FakeClientWithInterceptors(t, admission.interceptors(), isvc, ir, pod, service, slice)
+	setContainerExit(t, fixture.ReconcileInput(isvc, c, workload.ComponentEngine), pod.Name, tc.keepExit)
+	spec := pod.Spec.DeepCopy()
+	fixture.SeedRunningRevision(t, c, isvc, workload.ComponentEngine, 0, spec)
+	target := fixture.EnsureTargetRevisionWithMeta(t, c, isvc, spec, &metav1.ObjectMeta{
+		Annotations: map[string]string{"example.com/version": "2"},
+	})
+	plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible, nil)
+	recorder := record.NewFakeRecorder(16)
+	deps := fixture.Deps(c)
+	deps.Recorder = recorder
+	var cachedPod *corev1.Pod
+	var cachedRows []workload.InstanceStatus
+	check := func(wantAttempts int, wantWait bool) {
+		t.Helper()
+		input := fixture.ReconcileInput(isvc, c, workload.ComponentEngine)
+		if cachedRows != nil {
+			input.ObservedState.InstanceStatuses = cachedRows
+		}
+		var err error
+		if cachedPod == nil {
+			_, err = Update(ctx, deps, input, plan, plan.Instances[0], target, spec)
+		} else {
+			_, err = UpdateWithPods(ctx, deps, input, plan, plan.Instances[0], target, spec, []*corev1.Pod{cachedPod})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := fixture.InstanceStatuses(c, isvc, workload.ComponentEngine)[0]
+		admission.checkStatus(t, row, tc.keepExit, wantAttempts, wantWait)
+	}
+	var drainRows []workload.InstanceStatus
+	if tc.cachedDrain {
+		check(0, true)
+		drainRows = fixture.InstanceStatuses(c, isvc, workload.ComponentEngine)
+		admission.refuseDrain = false
+	}
+	check(1, true)
+	cachedRows = drainRows
+	readLegacyAdmissionWait(t, fixture.ReconcileInput(isvc, c, workload.ComponentEngine), tc.keepExit)
+	if err := c.Delete(ctx, slice); err != nil {
+		t.Fatal(err)
+	}
+	if tc.cachedServing {
+		cachedPod = pod.DeepCopy()
+	}
+	admission.refuseDrain = tc.cachedDrain && tc.extraStarts
+	wantAfterRecovery := tc.checkWhileSliceIsMissing(t, c, isvc.Name, pod, check)
+	cachedPod = nil
+	cachedRows = nil
+	if tc.cachedDrain {
+		admission.refuseDrain = false
+		check(1, true)
+	}
+	if err := c.Create(ctx, fixture.EndpointSliceForPod(isvc.Namespace, "replacement", service.Name, pod, false)); err != nil {
+		t.Fatal(err)
+	}
+	check(2, true)
+	admission.unavailable = false
+	check(wantAfterRecovery, false)
+	checkOneAdmissionWarning(t, recorder)
+}
+
+type patchAdmission struct {
+	unavailable       bool
+	refuseExtraDelete bool
+	refuseDrain       bool
+	attempts          int
+}
+
+func (a *patchAdmission) checkStatus(t *testing.T, row workload.InstanceStatus, keepExit bool, wantAttempts int, wantWait bool) {
+	t.Helper()
+	if keepExit && (row.LastFailure == nil || row.LastFailure.Reason != "OOMKilled") {
+		t.Fatal("the update must preserve the container exit beside the admission wait")
+	}
+	waiting := workload.OperationWaitingOn(row.Operation, workload.RejectionReasonAdmissionUnavailable)
+	t.Logf("pod patch attempts=%d, webhook unavailable=%t, admission wait=%t", a.attempts, a.unavailable, waiting)
+	if a.attempts != wantAttempts || waiting != wantWait {
+		t.Errorf("got %d pod patch attempts and admission wait %t, want %d and %t", a.attempts, waiting, wantAttempts, wantWait)
+	}
+}
+
+func (a *patchAdmission) interceptors() interceptor.Funcs {
+	return interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && sub == "status" && a.refuseDrain {
+				return apierrors.NewInternalError(errors.New("failed calling webhook"))
+			}
+			return cl.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if obj.GetUID() == "extra" && a.refuseExtraDelete {
+				a.refuseExtraDelete = false
+				return apierrors.NewInternalError(errors.New("failed calling webhook"))
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*corev1.Pod); ok {
+				a.attempts++
+				if a.unavailable {
+					return apierrors.NewInternalError(errors.New("failed calling webhook"))
+				}
+			}
+			return cl.Patch(ctx, obj, patch, opts...)
+		},
+	}
+}
+
+func (tc patchWaitCase) checkWhileSliceIsMissing(t *testing.T, c client.Client, owner string, original *corev1.Pod, check func(int, bool)) int {
+	t.Helper()
+	if !tc.extraStarts && !tc.extraFails {
+		check(1, true)
+		return 3
+	}
+	extra := original.DeepCopy()
+	extra.Name = query.PodName(owner, workload.ComponentEngine, 0, workload.RunnerDefault, 1)
+	extra.Labels[query.LabelPodOrdinal] = "1"
+	extra.UID = "extra"
+	extra.ResourceVersion = ""
+	if tc.extraFails {
+		extra.Status.Conditions = nil
+	}
+	if err := c.Create(t.Context(), extra); err != nil {
+		t.Fatal(err)
+	}
+	check(1, true)
+	if tc.extraStarts {
+		return 4
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(extra), &corev1.Pod{}); err != nil {
+		t.Fatalf("the first delete was refused and must leave the extra pod in place: %v", err)
+	}
+	check(1, true)
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(extra), &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the failed extra must be gone while the original waits for its patch, got %v", err)
+	}
+	return 3
+}
+
+func setContainerExit(t *testing.T, input workload.ReconcileInput, podName string, keepExit bool) {
+	t.Helper()
+	if keepExit {
+		err := input.MutateInstance(t.Context(), 0, func(row *workload.InstanceStatus) bool {
+			row.LastFailure = &workload.InstanceTermination{
+				PodName: podName, ContainerName: fixture.ContainerName, Reason: "OOMKilled",
+			}
+			return true
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func readLegacyAdmissionWait(t *testing.T, input workload.ReconcileInput, keepExit bool) {
+	t.Helper()
+	if keepExit {
+		// A stored admission wait can carry a container exit as its only diagnostic.
+		if err := input.MutateInstance(t.Context(), 0, func(row *workload.InstanceStatus) bool {
+			row.Conditions = nil
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func checkOneAdmissionWarning(t *testing.T, recorder *record.FakeRecorder) {
+	t.Helper()
+	warnings := strings.Count(strings.Join(drainRecorder(recorder), "\n"), string(workload.EventReasonInstanceAdmissionUnavailable))
+	t.Logf("one webhook outage produced %d admission warnings", warnings)
+	if warnings != 1 {
+		t.Errorf("want one warning for the entire outage")
+	}
+}
+
+// An in-place update waits for traffic to drain according to live endpoints.
+
+type drainPodShape struct {
+	onTarget  bool
+	noService bool
+	endpoint  string
+	secondPod bool
+}
+
+const (
+	drainEndpointReady    = "ready"
+	drainEndpointNotReady = "notready"
+	drainEndpointAbsent   = "absent"
+)
+
+type drainWaitCase struct {
+	name          string
+	instanceIndex int32
+	// drainFirst false is the strategy that patches without draining.
+	drainFirst *bool
+	pods       []drainPodShape
+	// serviceMissing leaves the routed Service uncreated.
+	serviceMissing bool
+	failSlices     bool
+	failService    bool
+	// refused names the pod write Kubernetes denied.
+	waiting bool
+	refused string
+	// lastFailurePod names the pod on the saved failure, "" for a
+	// failure that names no pod, "none" for no saved failure.
+	lastFailurePod string
+	// The preceding step records which pod still needs admission and whether its write succeeded.
+	refusedPod    string
+	writeAccepted bool
+	wantNext      bool
+	wantReadError error
+	wantLists     int
+	// An empty wantWaiting means the pass clears the saved admission wait.
+	wantWaiting string
+}
+
+const admissionWaitReason = workload.RejectionReasonAdmissionUnavailable
+
+var drainWaitSkipCases = []drainWaitCase{
+	{
+		name:       "strategy without drain-first goes on without reading endpoints",
+		drainFirst: ptr.To(false),
+		pods:       []drainPodShape{{endpoint: drainEndpointReady}},
+		wantNext:   true,
+		wantLists:  0,
+	},
+	{
+		name:      "pod already on the target revision is skipped",
+		pods:      []drainPodShape{{onTarget: true, endpoint: drainEndpointReady}},
+		wantNext:  true,
+		wantLists: 0,
+	},
+	{
+		name:      "pod with no routed service is skipped",
+		pods:      []drainPodShape{{noService: true, endpoint: drainEndpointReady}},
+		wantNext:  true,
+		wantLists: 0,
+	},
+}
+
+var drainWaitEndpointCases = []drainWaitCase{
+	{
+		name:      "pod whose endpoint left is drained and the pass goes on",
+		pods:      []drainPodShape{{endpoint: drainEndpointNotReady}},
+		wantNext:  true,
+		wantLists: 1,
+	},
+	{
+		name:      "pod with a ready endpoint holds the pass",
+		pods:      []drainPodShape{{endpoint: drainEndpointReady}},
+		wantNext:  false,
+		wantLists: 1,
+	},
+	{
+		name:      "service with no endpoints object holds the pass",
+		pods:      []drainPodShape{{endpoint: drainEndpointAbsent}},
+		wantNext:  false,
+		wantLists: 1,
+	},
+	{
+		name:           "missing service with no endpoints lets the pass go on",
+		pods:           []drainPodShape{{endpoint: drainEndpointAbsent}},
+		serviceMissing: true,
+		wantNext:       true,
+		wantLists:      1,
+	},
+	{
+		name:          "failed live read ends the pass with an error",
+		pods:          []drainPodShape{{endpoint: drainEndpointReady}},
+		failSlices:    true,
+		instanceIndex: 3,
+		wantNext:      false,
+		wantReadError: drainEndpointReadError,
+		wantLists:     1,
+	},
+	{
+		name:          "failed service lookup ends the pass with an error",
+		pods:          []drainPodShape{{endpoint: drainEndpointAbsent}},
+		failService:   true,
+		instanceIndex: 7,
+		wantNext:      false,
+		wantReadError: drainServiceReadError,
+		wantLists:     1,
+	},
+}
+
+var drainWaitRefusedCases = []drainWaitCase{
+	{
+		name:           "refused delete write is released while the endpoint stays",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		refused:        deletePodWrite,
+		lastFailurePod: "pod",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    "",
+	},
+	{
+		name:           "refused drain write is released while the endpoint stays",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		refused:        drainPodWrite,
+		lastFailurePod: "pod",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    "",
+	},
+	{
+		name:           "refused template write is kept while the endpoint stays",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		refused:        templatePodWrite,
+		lastFailurePod: "pod",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    admissionWaitReason,
+	},
+}
+
+var drainWaitEndpointRuleCases = []drainWaitCase{
+	{
+		name:           "wait no pod explains is kept while the endpoint stays",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		lastFailurePod: "none",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    admissionWaitReason,
+	},
+	{
+		name:           "unaccepted write with the refused pod still present is kept",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		lastFailurePod: "pod",
+		refusedPod:     "pod",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    admissionWaitReason,
+	},
+	{
+		name:           "accepted drain write releases the wait while the endpoint stays",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		lastFailurePod: "pod",
+		refusedPod:     "pod",
+		writeAccepted:  true,
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    "",
+	},
+	{
+		name:           "unpublished endpoint without an accepted write is kept",
+		pods:           []drainPodShape{{endpoint: drainEndpointAbsent}},
+		waiting:        true,
+		lastFailurePod: "pod",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    admissionWaitReason,
+	},
+	{
+		name:           "accepted drain write releases the wait while endpoints are unpublished",
+		pods:           []drainPodShape{{endpoint: drainEndpointAbsent}},
+		waiting:        true,
+		lastFailurePod: "pod",
+		writeAccepted:  true,
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    "",
+	},
+	{
+		name:           "unknown refused write falls back to the endpoint rule",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		refused:        "AnotherWrite",
+		lastFailurePod: "none",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    admissionWaitReason,
+	},
+	{
+		name:           "refused drain write with the refused pod still present is released",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		refused:        drainPodWrite,
+		lastFailurePod: "pod",
+		refusedPod:     "pod",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    "",
+	},
+	{
+		name:           "refused delete write with the refused pod still present is released",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		refused:        deletePodWrite,
+		lastFailurePod: "pod",
+		refusedPod:     "pod",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    "",
+	},
+	{
+		name:           "published endpoint after the refused pod left releases the wait",
+		pods:           []drainPodShape{{endpoint: drainEndpointReady}},
+		waiting:        true,
+		lastFailurePod: "gone-pod",
+		wantNext:       false,
+		wantLists:      1,
+		wantWaiting:    "",
+	},
+}
+
+var drainWaitReadCountCases = []drainWaitCase{
+	{
+		name: "two pods on one service are each read live",
+		pods: []drainPodShape{
+			{endpoint: drainEndpointNotReady},
+			{endpoint: drainEndpointNotReady, secondPod: true},
+		},
+		wantNext:  true,
+		wantLists: 2,
+	},
+	{
+		name: "first undrained pod ends the reads",
+		pods: []drainPodShape{
+			{endpoint: drainEndpointReady},
+			{endpoint: drainEndpointNotReady, secondPod: true},
+		},
+		wantNext:  false,
+		wantLists: 1,
+	},
+	{
+		name: "on-target pod beside an undrained pod still waits",
+		pods: []drainPodShape{
+			{onTarget: true, endpoint: drainEndpointReady},
+			{endpoint: drainEndpointReady, secondPod: true},
+		},
+		wantNext:  false,
+		wantLists: 1,
+	},
+}
+
+func TestInPlaceDrainReturnsWaitWriteError(test *testing.T) {
+	isvc, ir := fixture.ServiceWithReadyInstance("example-model", "team-a", 1)
+	pod := fixture.ServingPodWithImage(isvc, 0, 1, "test:v1")
+	serviceName := query.RoutedServiceForPod(isvc.Name, workload.ComponentEngine, pod)
+	endpoints := fixture.EndpointSliceForPod(isvc.Namespace, "endpoints", serviceName, pod, true)
+	store := fixture.FakeClient(test, isvc, ir, pod, endpoints)
+	template := fixture.PodSpecWithImage("test:v2")
+	target := fixture.EnsureTargetRevision(test, store, isvc, template)
+	scenario := drainWaitCase{waiting: true, lastFailurePod: "removed-pod"}
+	seedDrainWaitRow(test, test.Context(), store, isvc, target.Name, scenario, pod.Name)
+	input := fixture.ReconcileInput(isvc, store, workload.ComponentEngine)
+	writeError := errors.New("replica status write refused")
+	input.MutateInstance = func(context.Context, int32, func(*workload.InstanceStatus) bool) error {
+		return writeError
+	}
+	plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible, nil)
+	roll := newInPlaceRoll(fixture.Deps(store), input, plan, plan.Instances[0], target, template, []*corev1.Pod{pod})
+	proceed, got := roll.waitForPodsToDrain(test.Context())
+	if proceed || got != writeError {
+		test.Fatalf("drain returned (%t, %v), want (false, %v)", proceed, got, writeError)
+	}
+}
+
+func drainWaitCases() []drainWaitCase {
+	cases := append([]drainWaitCase{}, drainWaitSkipCases...)
+	cases = append(cases, drainWaitEndpointCases...)
+	cases = append(cases, drainWaitRefusedCases...)
+	cases = append(cases, drainWaitEndpointRuleCases...)
+	return append(cases, drainWaitReadCountCases...)
+}
+
+func TestInPlaceWaitForPodsToDrain(test *testing.T) {
+	for _, scenario := range drainWaitCases() {
+		test.Run(scenario.name, func(test *testing.T) {
+			checkDrainWait(test, scenario)
+		})
+	}
+}
+
+func checkDrainWait(test *testing.T, scenario drainWaitCase) {
+	test.Helper()
+	request := test.Context()
+	fixture.ResetExpectations(test)
+	isvc, ir := fixture.ServiceWithReadyInstance("example-model", "team-a", 1)
+	ir.Status.InstanceStatuses[0].Index = scenario.instanceIndex
+	template := fixture.PodSpecWithImage("test:v2")
+	target := fixture.EnsureTargetRevision(test, fixture.FakeClient(test, isvc, ir), isvc, template)
+	pods, serviceName := drainWaitPods(isvc, query.RevisionHashFromControllerRevisionName(target.Name), scenario.instanceIndex, scenario.pods)
+	lists := 0
+	store := fixture.FakeClientWithInterceptors(test, countDrainReads(scenario, &lists),
+		drainWaitObjects(scenario, isvc, ir, pods, serviceName)...)
+	seedDrainWaitRow(test, request, store, isvc, target.Name, scenario, pods[0].Name)
+	input := fixture.ReconcileInput(isvc, store, workload.ComponentEngine)
+	plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible, &workload.InPlaceUpdateStrategy{
+		MarkNotReadyDuringLifecycle: scenario.drainFirst,
+	})
+	plan.Instances[0].Index = scenario.instanceIndex
+	if scenario.drainFirst == nil {
+		plan.UpdateStrategy.InPlaceUpdateStrategy = nil
+	}
+	roll := newInPlaceRoll(fixture.Deps(store), input, plan, plan.Instances[0], target, template, pods)
+	roll.refusedPod = drainWaitPodName(scenario.refusedPod, pods[0].Name)
+	roll.drainWriteAccepted = scenario.writeAccepted
+	next, failure := roll.waitForPodsToDrain(request)
+	checkDrainReadError(test, failure, scenario.wantReadError, roll.inst.Index, pods[0], serviceName)
+	checkDrainWaitOutcome(test, store, isvc, scenario, next, lists)
+}
+
+// Off-target pods with a routed Service share the running revision in these cases.
+func drainWaitPods(isvc *v1beta1.InferenceService, targetHash string, index int32, shapes []drainPodShape) ([]*corev1.Pod, string) {
+	pods := make([]*corev1.Pod, 0, len(shapes))
+	var serviceName string
+	for _, shape := range shapes {
+		pod := fixture.ServingPodWithImage(isvc, index, 1, "test:v1")
+		if shape.secondPod {
+			pod.Name += "-next"
+		}
+		pod.UID = types.UID("uid-" + pod.Name)
+		switch {
+		case shape.onTarget:
+			pod.Labels[query.LabelRevisionHash] = targetHash
+		case shape.noService:
+			delete(pod.Labels, query.LabelRevisionHash)
+		}
+		if serviceName == "" && !shape.onTarget && !shape.noService {
+			serviceName = query.RoutedServiceForPod(isvc.Name, workload.ComponentEngine, pod)
+		}
+		pods = append(pods, pod)
+	}
+	return pods, serviceName
+}
+
+func drainWaitObjects(scenario drainWaitCase, isvc *v1beta1.InferenceService, ir client.Object, pods []*corev1.Pod, serviceName string) []client.Object {
+	objects := []client.Object{isvc, ir}
+	if serviceName != "" && !scenario.serviceMissing {
+		objects = append(objects, &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name: serviceName, Namespace: isvc.Namespace,
+		}})
+	}
+	for position, shape := range scenario.pods {
+		if shape.onTarget || shape.noService {
+			continue
+		}
+		if shape.endpoint != drainEndpointReady && shape.endpoint != drainEndpointNotReady {
+			continue
+		}
+		slice := fixture.EndpointSliceForPod(isvc.Namespace, "endpoints", serviceName, pods[position], shape.endpoint == drainEndpointReady)
+		slice.Name = "endpoints-" + string(rune('a'+position))
+		objects = append(objects, slice)
+	}
+	for _, pod := range pods {
+		objects = append(objects, pod)
+	}
+	return objects
+}
+
+var (
+	drainEndpointReadError = errors.New("endpoints store is down")
+	drainServiceReadError  = errors.New("service store is down")
+)
+
+func countDrainReads(scenario drainWaitCase, lists *int) interceptor.Funcs {
+	return interceptor.Funcs{
+		List: func(request context.Context, store client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			if _, ok := list.(*discoveryv1.EndpointSliceList); ok {
+				*lists++
+				if scenario.failSlices {
+					return drainEndpointReadError
+				}
+			}
+			return store.List(request, list, options...)
+		},
+		Get: func(request context.Context, store client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if _, ok := object.(*corev1.Service); ok && scenario.failService {
+				return drainServiceReadError
+			}
+			return store.Get(request, key, object, options...)
+		},
+	}
+}
+
+// drainWaitPodName resolves "pod" to the case's first pod.
+func drainWaitPodName(want, first string) string {
+	if want == "pod" {
+		return first
+	}
+	return want
+}
+
+func seedDrainWaitRow(test *testing.T, request context.Context, store client.Client, isvc *v1beta1.InferenceService, targetName string, scenario drainWaitCase, firstPod string) {
+	test.Helper()
+	if !scenario.waiting {
+		return
+	}
+	mutate := fixture.MutateInstanceOnReplica(store, isvc, workload.ComponentEngine)
+	failure := mutate(request, scenario.instanceIndex, func(row *workload.InstanceStatus) bool {
+		row.Operation = &workload.InstanceOperation{
+			Step:           workload.UpdateStepInPlace,
+			TargetRevision: targetName,
+			Waiting:        workload.RejectionReasonAdmissionUnavailable,
+		}
+		if scenario.refused != "" {
+			row.Conditions = []metav1.Condition{{
+				Type:               workload.InPlacePodWriteRefused,
+				Status:             metav1.ConditionTrue,
+				Reason:             scenario.refused,
+				LastTransitionTime: metav1.Now(),
+			}}
+		}
+		if scenario.lastFailurePod != "none" {
+			row.LastFailure = &workload.InstanceTermination{
+				Reason:  workload.RejectionReasonAdmissionUnavailable,
+				PodName: drainWaitPodName(scenario.lastFailurePod, firstPod),
+			}
+		}
+		return true
+	})
+	if failure != nil {
+		test.Fatal(failure)
+	}
+}
+
+func checkDrainReadError(test *testing.T, got, cause error, index int32, pod *corev1.Pod, serviceName string) {
+	test.Helper()
+	if cause == nil {
+		if got != nil {
+			test.Fatalf("unexpected drain error: %v", got)
+		}
+		return
+	}
+	action := "list EndpointSlices for service"
+	if cause == drainServiceReadError {
+		action = "drainedWhenSliceListEmpty: get service"
+	}
+	want := fmt.Sprintf("check drain (instance=%d, pod=%s): %s %s/%s: %s",
+		index, pod.Name, action, pod.Namespace, serviceName, cause)
+	if !errors.Is(got, cause) || got.Error() != want {
+		test.Fatalf("drain error = %v, want %q wrapping %v", got, want, cause)
+	}
+}
+
+func checkDrainWaitOutcome(test *testing.T, store client.Client, isvc *v1beta1.InferenceService, scenario drainWaitCase, next bool, lists int) {
+	test.Helper()
+	if next != scenario.wantNext {
+		test.Fatalf("next=%v, want %v", next, scenario.wantNext)
+	}
+	if lists != scenario.wantLists {
+		test.Fatalf("live endpoint reads=%d, want %d", lists, scenario.wantLists)
+	}
+	if !scenario.waiting {
+		return
+	}
+	rows := fixture.InstanceStatuses(store, isvc, workload.ComponentEngine)
+	waiting := ""
+	if rows[0].Operation != nil {
+		waiting = rows[0].Operation.Waiting
+	}
+	if waiting != scenario.wantWaiting {
+		test.Fatalf("saved wait=%q, want %q", waiting, scenario.wantWaiting)
+	}
+}
+
+func TestInPlaceDrainUsesLiveEndpoints(test *testing.T) {
+	isvc, ir := fixture.ServiceWithReadyInstance("example-model", "team-a", 1)
+	first := fixture.ServingPodWithImage(isvc, 0, 1, "test:v1")
+	second := first.DeepCopy()
+	second.Name = query.PodName(isvc.Name, workload.ComponentEngine, 0, workload.RunnerDefault, 1)
+	serviceName := query.RoutedServiceForPod(isvc.Name, workload.ComponentEngine, second)
+	template := fixture.PodSpecWithImage("test:v2")
+	plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible, nil)
+	for _, liveReady := range []bool{true, false} {
+		cached := fixture.EndpointSliceForPod(isvc.Namespace, "endpoints", serviceName, second, !liveReady)
+		current := fixture.EndpointSliceForPod(isvc.Namespace, "endpoints", serviceName, second, liveReady)
+		cache := fixture.FakeClient(test, isvc, ir, cached)
+		dependencies := workload.Deps{Client: cache, APIReader: fixture.FakeClient(test, current)}
+		target := fixture.EnsureTargetRevision(test, cache, isvc, template)
+		input := fixture.ReconcileInput(isvc, cache, workload.ComponentEngine)
+		roll := newInPlaceRoll(dependencies, input, plan, plan.Instances[0], target, template, []*corev1.Pod{first, second})
+		proceed, failure := roll.waitForPodsToDrain(test.Context())
+		if failure != nil || proceed != !liveReady {
+			test.Fatalf("second live endpoint Ready=%t, drain returned (%t, %v), want (%t, nil)", liveReady, proceed, failure, !liveReady)
+		}
+	}
+}
+
+// An in-place update reads the failed pod's identity before deleting it.
+
+func TestInPlaceDeleteNamesTheFailedPodFromTheLiveStatus(t *testing.T) {
+	ctx := context.Background()
+	fixture.ResetExpectations(t)
+	isvc, ir := fixture.ServiceWithReadyInstance("example-model", "team-a", 1)
+	active := surgePodAtOrdinal(isvc, 0, 1, 1, true, true)
+	active.UID = "serving"
+	extra := surgePodAtOrdinal(isvc, 0, 1, 0, false, false)
+	extra.UID = "failed"
+	var deleted string
+	var options client.DeleteOptions
+	c := fixture.FakeClientWithInterceptors(t, interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			deleted = obj.GetName()
+			options.ApplyOptions(opts)
+			return cl.Delete(ctx, obj, opts...)
+		},
+	}, isvc, ir, active, extra)
+	spec := fixture.PodSpecWithImage("test:v1")
+	fixture.SeedRunningRevisionWithMeta(t, c, isvc, workload.ComponentEngine, 0, spec, nil)
+	target := fixture.EnsureTargetRevisionWithMeta(t, c, isvc, spec, &metav1.ObjectMeta{
+		Annotations: map[string]string{"example.com/version": "3"},
+	})
+	input := fixture.ReconcileInput(isvc, c, workload.ComponentEngine)
+	input.AbandonedReplacementGrace = 4 * time.Second
+	if err := input.MutateInstance(ctx, 0, func(row *workload.InstanceStatus) bool {
+		row.Phase = workload.InstancePhaseUpdating
+		row.ActiveOrdinal = 1
+		row.TargetRevision = target.Name
+		row.Operation = &workload.InstanceOperation{
+			Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepInPlace,
+			TargetRevision: target.Name, Strategy: workload.UpdateStrategyInPlaceIfPossible,
+		}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The failed pod already has the corrected label. Its name still identifies it.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(extra), extra); err != nil {
+		t.Fatal(err)
+	}
+	extra.Labels[query.LabelRevisionHash] = query.RevisionOf(target).Hash()
+	if err := c.Update(ctx, extra); err != nil {
+		t.Fatal(err)
+	}
+	plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible, nil)
+	if _, err := Update(ctx, fixture.Deps(c), input, plan, plan.Instances[0], target, spec); err != nil {
+		t.Fatal(err)
+	}
+	if deleted != extra.Name {
+		t.Fatalf("requested deletion of %q, want the failed pod %q", deleted, extra.Name)
+	}
+	pre := options.Preconditions
+	if pre == nil || pre.UID == nil || *pre.UID != extra.UID || pre.ResourceVersion == nil || *pre.ResourceVersion != extra.ResourceVersion {
+		t.Errorf("delete must match the UID and resource version of %s", extra.Name)
+	}
+	if options.GracePeriodSeconds == nil || *options.GracePeriodSeconds != int64(input.AbandonedReplacementGrace.Seconds()) {
+		t.Errorf("delete of %s must use the configured grace for a pod that never served", extra.Name)
+	}
+}
+
+// An in-place update keeps the replacement when it is the only serving pod.
+
+func TestInPlaceUpdateKeepsTheOnlyServingReplacement(t *testing.T) {
+	ctx := context.Background()
+	roll := newLabelRoll(t, nil, nil, nil, &metav1.ObjectMeta{Annotations: map[string]string{"example.com/version": "3"}})
+	source := roll.livePod(t)
+	extra := source.DeepCopy()
+	extra.Name = query.PodName(roll.isvc.Name, roll.plan.Component, 0, workload.RunnerDefault, 1)
+	extra.ResourceVersion = ""
+	extra.UID = "replacement"
+	extra.Labels[query.LabelPodOrdinal] = "1"
+	if err := roll.c.Create(ctx, extra); err != nil {
+		t.Fatal(err)
+	}
+	source.Status.Conditions = nil
+	if err := roll.c.Status().Update(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	input := fixture.ReconcileInput(roll.isvc, roll.c, roll.plan.Component)
+	if err := input.MutateInstance(ctx, 0, func(row *workload.InstanceStatus) bool {
+		row.Phase = workload.InstancePhaseFailed
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input = fixture.ReconcileInput(roll.isvc, roll.c, roll.plan.Component)
+	if _, err := Update(ctx, fixture.Deps(roll.c), input, roll.plan, roll.plan.Instances[0], roll.target, roll.spec); err != nil {
+		t.Fatal(err)
+	}
+	got := &corev1.Pod{}
+	if err := roll.c.Get(ctx, client.ObjectKeyFromObject(extra), got); err != nil {
+		t.Fatal(err)
+	}
+	if got.DeletionTimestamp != nil || !podreadiness.ReadyAndServing(got) {
+		t.Errorf("the only Ready replacement %s left service during an update configured to keep serving", extra.Name)
 	}
 }

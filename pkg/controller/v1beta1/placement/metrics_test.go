@@ -9,6 +9,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/common/expfmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -260,35 +261,6 @@ ome_isvc_placement_candidate_observation_failing_since_timestamp_seconds{cluster
 `), "ome_isvc_placement_candidate_observation_known", "ome_isvc_placement_candidate_observation_failing_since_timestamp_seconds"))
 }
 
-func assertCandidateObservationMetrics(t *testing.T, source *v1beta1.InferenceService, cluster string, ready, known, failingSince float64) {
-	t.Helper()
-	registry := prometheus.NewRegistry()
-	registry.MustRegister(placementCandidateReady, placementCandidateObservationKnown, placementCandidateObservationFailingSince)
-	families, err := registry.Gather()
-	require.NoError(t, err)
-	want := map[string]float64{
-		"ome_isvc_placement_candidate_ready_replicas":                              ready,
-		"ome_isvc_placement_candidate_observation_known":                           known,
-		"ome_isvc_placement_candidate_observation_failing_since_timestamp_seconds": failingSince,
-	}
-	for _, family := range families {
-		for _, metric := range family.Metric {
-			labels := map[string]string{}
-			for _, label := range metric.Label {
-				labels[label.GetName()] = label.GetValue()
-			}
-			if labels["namespace"] != source.Namespace || labels["isvc"] != source.Name || labels["cluster"] != cluster {
-				continue
-			}
-			expected, ok := want[family.GetName()]
-			require.True(t, ok, "unexpected or duplicate metric %s", family.GetName())
-			require.Equal(t, expected, metric.GetGauge().GetValue(), "%s for %s/%s on %s", family.GetName(), source.Namespace, source.Name, cluster)
-			delete(want, family.GetName())
-		}
-	}
-	require.Empty(t, want, "candidate metrics must exist for %s/%s on %s", source.Namespace, source.Name, cluster)
-}
-
 func TestPlacementObservationMetricsStayWithinTheirService(t *testing.T) {
 	resetPlacementMetrics()
 	t.Cleanup(resetPlacementMetrics)
@@ -460,4 +432,378 @@ func TestReconcileRemovesMetricsForAbsentOrLocalServices(t *testing.T) {
 			assertCandidateObservationMetrics(t, other, "member-a", 3, 1, 0)
 		})
 	}
+}
+
+func capacitySource() *v1beta1.InferenceService {
+	return &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "service-a", UID: "source-a", Generation: 2},
+		Status: v1beta1.InferenceServiceStatus{Placement: &v1beta1.PlacementStatus{
+			Plan: &v1beta1.PlacementPlanStatus{
+				ID: "plan-a", Revision: 1, SourceUID: "source-a", ObservedGeneration: 2,
+				RequestedReplicas: 100, AssignedReplicas: 100,
+			},
+		}},
+	}
+}
+
+func capacityMember(name string, desired, ready int32) v1beta1.CandidatePlacement {
+	return v1beta1.CandidatePlacement{
+		Cluster: name, ObservationKnown: true, ReadyReplicas: ready,
+		Allocation: &v1beta1.CandidateAllocationStatus{
+			ClusterUID: "registered-member", CurrentReplicas: desired, DesiredReplicas: desired,
+		},
+	}
+}
+
+func TestCapacityMetricsFollowDesiredCount(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := capacitySource()
+	for _, counts := range []struct{ desired, ready int32 }{{100, 100}, {70, 70}, {70, 40}, {70, 0}, {100, 70}, {0, 0}} {
+		source.Status.Placement.Plan.RequestedReplicas = int64(counts.desired)
+		source.Status.Placement.Plan.AssignedReplicas = int64(counts.desired)
+		recordPlacement(source, placementResult{candidates: []v1beta1.CandidatePlacement{capacityMember("member-a", counts.desired, counts.ready)}})
+		require.Equal(t, float64(counts.desired), testutil.ToFloat64(placementTotalDesiredReplicas.WithLabelValues(source.Namespace, source.Name)))
+		require.Equal(t, float64(counts.desired), testutil.ToFloat64(placementCandidateDesiredReplicas.WithLabelValues(source.Namespace, source.Name, "member-a")))
+		require.Equal(t, float64(counts.ready), testutil.ToFloat64(placementCandidateReady.WithLabelValues(source.Namespace, source.Name, "member-a")))
+		require.Equal(t, float64(1), testutil.ToFloat64(placementCapacityObservationKnown.WithLabelValues(source.Namespace, source.Name)))
+	}
+}
+
+func TestCapacityMetricsKeepUnassignedDemand(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := capacitySource()
+	source.Status.Placement.Plan.AssignedReplicas = 60
+	source.Status.Placement.Plan.UnassignedReplicas = 40
+	recordCapacity(source, []v1beta1.CandidatePlacement{capacityMember("member-a", 60, 60)})
+	require.Equal(t, float64(100), testutil.ToFloat64(placementTotalDesiredReplicas.WithLabelValues(source.Namespace, source.Name)))
+	require.Equal(t, float64(60), testutil.ToFloat64(placementCandidateDesiredReplicas.WithLabelValues(source.Namespace, source.Name, "member-a")))
+}
+
+func TestCapacityMetricsUseServingPrimaryUnits(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := capacitySource()
+	source.Status.Placement.Plan.RequestedReplicas = 30
+	source.Status.Placement.Plan.AssignedReplicas = 30
+	components := []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}
+	componentMinimums := map[v1beta1.ComponentType]int32{v1beta1.EngineComponent: 30, v1beta1.DecoderComponent: 20}
+	statuses := map[v1beta1.ComponentType]*v1beta1.InferenceReplicaStatus{
+		v1beta1.EngineComponent:  {ReadyReplicas: 30},
+		v1beta1.DecoderComponent: {ReadyReplicas: 10},
+	}
+	ready := placementReadyReplicas(components, statuses, componentMinimums)
+	recordPlacement(source, placementResult{candidates: []v1beta1.CandidatePlacement{capacityMember("member-a", 30, ready)}})
+	require.Equal(t, float64(30), testutil.ToFloat64(placementTotalDesiredReplicas.WithLabelValues(source.Namespace, source.Name)))
+	require.Equal(t, float64(30), testutil.ToFloat64(placementCandidateDesiredReplicas.WithLabelValues(source.Namespace, source.Name, "member-a")))
+	require.Equal(t, float64(15), testutil.ToFloat64(placementCandidateReady.WithLabelValues(source.Namespace, source.Name, "member-a")))
+}
+
+func TestCapacityMetricsEntirelyUnassignedTarget(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := capacitySource()
+	source.Status.Placement.Plan.AssignedReplicas = 0
+	source.Status.Placement.Plan.UnassignedReplicas = 100
+	recordCapacity(source, nil)
+	require.Equal(t, float64(100), testutil.ToFloat64(placementTotalDesiredReplicas.WithLabelValues(source.Namespace, source.Name)))
+	require.Zero(t, testutil.CollectAndCount(placementCandidateDesiredReplicas))
+	require.Equal(t, float64(1), testutil.ToFloat64(placementCapacityObservationKnown.WithLabelValues(source.Namespace, source.Name)))
+}
+
+func TestCapacityMetricsRejectUnknownAndIncompleteObservations(t *testing.T) {
+	for _, mutate := range []struct {
+		name         string
+		apply        func(*v1beta1.InferenceService, *[]v1beta1.CandidatePlacement)
+		desiredKnown bool
+	}{
+		{"observation grace", func(_ *v1beta1.InferenceService, members *[]v1beta1.CandidatePlacement) {
+			(*members)[1].ObservationKnown = false
+		}, true},
+		{"missing member", func(_ *v1beta1.InferenceService, members *[]v1beta1.CandidatePlacement) { *members = (*members)[:1] }, true},
+		{"duplicate member", func(_ *v1beta1.InferenceService, members *[]v1beta1.CandidatePlacement) {
+			(*members)[1].Cluster = (*members)[0].Cluster
+		}, true},
+		{"missing allocation", func(_ *v1beta1.InferenceService, members *[]v1beta1.CandidatePlacement) {
+			(*members)[1].Allocation = nil
+		}, true},
+		{"stale generation", func(source *v1beta1.InferenceService, _ *[]v1beta1.CandidatePlacement) { source.Generation++ }, false},
+		{"wrong source", func(source *v1beta1.InferenceService, _ *[]v1beta1.CandidatePlacement) {
+			source.Status.Placement.Plan.SourceUID = "other"
+		}, false},
+		{"no plan", func(source *v1beta1.InferenceService, _ *[]v1beta1.CandidatePlacement) {
+			source.Status.Placement.Plan = nil
+		}, false},
+	} {
+		t.Run(mutate.name, func(t *testing.T) {
+			resetPlacementMetrics()
+			t.Cleanup(resetPlacementMetrics)
+			source := capacitySource()
+			members := []v1beta1.CandidatePlacement{capacityMember("member-a", 60, 60), capacityMember("member-b", 40, 40)}
+			recordCapacity(source, members)
+			mutate.apply(source, &members)
+			recordCapacity(source, members)
+			if mutate.name == "observation grace" {
+				require.Equal(t, 2, testutil.CollectAndCount(placementCandidateDesiredReplicas), "unknown readiness must not erase desired allocations")
+			} else {
+				require.Zero(t, testutil.CollectAndCount(placementCandidateDesiredReplicas), "invalid allocations must not publish a partial target")
+			}
+			require.Zero(t, testutil.ToFloat64(placementCapacityObservationKnown.WithLabelValues(source.Namespace, source.Name)))
+			if mutate.desiredKnown {
+				require.Equal(t, float64(100), testutil.ToFloat64(placementTotalDesiredReplicas.WithLabelValues(source.Namespace, source.Name)))
+			} else {
+				require.Zero(t, testutil.CollectAndCount(placementTotalDesiredReplicas))
+			}
+		})
+	}
+}
+
+func TestCapacityMetricsTeardownPreservesOtherServices(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := capacitySource()
+	members := []v1beta1.CandidatePlacement{capacityMember("member-a", 100, 100)}
+	recordCapacity(source, members)
+	other := source.DeepCopy()
+	other.Namespace = "team-b"
+	recordCapacity(other, members)
+	DeleteForISVC(source.Namespace, source.Name)
+	for _, metric := range []*prometheus.GaugeVec{placementTotalDesiredReplicas, placementCandidateDesiredReplicas, placementCapacityObservationKnown} {
+		require.Equal(t, 1, testutil.CollectAndCount(metric))
+	}
+	require.Equal(t, float64(100), testutil.ToFloat64(placementCandidateDesiredReplicas.WithLabelValues(other.Namespace, other.Name, "member-a")))
+}
+
+func TestCapacityMetricsKeepMemberTargetsAcrossObservationChanges(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := capacitySource()
+	members := []v1beta1.CandidatePlacement{capacityMember("member-a", 60, 60), capacityMember("member-b", 40, 0)}
+	recordPlacement(source, placementResult{candidates: members})
+	require.Equal(t, float64(60), testutil.ToFloat64(placementCandidateDesiredReplicas.WithLabelValues(source.Namespace, source.Name, "member-a")))
+	require.Equal(t, float64(40), testutil.ToFloat64(placementCandidateDesiredReplicas.WithLabelValues(source.Namespace, source.Name, "member-b")))
+	require.Equal(t, float64(1), testutil.ToFloat64(placementCapacityObservationKnown.WithLabelValues(source.Namespace, source.Name)))
+	assertCandidateObservationMetrics(t, source, "member-b", 0, 1, 0)
+	members[1].ObservationKnown = false
+	recordPlacement(source, placementResult{candidates: members})
+	require.Equal(t, float64(40), testutil.ToFloat64(placementCandidateDesiredReplicas.WithLabelValues(source.Namespace, source.Name, "member-b")))
+	require.Zero(t, testutil.ToFloat64(placementCapacityObservationKnown.WithLabelValues(source.Namespace, source.Name)))
+	assertCandidateObservationMetrics(t, source, "member-b", 0, 0, 0)
+	source.Status.Placement.Plan.RequestedReplicas = 60
+	source.Status.Placement.Plan.AssignedReplicas = 60
+	recordCapacity(source, members[:1])
+	require.Equal(t, 1, testutil.CollectAndCount(placementCandidateDesiredReplicas), "removed members must not retain desired metrics")
+}
+
+func TestCapacityMetricsRetiredAndDrainingMembers(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		current, ready int32
+		observed       bool
+		want           float64
+	}{
+		{"unknown retired count", 0, 20, false, 1},
+		{"confirmed retired zero", 0, 0, true, 1},
+		{"contradictory retired readiness", 0, 20, true, 0},
+		{"known draining capacity", 20, 20, true, 1},
+		{"unknown draining capacity", 20, 20, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetPlacementMetrics()
+			t.Cleanup(resetPlacementMetrics)
+			source := capacitySource()
+			retiring := capacityMember("member-b", 0, tc.ready)
+			retiring.Allocation.CurrentReplicas = tc.current
+			retiring.ObservationKnown = tc.observed
+			recordCapacity(source, []v1beta1.CandidatePlacement{capacityMember("member-a", 100, 100), retiring})
+			require.Equal(t, 2, testutil.CollectAndCount(placementCandidateDesiredReplicas))
+			require.Zero(t, testutil.ToFloat64(placementCandidateDesiredReplicas.WithLabelValues(source.Namespace, source.Name, "member-b")))
+			require.Equal(t, tc.want, testutil.ToFloat64(placementCapacityObservationKnown.WithLabelValues(source.Namespace, source.Name)))
+		})
+	}
+}
+
+// placementSamples reads the exported samples so a missing gauge differs from a gauge set to zero.
+func placementSamples(t *testing.T) []string {
+	t.Helper()
+	families, err := ctrlmetrics.Registry.Gather()
+	require.NoError(t, err)
+	var exposition strings.Builder
+	for _, family := range families {
+		if strings.HasPrefix(family.GetName(), "ome_isvc_placement_") {
+			_, err := expfmt.MetricFamilyToText(&exposition, family)
+			require.NoError(t, err)
+		}
+	}
+	var samples []string
+	for line := range strings.SplitSeq(exposition.String(), "\n") {
+		if strings.HasPrefix(line, "ome_isvc_placement_") {
+			samples = append(samples, line)
+		}
+	}
+	return samples
+}
+
+// TestRecordPlacementRequiresServiceName checks that an unidentified service leaves all samples alone.
+func TestRecordPlacementRequiresServiceName(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		source *v1beta1.InferenceService
+	}{
+		{"missing service", nil},
+		{"service without a name", splitISVC("team-a", "", 3)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resetPlacementMetrics()
+			t.Cleanup(resetPlacementMetrics)
+			placementPhase.WithLabelValues("team-a", "", "Pending").Set(1)
+			before := placementSamples(t)
+			recordPlacement(test.source, placementResult{phase: v1beta1.PlacementPhasePlaced, winner: "member"})
+			require.Equal(t, before, placementSamples(t))
+		})
+	}
+}
+
+// TestRecordPlacementReplacesServiceMetrics checks the remaining samples after all candidates leave.
+func TestRecordPlacementReplacesServiceMetrics(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		result placementResult
+		want   []string
+	}{
+		{"empty placement clears the decision", placementResult{}, nil},
+		{"empty candidate list clears the candidates", placementResult{candidates: []v1beta1.CandidatePlacement{}}, nil},
+		{"phase without a selected cluster", placementResult{phase: "Other"}, []string{`ome_isvc_placement_phase{isvc="service",namespace="",phase="Other"} 1`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resetPlacementMetrics()
+			t.Cleanup(resetPlacementMetrics)
+			source := splitISVC("", "service", 3)
+			recordPlacement(source, placementResult{
+				phase: v1beta1.PlacementPhasePlaced, winner: "former",
+				candidates: []v1beta1.CandidatePlacement{capacityMember("former", 3, 2)},
+			})
+			source.Spec.Placement = nil
+			recordPlacement(source, test.result)
+			want := append(test.want, `ome_isvc_placement_capacity_observation_known{isvc="service",namespace=""} 0`)
+			require.ElementsMatch(t, want, placementSamples(t))
+		})
+	}
+}
+
+// TestRecordPlacementSelectedClusterWithoutPhase checks that the selected cluster can change while the phase clears.
+func TestRecordPlacementSelectedClusterWithoutPhase(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service"}}
+	recordPlacement(source, placementResult{phase: v1beta1.PlacementPhasePlaced, winner: "former"})
+	recordPlacement(source, placementResult{winner: "member"})
+	require.Zero(t, testutil.CollectAndCount(placementPhase))
+	require.Equal(t, 1, testutil.CollectAndCount(placementWinner))
+	labels := prometheus.Labels{"namespace": "", "isvc": "service", "cluster": "member"}
+	require.Equal(t, float64(1), testutil.ToFloat64(placementWinner.With(labels)))
+}
+
+// TestRecordPlacementSkipsUnnamedCandidates checks that a later named candidate keeps its saved values.
+func TestRecordPlacementSkipsUnnamedCandidates(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "service"}}
+	since := metav1.NewTime(time.Unix(-2, 750_000_000))
+	recordPlacement(source, placementResult{candidates: []v1beta1.CandidatePlacement{
+		{Phase: v1beta1.CandidatePhaseAdmitted, ReadyReplicas: 9},
+		{Cluster: "member", AdmittedReplicas: -3, ReadyReplicas: -1, ObservationKnown: true, ObservationFailingSince: &since},
+	}})
+	require.ElementsMatch(t, []string{
+		`ome_isvc_placement_candidate{cluster="member",isvc="service",namespace="team-a",phase=""} 1`,
+		`ome_isvc_placement_candidate_admitted_replicas{cluster="member",isvc="service",namespace="team-a"} -3`,
+		`ome_isvc_placement_candidate_ready_replicas{cluster="member",isvc="service",namespace="team-a"} -1`,
+		`ome_isvc_placement_candidate_observation_known{cluster="member",isvc="service",namespace="team-a"} 1`,
+		`ome_isvc_placement_candidate_observation_failing_since_timestamp_seconds{cluster="member",isvc="service",namespace="team-a"} -2`,
+		`ome_isvc_placement_capacity_observation_known{isvc="service",namespace="team-a"} 0`,
+	}, placementSamples(t))
+}
+
+// TestRecordPlacementRepeatedCandidateKeepsBothPhases checks which samples share a cluster label across two entries.
+func TestRecordPlacementRepeatedCandidateKeepsBothPhases(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "service"}}
+	since := metav1.NewTime(time.Unix(13, 0))
+	recordPlacement(source, placementResult{candidates: []v1beta1.CandidatePlacement{
+		{Cluster: "member", Phase: v1beta1.CandidatePhaseAdmitting, AdmittedReplicas: 5, ReadyReplicas: 4, ObservationKnown: true, ObservationFailingSince: &since},
+		{Cluster: "member", Phase: v1beta1.CandidatePhaseAdmitted, AdmittedReplicas: 3, ReadyReplicas: 2},
+	}})
+	require.ElementsMatch(t, []string{
+		`ome_isvc_placement_candidate{cluster="member",isvc="service",namespace="team-a",phase="Admitting"} 1`,
+		`ome_isvc_placement_candidate{cluster="member",isvc="service",namespace="team-a",phase="Admitted"} 1`,
+		`ome_isvc_placement_candidate_admitted_replicas{cluster="member",isvc="service",namespace="team-a"} 3`,
+		`ome_isvc_placement_candidate_ready_replicas{cluster="member",isvc="service",namespace="team-a"} 2`,
+		`ome_isvc_placement_candidate_observation_known{cluster="member",isvc="service",namespace="team-a"} 0`,
+		`ome_isvc_placement_candidate_observation_failing_since_timestamp_seconds{cluster="member",isvc="service",namespace="team-a"} 0`,
+		`ome_isvc_placement_capacity_observation_known{isvc="service",namespace="team-a"} 0`,
+	}, placementSamples(t))
+}
+
+// TestRecordPlacementChangesOnlyItsService checks all metric families across both parts of the service name.
+func TestRecordPlacementChangesOnlyItsService(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := capacitySource()
+	source.Spec.Placement = splitISVC(source.Namespace, source.Name, 100).Spec.Placement
+	result := placementResult{phase: v1beta1.PlacementPhasePlaced, winner: "member",
+		candidates: []v1beta1.CandidatePlacement{capacityMember("member", 100, 3)}}
+	otherName := source.DeepCopy()
+	otherName.Name = "other"
+	otherNamespace := source.DeepCopy()
+	otherNamespace.Namespace = "team-b"
+	recordPlacement(otherName, result)
+	recordPlacement(otherNamespace, result)
+	before := placementSamples(t)
+	require.Len(t, before, 26, "each of the two services publishes all thirteen placement gauges")
+	recordPlacement(source, result)
+	source.Spec.Placement = nil
+	source.Status.Placement = nil
+	recordPlacement(source, placementResult{})
+	want := append(before, `ome_isvc_placement_capacity_observation_known{isvc="service-a",namespace="team-a"} 0`)
+	require.ElementsMatch(t, want, placementSamples(t))
+}
+
+// TestRecordPlacementCountsUnnamedCandidateAsUnknownCapacity checks the plan even when a candidate cannot publish metrics.
+func TestRecordPlacementCountsUnnamedCandidateAsUnknownCapacity(t *testing.T) {
+	resetPlacementMetrics()
+	t.Cleanup(resetPlacementMetrics)
+	source := capacitySource()
+	recordPlacement(source, placementResult{candidates: []v1beta1.CandidatePlacement{
+		capacityMember("member", 100, 3), {},
+	}})
+	samples := placementSamples(t)
+	require.Contains(t, samples, `ome_isvc_placement_total_desired_replicas{isvc="service-a",namespace="team-a"} 100`)
+	require.Contains(t, samples, `ome_isvc_placement_capacity_observation_known{isvc="service-a",namespace="team-a"} 0`)
+	require.NotContains(t, strings.Join(samples, "\n"), "ome_isvc_placement_candidate_desired_replicas{")
+}
+
+func TestRecordPlacementPublishesPolicyBeforeCapacity(t *testing.T) {
+	resetPlacementMetrics()
+	saved := placementCapacityObservationKnown
+	t.Cleanup(func() {
+		placementCapacityObservationKnown = saved
+		resetPlacementMetrics()
+	})
+
+	// Read the policy when the capacity writer first looks up the service.
+	var policySamples []int
+	readPolicy := func(service string) string {
+		policySamples = append(policySamples, testutil.CollectAndCount(placementPolicyInfo))
+		return service
+	}
+	placementCapacityObservationKnown = prometheus.V2.NewGaugeVec(prometheus.GaugeVecOpts{
+		GaugeOpts: prometheus.GaugeOpts{Name: "capacity_observation_known"},
+		VariableLabels: prometheus.ConstrainedLabels{
+			{Name: "namespace"}, {Name: "isvc", Constraint: readPolicy},
+		},
+	})
+	recordPlacement(splitISVC("team-a", "service", 3), placementResult{})
+	require.Equal(t, []int{1}, policySamples)
 }

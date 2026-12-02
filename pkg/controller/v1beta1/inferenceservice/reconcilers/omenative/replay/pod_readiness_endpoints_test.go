@@ -6,34 +6,12 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
-	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/drain"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 )
-
-func probePodRouted(t *testing.T, ctx context.Context, d *driver, pod *corev1.Pod) bool {
-	t.Helper()
-	component := v1beta1convert.ComponentTypeToWorkload(v1beta1.ComponentType(pod.Labels[constants.OMEComponentLabel]))
-	service := query.PerRevisionServiceName(d.opts.ServiceName, component, pod.Labels[query.LabelRevisionHash])
-	slices, err := drain.EndpointSlicesForService(ctx, d.cluster.cli, pod.Namespace, service)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, slice := range slices {
-		for _, ep := range slice.Endpoints {
-			if ref := ep.TargetRef; ref != nil && ref.Namespace == pod.Namespace && ref.Name == pod.Name &&
-				ref.UID == pod.UID && ptr.Deref(ep.Conditions.Ready, false) {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 func TestProbeWalkPublishesAvailablePodsFromTheHeadlessService(t *testing.T) {
 	walk := strings.Replace(pairingProbeWalk, ", instanceReadyTimeout: 30m", "", 1)

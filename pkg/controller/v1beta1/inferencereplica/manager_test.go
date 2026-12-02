@@ -20,19 +20,26 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllertest"
 	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceadmission"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceprovision"
@@ -100,6 +107,7 @@ func newSetupManager(t *testing.T, skipNameValidation bool) ctrl.Manager {
 	mapper := meta.NewDefaultRESTMapper(nil)
 	for _, gvk := range []schema.GroupVersionKind{
 		v1beta1.SchemeGroupVersion.WithKind("InferenceReplica"),
+		v1beta1.SchemeGroupVersion.WithKind("InferenceService"),
 		corev1.SchemeGroupVersion.WithKind("Pod"),
 		appsv1.SchemeGroupVersion.WithKind("ControllerRevision"),
 		autoscalingv2.SchemeGroupVersion.WithKind("HorizontalPodAutoscaler"),
@@ -299,6 +307,22 @@ func TestSetupWithManager_RegistersTheNodeUnschedulableIndex(t *testing.T) {
 	}
 }
 
+// Both controllers can ask the same manager for the replica reference index.
+func TestSetupWithManager_RegistersTheReplicaRefIndexOnce(t *testing.T) {
+	ctx := context.Background()
+	seedCRDDiscovery(false, false)
+	mgr := newSetupManager(t, true)
+	if err := wiredReconciler(mgr).SetupWithManager(mgr); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &v1beta1.InferenceService{}, irprojector.ReplicaRefIndexField, irprojector.ReplicaRefIndexExtractor); err == nil {
+		t.Fatal("setup must register the replica-ref index: a raw second registration of the field must be rejected")
+	}
+	if err := irprojector.EnsureReplicaRefIndex(ctx, mgr.GetFieldIndexer()); err != nil {
+		t.Fatalf("a second shared registration on the same manager must be a no-op, got %v", err)
+	}
+}
+
 // TestSetupWithManager_TPUSlicesFollowTheSliceCRD pins the gated half of
 // slice provisioning: slices are read, and so provisioned and reported by
 // state, and their series are exported at zero, only when provisioning is
@@ -413,4 +437,108 @@ func TestSetupWithManager_SliceChecksFollowTheWorkloadCRD(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Service changes queue their replicas.
+
+type serviceWatchCache struct {
+	informertest.FakeInformers
+	services *controllertest.FakeInformer
+}
+
+func (c *serviceWatchCache) GetInformer(_ context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+	if _, ok := obj.(*v1beta1.InferenceService); ok {
+		return c.services, nil
+	}
+	return &controllertest.FakeInformer{Synced: true}, nil
+}
+
+type watchController interface {
+	Watch(source.Source) error
+	Warmup(context.Context) error
+}
+
+type serviceWatchManager struct {
+	ctrl.Manager
+	cache      *serviceWatchCache
+	controller watchController
+}
+
+func (m *serviceWatchManager) GetCache() cache.Cache { return m.cache }
+
+func (m *serviceWatchManager) GetControllerOptions() config.Controller {
+	options := m.Manager.GetControllerOptions()
+	options.EnableWarmup = ptr.To(true)
+	return options
+}
+
+func (m *serviceWatchManager) Add(r manager.Runnable) error {
+	if c, ok := r.(watchController); ok {
+		m.controller = c
+	}
+	return nil
+}
+
+// Starting the watches without the workers leaves each request in the controller's queue for the test to read.
+func serviceWatchQueue(t *testing.T) (*controllertest.FakeInformer, workqueue.TypedRateLimitingInterface[ctrl.Request]) {
+	t.Helper()
+	seedCRDDiscovery(false, false)
+	c := &serviceWatchCache{services: &controllertest.FakeInformer{Synced: true}}
+	m := &serviceWatchManager{Manager: newSetupManager(t, true), cache: c}
+	if err := wiredReconciler(m).SetupWithManager(m); err != nil {
+		t.Fatal(err)
+	}
+	if m.controller == nil {
+		t.Fatal("setup registered no controller")
+	}
+	if err := m.controller.Warmup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var queue workqueue.TypedRateLimitingInterface[ctrl.Request]
+	err := m.controller.Watch(source.Func(func(_ context.Context, q workqueue.TypedRateLimitingInterface[ctrl.Request]) error {
+		queue = q
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.services, queue
+}
+
+func TestSetupWithManager_QueuesReplicasOnServiceChanges(t *testing.T) {
+	services, queue := serviceWatchQueue(t)
+	check := func(event string, want ...string) {
+		t.Helper()
+		var got []string
+		for queue.Len() > 0 {
+			key, _ := queue.Get()
+			got = append(got, key.String())
+			queue.Done(key)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s queued %v, want %v", event, got, want)
+		}
+	}
+	svc := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "team-a", Generation: 1, ResourceVersion: "1"},
+		Spec:       v1beta1.InferenceServiceSpec{ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}},
+	}
+	services.Add(svc)
+	check("create", "team-a/pool-a")
+
+	status := svc.DeepCopy()
+	status.ResourceVersion = "2"
+	status.Status.ObservedGeneration = svc.Generation
+	services.Update(svc, status)
+	check("status update")
+
+	updated := status.DeepCopy()
+	updated.ResourceVersion = "3"
+	updated.Generation++
+	updated.Spec.ReplicaRefs.Engine = []string{"pool-b"}
+	services.Update(status, updated)
+	check("spec update", "team-a/pool-a", "team-a/pool-b")
+	services.Delete(updated)
+	check("delete", "team-a/pool-b")
 }

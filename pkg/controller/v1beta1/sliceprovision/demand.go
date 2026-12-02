@@ -24,56 +24,35 @@ type Demand struct {
 	SliceType string
 }
 
-// Resolve returns the slice the pods of one Instance need; pods holds one
-// spec per pod.
-//
-// needed is false, with a nil error, when the pods select no topology or no
-// provision-only node carries their accelerator: a static pool's slices are
-// never provisioned. Otherwise no pod may select a slice itself, the
-// accelerator must be configured, the topology provisionable, and the pods'
-// chips must fill it exactly; a failure of any of these wraps
-// ErrInvalidDemand.
-func Resolve(ctx context.Context, nodes client.Reader, cfg *controllerconfig.TPUSliceProvisioningConfig, pods []*corev1.PodSpec) (d Demand, needed bool, err error) {
-	if cfg == nil {
+// Resolve returns the slice one instance needs, given one spec per pod. It returns needed=false
+// when provisioning is disabled, the pods select no topology, or the pool is static.
+// Errors wrapping ErrInvalidDemand require a change to the pods or provisioning configuration.
+func Resolve(ctx context.Context, nodes client.Reader, config *controllerconfig.TPUSliceProvisioningConfig, pods []*corev1.PodSpec) (d Demand, needed bool, err error) {
+	if config == nil {
 		return Demand{}, false, nil
 	}
-	shape, found, err := commonShape(cfg.ShapeKeys(), pods)
+	shape, found, err := commonShape(config.ShapeKeys(), pods)
 	if err != nil || !found {
 		return Demand{}, false, err
 	}
-	list := &corev1.NodeList{}
-	if err := nodes.List(ctx, list, client.MatchingLabels{
-		cfg.NodeLabels.Accelerator: shape.Accelerator,
-		cfg.ProvisionOnly.Key:      cfg.ProvisionOnly.Value,
-	}); err != nil {
-		return Demand{}, false, fmt.Errorf("list provision-only nodes: %w", err)
+	hasNodes, err := hasProvisionOnlyNodes(ctx, nodes, config, shape.Accelerator)
+	if err != nil || !hasNodes {
+		return Demand{}, false, err
 	}
-	if len(list.Items) == 0 {
-		return Demand{}, false, nil
+	if err := requireNoSliceSelector(pods, config.NodeLabels.Slice); err != nil {
+		return Demand{}, false, err
 	}
-	for i, spec := range pods {
-		if name, ok := spec.NodeSelector[cfg.NodeLabels.Slice]; ok {
-			return Demand{}, false, fmt.Errorf("%w: pod %d selects slice %q; a provision-only pool's slice is provisioned for the pods",
-				ErrInvalidDemand, i, name)
-		}
+	accelerator, err := requireConfiguredAccelerator(config, shape.Accelerator)
+	if err != nil {
+		return Demand{}, false, err
 	}
-	acc, ok := cfg.Accelerators[shape.Accelerator]
-	if !ok {
-		return Demand{}, false, fmt.Errorf("%w: accelerator %q has provision-only nodes but no provisioning configuration",
-			ErrInvalidDemand, shape.Accelerator)
+	if err := requireProvisionableTopology(shape, accelerator); err != nil {
+		return Demand{}, false, err
 	}
-	if !acc.Allows(shape.Topology) {
-		return Demand{}, false, fmt.Errorf("%w: topology %s is not provisionable for accelerator %q; provisionable: %s",
-			ErrInvalidDemand, shape.Topology, shape.Accelerator, strings.Join(acc.Topologies, ", "))
+	if err := requirePodsFillTopology(pods, config.ChipResource, shape.Topology, accelerator.ChipsPerHost); err != nil {
+		return Demand{}, false, err
 	}
-	chips := make([]int64, len(pods))
-	for i, spec := range pods {
-		chips[i] = tpuslice.ContainerChips(spec.Containers, cfg.ChipResource)
-	}
-	if err := tpuslice.Tile(shape.Topology, acc.ChipsPerHost, chips); err != nil {
-		return Demand{}, false, fmt.Errorf("%w: %w", ErrInvalidDemand, err)
-	}
-	return Demand{Shape: shape, SliceType: acc.SliceType}, true, nil
+	return Demand{Shape: shape, SliceType: accelerator.SliceType}, true, nil
 }
 
 // commonShape is the shape the pods select. The pods of one Instance share a
@@ -107,4 +86,58 @@ func commonShape(keys tpuslice.Keys, pods []*corev1.PodSpec) (tpuslice.Shape, bo
 			ErrInvalidDemand, selecting, len(pods), shape.Topology)
 	}
 	return shape, true, nil
+}
+
+// hasProvisionOnlyNodes reports whether any node carries both the selected accelerator
+// and the configured provision-only label.
+func hasProvisionOnlyNodes(ctx context.Context, nodes client.Reader, config *controllerconfig.TPUSliceProvisioningConfig, accelerator string) (bool, error) {
+	list := &corev1.NodeList{}
+	if err := nodes.List(ctx, list, client.MatchingLabels{
+		config.NodeLabels.Accelerator: accelerator,
+		config.ProvisionOnly.Key:      config.ProvisionOnly.Value,
+	}); err != nil {
+		return false, fmt.Errorf("list provision-only nodes: %w", err)
+	}
+	return len(list.Items) > 0, nil
+}
+
+// requireNoSliceSelector rejects the first pod that selects a slice because
+// the provisioner chooses one for the whole group.
+func requireNoSliceSelector(pods []*corev1.PodSpec, sliceLabel string) error {
+	for i, spec := range pods {
+		if name, ok := spec.NodeSelector[sliceLabel]; ok {
+			return fmt.Errorf("%w: pod %d selects slice %q; a provision-only pool's slice is provisioned for the pods",
+				ErrInvalidDemand, i, name)
+		}
+	}
+	return nil
+}
+
+func requireConfiguredAccelerator(config *controllerconfig.TPUSliceProvisioningConfig, name string) (controllerconfig.TPUSliceAccelerator, error) {
+	accelerator, ok := config.Accelerators[name]
+	if !ok {
+		return controllerconfig.TPUSliceAccelerator{}, fmt.Errorf("%w: accelerator %q has provision-only nodes but no provisioning configuration",
+			ErrInvalidDemand, name)
+	}
+	return accelerator, nil
+}
+
+func requireProvisionableTopology(shape tpuslice.Shape, accelerator controllerconfig.TPUSliceAccelerator) error {
+	if accelerator.Allows(shape.Topology) {
+		return nil
+	}
+	return fmt.Errorf("%w: topology %s is not provisionable for accelerator %q; provisionable: %s",
+		ErrInvalidDemand, shape.Topology, shape.Accelerator, strings.Join(accelerator.Topologies, ", "))
+}
+
+// requirePodsFillTopology checks that the pods' chip requests fill each host and the whole slice exactly.
+func requirePodsFillTopology(pods []*corev1.PodSpec, chipResource corev1.ResourceName, topology tpuslice.Topology, chipsPerHost int64) error {
+	chips := make([]int64, len(pods))
+	for i, spec := range pods {
+		chips[i] = tpuslice.ContainerChips(spec.Containers, chipResource)
+	}
+	if err := tpuslice.Tile(topology, chipsPerHost, chips); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidDemand, err)
+	}
+	return nil
 }

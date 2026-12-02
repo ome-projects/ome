@@ -106,6 +106,10 @@ func (k *KubernetesIngressStrategy) reconcileIngress(ctx context.Context, isvc *
 		klog.V(1).InfoS("Component not ready; Ingress not built", "isvc", isvc.Name, "component", notReady.Component)
 		return false, nil
 	}
+	var portErr *isvcutils.ServicePortError
+	if errors.As(err, &portErr) {
+		return false, k.markPortNotAvailable(isvc, err)
+	}
 	if err != nil {
 		return false, fmt.Errorf("builder error: %w", err)
 	}

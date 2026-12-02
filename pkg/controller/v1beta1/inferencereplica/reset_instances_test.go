@@ -2,12 +2,18 @@ package inferencereplica
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -1091,4 +1097,358 @@ func TestResetCandidates_DegenerateShapes(t *testing.T) {
 			wantSkips: []resetSkip{{index: 4, reason: "Phase="}},
 		},
 	})
+}
+
+// A reset request checks each instance and clears its stored operation.
+
+type instanceResetCase struct {
+	ascendingPodNames      bool
+	name                   string
+	indices                []int32
+	calls                  []string
+	cleared                []int32
+	reset                  []int32
+	skipped                []resetSkip
+	refuse                 string
+	missingPod             string
+	errorText              string
+	useDefaultExpectations bool
+	replacedReplica        bool
+}
+
+var instanceResetCases = []instanceResetCase{
+	{
+		name:    "both running pods are deleted before their operation is cleared",
+		indices: []int32{1}, calls: []string{"list 1", "delete worker", "delete leader", "read", "write", "reset 1 pods=2 cleared=true"},
+		cleared: []int32{1}, reset: []int32{1},
+	},
+	{
+		name:    "the API lists the leader first and refuses the worker delete",
+		indices: []int32{1}, ascendingPodNames: true, refuse: "delete worker",
+		calls:     []string{"list 1", "delete leader", "delete worker"},
+		errorText: "delete pod reset-test/worker (instance=1): request refused",
+	},
+	{
+		name:    "a terminating pod needs only its operation cleared",
+		indices: []int32{2}, calls: []string{"list 2", "read", "write", "reset 2 pods=0 cleared=true"},
+		cleared: []int32{2}, reset: []int32{2},
+	},
+	{
+		name:    "a pod without an operation counts as a reset after deletion",
+		indices: []int32{5}, calls: []string{"list 5", "delete member", "read", "reset 5 pods=1 cleared=false"},
+		reset: []int32{5}, useDefaultExpectations: true,
+	},
+	{
+		name:    "an operation without pods counts as a reset after clearing",
+		indices: []int32{6}, calls: []string{"list 6", "read", "write", "reset 6 pods=0 cleared=true"}, cleared: []int32{6}, reset: []int32{6},
+	},
+	{
+		name:    "a pod in another namespace leaves this instance with nothing to reset",
+		indices: []int32{7}, calls: []string{"list 7", "read"}, skipped: []resetSkip{{7, "nothing to reset"}},
+	},
+	{
+		name:    "an ended update in Failed stays Failed",
+		indices: []int32{8}, calls: []string{"list 8", "delete failed", "read", "write", "reset 8 pods=1 cleared=true"}, cleared: []int32{8}, reset: []int32{8},
+	},
+	{
+		name:    "an ended update in Updating becomes Failed",
+		indices: []int32{9}, calls: []string{"list 9", "delete updating", "read", "write", "reset 9 pods=1 cleared=true"}, cleared: []int32{9}, reset: []int32{9},
+	},
+	{
+		name:    "an index without a status is skipped before reading pods",
+		indices: []int32{10}, skipped: []resetSkip{{10, "no such instance"}},
+	},
+	{
+		name:    "one serving pod protects every pod and the operation",
+		indices: []int32{4}, calls: []string{"list 4"}, skipped: []resetSkip{{4, "still serving"}},
+	},
+	{
+		name:    "a pod gone before deletion leaves nothing to reset",
+		indices: []int32{5}, missingPod: "member", calls: []string{"list 5", "delete member", "read"},
+		skipped: []resetSkip{{5, "nothing to reset"}},
+	},
+	{
+		name:    "a missing pod does not interrupt the remaining deletes",
+		indices: []int32{1}, missingPod: "worker", calls: []string{"list 1", "delete worker", "delete leader", "read", "write", "reset 1 pods=1 cleared=true"},
+		cleared: []int32{1}, reset: []int32{1},
+	},
+	{
+		name:    "selection skips come first and resets follow request order",
+		indices: []int32{7, 6, 4, 10, 3, 0, 2},
+		calls:   []string{"list 7", "read", "list 6", "read", "write", "reset 6 pods=0 cleared=true", "list 4", "list 2", "read", "write", "reset 2 pods=0 cleared=true"},
+		cleared: []int32{6, 2}, reset: []int32{6, 2},
+		skipped: []resetSkip{{10, "no such instance"}, {3, "owned by Update"}, {0, "Phase=Ready"}, {7, "nothing to reset"}, {4, "still serving"}},
+	},
+	{
+		name:    "a list error returns earlier results and stops before the next instance",
+		indices: []int32{6, 4, 1, 5, 10}, refuse: "list 1",
+		calls:   []string{"list 6", "read", "write", "reset 6 pods=0 cleared=true", "list 4", "list 1"},
+		cleared: []int32{6}, reset: []int32{6}, skipped: []resetSkip{{10, "no such instance"}, {4, "still serving"}},
+		errorText: "list pods (instance=1): request refused",
+	},
+	{
+		name:    "a delete error keeps the first deletion and leaves the operation open",
+		indices: []int32{6, 1, 5, 10}, refuse: "delete leader",
+		calls:   []string{"list 6", "read", "write", "reset 6 pods=0 cleared=true", "list 1", "delete worker", "delete leader"},
+		cleared: []int32{6}, reset: []int32{6}, skipped: []resetSkip{{10, "no such instance"}},
+		errorText: "delete pod reset-test/leader (instance=1): request refused",
+	},
+	{
+		name:    "a refused status write keeps the deletes and earlier results",
+		indices: []int32{5, 1, 2, 10}, refuse: "write",
+		calls: []string{"list 5", "delete member", "read", "reset 5 pods=1 cleared=false", "list 1", "delete worker", "delete leader", "read", "write"},
+		reset: []int32{5}, skipped: []resetSkip{{10, "no such instance"}},
+		errorText: "clear preserved operation (instance=1): update IR status: request refused",
+	},
+	{
+		name:    "a replaced replica keeps its operation",
+		indices: []int32{6, 1}, replacedReplica: true, calls: []string{"list 6", "read"},
+		errorText: "clear preserved operation (instance=6): status owner is gone",
+	},
+}
+
+// Each request specifies its API calls in order, the status writes that succeed and both returned lists.
+func TestResetInstancesProcessesEachRequestedInstance(test *testing.T) {
+	for _, testCase := range instanceResetCases {
+		test.Run(testCase.name, testCase.check)
+	}
+}
+
+// The request reads pods from the API server and writes through the controller client.
+func (testCase instanceResetCase) check(test *testing.T) {
+	assertions := gomega.NewWithT(test)
+	seed, pods := instanceResetObjects()
+	trace := &resetRequestCalls{refuse: testCase.refuse, missingPod: testCase.missingPod}
+	reconciler, resourceClient, _, ir := newResetFixture(test, seed, pods, &interceptor.Funcs{Delete: trace.deletePod, SubResourceUpdate: trace.writeStatus})
+	reconciler.APIReader = interceptor.NewClient(resourceClient.(client.WithWatch), interceptor.Funcs{List: trace.listPods, Get: trace.readReplica})
+	key := buildKey(ir)
+	expectations := testCase.deleteExpectations(test, reconciler, key)
+	trace.checkDelete = func(index int32) {
+		assertions.Expect(expectations.Satisfied(key.Namespace, key.OwnerName, key.Component, index)).To(gomega.BeFalse(), "expect the delete before sending it")
+	}
+	want := testCase.wantStatus(ir)
+	trace.ascendingPodNames = testCase.ascendingPodNames
+	if testCase.replacedReplica {
+		ir.UID = "earlier-replica"
+	}
+	reset, skipped, callError := reconciler.resetInstances(test.Context(), trace.logger(test), ir, resetInstancesRequest{indices: testCase.indices})
+	testCase.checkError(test, callError)
+	assertions.Expect(trace.calls).To(gomega.Equal(testCase.calls))
+	assertions.Expect(reset).To(gomega.Equal(testCase.reset))
+	assertions.Expect(skipped).To(gomega.Equal(testCase.skipped))
+	assertions.Expect(ir.Status).To(gomega.Equal(*want))
+	stored := &v1beta1.InferenceReplica{}
+	assertions.Expect(resourceClient.Get(test.Context(), client.ObjectKeyFromObject(ir), stored)).To(gomega.Succeed())
+	assertions.Expect(stored.Status).To(gomega.Equal(*want))
+	testCase.checkPods(test, resourceClient, pods, expectations, key)
+}
+
+// A request without its own delete counts uses the shared counts for the same replica and instance.
+func (testCase instanceResetCase) deleteExpectations(test *testing.T, reconciler *Reconciler, key workloadtypes.Key) *workloadtypes.Expectations {
+	test.Helper()
+	if !testCase.useDefaultExpectations {
+		return reconciler.Expectations
+	}
+	reconciler.Expectations = nil
+	counts := workloadtypes.DefaultExpectations
+	test.Cleanup(func() {
+		for _, index := range testCase.indices {
+			counts.Forget(key.Namespace, key.OwnerName, key.Component, index)
+		}
+	})
+	return counts
+}
+
+// Only the instances with a successful status write may differ from the original replica.
+func (testCase instanceResetCase) wantStatus(ir *v1beta1.InferenceReplica) *v1beta1.InferenceReplicaStatus {
+	want := ir.Status.DeepCopy()
+	for position := range want.InstanceStatuses {
+		row := &want.InstanceStatuses[position]
+		if slices.Contains(testCase.cleared, row.Index) {
+			row.Operation = nil
+			row.Phase = v1beta1.OMENativeInstanceFailed
+		}
+	}
+	return want
+}
+
+// A failure keeps its cause and names the instance and the API call that failed.
+func (testCase instanceResetCase) checkError(test *testing.T, callError error) {
+	test.Helper()
+	assertions := gomega.NewWithT(test)
+	if testCase.errorText == "" {
+		assertions.Expect(callError).NotTo(gomega.HaveOccurred())
+		return
+	}
+	assertions.Expect(callError).To(gomega.MatchError(testCase.errorText))
+	cause := resetRequestRefusedError
+	if testCase.replacedReplica {
+		cause = workloadtypes.ErrStatusOwnerGone
+	}
+	assertions.Expect(errors.Is(callError, cause)).To(gomega.BeTrue())
+}
+
+// Each successful delete needs one watch notification. A refused delete or a missing pod needs none.
+func (testCase instanceResetCase) checkPods(test *testing.T, resourceClient client.Client, pods []*corev1.Pod, expectations *workloadtypes.Expectations, key workloadtypes.Key) {
+	test.Helper()
+	assertions := gomega.NewWithT(test)
+	for _, pod := range pods {
+		call := "delete " + pod.Name
+		callError := resourceClient.Get(test.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{})
+		if !slices.Contains(testCase.calls, call) || testCase.refuse == call {
+			assertions.Expect(callError).NotTo(gomega.HaveOccurred(), pod.Name)
+			continue
+		}
+		assertions.Expect(apierrors.IsNotFound(callError)).To(gomega.BeTrue(), pod.Name)
+		if pod.Name != testCase.missingPod {
+			index, _ := query.InstanceIdxFromLabels(pod)
+			assertions.Expect(expectations.Satisfied(key.Namespace, key.OwnerName, key.Component, index)).To(gomega.BeFalse(), pod.Name)
+			expectations.ObservedDelete(key.Namespace, key.OwnerName, key.Component, index)
+		}
+	}
+	for _, index := range testCase.indices {
+		assertions.Expect(expectations.Satisfied(key.Namespace, key.OwnerName, key.Component, index)).To(gomega.BeTrue(), "remaining deletes for instance %d", index)
+	}
+}
+
+// The replica includes failed repairs, ended updates, a serving instance and an update still in progress.
+func instanceResetObjects() (*v1beta1.InferenceReplica, []*corev1.Pod) {
+	ir := resetIR("")
+	ir.Namespace = "reset-test"
+	*ir.Spec.Replicas = 10
+	ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses,
+		resetTestRow(5, v1beta1.OMENativeInstanceFailed, nil),
+		resetTestRow(6, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationCreate, "CreatePods")),
+		resetTestRow(7, v1beta1.OMENativeInstanceFailed, nil),
+		parkedAttemptRow(8, v1beta1.OMENativeInstanceFailed), parkedAttemptRow(9, v1beta1.OMENativeInstanceUpdating))
+	pods := resetPods(ir)
+	pods[1].Name, pods[2].Name = "leader", "worker"
+	pods[1].Status.Phase, pods[2].Status.Phase = corev1.PodRunning, corev1.PodRunning
+	now := metav1.Now()
+	pods[3].DeletionTimestamp, pods[3].Finalizers = &now, []string{"example.com/retain"}
+	for index, name := range map[int32]string{4: "waiting", 5: "member", 8: "failed", 9: "updating"} {
+		pod := podForIR(ir, index, "worker", 1, false, false)
+		pod.Name = name
+		pods = append(pods, pod)
+	}
+	otherReplica := ir.DeepCopy()
+	otherReplica.Namespace = "team-b"
+	otherReplica.UID = "other-replica"
+	otherPod := podForIR(otherReplica, 7, "worker", 0, false, false)
+	return ir, append(pods, otherPod)
+}
+
+var resetRequestRefusedError = errors.New("request refused")
+
+type resetRequestCalls struct {
+	ascendingPodNames bool
+	calls             []string
+	refuse            string
+	missingPod        string
+
+	checkDelete func(int32)
+}
+
+// A completed reset reports the number of successful deletes and whether the operation was cleared.
+func (trace *resetRequestCalls) logger(test *testing.T) logr.Logger {
+	test.Helper()
+	assertions := gomega.NewWithT(test)
+	return funcr.NewJSON(func(line string) {
+		var fields map[string]any
+		assertions.Expect(json.Unmarshal([]byte(line), &fields)).To(gomega.Succeed())
+		assertions.Expect(fields["msg"]).To(gomega.Equal("Failed Instance reset at operator request"))
+		trace.calls = append(trace.calls, fmt.Sprintf("reset %v pods=%v cleared=%v", fields["instance"], fields["podsDeleted"], fields["operationCleared"]))
+	}, funcr.Options{})
+}
+
+// Only the named call fails, so the test can check which effects survive an error.
+func (trace *resetRequestCalls) record(call string) error {
+	trace.calls = append(trace.calls, call)
+	if call == trace.refuse {
+		return resetRequestRefusedError
+	}
+	return nil
+}
+
+// The API can return pods in any order. The controller must delete them in the order it receives.
+func (trace *resetRequestCalls) listPods(requestContext context.Context, resourceClient client.WithWatch, list client.ObjectList, callOptions ...client.ListOption) error {
+	options := (&client.ListOptions{}).ApplyOptions(callOptions)
+	index, _ := options.LabelSelector.RequiresExactMatch(query.LabelInstanceIdx)
+	if callError := trace.record("list " + index); callError != nil {
+		return callError
+	}
+	if callError := resourceClient.List(requestContext, list, callOptions...); callError != nil {
+		return callError
+	}
+	items := list.(*corev1.PodList).Items
+	slices.SortFunc(items, func(left, right corev1.Pod) int {
+		return strings.Compare(right.Name, left.Name)
+	})
+	if trace.ascendingPodNames {
+		slices.Reverse(items)
+	}
+	return nil
+}
+
+// A missing pod disappears between the list and the delete.
+func (trace *resetRequestCalls) deletePod(requestContext context.Context, resourceClient client.WithWatch, object client.Object, callOptions ...client.DeleteOption) error {
+	pod := object.(*corev1.Pod)
+	index, _ := query.InstanceIdxFromLabels(pod)
+	trace.checkDelete(index)
+	if callError := trace.record("delete " + pod.Name); callError != nil {
+		return callError
+	}
+	if callError := resourceClient.Delete(requestContext, pod, callOptions...); callError != nil {
+		return callError
+	}
+	if pod.Name == trace.missingPod {
+		return apierrors.NewNotFound(corev1.Resource("pods"), pod.Name)
+	}
+	return nil
+}
+
+// A live replica read checks whether the instance's operation can still be cleared.
+func (trace *resetRequestCalls) readReplica(requestContext context.Context, resourceClient client.WithWatch, key client.ObjectKey, object client.Object, callOptions ...client.GetOption) error {
+	if callError := trace.record("read"); callError != nil {
+		return callError
+	}
+	return resourceClient.Get(requestContext, key, object, callOptions...)
+}
+
+// A status write appears in the same sequence as the deletes that allow it.
+func (trace *resetRequestCalls) writeStatus(requestContext context.Context, resourceClient client.Client, subresource string, object client.Object, callOptions ...client.SubResourceUpdateOption) error {
+	if subresource != "status" {
+		return fmt.Errorf("unexpected subresource %q", subresource)
+	}
+	if callError := trace.record("write"); callError != nil {
+		return callError
+	}
+	return resourceClient.SubResource(subresource).Update(requestContext, object, callOptions...)
+}
+
+// A reset must read the operation from the stored columns before it can clear it.
+func TestResetInstancesClearsOperationFromStoredColumns(test *testing.T) {
+	assertions := gomega.NewWithT(test)
+	initial := resetIR("2")
+	stored := columnarTwin(test, initial)
+	reconciler, resourceClient, _, ir := newResetFixture(test, stored, resetPods(initial), nil)
+	reconciler.InstanceStatusDecoder = irstatus.NewDecoder(uint64(len(initial.Status.InstanceStatuses)))
+	reconciler.InstanceStatusTarget = irstatus.EncodingColumnarV2
+	_, readError := reconciler.InstanceStatusDecoder.Decode(ir)
+	assertions.Expect(readError).To(gomega.Succeed())
+
+	reset, skipped, resetError := reconciler.resetInstances(test.Context(), reconciler.Log, ir, resetInstancesRequest{indices: []int32{2}})
+	assertions.Expect(resetError).To(gomega.Succeed())
+	assertions.Expect(reset).To(gomega.Equal([]int32{2}))
+	assertions.Expect(skipped).To(gomega.BeEmpty())
+	assertions.Expect(livePodsForInstance(test, resourceClient, ir, 2)).To(gomega.BeEmpty())
+
+	saved := &v1beta1.InferenceReplica{}
+	assertions.Expect(resourceClient.Get(test.Context(), client.ObjectKeyFromObject(ir), saved)).To(gomega.Succeed())
+	_, readError = reconciler.InstanceStatusDecoder.Decode(saved)
+	assertions.Expect(readError).To(gomega.Succeed())
+	expected := instanceStatusAt(test, initial, 2)
+	expected.Operation = nil
+	assertions.Expect(instanceStatusAt(test, saved, 2)).To(gomega.Equal(expected))
+	assertions.Expect(instanceStatusAt(test, ir, 2)).To(gomega.Equal(expected))
 }

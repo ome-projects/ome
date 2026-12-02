@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,93 +25,9 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/managercache"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-var gatewayFakeUIDCounter atomic.Uint64
-
-// gatewayClient builds the fake client of the Gateway API tests: the
-// gateway.networking.k8s.io group beside the built-ins and ome.io, and a UID
-// on every object created through it, as the apiserver sets one.
-func gatewayClient(t *testing.T, opts ...fakeclient.Option) client.WithWatch {
-	t.Helper()
-	return fakeclient.New(t, append([]fakeclient.Option{
-		fakeclient.WithTypes(gatewayapiv1.Install),
-		fakeclient.WithInterceptors(interceptor.Funcs{
-			Create: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.CreateOption) error {
-				setGatewayFakeObjectIdentity(object)
-				return c.Create(ctx, object, opts...)
-			},
-		}),
-	}, opts...)...)
-}
-
-func setGatewayFakeObjectIdentity(objects ...client.Object) {
-	for _, object := range objects {
-		if object.GetUID() == "" {
-			object.SetUID(types.UID("gateway-test-" + strconv.FormatUint(gatewayFakeUIDCounter.Add(1), 10)))
-		}
-	}
-}
-
-// routeUpdatesRefused fails every HTTPRoute update, so a Publish that cannot
-// repoint the route is observable.
-func routeUpdatesRefused() fakeclient.Option {
-	return fakeclient.FailingVerb(fakeclient.Update, fakeclient.EveryCall, errors.New("route update failed")).
-		OnKind(&gatewayapiv1.HTTPRoute{})
-}
-
-// blindCache reads as a controller-runtime cache that has observed nothing of
-// what the direct API reader can see: every Get is NotFound and every List is
-// empty. Writes reach the store.
-func blindCache() fakeclient.Option {
-	return fakeclient.WithInterceptors(interceptor.Funcs{
-		Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-			return apierrors.NewNotFound(schema.GroupResource{Resource: "objects"}, key.Name)
-		},
-		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
-			return nil
-		},
-	})
-}
-
-func testISVC() *v1beta1.InferenceService {
-	return &v1beta1.InferenceService{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "prod", UID: "uid-1"},
-		Spec: v1beta1.InferenceServiceSpec{Placement: &v1beta1.PlacementSpec{
-			Policy: v1beta1.PlacementPolicyClusterAffinity, Mode: v1beta1.PlacementModeSingle,
-		}},
-	}
-}
-
-func baseConfig() Config {
-	return Config{
-		GlobalHostTemplate: "{{.Name}}.{{.Namespace}}.global.example",
-		GlobalGateway:      "ome-system/global-gw",
-		BackendPort:        8080,
-		Labels:             map[string]string{"team": "platform"},
-	}
-}
-
-func gatewayBackendConfig() Config {
-	cfg := baseConfig()
-	cfg.BackendPort = 443
-	cfg.GatewayBackend = GatewayBackendConfig{
-		RewriteHostname: true,
-		TLS: GatewayBackendTLSConfig{
-			Enabled:                 true,
-			WellKnownCACertificates: string(gatewayapiv1.WellKnownCACertificatesSystem),
-		},
-		EndpointSlices: GatewayBackendEndpointSliceConfig{Enabled: true},
-	}
-	return cfg
-}
-
-type staticBackendAddressResolver map[string][]BackendAddress
-
-func (r staticBackendAddressResolver) Resolve(_ context.Context, _ *v1beta1.InferenceService, cluster ServingCluster) ([]BackendAddress, error) {
-	return r[cluster.Cluster], nil
-}
 
 // oneCluster builds a single-cluster Target (Single mode shape).
 func oneCluster(globalHost, cluster, backendHost string) Target {
@@ -1343,5 +1258,686 @@ func TestPreflightPublishedObjects_RouteNamespaceSet_ReadsTheObjectsThere(t *tes
 				t.Fatalf("preflightResourceKeys() error = %v, want %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// Cached endpoint slices retain their contents and resource version.
+
+// Writes reach the store. A read of a slice returns the fields the manager caches.
+func gatewayClientWithCachedSlices(t *testing.T, store client.WithWatch) client.Client {
+	t.Helper()
+	opts, err := managercache.Options()
+	require.NoError(t, err)
+	return fakeclient.Wrap(t, store, fakeclient.WithInterceptors(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, args ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, args...); err != nil {
+				return err
+			}
+			_, err := opts.DefaultTransform(obj)
+			return err
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, args ...client.ListOption) error {
+			if err := c.List(ctx, list, args...); err != nil {
+				return err
+			}
+			slices, ok := list.(*discoveryv1.EndpointSliceList)
+			if !ok {
+				return nil
+			}
+			for i := range slices.Items {
+				if _, err := opts.DefaultTransform(&slices.Items[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}))
+}
+
+func TestGatewayPublisherKeepsAnUnchangedSliceAtItsVersion(t *testing.T) {
+	for _, reading := range []string{"default client", "explicit API reader"} {
+		t.Run(reading, func(t *testing.T) {
+			updates := fakeclient.CountingVerb(fakeclient.Update).OnKind(&discoveryv1.EndpointSlice{})
+			store := gatewayClient(t, updates)
+			cached := gatewayClientWithCachedSlices(t, store)
+			options := []GatewayAPIPublisherOption{WithBackendAddressResolver(staticBackendAddressResolver{
+				"cluster-a": {{Address: "192.0.2.10", Type: discoveryv1.AddressTypeIPv4}},
+			})}
+			if reading == "explicit API reader" {
+				options = append(options, WithGatewayAPIReader(store))
+			}
+			p := NewGatewayAPIPublisher(cached, gatewayBackendConfig(), options...)
+			target := oneCluster("service.example.com", "cluster-a", "member.example.com")
+			isvc := testISVC()
+			for range 3 {
+				require.NoError(t, p.Publish(context.Background(), isvc, target))
+			}
+			require.Equal(t, 0, updates.Count(), "extra EndpointSlice updates after publishing the same address three times")
+		})
+	}
+}
+
+func TestGatewayPublisherCanCompareEveryFieldOfAnAddressOnlyEndpoint(t *testing.T) {
+	input := &discoveryv1.EndpointSlice{Endpoints: []discoveryv1.Endpoint{{
+		Addresses:          []string{"192.0.2.10"},
+		Hostname:           ptr.To("gateway"),
+		NodeName:           ptr.To("node-a"),
+		Zone:               ptr.To("zone-a"),
+		DeprecatedTopology: map[string]string{"topology.kubernetes.io/zone": "zone-a"},
+		Hints:              &discoveryv1.EndpointHints{ForZones: []discoveryv1.ForZone{{Name: "zone-a"}}},
+	}}}
+	opts, err := managercache.Options()
+	require.NoError(t, err)
+	cached, err := opts.DefaultTransform(input.DeepCopy())
+	require.NoError(t, err)
+	require.True(t, ownedEndpointSlice.equal(input, cached.(*discoveryv1.EndpointSlice)))
+}
+
+// Route deletion determines when the publisher can remove its children.
+
+func TestGatewayAPIPublisher_UnpublishRouteHeldByFinalizer_WaitsKeepingChildren(t *testing.T) {
+	c := gatewayClient(t)
+	p := NewGatewayAPIPublisher(c, gatewayBackendConfig(), WithBackendAddressResolver(staticBackendAddressResolver{
+		"cluster-a": {{Address: "192.0.2.10", Type: discoveryv1.AddressTypeIPv4}},
+		"cluster-b": {{Address: "2001:db8::10", Type: discoveryv1.AddressTypeIPv6}},
+	}))
+	isvc := testISVC()
+	target := Target{GlobalHost: "svc.prod.global.example", Clusters: []ServingCluster{
+		{Cluster: "cluster-a", BackendHost: "a.example", Weight: 3},
+		{Cluster: "cluster-b", BackendHost: "b.example", Weight: 1},
+	}}
+	require.NoError(t, p.Publish(context.Background(), isvc, target))
+
+	routeKey := types.NamespacedName{Namespace: "prod", Name: "svc-global"}
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), routeKey, route))
+	route.Finalizers = []string{"example.com/hold"}
+	route.Spec.Rules[0].BackendRefs[0].Weight = nil
+	require.NoError(t, c.Update(context.Background(), route))
+
+	err := p.Unpublish(context.Background(), isvc)
+	require.ErrorContains(t, err, "deletion is pending")
+	require.NoError(t, c.Get(context.Background(), routeKey, route))
+	require.NotNil(t, route.DeletionTimestamp)
+	assert.Equal(t, []string{"example.com/hold"}, route.Finalizers)
+	for _, rule := range route.Spec.Rules {
+		for _, backend := range rule.BackendRefs {
+			require.NotNil(t, backend.Weight)
+			assert.Zero(t, *backend.Weight)
+		}
+	}
+	assertLegacyGatewayChildren(t, p, isvc, 2, 2, 2)
+
+	route.Finalizers = nil
+	require.NoError(t, c.Update(context.Background(), route))
+	require.NoError(t, p.Unpublish(context.Background(), isvc))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), routeKey, &gatewayapiv1.HTTPRoute{})))
+	assertLegacyGatewayChildren(t, p, isvc, 0, 0, 0)
+}
+
+func TestGatewayAPIPublisher_UnpublishRouteCallFails_KeepsChildren(t *testing.T) {
+	routeReadFailed := errors.New("injected HTTPRoute read failure")
+	routeDeleteFailed := apierrors.NewConflict(gatewayapiv1.Resource("httproutes"), "svc-global", errors.New("injected HTTPRoute delete failure"))
+	for _, tc := range []struct {
+		name      string
+		publisher func(client.WithWatch) *GatewayAPIPublisher
+	}{
+		{
+			name: "read",
+			publisher: func(c client.WithWatch) *GatewayAPIPublisher {
+				reader := fakeclient.Wrap(t, c, fakeclient.FailingVerb(fakeclient.Get, 1, routeReadFailed).OnKind(&gatewayapiv1.HTTPRoute{}))
+				return NewGatewayAPIPublisher(c, baseConfig(), WithGatewayAPIReader(reader))
+			},
+		},
+		{
+			name: "update",
+			publisher: func(c client.WithWatch) *GatewayAPIPublisher {
+				return NewGatewayAPIPublisher(fakeclient.Wrap(t, c, routeUpdatesRefused()), baseConfig(), WithGatewayAPIReader(c))
+			},
+		},
+		{
+			name: "delete",
+			publisher: func(c client.WithWatch) *GatewayAPIPublisher {
+				refusing := fakeclient.Wrap(t, c, fakeclient.FailingVerb(fakeclient.Delete, fakeclient.EveryCall, routeDeleteFailed).OnKind(&gatewayapiv1.HTTPRoute{}))
+				return NewGatewayAPIPublisher(refusing, baseConfig(), WithGatewayAPIReader(c))
+			},
+		},
+		{
+			name: "confirmation",
+			publisher: func(c client.WithWatch) *GatewayAPIPublisher {
+				reader := fakeclient.Wrap(t, c, fakeclient.FailingVerb(fakeclient.Get, 2, routeReadFailed).OnKind(&gatewayapiv1.HTTPRoute{}))
+				return NewGatewayAPIPublisher(c, baseConfig(), WithGatewayAPIReader(reader))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, isvc, serviceKey := publishLegacyGatewayFixture(t)
+			err := tc.publisher(c).Unpublish(context.Background(), isvc)
+			require.Error(t, err)
+			require.NoError(t, c.Get(context.Background(), serviceKey, &corev1.Service{}),
+				"route teardown failures must retain subordinate resources")
+		})
+	}
+}
+
+func TestGatewayAPIPublisher_UnpublishRouteReplacedAfterDrain_LeavesReplacement(t *testing.T) {
+	isvc := testISVC()
+	renderer := NewGatewayAPIPublisher(nil, baseConfig())
+	route := renderer.buildHTTPRoute(isvc, oneCluster("svc.prod.global.example", "cluster-a", "a.example"))
+	service := renderer.buildExternalNameService(isvc, renderer.serviceName(isvc, "cluster-a"), ServingCluster{
+		Cluster: "cluster-a", BackendHost: "a.example",
+	})
+	route.UID = types.UID("owned-route")
+	route.ResourceVersion = "1"
+	service.UID = types.UID("owned-service")
+	service.ResourceVersion = "1"
+	routeKey := client.ObjectKeyFromObject(route)
+	serviceKey := client.ObjectKeyFromObject(service)
+	initialResourceVersion := route.ResourceVersion
+	var postDrainResourceVersion string
+
+	c := fakeclient.New(t,
+		fakeclient.WithTypes(gatewayapiv1.Install),
+		fakeclient.WithObjects(route, service),
+		fakeclient.WithInterceptors(interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+				if updated, ok := object.(*gatewayapiv1.HTTPRoute); ok {
+					for _, rule := range updated.Spec.Rules {
+						for _, backend := range rule.BackendRefs {
+							require.NotNil(t, backend.Weight)
+							assert.Zero(t, *backend.Weight)
+						}
+					}
+				}
+				if err := c.Update(ctx, object, opts...); err != nil {
+					return err
+				}
+				if _, ok := object.(*gatewayapiv1.HTTPRoute); ok {
+					postDrainResourceVersion = object.GetResourceVersion()
+				}
+				return nil
+			},
+			Delete: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
+				deleted, ok := object.(*gatewayapiv1.HTTPRoute)
+				require.True(t, ok)
+				deleteOptions := (&client.DeleteOptions{}).ApplyOptions(opts)
+				require.NotNil(t, deleteOptions.Preconditions)
+				require.NotNil(t, deleteOptions.Preconditions.UID)
+				require.NotNil(t, deleteOptions.Preconditions.ResourceVersion)
+				assert.Equal(t, deleted.UID, *deleteOptions.Preconditions.UID)
+				assert.Equal(t, postDrainResourceVersion, *deleteOptions.Preconditions.ResourceVersion)
+
+				current := &gatewayapiv1.HTTPRoute{}
+				require.NoError(t, c.Get(ctx, routeKey, current))
+				require.NoError(t, c.Delete(ctx, current))
+				replacement := current.DeepCopy()
+				replacement.UID = types.UID("replacement-route")
+				replacement.ResourceVersion = ""
+				replacement.DeletionTimestamp = nil
+				replacement.Labels[PlacementEndpointISVCLabel] = "other"
+				replacement.Spec.Rules[0].BackendRefs[0].Weight = ptr.To(int32(9))
+				require.NoError(t, c.Create(ctx, replacement))
+				return apierrors.NewConflict(
+					gatewayapiv1.Resource("httproutes"), routeKey.Name, errors.New("delete preconditions no longer match"),
+				)
+			},
+		}),
+	)
+	p := NewGatewayAPIPublisher(c, baseConfig(), WithGatewayAPIReader(c))
+
+	err := p.Unpublish(context.Background(), isvc)
+	require.Error(t, err)
+	assert.NotEmpty(t, postDrainResourceVersion)
+	assert.NotEqual(t, initialResourceVersion, postDrainResourceVersion)
+	replacement := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), routeKey, replacement))
+	assert.Equal(t, types.UID("replacement-route"), replacement.UID)
+	assert.Equal(t, "other", replacement.Labels[PlacementEndpointISVCLabel])
+	require.NoError(t, c.Get(context.Background(), serviceKey, &corev1.Service{}))
+}
+
+func TestGatewayAPIPublisher_UnpublishWithStaleCache_ReadsRouteLive(t *testing.T) {
+	isvc := testISVC()
+	renderer := NewGatewayAPIPublisher(nil, baseConfig())
+	route := renderer.buildHTTPRoute(isvc, oneCluster("svc.prod.global.example", "cluster-a", "a.example"))
+	route.Finalizers = []string{"example.com/hold"}
+	service := renderer.buildExternalNameService(isvc, renderer.serviceName(isvc, "cluster-a"), ServingCluster{
+		Cluster: "cluster-a", BackendHost: "a.example",
+	})
+	setGatewayFakeObjectIdentity(route, service)
+	live := fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithObjects(route, service))
+	stale := fakeclient.Wrap(t, live, blindCache())
+	p := NewGatewayAPIPublisher(stale, baseConfig(), WithGatewayAPIReader(live))
+
+	err := p.Unpublish(context.Background(), isvc)
+	require.ErrorContains(t, err, "deletion is pending")
+	current := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, live.Get(context.Background(), client.ObjectKeyFromObject(route), current))
+	require.NotNil(t, current.DeletionTimestamp)
+	require.NotNil(t, current.Spec.Rules[0].BackendRefs[0].Weight)
+	assert.Zero(t, *current.Spec.Rules[0].BackendRefs[0].Weight)
+	require.NoError(t, live.Get(context.Background(), client.ObjectKeyFromObject(service), &corev1.Service{}))
+}
+
+func TestGatewayAPIPublisher_UnpublishUnlabeledRoute_DeletesItAsOwn(t *testing.T) {
+	c, isvc, serviceKey := publishLegacyGatewayFixture(t)
+	p := NewGatewayAPIPublisher(c, baseConfig())
+	routeKey := types.NamespacedName{Namespace: "prod", Name: "svc-global"}
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), routeKey, route))
+	route.Labels = nil
+	require.NoError(t, c.Update(context.Background(), route))
+
+	require.NoError(t, p.Unpublish(context.Background(), isvc))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), routeKey, &gatewayapiv1.HTTPRoute{})))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), serviceKey, &corev1.Service{})))
+}
+
+func TestGatewayAPIPublisher_UnpublishRouteOwnedByAnotherISVC_FailsKeepingChildren(t *testing.T) {
+	c, isvc, serviceKey := publishLegacyGatewayFixture(t)
+	p := NewGatewayAPIPublisher(c, baseConfig())
+	routeKey := types.NamespacedName{Namespace: "prod", Name: "svc-global"}
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), routeKey, route))
+	route.Labels[PlacementEndpointISVCLabel] = "other"
+	require.NoError(t, c.Update(context.Background(), route))
+
+	require.ErrorContains(t, p.Unpublish(context.Background(), isvc), "belongs to another InferenceService")
+	require.NoError(t, c.Get(context.Background(), serviceKey, &corev1.Service{}))
+}
+
+func TestGatewayAPIPublisher_UnpublishTerminatingRoute_SendsNoSecondDelete(t *testing.T) {
+	c, isvc, serviceKey := publishLegacyGatewayFixture(t)
+	routeKey := types.NamespacedName{Namespace: "prod", Name: "svc-global"}
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), routeKey, route))
+	route.Finalizers = []string{"example.com/hold"}
+	require.NoError(t, c.Update(context.Background(), route))
+	require.NoError(t, c.Delete(context.Background(), route))
+
+	routeDeletes := fakeclient.CountingVerb(fakeclient.Delete).OnKind(&gatewayapiv1.HTTPRoute{})
+	p := NewGatewayAPIPublisher(fakeclient.Wrap(t, c, routeDeletes), baseConfig(), WithGatewayAPIReader(c))
+	require.ErrorContains(t, p.Unpublish(context.Background(), isvc), "deletion is pending")
+	assert.Zero(t, routeDeletes.Count(), "an already terminating route must not receive another delete request")
+	require.NoError(t, c.Get(context.Background(), routeKey, route))
+	require.NotNil(t, route.Spec.Rules[0].BackendRefs[0].Weight)
+	assert.Zero(t, *route.Spec.Rules[0].BackendRefs[0].Weight)
+	require.NoError(t, c.Get(context.Background(), serviceKey, &corev1.Service{}))
+}
+
+func TestGatewayAPIPublisher_UnpublishWithRouteGone_DeletesChildren(t *testing.T) {
+	c, isvc, serviceKey := publishLegacyGatewayFixture(t)
+	routeKey := types.NamespacedName{Namespace: "prod", Name: "svc-global"}
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), routeKey, route))
+	require.NoError(t, c.Delete(context.Background(), route))
+
+	require.NoError(t, NewGatewayAPIPublisher(c, baseConfig()).Unpublish(context.Background(), isvc))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), serviceKey, &corev1.Service{})))
+}
+
+func publishLegacyGatewayFixture(
+	t *testing.T,
+) (client.WithWatch, *v1beta1.InferenceService, types.NamespacedName) {
+	t.Helper()
+	c := gatewayClient(t)
+	p := NewGatewayAPIPublisher(c, baseConfig())
+	isvc := testISVC()
+	require.NoError(t, p.Publish(context.Background(), isvc,
+		oneCluster("svc.prod.global.example", "cluster-a", "a.example")))
+	return c, isvc, types.NamespacedName{Namespace: "prod", Name: "svc-global-cluster-a"}
+}
+
+func assertLegacyGatewayChildren(
+	t *testing.T,
+	p *GatewayAPIPublisher,
+	isvc *v1beta1.InferenceService,
+	serviceCount int,
+	endpointSliceCount int,
+	policyCount int,
+) {
+	t.Helper()
+	sourceKey := client.ObjectKeyFromObject(isvc)
+	namespace := p.routeNamespace(isvc)
+	services, err := p.sourceServices(context.Background(), namespace, sourceKey)
+	require.NoError(t, err)
+	assert.Len(t, services, serviceCount)
+	endpointSlices, err := p.sourceEndpointSlices(context.Background(), namespace, sourceKey)
+	require.NoError(t, err)
+	assert.Len(t, endpointSlices, endpointSliceCount)
+	policies, err := p.sourceBackendTLSPolicies(context.Background(), namespace, sourceKey)
+	require.NoError(t, err)
+	assert.Len(t, policies, policyCount)
+}
+
+// Publication checks the ownership and deletion state of gateway resources.
+
+const gatewayPublicationTestFinalizer = "example.com/hold"
+
+var gatewayPublicationResourceKinds = []string{
+	"HTTPRoute",
+	"Service",
+	"EndpointSlice",
+	"BackendTLSPolicy",
+}
+
+func TestGatewayAPITrafficMapPreflight_DesiredResourceTerminating_FailsRetryably(t *testing.T) {
+	for _, resourceKind := range gatewayPublicationResourceKinds {
+		t.Run(resourceKind, func(t *testing.T) {
+			cfg := gatewayBackendConfig()
+			addresses := staticBackendAddressResolver{
+				"cluster-a": {{Address: "192.0.2.10", Type: discoveryv1.AddressTypeIPv4}},
+			}
+			owner := testISVC()
+			trafficMap := gatewayTrafficMap(owner,
+				gatewayTrafficMapEntry("cluster-a", "backend.example", 1))
+			renderer := NewGatewayAPITrafficMapPublisher(
+				nil,
+				nil,
+				cfg,
+				WithBackendAddressResolver(addresses),
+			)
+			plan, err := renderer.Plan(owner, trafficMap, nil)
+			require.NoError(t, err)
+			gatewayPlan := plan.(*gatewayAPITrafficMapPlan)
+			objects := gatewayPublicationObjects(t, renderer.publisher, gatewayPlan.owner, gatewayPlan.target, addresses)
+			terminating := objects[resourceKind]
+			now := metav1.Now()
+			terminating.SetDeletionTimestamp(&now)
+			terminating.SetFinalizers([]string{gatewayPublicationTestFinalizer})
+
+			kubeClient := fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithObjects(terminating))
+			publisher := NewGatewayAPITrafficMapPublisher(
+				kubeClient,
+				kubeClient,
+				cfg,
+				WithBackendAddressResolver(addresses),
+			)
+			before := getGatewayPublicationObject(t, kubeClient, terminating)
+
+			err = publisher.Preflight(context.Background(), plan)
+			require.ErrorContains(t, err, "is terminating")
+			var terminal *terminalPublisherError
+			assert.False(t, errors.As(err, &terminal), "termination must remain retryable")
+			after := getGatewayPublicationObject(t, kubeClient, terminating)
+			assertGatewayPublicationObjectState(t, before, after)
+			for kind, object := range objects {
+				if kind == resourceKind {
+					continue
+				}
+				probe := object.DeepCopyObject().(client.Object)
+				err := kubeClient.Get(context.Background(), client.ObjectKeyFromObject(object), probe)
+				assert.True(t, apierrors.IsNotFound(err), "%s must not be written", kind)
+			}
+
+			after.SetFinalizers(nil)
+			require.NoError(t, kubeClient.Update(context.Background(), after))
+			probe := terminating.DeepCopyObject().(client.Object)
+			require.True(t, apierrors.IsNotFound(kubeClient.Get(
+				context.Background(), client.ObjectKeyFromObject(terminating), probe,
+			)))
+			require.NoError(t, publisher.Preflight(context.Background(), plan))
+			_, err = publisher.Apply(context.Background(), plan)
+			require.NoError(t, err)
+			recreated := getGatewayPublicationObject(t, kubeClient, terminating)
+			assert.Nil(t, recreated.GetDeletionTimestamp())
+		})
+	}
+}
+
+func TestGatewayAPITrafficMapPreflight_IPv4OrIPv6SliceTerminating_NeedsNoResolver(t *testing.T) {
+	for _, suffix := range []string{ipv4EndpointSliceSuffix, ipv6EndpointSliceSuffix} {
+		t.Run(suffix, func(t *testing.T) {
+			cfg := gatewayBackendConfig()
+			owner := testISVC()
+			trafficMap := gatewayTrafficMap(owner,
+				gatewayTrafficMapEntry("cluster-a", "backend.example", 1))
+			renderer := NewGatewayAPITrafficMapPublisher(nil, nil, cfg)
+			plan, err := renderer.Plan(owner, trafficMap, nil)
+			require.NoError(t, err)
+			serviceName := renderer.publisher.serviceName(owner, "cluster-a")
+			now := metav1.Now()
+			endpointSlice := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{
+				Namespace:         renderer.publisher.routeNamespace(owner),
+				Name:              boundedResourceName(serviceName + suffix),
+				Labels:            renderer.publisher.serviceLabels(owner, "cluster-a"),
+				DeletionTimestamp: &now,
+				Finalizers:        []string{gatewayPublicationTestFinalizer},
+			}}
+			kubeClient := fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithObjects(endpointSlice))
+			publisher := NewGatewayAPITrafficMapPublisher(kubeClient, kubeClient, cfg)
+
+			err = publisher.Preflight(context.Background(), plan)
+			require.ErrorContains(t, err, "is terminating")
+			assert.NotContains(t, err.Error(), "resolver")
+
+			live := getGatewayPublicationObject(t, kubeClient, endpointSlice)
+			live.SetFinalizers(nil)
+			require.NoError(t, kubeClient.Update(context.Background(), live))
+			require.NoError(t, publisher.Preflight(context.Background(), plan),
+				"preflight must not require backend address resolution")
+		})
+	}
+}
+
+func TestGatewayAPITrafficMapPreflight_UnlabeledChildResource_FailsTerminally(t *testing.T) {
+	for _, resourceKind := range []string{"Service", "EndpointSlice", "BackendTLSPolicy"} {
+		t.Run(resourceKind, func(t *testing.T) {
+			cfg := gatewayBackendConfig()
+			addresses := staticBackendAddressResolver{
+				"cluster-a": {{Address: "192.0.2.10", Type: discoveryv1.AddressTypeIPv4}},
+			}
+			owner := testISVC()
+			trafficMap := gatewayTrafficMap(owner,
+				gatewayTrafficMapEntry("cluster-a", "backend.example", 1))
+			renderer := NewGatewayAPITrafficMapPublisher(nil, nil, cfg)
+			plan, err := renderer.Plan(owner, trafficMap, nil)
+			require.NoError(t, err)
+			gatewayPlan := plan.(*gatewayAPITrafficMapPlan)
+			objects := gatewayPublicationObjects(t, renderer.publisher, gatewayPlan.owner, gatewayPlan.target, addresses)
+			collision := objects[resourceKind]
+			collision.SetLabels(nil)
+			kubeClient := fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithObjects(collision))
+			publisher := NewGatewayAPITrafficMapPublisher(kubeClient, kubeClient, cfg)
+
+			err = publisher.Preflight(context.Background(), plan)
+			var terminal *terminalPublisherError
+			require.ErrorAs(t, err, &terminal)
+			assert.ErrorContains(t, terminal.err, "belongs to another source")
+		})
+	}
+}
+
+func TestGatewayAPIPublisher_TerminationSeenAtApply_FailsWithoutWriting(t *testing.T) {
+	for _, resourceKind := range gatewayPublicationResourceKinds {
+		t.Run(resourceKind, func(t *testing.T) {
+			cfg := gatewayBackendConfig()
+			addresses := staticBackendAddressResolver{
+				"cluster-a": {{Address: "192.0.2.10", Type: discoveryv1.AddressTypeIPv4}},
+			}
+			owner := testISVC()
+			target := oneCluster("svc.prod.global.example", "cluster-a", "backend.example")
+			renderer := NewGatewayAPIPublisher(
+				nil,
+				cfg,
+				withStrictResourceOwnership(),
+				withTrafficMapBackendNaming(),
+			)
+			objects := gatewayPublicationObjects(t, renderer, owner, target, addresses)
+			liveObjects := make([]client.Object, 0, len(objects))
+			for kind, object := range objects {
+				live := object.DeepCopyObject().(client.Object)
+				if kind == resourceKind {
+					live.SetFinalizers([]string{gatewayPublicationTestFinalizer})
+					makeGatewayPublicationObjectStale(live)
+				}
+				liveObjects = append(liveObjects, live)
+			}
+			kubeClient := fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithObjects(liveObjects...))
+			targetObject := objects[resourceKind]
+			before := getGatewayPublicationObject(t, kubeClient, targetObject)
+			targetKey := client.ObjectKeyFromObject(targetObject)
+			targetType := reflect.TypeOf(targetObject)
+			targetGets := 0
+			// The second read of the target deletes it first, so the publisher
+			// meets a resource that started terminating between its reads.
+			reader := fakeclient.Wrap(t, kubeClient, fakeclient.WithInterceptors(interceptor.Funcs{
+				Get: func(ctx context.Context, next client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+					if key == targetKey && reflect.TypeOf(object) == targetType {
+						targetGets++
+						if targetGets == 2 {
+							live := object.DeepCopyObject().(client.Object)
+							if err := next.Get(ctx, key, live, opts...); err != nil {
+								return fmt.Errorf("load resource before deletion race: %w", err)
+							}
+							if err := kubeClient.Delete(ctx, live); err != nil {
+								return fmt.Errorf("start resource deletion race: %w", err)
+							}
+						}
+					}
+					return next.Get(ctx, key, object, opts...)
+				},
+			}))
+			publisher := NewGatewayAPIPublisher(
+				kubeClient,
+				cfg,
+				WithBackendAddressResolver(addresses),
+				WithGatewayAPIReader(reader),
+				withStrictResourceOwnership(),
+				withTrafficMapBackendNaming(),
+			)
+
+			err := publisher.Publish(context.Background(), owner, target)
+			require.ErrorContains(t, err, "is terminating")
+			assert.Equal(t, 2, targetGets, "preflight and apply must each read the target")
+			after := getGatewayPublicationObject(t, kubeClient, targetObject)
+			require.NotNil(t, after.GetDeletionTimestamp())
+			assert.Equal(t, []string{gatewayPublicationTestFinalizer}, after.GetFinalizers())
+			assertGatewayPublicationSpecAndLabels(t, before, after)
+
+			after.SetFinalizers(nil)
+			require.NoError(t, kubeClient.Update(context.Background(), after))
+			require.NoError(t, publisher.Publish(context.Background(), owner, target))
+			recreated := getGatewayPublicationObject(t, kubeClient, targetObject)
+			assert.Nil(t, recreated.GetDeletionTimestamp())
+			assertGatewayPublicationSpecAndLabels(t, targetObject, recreated)
+		})
+	}
+}
+
+func TestGatewayAPIPublisher_OwnedResourcesCarryFinalizers_UpdateKeepsThem(t *testing.T) {
+	cfg := gatewayBackendConfig()
+	addresses := staticBackendAddressResolver{
+		"cluster-a": {{Address: "192.0.2.10", Type: discoveryv1.AddressTypeIPv4}},
+	}
+	owner := testISVC()
+	target := oneCluster("svc.prod.global.example", "cluster-a", "backend.example")
+	renderer := NewGatewayAPIPublisher(
+		nil,
+		cfg,
+		withStrictResourceOwnership(),
+		withTrafficMapBackendNaming(),
+	)
+	desired := gatewayPublicationObjects(t, renderer, owner, target, addresses)
+	liveObjects := make([]client.Object, 0, len(desired))
+	for _, object := range desired {
+		live := object.DeepCopyObject().(client.Object)
+		live.SetFinalizers([]string{gatewayPublicationTestFinalizer})
+		makeGatewayPublicationObjectStale(live)
+		liveObjects = append(liveObjects, live)
+	}
+	kubeClient := fakeclient.New(t, fakeclient.WithTypes(gatewayapiv1.Install), fakeclient.WithObjects(liveObjects...))
+	publisher := NewGatewayAPIPublisher(
+		kubeClient,
+		cfg,
+		WithBackendAddressResolver(addresses),
+		WithGatewayAPIReader(kubeClient),
+		withStrictResourceOwnership(),
+		withTrafficMapBackendNaming(),
+	)
+
+	require.NoError(t, publisher.Publish(context.Background(), owner, target))
+	for kind, object := range desired {
+		updated := getGatewayPublicationObject(t, kubeClient, object)
+		assert.Equal(t, []string{gatewayPublicationTestFinalizer}, updated.GetFinalizers(), "%s", kind)
+		assertGatewayPublicationSpecAndLabels(t, object, updated)
+	}
+}
+
+func gatewayPublicationObjects(
+	t *testing.T,
+	publisher *GatewayAPIPublisher,
+	owner *v1beta1.InferenceService,
+	target Target,
+	addresses map[string][]BackendAddress,
+) map[string]client.Object {
+	t.Helper()
+	require.Len(t, target.Clusters, 1)
+	cluster := target.Clusters[0]
+	serviceName := publisher.serviceName(owner, cluster.Cluster)
+	endpointSlices, err := publisher.buildEndpointSlices(owner, serviceName, cluster, addresses[cluster.Cluster])
+	require.NoError(t, err)
+	require.Len(t, endpointSlices, 1)
+	return map[string]client.Object{
+		"HTTPRoute":        publisher.buildHTTPRoute(owner, target),
+		"Service":          publisher.buildExternalNameService(owner, serviceName, cluster),
+		"EndpointSlice":    endpointSlices[0],
+		"BackendTLSPolicy": publisher.buildBackendTLSPolicy(owner, serviceName, cluster),
+	}
+}
+
+func getGatewayPublicationObject(t *testing.T, c client.Client, object client.Object) client.Object {
+	t.Helper()
+	result := object.DeepCopyObject().(client.Object)
+	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(object), result))
+	return result
+}
+
+func makeGatewayPublicationObjectStale(object client.Object) {
+	switch typed := object.(type) {
+	case *gatewayapiv1.HTTPRoute:
+		typed.Spec.Hostnames = []gatewayapiv1.Hostname{"stale.example"}
+	case *corev1.Service:
+		typed.Spec.ExternalName = "stale.example"
+	case *discoveryv1.EndpointSlice:
+		typed.Endpoints[0].Addresses = []string{"192.0.2.99"}
+	case *gatewayapiv1.BackendTLSPolicy:
+		typed.Spec.Validation.Hostname = "stale.example"
+	default:
+		panic(fmt.Sprintf("unsupported Gateway publication object %T", object))
+	}
+}
+
+func assertGatewayPublicationObjectState(t *testing.T, expected, actual client.Object) {
+	t.Helper()
+	assert.Equal(t, expected.GetDeletionTimestamp(), actual.GetDeletionTimestamp())
+	assert.Equal(t, expected.GetFinalizers(), actual.GetFinalizers())
+	assertGatewayPublicationSpecAndLabels(t, expected, actual)
+}
+
+func assertGatewayPublicationSpecAndLabels(t *testing.T, expected, actual client.Object) {
+	t.Helper()
+	assert.Equal(t, expected.GetLabels(), actual.GetLabels())
+	switch expectedTyped := expected.(type) {
+	case *gatewayapiv1.HTTPRoute:
+		actualTyped, ok := actual.(*gatewayapiv1.HTTPRoute)
+		require.True(t, ok)
+		assert.Equal(t, expectedTyped.Spec, actualTyped.Spec)
+	case *corev1.Service:
+		actualTyped, ok := actual.(*corev1.Service)
+		require.True(t, ok)
+		assert.Equal(t, expectedTyped.Spec, actualTyped.Spec)
+	case *discoveryv1.EndpointSlice:
+		actualTyped, ok := actual.(*discoveryv1.EndpointSlice)
+		require.True(t, ok)
+		assert.Equal(t, expectedTyped.AddressType, actualTyped.AddressType)
+		assert.Equal(t, expectedTyped.Endpoints, actualTyped.Endpoints)
+		assert.Equal(t, expectedTyped.Ports, actualTyped.Ports)
+	case *gatewayapiv1.BackendTLSPolicy:
+		actualTyped, ok := actual.(*gatewayapiv1.BackendTLSPolicy)
+		require.True(t, ok)
+		assert.Equal(t, expectedTyped.Spec, actualTyped.Spec)
+	default:
+		t.Fatalf("unsupported Gateway publication object %T", expected)
 	}
 }

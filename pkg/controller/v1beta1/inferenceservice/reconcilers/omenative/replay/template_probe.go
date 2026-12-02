@@ -82,7 +82,7 @@ func (d *driver) renderRunnerProbes(ctx context.Context, isvc *v1beta1.Inference
 	view := v1beta1.SpecOf(&isvc.Spec, c)
 	var inherited *corev1.Probe
 	if d.runtime != nil {
-		inherited = d.runtime.readinessProbe
+		inherited = d.runtime.runner(c).ReadinessProbe
 	}
 	if inherited == nil && runnerProbe(view) == nil {
 		return runnerProbes{}, nil

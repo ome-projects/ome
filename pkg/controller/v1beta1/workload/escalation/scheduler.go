@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -20,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
@@ -36,23 +38,38 @@ func unschedulableGraceElapsed(since metav1.Time, now time.Time, grace time.Dura
 	return now.Sub(since.Time) > grace
 }
 
-// schedulerHoldGrace is the grace a scheduler hold is measured against.
-// When the scheduler keeps a gang in the topology domain where some of its
-// members run and that domain cannot take the rest, more capacity
-// elsewhere does not help: only removing the placed members frees the
-// gang, and ending the attempt does that. Such a hold takes the operator's
-// full-domain grace when that one is shorter, unless a pod of the attempt
-// is still terminating: a member on its way out may be what fills the
-// domain, and its room frees as it goes.
-func schedulerHoldGrace(input types.ReconcileInput, message string, pods []*corev1.Pod) time.Duration {
+// A rebuilt pod waits at most its recorded time while another member terminates.
+// Other gangs use the domain wait for a full domain once departing pods are gone.
+// A shorter general placement wait bounds both.
+func schedulerHoldGrace(input types.ReconcileInput, message string, pods []*corev1.Pod, pinnedFor time.Duration) time.Duration {
 	grace, domainGrace := input.UnschedulableGrace, input.GangDomainFullGrace
-	if domainGrace <= 0 || !types.SchedulerReportsGangDomainFull(message) || anyPodTerminating(pods) {
+	if pinnedFor > 0 && (domainGrace <= 0 || pinnedFor < domainGrace) {
+		domainGrace = pinnedFor
+	}
+	if domainGrace <= 0 || (pinnedFor <= 0 && (!types.SchedulerReportsGangDomainFull(message) || anyPodTerminating(pods))) {
 		return grace
 	}
 	if grace > 0 && grace < domainGrace {
 		return grace
 	}
 	return domainGrace
+}
+
+// The shorter wait belongs to the rebuilt pod that the scheduler refused.
+func rebuiltPodGrace(row types.InstanceStatus, pod *corev1.Pod) time.Duration {
+	if row.Operation == nil || row.Operation.Type != types.InstanceOperationUpdate || row.Operation.Step != types.UpdateStepDrain {
+		return 0
+	}
+	if !podInRebuild(row, pod) {
+		return 0
+	}
+	grace, _ := time.ParseDuration(pod.Annotations[query.AnnotationRebuildDomainGrace])
+	return grace
+}
+
+func podInRebuild(row types.InstanceStatus, pod *corev1.Pod) bool {
+	build, ok := query.InstanceIncarnationFromLabels(pod)
+	return ok && build == row.Incarnation && query.RevisionFromPod(pod).Same(query.RevisionFromName(row.TargetRevision))
 }
 
 // anyPodTerminating reports whether any pod is being deleted.
@@ -206,8 +223,14 @@ func gangSurgeSourceOf(statuses []types.InstanceStatus, replacement types.Instan
 // charge the target revision a RetryBlock for a shortage of nodes. This
 // mirrors how the stuck-pod path narrows to its exact wedged pod.
 func blamedForHold(row *types.InstanceStatus, pods []*corev1.Pod, desired int32, rowEvidence InstanceEvidence) []*corev1.Pod {
-	if singlePodSurgeAttempt(row, desired) && rowEvidence.Unschedulable != nil {
-		return []*corev1.Pod{rowEvidence.Unschedulable}
+	if refused := rowEvidence.Unschedulable; refused != nil {
+		if singlePodSurgeAttempt(row, desired) {
+			return []*corev1.Pod{refused}
+		}
+		if rebuiltPodGrace(*row, refused) > 0 {
+			// Another member of this rebuild may already report a broken image.
+			return slices.DeleteFunc(slices.Clone(pods), func(pod *corev1.Pod) bool { return !podInRebuild(*row, pod) })
+		}
 	}
 	return pods
 }

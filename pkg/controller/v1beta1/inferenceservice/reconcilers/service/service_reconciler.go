@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"strconv"
+	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -37,11 +37,12 @@ func NewServiceReconciler(client client.Client,
 	podSpec *corev1.PodSpec,
 	Selector map[string]string,
 	podOnlyAnnotationPrefixes []string,
+	defaultPort *int32,
 ) *ServiceReconciler {
 	return &ServiceReconciler{
 		client:       client,
 		scheme:       scheme,
-		Service:      buildService(componentMeta, componentExt, podSpec, Selector, podOnlyAnnotationPrefixes),
+		Service:      buildService(componentMeta, componentExt, podSpec, Selector, podOnlyAnnotationPrefixes, defaultPort),
 		componentExt: componentExt,
 	}
 }
@@ -87,7 +88,7 @@ func buildServiceWithLoadBalancer(
 		Spec:       spec,
 	}
 	// service metadata name has 63 limitation, update metadata name if it reaches the limitation
-	service.Name = constants.TruncateNameWithMaxLength(service.Name, 63)
+	service.Name = constants.ServiceObjectName(service.Name)
 	return service
 }
 
@@ -97,6 +98,7 @@ func buildService(componentMeta metav1.ObjectMeta,
 	podSpec *corev1.PodSpec,
 	selector map[string]string,
 	podOnlyAnnotationPrefixes []string,
+	defaultPort *int32,
 ) *corev1.Service {
 	serviceMeta := componentMeta.DeepCopy()
 
@@ -104,7 +106,7 @@ func buildService(componentMeta metav1.ObjectMeta,
 	if componentExt != nil {
 		appProtocols = componentExt.ServicePortAppProtocols
 	}
-	servicePorts := buildServicePorts(podSpec, appProtocols)
+	servicePorts := buildServicePorts(podSpec, appProtocols, defaultPort)
 	serviceType := ServiceTypeFromAnnotations(serviceMeta.Annotations)
 	if selector == nil {
 		selector = map[string]string{"app": constants.TruncateNameWithMaxLength(serviceMeta.Name, 63)}
@@ -117,14 +119,17 @@ func buildService(componentMeta metav1.ObjectMeta,
 }
 
 // buildServicePorts creates service ports configuration from pod spec
-func buildServicePorts(podSpec *corev1.PodSpec, appProtocols map[string]string) []corev1.ServicePort {
-	if len(podSpec.Containers) == 0 {
-		return nil
+func buildServicePorts(podSpec *corev1.PodSpec, appProtocols map[string]string, defaultPort *int32) []corev1.ServicePort {
+	var container corev1.Container
+	if podSpec != nil && len(podSpec.Containers) > 0 {
+		container = podSpec.Containers[0]
 	}
 
-	container := podSpec.Containers[0]
 	if len(container.Ports) == 0 {
-		return []corev1.ServicePort{buildDefaultServicePort(container.Name, AppProtocolForPort(appProtocols, container.Name))}
+		if defaultPort == nil {
+			return nil
+		}
+		return []corev1.ServicePort{buildServicePort(corev1.ContainerPort{Name: container.Name, ContainerPort: *defaultPort}, AppProtocolForPort(appProtocols, container.Name))}
 	}
 
 	servicePorts := make([]corev1.ServicePort, 0, len(container.Ports))
@@ -165,24 +170,11 @@ func buildServicePort(containerPort corev1.ContainerPort, appProtocol *string) c
 	return servicePort
 }
 
-// buildDefaultServicePort creates a default ServicePort
-func buildDefaultServicePort(name string, appProtocol *string) corev1.ServicePort {
-	port, _ := strconv.ParseInt(constants.InferenceServiceDefaultHttpPort, 10, 32)
-	servicePort := corev1.ServicePort{
-		Name: name,
-		Port: constants.CommonISVCPort,
-		TargetPort: intstr.IntOrString{
-			Type:   intstr.Int,
-			IntVal: int32(port),
-		},
-		Protocol:    corev1.ProtocolTCP,
-		AppProtocol: appProtocol,
-	}
-	return servicePort
-}
-
 // Reconcile ensures the Service matches the desired state
 func (r *ServiceReconciler) Reconcile() (*corev1.Service, error) {
+	if len(r.Service.Spec.Ports) == 0 && r.Service.Spec.ClusterIP != corev1.ClusterIPNone {
+		return nil, fmt.Errorf("service %s/%s: no container port to expose and deploy.defaultContainerPort is not set in inferenceservice-config", r.Service.Namespace, r.Service.Name)
+	}
 	checkResult, existingService, err := r.checkServiceState()
 	log.V(1).Info("Reconcile service", "namespace", r.Service.Namespace, "name", r.Service.Name, "checkResult", checkResult)
 	if err != nil {

@@ -134,40 +134,60 @@ func overrideErrors(id string) objectErrors {
 	}
 }
 
-// readObject reads one JSON object from the decoder: the opening brace, every
-// member through member(key) once the key is known to be a new string, and
-// the closing brace. A key that repeats is an error; errs words each error
-// for the object's level.
-func readObject(decoder *json.Decoder, errs objectErrors, member func(key string) error) error {
-	start, err := decoder.Token()
+// readObject stops at a rejected token even when its error handler returns nil.
+func readObject(decoder *json.Decoder, messages objectErrors, readMember func(key string) error) error {
+	if opened, err := openObject(decoder, messages); !opened {
+		return err
+	}
+	if complete, err := readObjectMembers(decoder, messages, readMember); !complete {
+		return err
+	}
+	return closeObject(decoder, messages)
+}
+
+// openObject requires an opening brace before any members can be read.
+func openObject(decoder *json.Decoder, messages objectErrors) (bool, error) {
+	token, err := decoder.Token()
 	if err != nil {
-		return errs.open(err)
+		return false, messages.open(err)
 	}
-	if delim, ok := start.(json.Delim); !ok || delim != '{' {
-		return errs.notObject()
+	if token != json.Delim('{') {
+		return false, messages.notObject()
 	}
+	return true, nil
+}
+
+// readObjectMembers calls readMember in input order and rejects a repeated key before reading its value.
+func readObjectMembers(decoder *json.Decoder, messages objectErrors, readMember func(key string) error) (bool, error) {
 	seen := make(map[string]struct{})
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return errs.key(err)
+			return false, messages.key(err)
 		}
 		key, ok := token.(string)
 		if !ok {
-			return errs.keyNotString()
+			return false, messages.keyNotString()
 		}
 		if _, duplicate := seen[key]; duplicate {
-			return errs.duplicateKey(key)
+			return false, messages.duplicateKey(key)
 		}
 		seen[key] = struct{}{}
-		if err := member(key); err != nil {
-			return err
+		if err := readMember(key); err != nil {
+			return false, err
 		}
 	}
-	if end, err := decoder.Token(); err != nil {
-		return errs.close(err)
-	} else if delim, ok := end.(json.Delim); !ok || delim != '}' {
-		return errs.notClosed()
+	return true, nil
+}
+
+// closeObject consumes the closing brace so the caller can read the next token.
+func closeObject(decoder *json.Decoder, messages objectErrors) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return messages.close(err)
+	}
+	if token != json.Delim('}') {
+		return messages.notClosed()
 	}
 	return nil
 }

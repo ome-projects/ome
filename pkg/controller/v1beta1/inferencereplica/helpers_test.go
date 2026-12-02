@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus/irstatustest"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/obsmetrics"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceprovision"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
@@ -49,6 +50,8 @@ import (
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/tpuslice"
 	"sigs.k8s.io/ome/pkg/tpuslice/gke"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // newCountingStatusClient builds a fake client over objs that counts
@@ -1140,4 +1143,565 @@ func passListOf(tb testing.TB, c client.Client, pods []*corev1.Pod) (*workloadty
 		tb.Fatalf("take the pass's list: %v", err)
 	}
 	return list, taken
+}
+
+// Replica publication tests share the pod list, routes and stored status.
+
+// publicationShape is one replica the publication runs over: Instances of
+// one pod each, at rest, every row carrying its own readySince as a
+// reference replica stores them.
+type publicationShape struct {
+	name      string
+	instances int
+}
+
+// publicationClock is the moment every publication of the fixtures runs
+// at.
+var publicationClock = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
+const (
+	// publicationNodes is how many nodes the pods spread over.
+	publicationNodes = 64
+	// publicationEndpointsPerSlice is the endpoint controller's slice size.
+	publicationEndpointsPerSlice = 100
+	// publicationColumnBound is the row bound the operator configures for
+	// the column form of the status.
+	publicationColumnBound = 20000
+)
+
+// publicationFixture is one replica at rest behind the fake apiserver, with
+// the pass that publishes its status and the counts of the pod lists and
+// the writes the publication makes.
+type publicationFixture struct {
+	pass     *replicaPass
+	podLists *fakeclient.Calls
+	writes   *fakeclient.Calls
+}
+
+// publicationReplica is the replica of the shape as the pass's copy holds
+// it: every row Ready on the revision with its own readySince, the counters
+// at the Instance count.
+func publicationReplica(shape publicationShape) *v1beta1.InferenceReplica {
+	ir := baselineIR("llama-engine", "default", int32(shape.instances))
+	ir.Status = *irstatustest.LogicalStatus(irstatustest.ReadySinceRows(shape.instances))
+	count := int32(shape.instances)
+	ir.Status.ObservedGeneration = ir.Generation
+	ir.Status.ReadyReplicas, ir.Status.ServingReplicas, ir.Status.AvailableReplicas = count, count, count
+	ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = count, count
+	ir.Status.UpdateRevision = irstatustest.Revision
+	return ir
+}
+
+// publicationPods are the replica's pods: one serving pod per Instance on
+// the replica's revision, Running on one of the nodes with an address.
+func publicationPods(ir *v1beta1.InferenceReplica, instances int) []*corev1.Pod {
+	hash := query.RevisionFromName(irstatustest.Revision).Hash()
+	pods := make([]*corev1.Pod, 0, instances)
+	for i := 0; i < instances; i++ {
+		pod := podForIR(ir, int32(i), string(v1beta1.RunnerNameDefault), 0, true, true)
+		pod.Labels[query.LabelRevisionHash] = hash
+		pod.Spec.NodeName = fmt.Sprintf("node-%d", i%publicationNodes)
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.PodIP = fmt.Sprintf("10.%d.%d.%d", i/65536%256, i/256%256, i%256)
+		pods = append(pods, pod)
+	}
+	return pods
+}
+
+// buildPublicationFixture stores the replica in the column form production
+// writes beside its pods, their endpoint slices and the nodes, and builds
+// the pass over the copy decoded from the cache as Reconcile reads it. The
+// reconciler's clock stands still, so two fixtures over the same pods
+// publish the same times.
+func buildPublicationFixture(tb testing.TB, name string, ir *v1beta1.InferenceReplica, pods []*corev1.Pod) *publicationFixture {
+	tb.Helper()
+	selection, err := irstatus.SelectCandidate(ir.Status.DeepCopy(), publicationColumnBound)
+	if err != nil || selection.Selected != irstatus.EncodingColumnarV2 {
+		tb.Fatalf("%s: SelectCandidate() = %+v, %v; the column form must be selected", name, selection, err)
+	}
+	stored := ir.DeepCopy()
+	stored.Status = *selection.SelectedCandidate().Status
+
+	component := v1beta1convert.ComponentTypeToWorkload(ir.Spec.Component)
+	objects := []client.Object{stored}
+	for _, pod := range pods {
+		objects = append(objects, pod)
+	}
+	objects = append(objects, publicationEndpointSlices(ir, component, pods)...)
+	for i := 0; i < publicationNodes; i++ {
+		objects = append(objects, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("node-%d", i)}})
+	}
+
+	podLists := fakeclient.CountingVerb(fakeclient.List).OnKind(&corev1.PodList{})
+	writes := fakeclient.CountingWrites()
+	cache := fakeclient.New(tb,
+		fakeclient.WithObjects(objects...),
+		fakeclient.WithStatusSubresource(&v1beta1.InferenceReplica{}),
+		fakeclient.WithIndex(&corev1.Pod{}, query.OMENativePodIndexField, query.OMENativePodIndexExtractor),
+		podLists, writes)
+
+	decoder := irstatus.NewDecoder(publicationColumnBound)
+	reconciler := &Reconciler{
+		Client:                cache,
+		APIReader:             cache,
+		Log:                   logf.Log.WithName("publication"),
+		Recorder:              record.NewFakeRecorder(16),
+		Expectations:          workloadtypes.NewExpectations(),
+		Clock:                 clocktesting.NewFakeClock(publicationClock),
+		InstanceStatusDecoder: decoder,
+		InstanceStatusTarget:  irstatus.EncodingColumnarV2,
+	}
+	passCopy := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(context.Background(), irstatus.NewReader(cache, decoder), client.ObjectKeyFromObject(stored), passCopy); err != nil {
+		tb.Fatalf("%s: decode the pass's copy: %v", name, err)
+	}
+	return &publicationFixture{
+		pass: &replicaPass{
+			reconciler:           reconciler,
+			ir:                   passCopy,
+			log:                  reconciler.Log,
+			priorCurrentRevision: passCopy.Status.CurrentRevision,
+			specTarget:           &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: irstatustest.Revision, Namespace: ir.Namespace}},
+			plan:                 publicationPlan(component, len(pods)),
+			instancesAtStart:     instanceIndices(passCopy.Status.InstanceStatuses),
+		},
+		podLists: podLists,
+		writes:   writes,
+	}
+}
+
+// takeThePassList takes the Component's pods from the cache as the
+// engine takes them in a pass, so the publication that follows is one of a
+// pass that listed the pods and wrote none since.
+func (f *publicationFixture) takeThePassList(tb testing.TB) {
+	tb.Helper()
+	f.pass.cachedPods = workloadtypes.NewCachedPodList(f.pass.reconciler.Client)
+	if _, err := f.pass.cachedPods.Pods(context.Background(), componentPodLister(f.pass.reconciler.Client, f.pass.ir)); err != nil {
+		tb.Fatalf("the engine's list: %v", err)
+	}
+}
+
+// storedStatus reads the replica's status as the apiserver stores it.
+func (f *publicationFixture) storedStatus(tb testing.TB) v1beta1.InferenceReplicaStatus {
+	tb.Helper()
+	stored := &v1beta1.InferenceReplica{}
+	if err := f.pass.reconciler.Client.Get(context.Background(), client.ObjectKeyFromObject(f.pass.ir), stored); err != nil {
+		tb.Fatalf("read the stored replica: %v", err)
+	}
+	return stored.Status
+}
+
+// publicationPlan is the plan of a Component of single-pod Instances, every
+// Instance on its first attempt.
+func publicationPlan(component workloadtypes.ComponentType, instances int) workloadtypes.ComponentPlan {
+	plan := workloadtypes.ComponentPlan{
+		Component: component,
+		Replicas:  int32(instances),
+		Instances: make([]workloadtypes.InstancePlan, instances),
+	}
+	for i := range plan.Instances {
+		plan.Instances[i] = workloadtypes.InstancePlan{
+			Index: int32(i), Incarnation: 1,
+			Runners: []workloadtypes.RunnerPlan{{Name: string(v1beta1.RunnerNameDefault), Size: 1}},
+		}
+	}
+	return plan
+}
+
+// publicationEndpointSlices are the headless Service's slices over pods,
+// every pod a Ready endpoint, at the endpoint controller's slice size.
+func publicationEndpointSlices(ir *v1beta1.InferenceReplica, component workloadtypes.ComponentType, pods []*corev1.Pod) []client.Object {
+	serviceName := query.HeadlessServiceName(ir.NamePrefix(), component)
+	var slices []client.Object
+	for start := 0; start < len(pods); start += publicationEndpointsPerSlice {
+		slice := &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      fmt.Sprintf("%s-%d", serviceName, start/publicationEndpointsPerSlice),
+				Namespace: ir.Namespace,
+				Labels:    map[string]string{discoveryv1.LabelServiceName: serviceName},
+			},
+			AddressType: discoveryv1.AddressTypeIPv4,
+		}
+		for _, pod := range pods[start:min(start+publicationEndpointsPerSlice, len(pods))] {
+			slice.Endpoints = append(slice.Endpoints, discoveryv1.Endpoint{
+				Addresses:  []string{pod.Status.PodIP},
+				Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true)},
+				TargetRef:  &corev1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name},
+			})
+		}
+		slices = append(slices, slice)
+	}
+	return slices
+}
+
+// publish runs one publication of the pass: the promotion and the status
+// write, over one list of the Component's pods.
+func (f *publicationFixture) publish(tb testing.TB) {
+	tb.Helper()
+	if _, err := f.pass.publishStatus(context.Background(), ctrl.Result{}, nil); err != nil {
+		tb.Fatalf("publishStatus: %v", err)
+	}
+}
+
+// publishCounting runs one publication and returns the pod lists and the
+// writes it made.
+func (f *publicationFixture) publishCounting(tb testing.TB) (lists, writes int) {
+	tb.Helper()
+	listsBefore, writesBefore := f.podLists.Count(), f.writes.Count()
+	f.publish(tb)
+	return f.podLists.Count() - listsBefore, f.writes.Count() - writesBefore
+}
+
+// settle runs publications until one writes nothing: the first ones write
+// what the fixture leaves to the controller.
+func (f *publicationFixture) settle(tb testing.TB) {
+	tb.Helper()
+	for i := 0; i < 8; i++ {
+		if _, writes := f.publishCounting(tb); writes == 0 {
+			return
+		}
+	}
+	tb.Fatalf("the replica did not come to rest in 8 publications")
+}
+
+// decodedRows reads the replica's rows as the apiserver stores them, decoded
+// from the column form.
+func (f *publicationFixture) decodedRows(tb testing.TB) []v1beta1.OMENativeInstanceStatus {
+	tb.Helper()
+	stored := &v1beta1.InferenceReplica{}
+	reads := irstatus.NewReader(f.pass.reconciler.APIReader, f.pass.reconciler.InstanceStatusDecoder)
+	if _, err := irstatus.GetDecoded(context.Background(), reads, client.ObjectKeyFromObject(f.pass.ir), stored); err != nil {
+		tb.Fatalf("decode the stored replica: %v", err)
+	}
+	return stored.Status.InstanceStatuses
+}
+
+// Promotion tests set the pod revision and repair state.
+
+// labelRevision relabels pod with the revision named.
+func labelRevision(pod *corev1.Pod, revision string) {
+	pod.Labels[query.LabelRevisionHash] = query.RevisionFromName(revision).Hash()
+}
+
+// rowRepairing puts the row at index under a repair in flight: Restarting
+// with its Restart operation at the drain step, on the revision it runs. A
+// row that is not Ready keeps the rows from deciding the roll on their own.
+func rowRepairing(index int) func(*v1beta1.InferenceReplicaStatus) {
+	return func(st *v1beta1.InferenceReplicaStatus) {
+		row := &st.InstanceStatuses[index]
+		row.Phase = v1beta1.OMENativeInstanceRestarting
+		row.Operation = &v1beta1.InstanceOperation{
+			ID: "restart-1", Type: v1beta1.InstanceOperationRestart, Step: workloadtypes.RestartStepDrain,
+			StartedAt: metav1.NewTime(publicationClock), LastProgressAt: metav1.NewTime(publicationClock),
+		}
+	}
+}
+
+// Publication tests read stored status and check its counters.
+
+// probeShape is a replica of four single-pod Instances, small enough to
+// read every count by hand.
+var probeShape = statusPublicationShape{name: "probe", instances: 4, pods: 1}
+
+// stored reads the replica from the store and decodes it, as a live read
+// does.
+func (f *statusPublicationFixture) stored(tb testing.TB) *v1beta1.InferenceReplica {
+	tb.Helper()
+	live := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(context.Background(), irstatus.NewReader(f.apiserver, f.reconciler.InstanceStatusDecoder), f.key, live); err != nil {
+		tb.Fatalf("read the stored replica: %v", err)
+	}
+	return live
+}
+
+// storeStatus writes a change to the stored replica's status through the
+// controller's own writer, as a pass this pass's copy has not seen did.
+func (f *statusPublicationFixture) storeStatus(tb testing.TB, change func(*v1beta1.InferenceReplicaStatus)) {
+	tb.Helper()
+	live := &v1beta1.InferenceReplica{}
+	source, err := irstatus.GetDecoded(context.Background(), irstatus.NewReader(f.apiserver, f.reconciler.InstanceStatusDecoder), f.key, live)
+	if err != nil {
+		tb.Fatalf("read the stored replica: %v", err)
+	}
+	change(&live.Status)
+	if err := updateInferenceReplicaStatus(context.Background(), f.reconciler.statusWriter(), live, source); err != nil {
+		tb.Fatalf("write the stored replica: %v", err)
+	}
+}
+
+// expectCounts fails unless the last status write made the live reads and
+// the writes given.
+func expectCounts(tb testing.TB, step string, gotReads, wantReads, gotWrites, wantWrites int) {
+	tb.Helper()
+	if gotReads != wantReads || gotWrites != wantWrites {
+		tb.Errorf("%s: live reads=%d writes=%d, want %d and %d", step, gotReads, gotWrites, wantReads, wantWrites)
+	}
+}
+
+// Status publication tests build and measure replicas of different sizes.
+
+// statusPublicationShape is one replica the status write runs over: its
+// Instances, and the pods of each, one or a leader with seven workers.
+type statusPublicationShape struct {
+	name      string
+	instances int
+	pods      int
+}
+
+// statusPublicationShapes are the budget's shapes: the largest reference
+// replica at 4,000 Instances, a quarter of it, and 160 gangs of eight.
+func statusPublicationShapes() []statusPublicationShape {
+	return []statusPublicationShape{
+		{name: "readySince/1000", instances: 1000, pods: 1},
+		{name: "readySince/4000", instances: 4000, pods: 1},
+		{name: "gang/160x8", instances: 160, pods: 8},
+	}
+}
+
+// statusPublicationFixture is one replica at rest behind the fake
+// apiserver, the pass's copy decoded from it as a pass decodes its entry
+// read, the Component's pods as the pass lists them, and the counts of the
+// replica's live reads and the writes the status write makes.
+type statusPublicationFixture struct {
+	reconciler *Reconciler
+	key        client.ObjectKey
+	passCopy   *v1beta1.InferenceReplica
+	pods       []*corev1.Pod
+	// list is the pass's cached list holding pods, the one the status
+	// write reads.
+	list             *workloadtypes.CachedPodList
+	plan             workloadtypes.ComponentPlan
+	target           *appsv1.ControllerRevision
+	instancesAtStart []int32
+	apiserver        client.Client
+	replicaReads     *fakeclient.Calls
+	writes           *fakeclient.Calls
+}
+
+// slicesFromMemory answers every EndpointSlice list from a list held in
+// memory, the way the informer cache answers the availability reading, so
+// the fake apiserver's JSON round trip over the slices is not in the count;
+// every other call reaches the client.
+type slicesFromMemory struct {
+	client.Client
+	slices []discoveryv1.EndpointSlice
+}
+
+func (c *slicesFromMemory) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	slices, ok := list.(*discoveryv1.EndpointSliceList)
+	if !ok {
+		return c.Client.List(ctx, list, opts...)
+	}
+	slices.Items = c.slices
+	return nil
+}
+
+// everyNodePresent is the pass's Node reading over a cluster that has lost
+// no Node under the pods.
+type everyNodePresent struct{}
+
+func (everyNodePresent) NodeExists(context.Context, string) (bool, error) { return true, nil }
+
+// newStatusPublicationFixture stores the replica in the column form
+// the manager writes, every Instance Ready on the spec revision with every
+// pod serving and a Ready endpoint, and decodes the pass's copy from the
+// store. The status write is run until one writes nothing, so the measured
+// one is the steady one.
+func newStatusPublicationFixture(tb testing.TB, shape statusPublicationShape) *statusPublicationFixture {
+	tb.Helper()
+	ir := baselineIR("llama-engine", "default", int32(shape.instances))
+	setRunnersOfShape(ir, shape)
+	ir.Status = *irstatustest.LogicalStatus(irstatustest.ReadySinceRows(shape.instances))
+	count := int32(shape.instances)
+	ir.Status.ObservedGeneration = ir.Generation
+	ir.Status.ReadyReplicas, ir.Status.ServingReplicas, ir.Status.AvailableReplicas = count, count, count
+	ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = count, count
+	ir.Status.UpdateRevision = irstatustest.Revision
+	selection, err := irstatus.SelectCandidate(&ir.Status, publicationColumnBound)
+	if err != nil || selection.Selected != irstatus.EncodingColumnarV2 {
+		tb.Fatalf("%s: SelectCandidate() = %+v, %v; the column form must be selected", shape.name, selection, err)
+	}
+	stored := ir.DeepCopy()
+	stored.Status = *selection.SelectedCandidate().Status
+
+	component := v1beta1convert.ComponentTypeToWorkload(ir.Spec.Component)
+	pods := statusPublicationPods(ir, shape)
+	var slices []discoveryv1.EndpointSlice
+	for _, obj := range publicationEndpointSlices(ir, component, pods) {
+		slices = append(slices, *obj.(*discoveryv1.EndpointSlice))
+	}
+
+	replicaReads := fakeclient.CountingVerb(fakeclient.Get).OnKind(&v1beta1.InferenceReplica{})
+	writes := fakeclient.CountingWrites()
+	apiserver := fakeclient.New(tb,
+		fakeclient.WithObjects(stored),
+		fakeclient.WithStatusSubresource(&v1beta1.InferenceReplica{}),
+		replicaReads, writes)
+	decoder := irstatus.NewDecoder(publicationColumnBound)
+	reconciler := &Reconciler{
+		Client:                &slicesFromMemory{Client: apiserver, slices: slices},
+		APIReader:             apiserver,
+		Log:                   logf.Log.WithName("status-publication"),
+		Recorder:              record.NewFakeRecorder(16),
+		Expectations:          workloadtypes.NewExpectations(),
+		InstanceStatusDecoder: decoder,
+		InstanceStatusTarget:  irstatus.EncodingColumnarV2,
+	}
+	list, _ := passListOf(tb, reconciler.Client, pods)
+	f := &statusPublicationFixture{
+		reconciler:   reconciler,
+		key:          client.ObjectKeyFromObject(stored),
+		pods:         pods,
+		list:         list,
+		plan:         statusPublicationPlan(component, shape),
+		target:       &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: irstatustest.Revision, Namespace: ir.Namespace}},
+		apiserver:    apiserver,
+		replicaReads: replicaReads,
+		writes:       writes,
+	}
+	f.decodePassCopy(tb)
+	f.settle(tb)
+	// The measured pass decodes its copy from the store, as every pass does.
+	f.decodePassCopy(tb)
+	return f
+}
+
+// setRunnersOfShape gives the replica the shape's runners: the one default
+// runner it has for a single-pod Instance, a leader and the workers for a
+// gang.
+func setRunnersOfShape(ir *v1beta1.InferenceReplica, shape statusPublicationShape) {
+	if shape.pods <= 1 {
+		return
+	}
+	template := ir.Spec.Runners[0].Template
+	ir.Spec.Runners = []v1beta1.Runner{
+		{Name: v1beta1.RunnerNameLeader, Size: 1, Template: template},
+		{Name: v1beta1.RunnerNameWorker, Size: int32(shape.pods - 1), Template: *template.DeepCopy()},
+	}
+}
+
+// statusPublicationPods are the Component's pods at rest: one serving pod
+// per single-pod Instance, a serving leader and workers per gang, bound
+// over the nodes, every pod with its own address.
+func statusPublicationPods(ir *v1beta1.InferenceReplica, shape statusPublicationShape) []*corev1.Pod {
+	hash := query.RevisionFromName(irstatustest.Revision).Hash()
+	pods := make([]*corev1.Pod, 0, shape.instances*shape.pods)
+	add := func(index int, runner string, ordinal int) {
+		pod := podForIR(ir, int32(index), runner, int32(ordinal), true, true)
+		pod.Labels[query.LabelRevisionHash] = hash
+		if shape.pods > 1 {
+			pod.Labels[query.LabelPodGroup] = fmt.Sprintf("%s-%d", ir.Name, index)
+		}
+		n := len(pods)
+		pod.Spec.NodeName = fmt.Sprintf("node-%d", n%publicationNodes)
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.PodIP = fmt.Sprintf("10.%d.%d.%d", n/65536%256, n/256%256, n%256)
+		pods = append(pods, pod)
+	}
+	for i := 0; i < shape.instances; i++ {
+		if shape.pods == 1 {
+			add(i, string(v1beta1.RunnerNameDefault), 0)
+			continue
+		}
+		add(i, string(v1beta1.RunnerNameLeader), 0)
+		for ordinal := 0; ordinal < shape.pods-1; ordinal++ {
+			add(i, string(v1beta1.RunnerNameWorker), ordinal)
+		}
+	}
+	return pods
+}
+
+// statusPublicationPlan is the plan of the shape's Component, every
+// Instance on its first attempt: one default runner per single-pod
+// Instance, a leader and the workers per gang.
+func statusPublicationPlan(component workloadtypes.ComponentType, shape statusPublicationShape) workloadtypes.ComponentPlan {
+	if shape.pods == 1 {
+		return publicationPlan(component, shape.instances)
+	}
+	plan := workloadtypes.ComponentPlan{
+		Component: component,
+		Replicas:  int32(shape.instances),
+		Instances: make([]workloadtypes.InstancePlan, shape.instances),
+	}
+	for i := range plan.Instances {
+		plan.Instances[i] = workloadtypes.InstancePlan{
+			Index: int32(i), Incarnation: 1,
+			Runners: []workloadtypes.RunnerPlan{
+				{Name: workloadtypes.RunnerLeader, Size: 1},
+				{Name: workloadtypes.RunnerWorker, Size: int32(shape.pods - 1)},
+			},
+		}
+	}
+	return plan
+}
+
+// decodePassCopy reads the replica from the store and decodes it, as a
+// pass decodes its entry read from the cache; the copy is the one the
+// status write is given.
+func (f *statusPublicationFixture) decodePassCopy(tb testing.TB) {
+	tb.Helper()
+	passCopy := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(context.Background(), irstatus.NewReader(f.apiserver, f.reconciler.InstanceStatusDecoder), f.key, passCopy); err != nil {
+		tb.Fatalf("decode the pass's copy: %v", err)
+	}
+	f.passCopy = passCopy
+	f.instancesAtStart = instanceIndices(passCopy.Status.InstanceStatuses)
+}
+
+// run is one status write of a pass over the fixture.
+func (f *statusPublicationFixture) run(tb testing.TB) {
+	tb.Helper()
+	if _, err := f.reconciler.aggregateAndWriteStatus(context.Background(), f.passCopy, f.pods, f.list, f.plan, f.target,
+		everyNodePresent{}, false, nil, f.instancesAtStart); err != nil {
+		tb.Fatalf("aggregateAndWriteStatus: %v", err)
+	}
+}
+
+// runCounting runs one status write and returns the replica's live reads
+// and the writes it made.
+func (f *statusPublicationFixture) runCounting(tb testing.TB) (replicaReads, writes int) {
+	tb.Helper()
+	readsBefore, writesBefore := f.replicaReads.Count(), f.writes.Count()
+	f.run(tb)
+	return f.replicaReads.Count() - readsBefore, f.writes.Count() - writesBefore
+}
+
+// settle runs status writes until one writes nothing: the first ones write
+// what the fixture leaves to the controller.
+func (f *statusPublicationFixture) settle(tb testing.TB) {
+	tb.Helper()
+	for i := 0; i < 8; i++ {
+		if _, writes := f.runCounting(tb); writes == 0 {
+			return
+		}
+	}
+	tb.Fatalf("the replica did not come to rest in 8 status writes")
+}
+
+// holdAtRest holds one status write over the resting fixture to the golden's
+// rows named for the shape: the replica's live reads exactly and none, the
+// allocations and the bytes within the tolerance, and no write.
+func (f *statusPublicationFixture) holdAtRest(t *testing.T, golden *allocbudget.File, shape string) {
+	t.Helper()
+	replicaReads, writes := f.runCounting(t)
+	golden.CheckCount(shape+"/replica-live-reads", int64(replicaReads))
+	switch {
+	case replicaReads != 0:
+		t.Errorf("%s: the status write read the replica live %d times; a status the pass's copy already carries is answered without a read", shape, replicaReads)
+	case writes != 0:
+		t.Errorf("%s: the status write wrote %d times; a replica at rest is not written", shape, writes)
+	}
+	golden.Check(shape+"/allocations", func() { f.run(t) })
+	golden.CheckBytes(shape+"/bytes", func() { f.run(t) })
+}
+
+// Replica tests configure the grace period for a missing leader.
+
+// setLeaderGoneGrace sets spec.lifecycle.leaderGoneGracePeriod on a replica
+// and keeps whatever else its lifecycle block holds.
+func setLeaderGoneGrace(ir *v1beta1.InferenceReplica, grace time.Duration) {
+	if ir.Spec.Lifecycle == nil {
+		ir.Spec.Lifecycle = &v1beta1.LifecycleSpec{}
+	}
+	ir.Spec.Lifecycle.LeaderGoneGracePeriod = &metav1.Duration{Duration: grace}
 }

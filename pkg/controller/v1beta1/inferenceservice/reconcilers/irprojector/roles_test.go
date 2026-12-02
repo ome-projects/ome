@@ -31,6 +31,12 @@ func TestRoleHelpers(t *testing.T) {
 	if got := ReferencedRoles(referenced); !reflect.DeepEqual(got, []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.RouterComponent}) {
 		t.Fatalf("ReferencedRoles = %v", got)
 	}
+	if got := ReferencedReplicaNames(referenced); !reflect.DeepEqual(got, []string{"pool-a", "router-a"}) {
+		t.Fatalf("ReferencedReplicaNames = %v", got)
+	}
+	if got := ReferencedReplicaNames(inline); got != nil {
+		t.Fatalf("ReferencedReplicaNames(inline) = %v, want nil", got)
+	}
 	for _, tc := range []struct {
 		isvc         *v1beta1.InferenceService
 		c            v1beta1.ComponentType

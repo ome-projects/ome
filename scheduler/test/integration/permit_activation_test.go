@@ -6,8 +6,6 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // roleLabel is the label a gang's leader pod carries so a worker's
@@ -58,7 +56,7 @@ func TestPermitActivationRescuesAffinityBlockedWorker(t *testing.T) {
 		}
 	}
 
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	// Generous on purpose: the assertion below is a tight bind window, so a pass
 	// must come from prompt convergence, never from this timeout firing an
@@ -123,7 +121,7 @@ func TestTemplateCompletionRescuesLeaderFirstGang(t *testing.T) {
 		}
 	}
 
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	// Generous on purpose, as in the worker-first test: convergence must come
 	// from the wake-up, never from a permit timeout unwinding and retrying.
@@ -187,7 +185,7 @@ func TestLeaderFirstGangKeepsBestFitDomain(t *testing.T) {
 		}
 	}
 
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	longTimeout := int32(120)
 	pg.Spec.ScheduleTimeoutSeconds = &longTimeout

@@ -50,6 +50,8 @@ const (
 	// AnnotationGangPlacementKey records the key OME chose when it created a gang member.
 	// An empty value means that the gang started without a key.
 	AnnotationGangPlacementKey = "ome.io/gang-placement-key"
+	// AnnotationRebuildDomainGrace is the maximum placement wait accepted when OME constrained this pod to its previous domain.
+	AnnotationRebuildDomainGrace = "ome.io/rebuild-domain-grace"
 	// AnnotationWorkerSize carries a revision's worker pods per Instance on its
 	// ControllerRevision, stamped at create from the hashed payload, so the
 	// width a gang was minted at is read from metadata without decoding the
@@ -60,7 +62,7 @@ const (
 
 // WorkloadOwnedPodAnnotation reports which pod annotations OME writes independently of the template.
 func WorkloadOwnedPodAnnotation(key string) bool {
-	return key == AnnotationGangPlacementKey || key == constants.InferenceServiceInPlaceImageTransitionAnnotationKey
+	return key == AnnotationGangPlacementKey || key == AnnotationRebuildDomainGrace || key == constants.InferenceServiceInPlaceImageTransitionAnnotationKey
 }
 
 // HasRequiredAffinityForTopologyKey includes an operator's rule even when it selects another application.

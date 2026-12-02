@@ -1,0 +1,100 @@
+# Change one key at a time on a workload manager with all other chart settings in place.
+# A dash means the installation omits the input. An omitted shipped input gets the absent result.
+# Plain results are the loaded values. Unset means the manager leaves the value unspecified. Object means a populated JSON object.
+# A stop names the startup error. A later error names what a service sees after startup.
+# [] tests a field in one relabeling rule. An @ path reads the value from the chart, joining lists with commas.
+# Key	Shipped ConfigMap	Shipped chart	Empty input	Absent result	Empty result	What the setting controls
+deploy	object	object	{}	{}	stop: invalid deploy config, defaultDeploymentMode is required	Supplies component defaults. An absent block supplies none. Blank text fails JSON parsing.
+deploy.defaultDeploymentMode	"RawDeployment"	"RawDeployment"	""	stop: invalid deploy config, defaultDeploymentMode is required	stop: invalid deploy config, defaultDeploymentMode is required	Sets the default deployment mode when the deploy block is present.
+deploy.replicas	object	object	{}	later: engine needs a positive resolved worker count. Set worker.size on the service or runtime, or set deploy.replicas.defaultWorkerSize	later: engine needs a positive resolved worker count. Set worker.size on the service or runtime, or set deploy.replicas.defaultWorkerSize	Supplies replica bounds and worker counts. A group with no worker size cannot render. A scaler with no minimum also fails.
+deploy.replicas.defaultMinReplicas	1	1	0	later: minReplicas is not set and deploy.replicas.defaultMinReplicas is not set in inferenceservice-config	stop: invalid deploy config, replicas.defaultMinReplicas must be > 0, got 0	Supplies the minimum when a component with an autoscaler omits it.
+deploy.replicas.defaultMaxReplicas	object	object	{}	{}	{}	Supplies per-component maxima. An empty map supplies none.
+deploy.replicas.defaultMaxReplicas.engine	3	3	0	unset	stop: invalid deploy config, replicas.defaultMaxReplicas.engine must be > 0, got 0	Fills an omitted engine maximum. A higher component minimum raises that maximum.
+deploy.replicas.defaultMaxReplicas.decoder	3	3	0	unset	stop: invalid deploy config, replicas.defaultMaxReplicas.decoder must be > 0, got 0	Fills an omitted decoder maximum. A higher component minimum raises that maximum.
+deploy.replicas.defaultMaxReplicas.encoder	3	3	0	unset	stop: invalid deploy config, replicas.defaultMaxReplicas.encoder must be > 0, got 0	Fills an omitted encoder maximum. A higher component minimum raises that maximum.
+deploy.replicas.defaultMaxReplicas.router	2	2	0	unset	stop: invalid deploy config, replicas.defaultMaxReplicas.router must be > 0, got 0	Fills an omitted router maximum. A higher component minimum raises that maximum.
+deploy.replicas.defaultWorkerSize	1	1	0	later: engine needs a positive resolved worker count. Set worker.size on the service or runtime, or set deploy.replicas.defaultWorkerSize	stop: invalid deploy config, replicas.defaultWorkerSize must be > 0, got 0	Workers per leader when service and runtime both omit worker.size.
+deploy.terminationGracePeriodSeconds	-	600	0	unset	stop: invalid deploy config, terminationGracePeriodSeconds must be > 0, got 0	Seconds a pod gets to stop. When unset the platform supplies its grace period.
+deploy.minReadySeconds	-	-	0	unset	0	Seconds a new pod must stay ready. With no setting or zero it becomes available as soon as it is ready.
+deploy.updateStrategy	-	object	{}	unset	{}	Supplies rollout defaults by component. An empty or absent block supplies none.
+deploy.updateStrategy.router	-	object	{}	unset	{}	Supplies rollout defaults for the router. An empty or absent entry supplies none.
+deploy.updateStrategy.router.type	-	"SurgeThenDrain"	""	""	""	Selects the rollout strategy. An empty value leaves the component's choice in effect.
+deploy.updateStrategy.router.maxSurge	-	"25%"	0	unset	stop: invalid deploy config, updateStrategy.router.maxSurge must be > 0, got "0": a zero budget denies every Instance and the rollout never starts	Extra instances allowed during a surge. An absent limit supplies no budget.
+deploy.updateStrategy.router.maxUnavailable	-	"25%"	0	unset	stop: invalid deploy config, updateStrategy.router.maxUnavailable must be > 0, got "0": a zero budget denies every Instance and the rollout never starts	Instances allowed to be unavailable during a rollout without a surge. An absent limit supplies no budget.
+deploy.updateStrategy.engine	-	object	{}	unset	{}	Supplies rollout defaults for the engine. An empty or absent entry supplies none.
+deploy.updateStrategy.engine.type	-	"SurgeThenDrain"	""	""	""	Selects the rollout strategy. An empty value leaves the component's choice in effect.
+deploy.updateStrategy.engine.maxSurge	-	"25%"	0	unset	stop: invalid deploy config, updateStrategy.engine.maxSurge must be > 0, got "0": a zero budget denies every Instance and the rollout never starts	Extra instances allowed during a surge. An absent limit supplies no budget.
+deploy.updateStrategy.engine.maxUnavailable	-	"25%"	0	unset	stop: invalid deploy config, updateStrategy.engine.maxUnavailable must be > 0, got "0": a zero budget denies every Instance and the rollout never starts	Instances allowed to be unavailable during a rollout without a surge. An absent limit supplies no budget.
+deploy.updateStrategy.decoder	-	object	{}	unset	{}	Supplies rollout defaults for the decoder. An empty or absent entry supplies none.
+deploy.updateStrategy.decoder.type	-	"SurgeThenDrain"	""	""	""	Selects the rollout strategy. An empty value leaves the component's choice in effect.
+deploy.updateStrategy.decoder.maxSurge	-	"25%"	0	unset	stop: invalid deploy config, updateStrategy.decoder.maxSurge must be > 0, got "0": a zero budget denies every Instance and the rollout never starts	Extra instances allowed during a surge. An absent limit supplies no budget.
+deploy.updateStrategy.decoder.maxUnavailable	-	"25%"	0	unset	stop: invalid deploy config, updateStrategy.decoder.maxUnavailable must be > 0, got "0": a zero budget denies every Instance and the rollout never starts	Instances allowed to be unavailable during a rollout without a surge. An absent limit supplies no budget.
+deploy.updateStrategy.encoder	-	object	{}	unset	{}	Supplies rollout defaults for the encoder. An empty or absent entry supplies none.
+deploy.updateStrategy.encoder.type	-	"SurgeThenDrain"	""	""	""	Selects the rollout strategy. An empty value leaves the component's choice in effect.
+deploy.updateStrategy.encoder.maxSurge	-	"25%"	0	unset	stop: invalid deploy config, updateStrategy.encoder.maxSurge must be > 0, got "0": a zero budget denies every Instance and the rollout never starts	Extra instances allowed during a surge. An absent limit supplies no budget.
+deploy.updateStrategy.encoder.maxUnavailable	-	"25%"	0	unset	stop: invalid deploy config, updateStrategy.encoder.maxUnavailable must be > 0, got "0": a zero budget denies every Instance and the rollout never starts	Instances allowed to be unavailable during a rollout without a surge. An absent limit supplies no budget.
+deploy.defaultContainerPort	8080	8080	0	later: no container port to expose and deploy.defaultContainerPort is not set in inferenceservice-config	stop: invalid deploy config, defaultContainerPort must be 1 to 65535, got 0	Port exposed by a component Service when the first container declares no port.
+deploy.defaultReadinessProbe	object	object	{}	unset	stop: invalid deploy config, defaultReadinessProbe.timeoutSeconds must be > 0, got 0	Adds a TCP readiness probe to a raw Deployment. An absent block leaves the main container without that probe.
+deploy.defaultReadinessProbe.timeoutSeconds	1	1	0	stop: invalid deploy config, defaultReadinessProbe.timeoutSeconds must be > 0, got 0	stop: invalid deploy config, defaultReadinessProbe.timeoutSeconds must be > 0, got 0	Seconds to wait for an answer. A configured probe requires all four fields.
+deploy.defaultReadinessProbe.periodSeconds	10	10	0	stop: invalid deploy config, defaultReadinessProbe.periodSeconds must be > 0, got 0	stop: invalid deploy config, defaultReadinessProbe.periodSeconds must be > 0, got 0	Seconds between TCP probes. A configured probe requires all four fields.
+deploy.defaultReadinessProbe.successThreshold	1	1	0	stop: invalid deploy config, defaultReadinessProbe.successThreshold must be > 0, got 0	stop: invalid deploy config, defaultReadinessProbe.successThreshold must be > 0, got 0	Successful probes required to become ready. A configured probe requires all four fields.
+deploy.defaultReadinessProbe.failureThreshold	3	3	0	stop: invalid deploy config, defaultReadinessProbe.failureThreshold must be > 0, got 0	stop: invalid deploy config, defaultReadinessProbe.failureThreshold must be > 0, got 0	Failed probes required to lose readiness. A configured probe requires all four fields.
+deploy.defaultCPUUtilizationPercent	80	80	0	unset	stop: invalid deploy config, defaultCPUUtilizationPercent must be 1 to 100, got 0	CPU target for an autoscaler without metrics. An absent value leaves metric selection to the API server.
+servingRuntime	object	object	{}	{}	{}	A blank, empty or absent block allows inheritance chains of any length.
+servingRuntime.inheritMaxDepth	5	5	0	0	0	Maximum chain length including the runtime itself. Zero allows any acyclic chain.
+podMonitor	object	object	{}	{}	{}	A blank, empty or absent block leaves only endpoints supplied by annotations.
+podMonitor.path	"/metrics"	"/metrics"	""	""	""	Scrape path. Empty or absent omits the generated endpoint.
+podMonitor.interval	"10s"	"10s"	""	""	""	Scrape interval. Empty or absent omits the generated endpoint and leaves annotated endpoints without an interval.
+podMonitor.port	"metrics"	"metrics"	""	""	""	Preferred port name. When absent or empty, use the first named port if it is first in the container, then the fallback.
+podMonitor.fallbackPort	"http"	"http"	""	""	""	Port to scrape when the container supplies no usable name. With neither name the generated endpoint is omitted.
+podMonitor.labels	-	-	{}	unset	{}	Extra monitor labels. Missing or empty adds none.
+podMonitor.relabelings	-	-	[]	unset	[]	Extra target relabeling rules. Missing or empty adds none.
+podMonitor.relabelings[].sourceLabels	-	-	[]	unset	[]	Leaves the target rule's source labels unspecified when absent or empty.
+podMonitor.relabelings[].separator	-	-	""	""	""	Leaves the target rule's separator unspecified when absent or empty.
+podMonitor.relabelings[].targetLabel	-	-	""	""	""	Leaves the target rule's destination label unspecified when absent or empty.
+podMonitor.relabelings[].regex	-	-	""	""	""	Leaves the target rule's regular expression unspecified when absent or empty.
+podMonitor.relabelings[].replacement	-	-	""	""	""	Leaves the target rule's replacement unspecified when absent or empty.
+podMonitor.relabelings[].action	-	-	""	""	""	Leaves the target rule's action unspecified when absent or empty.
+podMonitor.metricRelabelings	-	-	[]	unset	[]	Extra sample relabeling rules. Missing or empty adds none.
+podMonitor.metricRelabelings[].sourceLabels	-	-	[]	unset	[]	Leaves the sample rule's source labels unspecified when absent or empty.
+podMonitor.metricRelabelings[].separator	-	-	""	""	""	Leaves the sample rule's separator unspecified when absent or empty.
+podMonitor.metricRelabelings[].targetLabel	-	-	""	""	""	Leaves the sample rule's destination label unspecified when absent or empty.
+podMonitor.metricRelabelings[].regex	-	-	""	""	""	Leaves the sample rule's regular expression unspecified when absent or empty.
+podMonitor.metricRelabelings[].replacement	-	-	""	""	""	Leaves the sample rule's replacement unspecified when absent or empty.
+podMonitor.metricRelabelings[].action	-	-	""	""	""	Leaves the sample rule's action unspecified when absent or empty.
+--metrics-bind-address	-	:8080	""	:8080	stop: flags not set: --metrics-bind-address	Address serving manager metrics. The string 0 disables the endpoint.
+--metrics-secure	-	-	false	false	false	False serves metrics over HTTP.
+--enable-http2	-	-	false	false	false	False disables HTTP/2 on the metrics and webhook servers.
+--webhook-port	-	9443	0	stop: flags not set: --webhook-port	stop: flags not set: --webhook-port	Port serving admission. A manager with webhooks disabled needs no port.
+--leader-elect	-	true	false	false	false	True elects one active manager. False runs without a lease.
+--leader-election-namespace	-	-	""	ome	""	Namespace for the lease. Empty lets the in-cluster manager use its pod's namespace.
+--leader-elect-lease-duration	-	120s	0s	stop: lease-duration=0s	stop: lease-duration=0s	Leader election timings must be supplied together when the other two are set.
+--leader-elect-renew-deadline	-	40s	0s	stop: renew-deadline=0s	stop: renew-deadline=0s	Leader election timings must be supplied together when the other two are set.
+--leader-elect-retry-period	-	8s	0s	stop: retry-period=0s	stop: retry-period=0s	Leader election timings must be supplied together when the other two are set.
+--leader-elect-release-on-cancel	-	true	false	false	false	True releases the lease on shutdown. False leaves it to expire.
+--webhook	-	true	false	false	false	False disables admission webhooks.
+--webhook-only	-	-	false	false	false	False starts the controllers.
+--webhook-cert-dir	-	-	""	""	""	Empty uses the webhook server's certificate directory.
+--health-probe-addr	-	:8081	""	stop: flags not set: --health-probe-addr	stop: flags not set: --health-probe-addr	Address serving health and readiness checks. The string 0 disables the endpoint.
+--pprof-bind-address	-	-	""	""	""	Empty disables the profiling endpoint.
+--runtime-revision-retention	-	10	0	0	0	Newest revisions to keep per runtime. Zero disables cleanup and keeps every revision.
+--runtime-revision-grace-period	-	24h	0s	0s	0s	Time an unused revision must wait before removal. Zero disables cleanup and keeps every revision.
+--runtime-revision-resync	-	5m	0s	0s	0s	Time between cleanup checks. Zero checks only on revision and service events.
+--inferenceservice-max-concurrent-reconciles	-	4	0	0	0	Concurrent reconciles of this kind. Zero uses the controller library's worker count.
+--inferencereplica-max-concurrent-reconciles	-	4	0	0	0	Concurrent reconciles of this kind. Zero uses the controller library's worker count.
+--enable-inferencereplica-controller	-	true	false	stop: flags not set: --enable-inferencereplica-controller	false	True creates pods for replicas. False disables that controller. A workload manager requires an explicit choice.
+--kube-api-qps	-	100	0	0	0	API requests per second. Zero keeps the rate from the connection configuration.
+--kube-api-burst	-	200	0	stop: set --kube-api-burst to a positive value when --kube-api-qps is positive	stop: set --kube-api-burst to a positive value when --kube-api-qps is positive	Request burst with the shipped positive request rate. The client cannot start with a zero burst.
+--enable-multicluster	-	-	false	false	false	False runs without the workload cluster registry.
+--multicluster-role	-	-	""	""	""	Empty runs the local workload controllers.
+--allow-exec-credentials	-	-	false	false	false	False disables executable authentication plugins for member connections.
+--exec-credential-allowed-commands	-	-	""	@ome.multicluster.execCredentials.allowedCommands	""	Permitted command names when executable authentication is enabled. Empty permits none.
+--placement-control-plane-id	-	-	""	""	""	Empty adds no control-plane identity to derived services.
+--config-cache-ttl	-	30s	0s	30s	0s	How long to reuse a settings read. Zero reads the ConfigMap on each load.
+--accelerator-resources	-	@ome.controller.quotaAcceleratorResources	""	""	""	Resource names subject to quota, joined by commas. Empty subjects every component to quota.
+--zap-devel	-	-	false	false	false	False uses production logging defaults.
+--zap-encoder	-	console	""	""	stop: invalid encoder value ""	Console writes text logs. Omission uses JSON with production logging.
+--zap-log-level	-	-	""	""	stop: invalid log level ""	Logs start at info with the shipped logging settings.
+--zap-stacktrace-level	-	-	""	""	stop: invalid stacktrace level ""	Stack traces start at error with the shipped logging settings.
+--zap-time-encoding	-	-	""	""	stop: invalid time-encoding value ""	Timestamps use RFC3339 with the shipped logging settings.
+--kubeconfig	-	-	""	""	""	Empty lets the client discover its connection configuration.

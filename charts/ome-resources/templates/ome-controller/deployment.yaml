@@ -27,7 +27,7 @@ spec:
         kubectl.kubernetes.io/default-container: manager
         prometheus.io/scrape: 'true'
         prometheus.io/path: '/metrics'
-        prometheus.io/port: '8080'
+        prometheus.io/port: '{{ .Values.ome.controller.metricsPort }}'
         {{- with .Values.ome.controller.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -61,7 +61,9 @@ spec:
         imagePullPolicy: IfNotPresent
         name: manager
         args:
-        - "--metrics-bind-address=:8080"
+        - "--metrics-bind-address=:{{ required "ome.controller.metricsPort is required" .Values.ome.controller.metricsPort }}"
+        - "--webhook-port={{ required "ome.controller.webhookPort is required" .Values.ome.controller.webhookPort }}"
+        - "--health-probe-addr=:{{ required "ome.controller.healthProbePort is required" .Values.ome.controller.healthProbePort }}"
         - "--leader-elect"
         - "--webhook"
         - "--zap-encoder=console"
@@ -73,6 +75,22 @@ spec:
         {{- end }}
         {{- if .Values.ome.controller.configCacheTTL }}
         - "--config-cache-ttl={{ .Values.ome.controller.configCacheTTL }}"
+        {{- end }}
+        {{- with .Values.ome.controller.runtimeRevision }}
+        {{- if .retention }}
+        - "--runtime-revision-retention={{ .retention }}"
+        {{- end }}
+        {{- if .gracePeriod }}
+        - "--runtime-revision-grace-period={{ .gracePeriod }}"
+        {{- end }}
+        {{- if .resync }}
+        - "--runtime-revision-resync={{ .resync }}"
+        {{- end }}
+        {{- end }}
+        {{- with .Values.ome.controller.inferenceReplicaController }}
+        {{- if hasKey . "enabled" }}
+        - "--enable-inferencereplica-controller={{ .enabled }}"
+        {{- end }}
         {{- end }}
         {{- with .Values.ome.controller.quotaAcceleratorResources }}
         - "--accelerator-resources={{ join "," . }}"
@@ -124,7 +142,7 @@ spec:
           initialDelaySeconds: 10
           httpGet:
             path: /healthz
-            port: 8081
+            port: {{ .Values.ome.controller.healthProbePort }}
           timeoutSeconds: 5
         readinessProbe:
           initialDelaySeconds: 10
@@ -132,17 +150,17 @@ spec:
           periodSeconds: 5
           httpGet:
             path: /readyz
-            port: 8081
+            port: {{ .Values.ome.controller.healthProbePort }}
           timeoutSeconds: 5
         resources:
 {{- if .Values.ome.controller.resources }}
 {{ toYaml .Values.ome.controller.resources | trim | indent 12 }}
 {{- end }}
         ports:
-        - containerPort: 9443
+        - containerPort: {{ .Values.ome.controller.webhookPort }}
           name: webhook-server
           protocol: TCP
-        - containerPort: 8080
+        - containerPort: {{ .Values.ome.controller.metricsPort }}
           name: metrics
           protocol: TCP
         volumeMounts:

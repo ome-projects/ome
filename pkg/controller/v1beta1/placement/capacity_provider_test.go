@@ -3,15 +3,17 @@ package placement
 import (
 	"context"
 	"errors"
+	"flag"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,8 +22,6 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
-	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
-	"sigs.k8s.io/ome/pkg/controller/v1beta1/workloadcluster"
 	"sigs.k8s.io/ome/pkg/placement/capacity"
 	"sigs.k8s.io/ome/pkg/placement/protocol"
 	"sigs.k8s.io/ome/pkg/placement/resolution"
@@ -29,90 +29,6 @@ import (
 	"sigs.k8s.io/ome/pkg/runtimeselector"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-type capacityProviderFixture struct {
-	r        *Reconciler
-	source   *v1beta1.InferenceService
-	clusters []v1beta1.WorkloadCluster
-	workers  map[string]client.WithWatch
-	clock    *clocktesting.FakeClock
-}
-
-func providerConfig() *CapacityConfig {
-	return &CapacityConfig{RootName: "capacity-root", MaxAge: 5 * time.Minute, StabilityWindow: time.Minute, RefreshInterval: 10 * time.Second}
-}
-
-func capacityMemberObjects(name string, demand, available int64, now time.Time) []client.Object {
-	resources := corev1.ResourceList{"example.com/gpu": *resource.NewQuantity(demand, resource.DecimalSI)}
-	flavor := &kueuev1beta2.ResourceFlavor{ObjectMeta: metav1.ObjectMeta{Name: "gpu-a", UID: types.UID(name + "-flavor"), ResourceVersion: "1"}, Spec: kueuev1beta2.ResourceFlavorSpec{NodeLabels: map[string]string{"hardware": "a"}}}
-	hash := quotacapacity.MappingFingerprint([]string{"example.com/gpu"}, []quotacapacity.Flavor{{Name: flavor.Name, UID: flavor.UID, NodeLabels: flavor.Spec.NodeLabels}})
-	root := &v1beta1.AcceleratorQuota{ObjectMeta: metav1.ObjectMeta{Name: providerConfig().RootName, UID: types.UID(name + "-root"), ResourceVersion: "1"}, Spec: v1beta1.AcceleratorQuotaSpec{Role: v1beta1.AcceleratorQuotaRoleCohort}, Status: v1beta1.AcceleratorQuotaStatus{Capacity: []v1beta1.AcceleratorCapacityStatus{{
-		ResourceName: "example.com/gpu", ResourceFlavor: flavor.Name, Allocatable: *resource.NewQuantity(available, resource.DecimalSI), ObservedAt: ptr.To(metav1.NewTime(now)),
-		Attribution: &v1beta1.AcceleratorCapacityAttribution{Complete: true, FlavorUID: flavor.UID, NodeLabels: flavor.Spec.NodeLabels, FlavorSetHash: hash},
-	}}}}
-	runtime := &v1beta1.ClusterServingRuntime{ObjectMeta: metav1.ObjectMeta{Name: "runtime-a", UID: types.UID(name + "-runtime"), ResourceVersion: "1"}, Spec: v1beta1.ServingRuntimeSpec{EngineConfig: &v1beta1.EngineSpec{PodSpec: v1beta1.PodSpec{NodeSelector: map[string]string{"hardware": "a"}}, Runner: &v1beta1.RunnerSpec{Container: corev1.Container{Name: "runner", Image: "example.com/serving:v1", Resources: corev1.ResourceRequirements{Requests: resources.DeepCopy(), Limits: resources}}}}}}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: "operator-system", UID: types.UID(name + "-config"), ResourceVersion: "1"}, Data: map[string]string{controllerconfig.AcceleratorResourcesConfigName: `["example.com/gpu"]`}}
-	return []client.Object{flavor, root, runtime, cm}
-}
-
-func newCapacityProviderFixture(t *testing.T) *capacityProviderFixture {
-	t.Helper()
-	scheme := testScheme(t)
-	if err := kueuev1beta2.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Unix(1000, 0).UTC()
-	f := &capacityProviderFixture{source: srcISVCSplit("", 12), workers: map[string]client.WithWatch{}, clock: clocktesting.NewFakeClock(now)}
-	f.source.Namespace = "team-a"
-	f.source.Spec.Placement.Mode = v1beta1.PlacementModeSplitByCapacity
-	f.source.Spec.Engine = &v1beta1.EngineSpec{}
-	f.source.Spec.Runtime = &v1beta1.ServingRuntimeRef{Name: "runtime-a", Kind: ptr.To(runtimeselector.KindClusterServingRuntime)}
-	f.source.Spec.DeploymentMode = ptr.To(constants.OMENative)
-	connections := splitTestClusters{fakeClusters{m: map[string]workloadcluster.SelectivelyCachingClient{}}}
-	objects := []client.Object{f.source, &v1beta1.AcceleratorQuota{ObjectMeta: metav1.ObjectMeta{Name: providerConfig().RootName, UID: "fleet-root"}, Spec: v1beta1.AcceleratorQuotaSpec{Role: v1beta1.AcceleratorQuotaRoleCohort}}}
-	for i, name := range []string{"member-a", "member-b", "member-c"} {
-		registration := wc(name, true, nil)
-		f.clusters = append(f.clusters, registration)
-		objects = append(objects, registration.DeepCopy())
-		worker := fakeclient.New(t, fakeclient.WithScheme(scheme), fakeclient.WithStatusSubresource(&v1beta1.InferenceService{}),
-			fakeclient.WithObjects(capacityMemberObjects(name, []int64{2, 4, 2}[i], []int64{16, 16, 0}[i], now)...),
-			fakeclient.WithInterceptors(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*v1beta1.InferenceService); ok {
-					obj.SetUID(types.UID("derived-" + name))
-					obj.SetGeneration(1)
-				}
-				return c.Create(ctx, obj, opts...)
-			}}))
-		f.workers[name] = worker
-		connections.m[name] = workloadcluster.NewNeverCachingClient(worker)
-	}
-	f.r, _ = newPlacer(scheme, connections, objects...)
-	f.r.Capacity, f.r.CapacityClock = providerConfig(), f.clock
-	f.r.MemberOperatorNamespace = "operator-system"
-	f.syncFleet(t)
-	return f
-}
-
-func (f *capacityProviderFixture) syncFleet(t *testing.T) {
-	t.Helper()
-	root := &v1beta1.AcceleratorQuota{}
-	key := client.ObjectKey{Name: providerConfig().RootName}
-	if err := f.r.Get(t.Context(), key, root); err != nil {
-		t.Fatal(err)
-	}
-	root.Status.Capacity = []v1beta1.AcceleratorCapacityStatus{{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a"}}
-	for _, cluster := range f.clusters {
-		member := &v1beta1.AcceleratorQuota{}
-		if err := f.workers[cluster.Name].Get(t.Context(), key, member); err != nil {
-			t.Fatal(err)
-		}
-		row := member.Status.Capacity[0]
-		root.Status.Capacity[0].PerCluster = append(root.Status.Capacity[0].PerCluster, v1beta1.AcceleratorClusterCapacityStatus{Cluster: cluster.Name, ClusterUID: cluster.UID, ReportUID: member.UID, ReportResourceVersion: member.ResourceVersion, ReportAvailable: true, Allocatable: row.Allocatable.DeepCopy(), ObservedAt: row.ObservedAt.DeepCopy(), Attribution: row.Attribution.DeepCopy()})
-	}
-	if err := f.r.Update(t.Context(), root); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestReadSplitCapacity(t *testing.T) {
 	for _, tt := range []struct {
@@ -365,5 +281,399 @@ func TestMatchCapacityReport(t *testing.T) {
 				t.Fatalf("error %v does not contain %q", err, tt.wantErrText)
 			}
 		})
+	}
+}
+
+func TestCapacityApplicationRechecksAcceptedInputs(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		setup   func(*testing.T, *capacityProviderFixture)
+		edit    func(*testing.T, *capacityProviderFixture)
+		wantErr bool
+	}{
+		{name: "matching inputs"},
+		{name: "catchall flavor has empty labels", setup: useCatchallCapacityFlavor},
+		{name: "heartbeat version can advance", edit: func(t *testing.T, f *capacityProviderFixture) {
+			f.clock.Step(time.Second)
+			root := &v1beta1.AcceleratorQuota{}
+			cl := f.workers["member-a"]
+			if err := cl.Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
+				t.Fatal(err)
+			}
+			root.Status.Capacity[0].ObservedAt = &metav1.Time{Time: f.clock.Now()}
+			if err := cl.Update(t.Context(), root); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "hardware changed", edit: func(t *testing.T, f *capacityProviderFixture) {
+			root := &v1beta1.AcceleratorQuota{}
+			cl := f.workers["member-a"]
+			if err := cl.Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
+				t.Fatal(err)
+			}
+			root.Status.Capacity[0].Allocatable = resource.MustParse("20")
+			if err := cl.Update(t.Context(), root); err != nil {
+				t.Fatal(err)
+			}
+		}, wantErr: true},
+		{name: "root replaced", edit: func(t *testing.T, f *capacityProviderFixture) {
+			root := &v1beta1.AcceleratorQuota{}
+			cl := f.workers["member-a"]
+			if err := cl.Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
+				t.Fatal(err)
+			}
+			root.UID = "replacement"
+			if err := cl.Update(t.Context(), root); err != nil {
+				t.Fatal(err)
+			}
+		}, wantErr: true},
+		{name: "runtime image changed", edit: func(t *testing.T, f *capacityProviderFixture) {
+			runtime := &v1beta1.ClusterServingRuntime{}
+			cl := f.workers["member-a"]
+			if err := cl.Get(t.Context(), client.ObjectKey{Name: "runtime-a"}, runtime); err != nil {
+				t.Fatal(err)
+			}
+			runtime.Spec.EngineConfig.Runner.Image = "example.com/serving:v2"
+			if err := cl.Update(t.Context(), runtime); err != nil {
+				t.Fatal(err)
+			}
+		}, wantErr: true},
+		{name: "configuration missing", edit: func(_ *testing.T, f *capacityProviderFixture) { f.r.Capacity = nil }, wantErr: true},
+		{name: "report expired", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clock.Step(providerConfig().MaxAge) }, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCapacityProviderFixture(t)
+			if tt.setup != nil {
+				tt.setup(t, f)
+			}
+			accepted, desired := acceptedCapacitySample(t, f)
+			assignment := &v1beta1.CandidateAllocationStatus{Capacity: accepted, ClusterUID: f.clusters[0].UID}
+			if tt.edit != nil {
+				tt.edit(t, f)
+			}
+			err := f.r.checkCapacityApplication(t.Context(), f.workers["member-a"], f.source, desired, assignment)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("application: %s: %v", diff, err)
+			}
+		})
+	}
+}
+
+func useCatchallCapacityFlavor(t *testing.T, f *capacityProviderFixture) {
+	t.Helper()
+	cl := f.workers["member-a"]
+	flavor := &kueuev1beta2.ResourceFlavor{}
+	if err := cl.Get(t.Context(), client.ObjectKey{Name: "gpu-a"}, flavor); err != nil {
+		t.Fatal(err)
+	}
+	flavor.Spec.NodeLabels = map[string]string{}
+	if err := cl.Update(t.Context(), flavor); err != nil {
+		t.Fatal(err)
+	}
+	root := &v1beta1.AcceleratorQuota{}
+	if err := cl.Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
+		t.Fatal(err)
+	}
+	root.Status.Capacity[0].Attribution.NodeLabels = map[string]string{}
+	root.Status.Capacity[0].Attribution.FlavorSetHash = quotacapacity.MappingFingerprint([]string{"example.com/gpu"}, []quotacapacity.Flavor{{Name: flavor.Name, UID: flavor.UID, NodeLabels: flavor.Spec.NodeLabels}})
+	if err := cl.Update(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	f.syncFleet(t)
+
+	// The fake client omits empty maps when it encodes a report.
+	// Give the member read an explicit empty map to compare with the saved pool.
+	f.workers["member-a"] = fakeclient.Wrap(t, cl, fakeclient.EditedRead(func(root *v1beta1.AcceleratorQuota) {
+		root.Status.Capacity[0].Attribution.NodeLabels = map[string]string{}
+	}))
+}
+
+// capacitySample is the accepted hardware record a capacity assignment carries.
+type capacitySample = v1beta1.PlacementCapacitySample
+
+// capacityRefusalCase is one check of the accepted sample against the
+// member: an edit of the sample, the fixture or the clock, and the refusal
+// expected, empty when the check passes.
+type capacityRefusalCase struct {
+	name string
+	edit func(*testing.T, *capacityProviderFixture, *capacitySample) *capacitySample
+	want string
+}
+
+// sampleEdit turns an edit of the accepted sample into a case edit.
+func sampleEdit(edit func(*capacitySample)) func(*testing.T, *capacityProviderFixture, *capacitySample) *capacitySample {
+	return func(_ *testing.T, _ *capacityProviderFixture, s *capacitySample) *capacitySample {
+		edit(s)
+		return s
+	}
+}
+
+// memberReportEdit turns an edit of the member's capacity report into a case edit.
+func memberReportEdit(edit func(*capacityProviderFixture, *v1beta1.AcceleratorQuota)) func(*testing.T, *capacityProviderFixture, *capacitySample) *capacitySample {
+	return func(t *testing.T, f *capacityProviderFixture, s *capacitySample) *capacitySample {
+		t.Helper()
+		root := &v1beta1.AcceleratorQuota{}
+		if err := f.workers["member-a"].Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
+			t.Fatal(err)
+		}
+		edit(f, root)
+		if err := f.workers["member-a"].Update(t.Context(), root); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+}
+
+func capacityRefusalCases() []capacityRefusalCase {
+	const (
+		rendering = "member rendering differs from accepted capacity demand"
+		report    = "accepted member capacity report changed before application"
+		hardware  = "accepted member hardware changed before application"
+		stale     = "member hardware report is stale before application"
+		missing   = "accepted member hardware pool is missing before application"
+	)
+	return []capacityRefusalCase{
+		{name: "no sample passes", edit: func(_ *testing.T, _ *capacityProviderFixture, _ *capacitySample) *capacitySample { return nil }},
+		{name: "a changed demand fingerprint", want: rendering, edit: sampleEdit(func(s *capacitySample) { s.DemandContract.Fingerprint = "other" })},
+		{name: "a replaced report", want: report, edit: sampleEdit(func(s *capacitySample) { s.Pools[0].ReportUID = "other-report" })},
+		{name: "a pool of another flavor", want: missing, edit: sampleEdit(func(s *capacitySample) { s.Pools[0].ResourceFlavor = "gpu-z" })},
+		{name: "a pool of another resource", want: missing, edit: sampleEdit(func(s *capacitySample) { s.Pools[0].ResourceName = "example.com/other" })},
+		{name: "more hardware than accepted", want: hardware, edit: sampleEdit(func(s *capacitySample) { s.Pools[0].Allocatable++ })},
+		{name: "another flavor mapping", want: hardware, edit: sampleEdit(func(s *capacitySample) { s.Pools[0].Attribution.FlavorSetHash = "other-mapping" })},
+		{name: "a second pool that drifted", want: missing, edit: sampleEdit(func(s *capacitySample) {
+			drifted := *s.Pools[0].DeepCopy()
+			drifted.ResourceFlavor = "gpu-z"
+			s.Pools = append(s.Pools, drifted)
+		})},
+		{name: "a report as old as the age bound", want: stale, edit: memberReportEdit(func(f *capacityProviderFixture, _ *v1beta1.AcceleratorQuota) { f.clock.Step(providerConfig().MaxAge) })},
+		{name: "a report one second younger than the age bound passes", edit: memberReportEdit(func(f *capacityProviderFixture, _ *v1beta1.AcceleratorQuota) {
+			f.clock.Step(providerConfig().MaxAge - time.Second)
+		})},
+		{name: "a report without an observation time", want: stale, edit: memberReportEdit(func(_ *capacityProviderFixture, root *v1beta1.AcceleratorQuota) {
+			root.Status.Capacity[0].ObservedAt = nil
+		})},
+		{name: "a report dated in the future", want: stale, edit: memberReportEdit(func(f *capacityProviderFixture, root *v1beta1.AcceleratorQuota) {
+			root.Status.Capacity[0].ObservedAt = &metav1.Time{Time: f.clock.Now().Add(time.Minute)}
+		})},
+	}
+}
+
+// acceptedCapacitySample reads the member's capacity as the plan records it
+// and resolves the derived service the write would carry.
+func acceptedCapacitySample(t *testing.T, f *capacityProviderFixture) (*capacitySample, *v1beta1.InferenceService) {
+	t.Helper()
+	samples, err := f.r.readSplitCapacity(t.Context(), f.source, f.clusters, f.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := recordedCapacitySample(samples["member-a"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, err := f.r.derivedFor(f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return accepted, desired
+}
+
+// checkCapacityRefusals runs each case on a fresh fixture: the accepted
+// sample is read from the member, edited by the case (a case without an edit
+// checks the sample as recorded), and the refusal is compared with the one
+// expected.
+func checkCapacityRefusals(t *testing.T, fixture func(*testing.T) *capacityProviderFixture, cases []capacityRefusalCase) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			f := fixture(t)
+			accepted, desired := acceptedCapacitySample(t, f)
+			if tt.edit != nil {
+				accepted = tt.edit(t, f, accepted)
+			}
+			assignment := &v1beta1.CandidateAllocationStatus{Capacity: accepted, ClusterUID: f.clusters[0].UID}
+			got := ""
+			if err := f.r.checkCapacityApplication(t.Context(), f.workers["member-a"], f.source, desired, assignment); err != nil {
+				got = err.Error()
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Fatalf("refusal (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestCapacityApplicationRefusalTexts holds the text of each refusal the
+// application check gives when the accepted sample and the member's current
+// report drift apart, and that an assignment without a sample passes. Every
+// pool of the sample is checked, and a report is fresh only while it is
+// younger than the age bound and not dated in the future.
+func TestCapacityApplicationRefusalTexts(t *testing.T) {
+	checkCapacityRefusals(t, newCapacityProviderFixture, capacityRefusalCases())
+}
+
+// prefillDecodeCapacityFixture is the capacity fixture with a decoder beside
+// the engine: the source asks for 8 decoders beside its 12 engines, so one
+// measured unit holds 3 engines and 2 decoders, and every member's runtime
+// renders a decoder that asks for the same hardware as the engine.
+func prefillDecodeCapacityFixture(t *testing.T) *capacityProviderFixture {
+	t.Helper()
+	f := newCapacityProviderFixture(t)
+	f.source.Spec.Decoder = &v1beta1.DecoderSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(8)}}
+	resources := corev1.ResourceList{"example.com/gpu": *resource.NewQuantity(2, resource.DecimalSI)}
+	for name, worker := range f.workers {
+		runtime := &v1beta1.ClusterServingRuntime{}
+		if err := worker.Get(t.Context(), client.ObjectKey{Name: "runtime-a"}, runtime); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		runtime.Spec.DecoderConfig = &v1beta1.DecoderSpec{PodSpec: v1beta1.PodSpec{NodeSelector: map[string]string{"hardware": "a"}}, Runner: &v1beta1.RunnerSpec{Container: corev1.Container{Name: "runner", Image: "example.com/serving:v1", Resources: corev1.ResourceRequirements{Requests: resources.DeepCopy(), Limits: resources.DeepCopy()}}}}
+		if err := worker.Update(t.Context(), runtime); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	return f
+}
+
+func prefillDecodeCapacityCases() []capacityRefusalCase {
+	const (
+		rendering = "member rendering differs from accepted capacity demand"
+		hardware  = "accepted member hardware changed before application"
+	)
+	return []capacityRefusalCase{
+		{name: "the sample as recorded passes"},
+		{name: "the engine listed before the decoder", want: rendering, edit: sampleEdit(func(s *capacitySample) {
+			s.DemandContract.Components[0], s.DemandContract.Components[1] = s.DemandContract.Components[1], s.DemandContract.Components[0]
+		})},
+		{name: "a changed decoder rendering", want: rendering, edit: sampleEdit(func(s *capacitySample) { s.DemandContract.Components[0].RenderingHash = "other" })},
+		{name: "accelerators counted once instead of per unit", want: hardware, edit: sampleEdit(func(s *capacitySample) { s.Pools[0].Allocatable = 16 })},
+	}
+}
+
+// TestCapacityApplicationPrefillDecodeSample holds the check on a
+// prefill/decode service. The accepted sample lists the components in name
+// order (decoder, engine) while the member resolves them engine first, and
+// counts the hardware in units of 3 engines: the sample as recorded passes,
+// one in the member's order is refused as a different rendering, and the raw
+// accelerator count is refused as changed hardware.
+func TestCapacityApplicationPrefillDecodeSample(t *testing.T) {
+	accepted, _ := acceptedCapacitySample(t, prefillDecodeCapacityFixture(t))
+	if components := accepted.DemandContract.Components; len(components) != 2 || components[0].Component != v1beta1.DecoderComponent || accepted.Pools[0].Allocatable != 48 {
+		t.Fatalf("accepted sample: components %v, allocatable %d; want the decoder before the engine and 16 accelerators times 3 units", components, accepted.Pools[0].Allocatable)
+	}
+	checkCapacityRefusals(t, prefillDecodeCapacityFixture, prefillDecodeCapacityCases())
+}
+
+// The resolver rejects duplicate rows before placement receives the report.
+// Supply two rows directly to check that placement also rejects the second one.
+func TestCheckAcceptedPoolRefusesSecondHardwareRow(t *testing.T) {
+	now := time.Unix(1000, 0).UTC()
+	r := &Reconciler{Capacity: providerConfig(), CapacityClock: clocktesting.NewFakeClock(now)}
+	attribution := v1beta1.AcceleratorCapacityAttribution{Complete: true, FlavorUID: "member-a-flavor", NodeLabels: map[string]string{"hardware": "a"}, FlavorSetHash: "mapping"}
+	row := v1beta1.AcceleratorCapacityStatus{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a", Allocatable: *resource.NewQuantity(16, resource.DecimalSI), ObservedAt: ptr.To(metav1.NewTime(now)), Attribution: attribution.DeepCopy()}
+	pool := v1beta1.PlacementCapacityPool{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a", Allocatable: 16, ReportUID: "member-a-root", Attribution: *attribution.DeepCopy()}
+	demand := func(rows ...v1beta1.AcceleratorCapacityStatus) *resolution.ResolvedDemand {
+		return &resolution.ResolvedDemand{Report: metav1.ObjectMeta{UID: "member-a-root"}, Hardware: rows, Demand: capacity.Demand{PrimaryUnits: 1}}
+	}
+	if err := r.checkAcceptedPool(pool, demand(row)); err != nil {
+		t.Fatalf("one hardware row refused: %v", err)
+	}
+	if err := r.checkAcceptedPool(pool, demand(row, row)); err == nil || err.Error() != "accepted member hardware changed before application" {
+		t.Fatalf("second hardware row: error %v, want the changed-hardware refusal", err)
+	}
+}
+
+// TestHardwareMatchesPoolEquatesMissingAndEmptyLabels holds that a hardware
+// row without node labels matches a pool with an empty label set, and back,
+// while a row with labels never matches a pool without them.
+func TestHardwareMatchesPoolEquatesMissingAndEmptyLabels(t *testing.T) {
+	present := map[string]string{"hardware": "a"}
+	for _, tt := range []struct {
+		name           string
+		hardwareLabels map[string]string
+		poolLabels     map[string]string
+		want           bool
+	}{
+		{name: "missing row labels match empty pool labels", poolLabels: map[string]string{}, want: true},
+		{name: "empty row labels match missing pool labels", hardwareLabels: map[string]string{}, want: true},
+		{name: "missing labels match on both sides", want: true},
+		{name: "empty labels match on both sides", hardwareLabels: map[string]string{}, poolLabels: map[string]string{}, want: true},
+		{name: "row labels do not match missing pool labels", hardwareLabels: present, want: false},
+		{name: "missing row labels do not match pool labels", poolLabels: present, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hardware := v1beta1.AcceleratorCapacityStatus{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a",
+				Allocatable: *resource.NewQuantity(16, resource.DecimalSI),
+				Attribution: &v1beta1.AcceleratorCapacityAttribution{Complete: true, FlavorUID: "member-a-flavor", NodeLabels: tt.hardwareLabels, FlavorSetHash: "mapping"}}
+			pool := v1beta1.PlacementCapacityPool{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a", Allocatable: 16,
+				Attribution: v1beta1.AcceleratorCapacityAttribution{Complete: true, FlavorUID: "member-a-flavor", NodeLabels: tt.poolLabels, FlavorSetHash: "mapping"}}
+			if got := hardwareMatchesPool(hardware, pool, 1); got != tt.want {
+				t.Fatalf("hardwareMatchesPool with row labels %v and pool labels %v: %v, want %v", tt.hardwareLabels, tt.poolLabels, got, tt.want)
+			}
+		})
+	}
+}
+
+type registrationReadError struct {
+	request context.Context
+}
+
+func (failure registrationReadError) Error() string {
+	if err := failure.request.Err(); err != nil {
+		return err.Error()
+	}
+	return "registration read is active"
+}
+
+func TestReadSplitCapacityClosesRequestBeforeReportingError(t *testing.T) {
+	fixture := newCapacityProviderFixture(t)
+	var registrationReads int
+	fixture.r.APIReader = fakeclient.Wrap(t, fixture.r.Client.(client.WithWatch), fakeclient.WithInterceptors(interceptor.Funcs{
+		Get: func(request context.Context, reader client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if _, registration := object.(*v1beta1.WorkloadCluster); registration {
+				registrationReads++
+				if registrationReads == 2 {
+					return registrationReadError{request}
+				}
+			}
+			return reader.Get(request, key, object, options...)
+		},
+	}))
+	samples, err := fixture.r.readSplitCapacity(t.Context(), fixture.source, fixture.clusters[:1], fixture.clock.Now())
+	want := "cluster \"member-a\" capacity inputs changed: " + context.Canceled.Error()
+	if samples != nil || err == nil || err.Error() != want {
+		t.Fatalf("got samples %v and error %v, want no samples and %q", samples, err, want)
+	}
+}
+
+func TestReadSplitCapacityMatchesMembersInReadOrder(t *testing.T) {
+	state := klog.CaptureState()
+	t.Cleanup(state.Restore)
+	flags := flag.NewFlagSet("capacity", flag.ContinueOnError)
+	klog.InitFlags(flags)
+	if err := flags.Set("v", "10"); err != nil {
+		t.Fatal(err)
+	}
+	var labelMessages int
+	klog.SetLogger(funcr.New(func(_, message string) {
+		if strings.Contains(message, "nonnumeric") {
+			labelMessages++
+		}
+	}, funcr.Options{Verbosity: 10}))
+
+	fixture := newCapacityProviderFixture(t)
+	fixture.source.Spec.Placement.ClusterAffinity = testAffinity("size>1")
+	members := fixture.clusters[:2]
+	members[0].Labels = map[string]string{"size": "2"}
+	members[1].Labels = map[string]string{"size": "nonnumeric"}
+	identity := members[0].UID
+	members[0].UID = "replacement"
+	samples, err := fixture.r.readSplitCapacity(t.Context(), fixture.source, members, fixture.clock.Now())
+	if err == nil || samples != nil || labelMessages != 0 {
+		t.Fatalf("first member refused: samples %v, error %v, later label messages %d", samples, err, labelMessages)
+	}
+
+	members[0].UID = identity
+	samples, err = fixture.r.readSplitCapacity(t.Context(), fixture.source, members, fixture.clock.Now())
+	if err != nil || len(samples) != 1 || labelMessages != 1 {
+		t.Fatalf("first member accepted: samples %v, error %v, later label messages %d", samples, err, labelMessages)
 	}
 }

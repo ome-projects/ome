@@ -14,11 +14,50 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	settings "sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig/testdata"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
+
+func TestMonitorForAComponentWithAnExtraEndpointUsesTheInstalledScrapeSettings(t *testing.T) {
+	cm := settings.EarlierConfigMap()
+	cm.Namespace, cm.Name = constants.OMENamespace, constants.InferenceServiceConfigMapName
+	meta := metav1.ObjectMeta{Annotations: map[string]string{constants.ExtraPodMetricsEndpointsAnnotationKey: "extra:/counts"}}
+	ports := []corev1.ContainerPort{{Name: "first", ContainerPort: 8000}, {Name: "metrics", ContainerPort: 9000}}
+	for _, tc := range []struct {
+		name, omit         string
+		ports              []corev1.ContainerPort
+		wantPort, interval string
+	}{
+		{"earlier installation", "", ports, "metrics", "10s"},
+		{"path omitted", "path", ports, "", "10s"},
+		{"interval omitted", "interval", ports, "", ""},
+		{"preferred name omitted", "port", ports, "first", "10s"},
+		{"container declares no ports", "", nil, "http", "10s"},
+		{"fallback omitted", "fallbackPort", nil, "", "10s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := cm
+			if tc.omit != "" {
+				input = settings.WithValue(t, cm, "podMonitor."+tc.omit, "")
+			}
+			cfg, err := controllerconfig.NewInferenceServicesConfigCached(nil, fake.NewSimpleClientset(input))
+			require.NoError(t, err)
+			pod := &corev1.PodSpec{Containers: []corev1.Container{{Ports: tc.ports}}}
+			endpoints := createPodMonitor(meta, pod, cfg.PodMonitor).Spec.PodMetricsEndpoints
+			var want []monitoringv1.PodMetricsEndpoint
+			if tc.wantPort != "" {
+				want = append(want, monitoringv1.PodMetricsEndpoint{Path: "/metrics", Port: &tc.wantPort, Interval: "10s"})
+			}
+			want = append(want, monitoringv1.PodMetricsEndpoint{Path: "/counts", Port: ptr.To("extra"), Interval: monitoringv1.Duration(tc.interval)})
+			require.Equal(t, want, endpoints)
+		})
+	}
+}
 
 // countedClient builds a client on scheme from the options and counts the
 // creates and updates the reconciler makes.

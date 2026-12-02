@@ -1,6 +1,7 @@
 package resolution
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -11,6 +12,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 func TestResolveHome(t *testing.T) {
@@ -106,5 +108,47 @@ func TestHomeConfigurationSnapshot(t *testing.T) {
 	}
 	if err := resolved.Check(t.Context()); err == nil {
 		t.Fatal("changed member floor remained authorized")
+	}
+}
+
+// Member resolution distinguishes status updates from changes to its inputs.
+
+func TestResolveHomeWithMemberStatusUpdates(t *testing.T) {
+	for _, phase := range []string{"before resolution", "during resolution", "after resolution"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newRuntimeFixture()
+			f.service.Spec.DeploymentMode = ptr.To(constants.OMENative)
+			f.service.Spec.Decoder, f.service.Spec.Router = nil, nil
+			f.pin(t, false)
+			before := f.standing.DeepCopy()
+			calls := 0
+			checking := false
+			cl := fixtureClient(t, f, fakeclient.EditedRead(func(member *v1beta1.InferenceService) {
+				calls++
+				if phase == "before resolution" || (phase == "during resolution" && calls > 1) || checking {
+					member.ResourceVersion = strconv.Itoa(calls + 1)
+					member.Status.ObservedGeneration = int64(calls)
+					member.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{v1beta1.EngineComponent: {}}
+					member.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "member-controller", Subresource: "status", Time: ptr.To(metav1.Now())}}
+				}
+			}))
+			resolved, floors, err := (Resolver{Client: cl, OperatorNamespace: f.namespace}).ResolveAssignedCluster(t.Context(), f.service, f.standing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent, Replicas: 2}}
+			if diff := cmp.Diff(want, floors); diff != "" {
+				t.Fatal(diff)
+			}
+			checking = true
+			for range 3 {
+				if err := resolved.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if diff := cmp.Diff(before, f.standing); diff != "" {
+				t.Fatalf("standing member mutated (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

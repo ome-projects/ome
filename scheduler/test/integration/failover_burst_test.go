@@ -7,8 +7,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // TestFailoverMidBurstConverges probes the one factor a single-scheduler burst
@@ -58,7 +56,7 @@ func TestFailoverMidBurstConverges(t *testing.T) {
 			for m := 0; m < gangSize; m++ {
 				_, _ = tc0.ClientSet.CoreV1().Pods(ns).Create(tc0.Ctx, makeGangPod(podName(gi, m), ns, gangName(gi)), metav1.CreateOptions{})
 			}
-			pg := schedutil.MakePG(gangName(gi), ns, int32(gangSize), nil, nil)
+			pg := testPodGroup(gangName(gi), ns, int32(gangSize))
 			pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 			pg.Spec.ScheduleTimeoutSeconds = &pgTimeout
 			_, _ = tc0.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc0.Ctx, pg, metav1.CreateOptions{})

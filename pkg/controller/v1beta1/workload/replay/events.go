@@ -46,6 +46,7 @@ var eventAppliers map[string]eventApplier
 func init() {
 	eventAppliers = map[string]eventApplier{
 		podimage.Event:             applyPodImage,
+		imageRestarted:             applyImageRestarted,
 		"pod.scheduled":            applyPodScheduled,
 		"pod.containersReady":      applyContainersReady,
 		"pod.containersNotReady":   applyContainersNotReady,
@@ -102,6 +103,7 @@ func init() {
 		"spec.migrateRequest":      applyMigrateRequest,
 		"config.changed":           applyConfigChanged,
 		"gang.podGroup":            applyPodGroup,
+		placeGang:                  applyGangPlacement,
 		"timer.operationDeadline":  applyOperationDeadline,
 		"timer.minReady":           applyMinReady,
 		"timer.expectationsTTL":    applyExpectationsTTL,
@@ -269,7 +271,11 @@ func applyPodScheduled(ctx context.Context, d *driver, ev TimelineEvent) (string
 	}
 	node := eventNode(ev)
 	name := d.podName(ref)
-	return "pod=" + name + " node=" + node, d.patchPod(ctx, name, func(pod *corev1.Pod) {
+	return "pod=" + name + " node=" + node, d.bindPod(ctx, name, node)
+}
+
+func (d *driver) bindPod(ctx context.Context, name, node string) error {
+	return d.patchPod(ctx, name, func(pod *corev1.Pod) {
 		pod.Spec.NodeName = node
 		setPodCondition(pod, corev1.PodScheduled, corev1.ConditionTrue, d.clock.Now())
 		if d.nodesSeeded {
@@ -292,7 +298,11 @@ func applyContainersReady(ctx context.Context, d *driver, ev TimelineEvent) (str
 	return "pod=" + name, d.patchPod(ctx, name, func(pod *corev1.Pod) {
 		pod.Status.Phase = corev1.PodRunning
 		setPodCondition(pod, corev1.ContainersReady, corev1.ConditionTrue, d.clock.Now())
-		setContainerStatusesReady(pod, start)
+		if _, patched := d.imagePatches[pod.UID]; patched {
+			condition := findCondition(pod, corev1.ContainersReady)
+			condition.Reason, condition.Message = "", ""
+		}
+		d.setContainerStatusesReady(pod, start)
 		if ev.Args.ObserveReadinessGates {
 			reportPodReadinessGates(pod, d.clock.Now())
 		}
@@ -333,7 +343,12 @@ func observedRunStart(ctx context.Context, d *driver, ev TimelineEvent, name str
 	if elapsed < 0 || start.Before(pod.CreationTimestamp.Time) {
 		return time.Time{}, fmt.Errorf("replay: %s: the run must start between pod creation and this observation", ev.Key())
 	}
+	image, patched := d.imagePatches[pod.UID]
 	for _, cs := range pod.Status.ContainerStatuses {
+		// Only the runner receives the image restart. Its sidecars keep their own start times.
+		if patched && image == "" && cs.Name != d.containerName() {
+			continue
+		}
 		if exit := cs.LastTerminationState.Terminated; exit != nil && start.Before(exit.FinishedAt.Time) {
 			return time.Time{}, fmt.Errorf("replay: %s: container %s cannot start before its previous exit", ev.Key(), cs.Name)
 		}
@@ -392,11 +407,15 @@ func applyPodReady(ctx context.Context, d *driver, ev TimelineEvent) (string, er
 	return "pod=" + name, d.patchPod(ctx, name, func(pod *corev1.Pod) {
 		pod.Status.Phase = corev1.PodRunning
 		for _, kind := range []corev1.PodConditionType{corev1.ContainersReady, corev1.PodReady} {
+			if _, patched := d.imagePatches[pod.UID]; patched && kind == corev1.PodReady {
+				reportPodReadinessGates(pod, d.clock.Now())
+				continue
+			}
 			setPodCondition(pod, kind, corev1.ConditionTrue, d.clock.Now())
 			condition := findCondition(pod, kind)
 			condition.Reason, condition.Message = "", ""
 		}
-		setContainerStatusesReady(pod, d.clock.Now())
+		d.setContainerStatusesReady(pod, d.clock.Now())
 	})
 }
 
@@ -1471,13 +1490,11 @@ func applySpecRevision(ctx context.Context, d *driver, ev TimelineEvent) (string
 			return "", err
 		}
 	case "runtime":
-		if d.runtimeScheduler != "" {
-			runners, err := d.renderRunners(ctx)
-			if err != nil {
-				return "", err
-			}
-			d.runtimeRunners = runners
+		runners, err := d.renderRunners(ctx)
+		if err != nil {
+			return "", err
 		}
+		d.runtimeRunners = runners
 		// A replica that renders from the runtime it names gets the new
 		// template with no write of its own spec, so its generation stands.
 		detail += "renderedFrom=runtime "
@@ -1507,7 +1524,9 @@ func applyAnnotationOnly(ctx context.Context, d *driver, ev TimelineEvent) (stri
 	if ev.Args.Annotations != nil {
 		d.spec.PodAnnotations = ev.Args.Annotations
 	}
-	after, _, err := revision.HashTemplate(d.template(d.spec.Image), d.collisionCount, parentUID)
+	proposed := d.template(d.spec.Image)
+	proposed.Meta = d.podMeta()
+	after, _, err := revision.HashTemplate(proposed, d.collisionCount, parentUID)
 	if err != nil {
 		return "", fmt.Errorf("replay: hash the template after the edit: %w", err)
 	}

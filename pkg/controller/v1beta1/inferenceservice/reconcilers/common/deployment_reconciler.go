@@ -33,6 +33,8 @@ type DeploymentReconciler struct {
 	Log           logr.Logger
 	// PodOnlyAnnotationPrefixes selects inherited annotations for the pod templates.
 	PodOnlyAnnotationPrefixes []string
+	// DeployConfig supplies the port and probe defaults for the serving container.
+	DeployConfig *controllerconfig.DeployConfig
 	// AutoscalerDefaults carries the configured replica and CPU defaults.
 	AutoscalerDefaults autoscaler.Defaults
 }
@@ -66,7 +68,7 @@ func (r *DeploymentReconciler) ReconcileRawDeployment(
 	if resolved.Hold {
 		builderAutoscaler = &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerExternal}
 	}
-	reconciler, err := raw.NewRawKubeReconciler(r.Client, r.APIReader, r.Clientset, r.Scheme, pdbRequest, objectMeta, inferenceServiceSpec, podSpec, builderAutoscaler, r.PodOnlyAnnotationPrefixes, r.ScrapeConfig)
+	reconciler, err := raw.NewRawKubeReconciler(r.Client, r.APIReader, r.Clientset, r.Scheme, pdbRequest, objectMeta, inferenceServiceSpec, podSpec, builderAutoscaler, r.PodOnlyAnnotationPrefixes, r.ScrapeConfig, r.DeployConfig)
 	if err != nil {
 		return ctrl.Result{}, errors.Wrapf(err, "failed to create RawKubeReconciler for %s", componentType)
 	}
@@ -117,7 +119,7 @@ func (r *DeploymentReconciler) ReconcileMultiNodeDeployment(
 ) (ctrl.Result, error) {
 	r.Log.Info("Reconciling multi-node deployment", "component", componentType, "inferenceService", isvc.Name)
 
-	reconciler, err := multinode.NewMultiNodeReconciler(r.Client, r.Clientset, r.Scheme, objectMeta, componentSpec, leaderPodSpec, workerSize, workerPodSpec, r.PodOnlyAnnotationPrefixes, r.ScrapeConfig)
+	reconciler, err := multinode.NewMultiNodeReconciler(r.Client, r.Clientset, r.Scheme, objectMeta, componentSpec, leaderPodSpec, workerSize, workerPodSpec, r.PodOnlyAnnotationPrefixes, r.ScrapeConfig, r.DeployConfig)
 	if err != nil {
 		return ctrl.Result{}, errors.Wrapf(err, "failed to create MultiNodeReconciler for %s", componentType)
 	}

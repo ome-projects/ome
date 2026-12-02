@@ -269,6 +269,41 @@ func TestReconcileKeepsTheStatusWhenReadinessFailsTransiently(t *testing.T) {
 	g.Expect(got.Status.PortableDigest).To(gomega.BeEmpty())
 }
 
+// digestErrorKind lets the readiness rule explain why the policy has no digest.
+type digestErrorKind struct{ testKind }
+
+// Digest represents a spec that the policy kind cannot encode.
+func (digestErrorKind) Digest(*v1beta1.RolloutPolicy) (string, error) {
+	return "", errors.New("cannot encode policy")
+}
+
+// Ready reports the digest error as a condition on the policy.
+func (k digestErrorKind) Ready(policy *v1beta1.RolloutPolicy, config ConfigSource, digestErr error) (metav1.Condition, bool, error) {
+	if digestErr == nil {
+		return k.testKind.Ready(policy, config, nil)
+	}
+	return metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, ObservedGeneration: policy.Generation,
+		Reason: "InvalidSpec", Message: digestErr.Error()}, false, nil
+}
+
+// TestReconcilePublishesTheReadinessRuleForADigestError checks that the kind can publish the failure in status.
+func TestReconcilePublishesTheReadinessRuleForADigestError(t *testing.T) {
+	g := gomega.NewWithT(t)
+	policy := mkPolicy("team-a", "shared", 4)
+	policy.Status.PortableDigest = testDigest
+	r := newReconciler(t, testKind{}, policy)
+	r.Kind = digestErrorKind{}
+
+	g.Expect(runReconcile(t, r, policy.Namespace, policy.Name)).To(gomega.Equal(ctrl.Result{}))
+	got := getPolicy(t, r, policy.Namespace, policy.Name)
+	g.Expect(got.Status.PortableDigest).To(gomega.BeEmpty())
+	ready := apimeta.FindStatusCondition(got.Status.Conditions, "Ready")
+	g.Expect(ready).NotTo(gomega.BeNil())
+	g.Expect(ready.Status).To(gomega.Equal(metav1.ConditionFalse))
+	g.Expect(ready.Reason).To(gomega.Equal("InvalidSpec"))
+	g.Expect(ready.Message).To(gomega.Equal("cannot encode policy"))
+}
+
 func TestReconcileIgnoresAMissingPolicy(t *testing.T) {
 	g := gomega.NewWithT(t)
 	r := newReconciler(t, testKind{})

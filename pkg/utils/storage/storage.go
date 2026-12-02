@@ -361,49 +361,22 @@ func ParseS3StorageURI(uri string) (*S3StorageComponents, error) {
 	}, nil
 }
 
-// ParseAzureStorageURI parses an Azure Blob storage URI and returns its components
-// Format: az://{account}.blob.core.windows.net/{container}/{blob_path} or az://{account}/{container}/{blob_path}
-func ParseAzureStorageURI(uri string) (*AzureStorageComponents, error) {
-	if !strings.HasPrefix(uri, AzureStoragePrefix) {
+// ParseAzureStorageURI reads an account, a container and an optional blob path from an az:// address.
+// The account can be a short name or a full blob endpoint.
+func ParseAzureStorageURI(address string) (*AzureStorageComponents, error) {
+	path, hasPrefix := strings.CutPrefix(address, AzureStoragePrefix)
+	if !hasPrefix {
 		return nil, fmt.Errorf("invalid Azure storage URI format: missing %s prefix", AzureStoragePrefix)
 	}
-
-	// Remove prefix
-	path := strings.TrimPrefix(uri, AzureStoragePrefix)
 	if path == "" {
 		return nil, fmt.Errorf("invalid Azure storage URI format: missing account name")
 	}
 
-	var accountName, containerName, blobPath string
-
-	// Check if it's the full blob endpoint format
-	if strings.Contains(path, ".blob.core.windows.net/") {
-		parts := strings.SplitN(path, ".blob.core.windows.net/", 2)
-		accountName = parts[0]
-
-		if len(parts) > 1 {
-			containerAndPath := strings.SplitN(parts[1], "/", 2)
-			containerName = containerAndPath[0]
-
-			if len(containerAndPath) > 1 {
-				blobPath = containerAndPath[1]
-			}
-		}
-	} else {
-		// Simple format: account/container/path
-		parts := strings.SplitN(path, "/", 3)
-		if len(parts) < 2 {
-			return nil, fmt.Errorf("invalid Azure storage URI format: missing container name")
-		}
-
-		accountName = parts[0]
-		containerName = parts[1]
-
-		if len(parts) > 2 {
-			blobPath = parts[2]
-		}
+	accountName, containerAndPath, hasSeparator := splitBlobAccount(path)
+	if !hasSeparator {
+		return nil, fmt.Errorf("invalid Azure storage URI format: missing container name")
 	}
-
+	containerName, blobPath, _ := strings.Cut(containerAndPath, "/")
 	if accountName == "" || containerName == "" {
 		return nil, fmt.Errorf("invalid Azure storage URI format: account name and container name are required")
 	}
@@ -413,6 +386,15 @@ func ParseAzureStorageURI(uri string) (*AzureStorageComponents, error) {
 		ContainerName: containerName,
 		BlobPath:      blobPath,
 	}, nil
+}
+
+// splitBlobAccount splits on the first full endpoint separator, even if a slash precedes it.
+// Otherwise the first slash ends the account.
+func splitBlobAccount(path string) (string, string, bool) {
+	if account, containerAndPath, found := strings.Cut(path, ".blob.core.windows.net/"); found {
+		return account, containerAndPath, true
+	}
+	return strings.Cut(path, "/")
 }
 
 // ParseGCSStorageURI parses a Google Cloud Storage URI and returns its components

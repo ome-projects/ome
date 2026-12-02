@@ -105,31 +105,15 @@ type migrationIntake struct {
 	answered []string
 }
 
-// consumeMigrationRequests answers every migration request annotation
-// on the parent that is this Component's to answer: a valid request
-// becomes an Accepted status entry and a Started audit row, a valid one
-// under mode Never a Failed entry that is terminal at birth, an invalid
-// one a Failed audit row, and a re-delivered one nothing. The annotation
-// is removed in each of those cases. A sibling Component's request and a
-// valid request behind this pass's one accept stay for a later pass.
-//
-// Write order per answered request: the status entry first, then the
-// audit row, then the annotation removals, batched into one
-// acknowledgeRequest on the parent, so a crash between them is answered
-// as a re-delivery next pass.
+// consumeMigrationRequests writes each answer to replica status as needed, saves
+// the audit history once, then removes the answered requests from the service.
 func (r *Reconciler) consumeMigrationRequests(ctx context.Context, log logr.Logger, ir *v1beta1.InferenceReplica, parent *v1beta1.InferenceService, mode workloadtypes.MigrationMode, instanceReadyTimeout time.Duration) (requeue bool, err error) {
-	if parent == nil || len(parent.Annotations) == 0 {
-		return false, nil
-	}
 	keys := migrationRequestKeys(parent)
 	if len(keys) == 0 {
 		return false, nil
 	}
 
-	// The audit record is parent-owned on this path (the same rule as
-	// buildReconcileInput's LedgerOwner). Live read: sibling replicas of
-	// the same parent write it concurrently, and a cache-lagged snapshot
-	// persisted wholesale below would drop their rows.
+	// Read the current history from Kubernetes so this pass sees the other replicas' writes.
 	auditRecord, err := audit.LoadLedgerForOwner(ctx, r.APIReader, parent)
 	if err != nil {
 		return false, fmt.Errorf("load migration audit ledger: %w", err)
@@ -143,29 +127,21 @@ func (r *Reconciler) consumeMigrationRequests(ctx context.Context, log logr.Logg
 		instanceReadyTimeout: instanceReadyTimeout,
 		auditRecord:          auditRecord,
 	}
-	for _, k := range keys {
-		if err := intake.answer(ctx, intake.classify(k, parent.Annotations[k])); err != nil {
-			return false, err
-		}
+	if err := intake.answerRequests(ctx, keys); err != nil {
+		return false, err
 	}
-	if intake.auditRecordChanged {
-		if perr := audit.PersistLedgerForOwner(ctx, r.Client, parent, isvcGVK, auditRecord); perr != nil {
-			return false, fmt.Errorf("persist migration audit ledger: %w", perr)
-		}
+	if err := intake.saveChangedHistory(ctx); err != nil {
+		return false, err
 	}
-	if len(intake.answered) == 0 {
-		return false, nil
-	}
-	parentKey := client.ObjectKeyFromObject(parent)
-	return r.acknowledgeRequest(ctx, parent, "migration-request annotations", func(ctx context.Context) (client.Object, error) {
-		fresh := &v1beta1.InferenceService{}
-		return fresh, r.APIReader.Get(ctx, parentKey, fresh)
-	}, intake.answered...)
+	return intake.clearAnsweredRequests(ctx)
 }
 
 // migrationRequestKeys lists the parent's migration request annotation
 // keys in sorted order, so every pass answers them in the same order.
 func migrationRequestKeys(parent *v1beta1.InferenceService) []string {
+	if parent == nil {
+		return nil
+	}
 	keys := make([]string, 0, len(parent.Annotations))
 	for k := range parent.Annotations {
 		if isMigrationRequestKey(k) {
@@ -174,6 +150,41 @@ func migrationRequestKeys(parent *v1beta1.InferenceService) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// answerRequests classifies each request after answering the one before it.
+// Once this pass accepts a move, the next valid move waits.
+func (in *migrationIntake) answerRequests(ctx context.Context, keys []string) error {
+	for _, key := range keys {
+		request := in.classify(key, in.parent.Annotations[key])
+		if err := in.answer(ctx, request); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// saveChangedHistory writes all new audit rows for this pass in one update or create.
+func (in *migrationIntake) saveChangedHistory(ctx context.Context) error {
+	if !in.auditRecordChanged {
+		return nil
+	}
+	if err := audit.PersistLedgerForOwner(ctx, in.reconciler.Client, in.parent, isvcGVK, in.auditRecord); err != nil {
+		return fmt.Errorf("persist migration audit ledger: %w", err)
+	}
+	return nil
+}
+
+// clearAnsweredRequests removes the answered keys together from a fresh copy of the service.
+func (in *migrationIntake) clearAnsweredRequests(ctx context.Context) (bool, error) {
+	if len(in.answered) == 0 {
+		return false, nil
+	}
+	parentKey := client.ObjectKeyFromObject(in.parent)
+	return in.reconciler.acknowledgeRequest(ctx, in.parent, "migration-request annotations", func(ctx context.Context) (client.Object, error) {
+		fresh := &v1beta1.InferenceService{}
+		return fresh, in.reconciler.APIReader.Get(ctx, parentKey, fresh)
+	}, in.answered...)
 }
 
 // isMigrationRequestKey says whether an annotation key is a migration
@@ -792,53 +803,59 @@ func hasMigrationRequest(parent *v1beta1.InferenceService) bool {
 	return false
 }
 
-// importableLedgerMigrations lists the audit rows the sync turns into
-// records: this Component's started rows of operator work (not a
-// relocation, not a force delete) whose request has no finished row. The
-// caller skips the rows the replica already records.
-func importableLedgerMigrations(ledger *audit.Ledger, component string, now metav1.Time, instanceReadyTimeout time.Duration) []v1beta1.MigrationStatus {
-	if ledger == nil {
+// importableLedgerMigrations returns this component's unfinished manual moves in audit order.
+// The caller skips requests already recorded on the replica.
+func importableLedgerMigrations(history *audit.Ledger, component string, now metav1.Time, instanceReadyTimeout time.Duration) []v1beta1.MigrationStatus {
+	if history == nil {
 		return nil
 	}
 	var out []v1beta1.MigrationStatus
-	for i := range ledger.Entries {
-		row := &ledger.Entries[i]
-		if row.Phase != audit.PhaseStarted || row.Component != component {
-			continue
+	for i := range history.Entries {
+		row := &history.Entries[i]
+		if unfinishedManualMigration(history, row, component) {
+			out = append(out, importedMigrationStatus(row, now, instanceReadyTimeout))
 		}
-		if row.Reason == audit.ReasonAutoRecover || row.Reason == audit.ReasonForceDelete {
-			continue
-		}
-		if ledger.HasCompletedOrFailedRequest(row.RequestUUID) {
-			continue
-		}
-		entry := v1beta1.MigrationStatus{
-			RequestUUID:     row.RequestUUID,
-			Trigger:         v1beta1.MigrationTriggerManual,
-			Phase:           v1beta1.MigrationPhaseAccepted,
-			SourceInstance:  row.SourceInstance,
-			FromNode:        row.FromNode,
-			HintTargetNodes: copiedNames(row.HintTargetNodes),
-			Reason:          row.Reason,
-			StartedAt:       now,
-			Deadline:        metav1.NewTime(now.Add(instanceReadyTimeout)),
-		}
-		if started, ok := parseLedgerTime(row.StartedAt); ok {
-			entry.StartedAt = metav1.NewTime(started)
-		}
-		// A row with a surge index resumes on that Instance and counts as
-		// executing since its start time, the allocation time the capacity
-		// gate reads; a row at unallocatedSurgeIndex imports with no surge,
-		// so the executor allocates one.
-		if row.SurgeInstance >= 0 {
-			s := row.SurgeInstance
-			entry.SurgeInstance = &s
-			allocated := entry.StartedAt
-			entry.AllocatedAt = &allocated
-		}
-		out = append(out, entry)
 	}
 	return out
+}
+
+// unfinishedManualMigration selects a started move for this component unless the
+// history records a completed or failed migration with the same request identifier.
+func unfinishedManualMigration(history *audit.Ledger, row *audit.Entry, component string) bool {
+	if !row.InFlight() || row.Component != component {
+		return false
+	}
+	switch row.Reason {
+	case audit.ReasonAutoRecover, audit.ReasonForceDelete:
+		return false
+	default:
+		return !history.HasCompletedOrFailedRequest(row.RequestUUID)
+	}
+}
+
+// importedMigrationStatus gives the move a deadline from this pass.
+// An assigned replacement counts as allocated from the recorded start, or from now if the start is unreadable.
+func importedMigrationStatus(row *audit.Entry, now metav1.Time, instanceReadyTimeout time.Duration) v1beta1.MigrationStatus {
+	startedAt := now
+	if started, ok := parseLedgerTime(row.StartedAt); ok {
+		startedAt = metav1.NewTime(started)
+	}
+	entry := v1beta1.MigrationStatus{
+		RequestUUID:     row.RequestUUID,
+		Trigger:         v1beta1.MigrationTriggerManual,
+		Phase:           v1beta1.MigrationPhaseAccepted,
+		SourceInstance:  row.SourceInstance,
+		FromNode:        row.FromNode,
+		HintTargetNodes: copiedNames(row.HintTargetNodes),
+		Reason:          row.Reason,
+		StartedAt:       startedAt,
+		Deadline:        metav1.NewTime(now.Add(instanceReadyTimeout)),
+	}
+	if row.SurgeInstance >= 0 {
+		entry.SurgeInstance = copiedPointer(&row.SurgeInstance)
+		entry.AllocatedAt = &startedAt
+	}
+	return entry
 }
 
 // parseLedgerTime parses the ledger's RFC3339 timestamps; ok=false on

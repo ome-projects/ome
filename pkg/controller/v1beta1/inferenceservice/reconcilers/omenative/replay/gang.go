@@ -187,7 +187,7 @@ func (d *driver) endpointsFromPods(ctx context.Context, m *member) (map[string][
 	}
 	listed := make(map[string]bool, len(m.pods))
 	for _, p := range m.pods {
-		listed[d.podName(m.component, p)] = p.listed(d.clock.Now())
+		listed[d.podName(m.component, p)] = m.routedEndpointReady(p, d.clock.Now())
 	}
 	byService := map[string][]discoveryv1.Endpoint{}
 	component := v1beta1convert.ComponentTypeToWorkload(m.component)

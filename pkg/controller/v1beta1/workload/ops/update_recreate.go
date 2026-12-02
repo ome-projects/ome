@@ -366,7 +366,9 @@ func (r *recreateRoll) createMissingMembers(ctx context.Context) (bool, error) {
 	if !r.expectationsSatisfied() {
 		return true, nil
 	}
-	if _, err := createMissingPods(ctx, r.deps, r.input, r.plan, r.rebuilt, r.inst.Index, missing, r.newPods, desiredTemplate(r.input, r.plan, query.RevisionOf(r.target))); err != nil {
+	template := desiredTemplate(r.input, r.plan, query.RevisionOf(r.target))
+	template.returnToDomain = r.domainWaitForMissingMembers(template.revision)
+	if _, err := createMissingPods(ctx, r.deps, r.input, r.plan, r.rebuilt, r.inst.Index, missing, r.newPods, template); err != nil {
 		if createRejectionHandled(err) {
 			return true, nil
 		}

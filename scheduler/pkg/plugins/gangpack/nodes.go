@@ -180,9 +180,10 @@ const everyDomain = ""
 // for a member that follows an assignment, or everyDomain for a member that
 // chooses one.
 type snapshotView struct {
-	placed   boundGangPlacement
-	scope    string
-	byDomain map[string][]domainNode
+	placed        boundGangPlacement
+	residentRules []framework.AffinityTerm
+	scope         string
+	byDomain      map[string][]domainNode
 }
 
 // scanSnapshot walks the snapshot once. It finds the gang's members already
@@ -195,7 +196,11 @@ func scanSnapshot(nodes []framework.NodeInfo, pod *v1.Pod, topologyKey, scope st
 	if member {
 		view.placed.placed = make(map[string]*v1.Pod)
 	}
-	for _, info := range nodes {
+	var groups snapshotGroups
+	if scope == everyDomain {
+		groups.last = make(map[string]*snapshotGroupEntry)
+	}
+	for i, info := range nodes {
 		if info == nil {
 			continue
 		}
@@ -206,12 +211,59 @@ func scanSnapshot(nodes []framework.NodeInfo, pod *v1.Pod, topologyKey, scope st
 		domain := domainOf(node, topologyKey)
 		if member {
 			view.placed.addMembersOn(info, domain, namespace, pgName)
+			for _, resident := range info.GetPodsWithRequiredAntiAffinity() {
+				view.residentRules = append(view.residentRules, resident.GetRequiredAntiAffinityTerms()...)
+			}
 		}
-		if domain != "" && (scope == everyDomain || domain == scope) {
+		if domain == "" {
+			continue
+		}
+		if scope == everyDomain {
+			groups.add(domain, domainNode{info: info, node: node}, len(nodes)-i)
+		} else if scope == domain {
 			view.byDomain[domain] = append(view.byDomain[domain], domainNode{info: info, node: node})
 		}
 	}
+	groups.fill(view.byDomain)
 	return view
+}
+
+type snapshotGroupEntry struct {
+	node     domainNode
+	previous *snapshotGroupEntry
+}
+
+// The lists share storage across domains, including when their nodes are interleaved.
+type snapshotGroups struct {
+	last  map[string]*snapshotGroupEntry
+	spare []snapshotGroupEntry
+	count int
+}
+
+func (g *snapshotGroups) add(domain string, node domainNode, remaining int) {
+	if len(g.spare) == 0 {
+		// Grow with the number of labelled nodes, up to the entries still to read.
+		g.spare = make([]snapshotGroupEntry, min(g.count+1, remaining))
+	}
+	entry := &g.spare[0]
+	g.spare = g.spare[1:]
+	*entry = snapshotGroupEntry{node: node, previous: g.last[domain]}
+	g.last[domain] = entry
+	g.count++
+}
+
+func (g *snapshotGroups) fill(byDomain map[string][]domainNode) {
+	nodes := make([]domainNode, g.count)
+	for domain, last := range g.last {
+		start := len(nodes)
+		// Filling from the end gives each domain its nodes in snapshot order.
+		for entry := last; entry != nil; entry = entry.previous {
+			start--
+			nodes[start] = entry.node
+		}
+		byDomain[domain] = nodes[start:]
+		nodes = nodes[:start:start]
+	}
 }
 
 // planning returns the nodes a member may plan on, grouped by domain: the one
@@ -314,9 +366,10 @@ func candidateNodes(nodes []domainNode, members gangMembers, need int) sets.Set[
 // Each class holds one set of node requirements. Each member keeps its own
 // place in the matching, including siblings with the same requirements.
 type gangMembers struct {
-	classes []memberNeed
-	classOf []int
-	apart   bool
+	classes     []memberNeed
+	classOf     []int
+	apart       bool
+	wholeDomain bool
 }
 
 func membersOf(pods []*v1.Pod) gangMembers {
@@ -326,6 +379,9 @@ func membersOf(pods []*v1.Pod) gangMembers {
 		apart:   membersMustStayApart(pods),
 	}
 	for i, pod := range pods {
+		if !members.wholeDomain && needsOtherFilters(pod) {
+			members.wholeDomain = true
+		}
 		need := needOf(pod)
 		class := slices.IndexFunc(members.classes, need.sameFit)
 		if class < 0 {
@@ -544,6 +600,11 @@ func (r *gangRoom) slotsForOneClass(room []int, limit int) int {
 // matched as many times as it has room, grown by augmenting paths. seen marks
 // the nodes one augmenting path has visited; every path starts with it clear.
 func (r *gangRoom) augmentingMatch(room []int, limit int) int {
+	matched, _ := r.matchSiblings(room, limit)
+	return matched
+}
+
+func (r *gangRoom) matchSiblings(room []int, limit int) (int, [][]int) {
 	assigned := make([][]int, len(r.nodes))
 	seen := make([]bool, len(r.nodes))
 	var place func(pod int, seen []bool) bool
@@ -573,5 +634,5 @@ func (r *gangRoom) augmentingMatch(room []int, limit int) int {
 			matched++
 		}
 	}
-	return matched
+	return matched, assigned
 }

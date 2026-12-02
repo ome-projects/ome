@@ -161,13 +161,14 @@ func measureSliceCacheOnce(tb testing.TB, variant sliceCacheVariant, wantEndpoin
 	running := startSliceCache(tb, c)
 	mallocsAfter := mallocs()
 	elapsed := time.Since(start)
-	server.Forget(&discoveryv1.EndpointSlice{})
-	after := readSettledLiveHeap()
 	defer server.Close()
 	defer running.stop()
-	if wantEndpoints > 0 {
-		checkCachedEndpointCount(tb, c, wantEndpoints)
-	}
+	server.Forget(&discoveryv1.EndpointSlice{})
+	// A completed list can leave an idle connection. Keep the watches running
+	// so the heap includes everything the cache holds while serving reads.
+	server.DisableKeepAlives()
+	after := readSettledLiveHeap()
+	checkCachedEndpointCount(tb, c, wantEndpoints)
 	return cacheReading{
 		objects:     count,
 		heapAlloc:   int64(after.alloc) - int64(before.alloc),

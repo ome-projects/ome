@@ -262,3 +262,29 @@ func storeReadyDecoderWithOtherScheduler(t *testing.T, d *driver, otherNamespace
 	}
 	return pod
 }
+
+func TestRuntimeEditRendersSelectedImages(t *testing.T) {
+	text := runtimeEditWithSelection("components: [engine, decoder]")
+	text = strings.Replace(text, ", image: registry.example.com/decoder:v1", "", 1)
+	text = strings.Replace(text, "registry.example.com/runtime:v2", "'example.com/{{.Name}}:v2'", 1)
+	s, err := Parse([]byte(text), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checked int
+	_, err = Run(t.Context(), s, Options{Observer: func(v TickView) {
+		if v.Tick != 2 {
+			return
+		}
+		want := "example.com/" + v.Service.Name + ":v2"
+		for role, ir := range v.Replicas {
+			checked++
+			if image := projectedImage(ir); image != want {
+				t.Errorf("%s replica image = %q, want %q", role, image, want)
+			}
+		}
+	}})
+	if err != nil || checked != 2 {
+		t.Fatalf("read %d replica templates, want 2, error %v", checked, err)
+	}
+}

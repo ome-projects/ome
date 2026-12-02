@@ -43,6 +43,7 @@ func NewRawKubeReconciler(client client.Client,
 	resolvedAutoscaler *v1beta1.ComponentAutoscaler,
 	podOnlyAnnotationPrefixes []string,
 	scrape controllerconfig.PodMonitorConfig,
+	deploy *controllerconfig.DeployConfig,
 ) (*RawKubeReconciler, error) {
 	if reader == nil {
 		reader = client
@@ -61,8 +62,8 @@ func NewRawKubeReconciler(client client.Client,
 
 	return &RawKubeReconciler{
 		reader:              reader,
-		Deployment:          deployment.NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, resolvedAutoscaler, podOnlyAnnotationPrefixes),
-		Service:             service.NewServiceReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, podOnlyAnnotationPrefixes),
+		Deployment:          deployment.NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, resolvedAutoscaler, podOnlyAnnotationPrefixes, deploy),
+		Service:             service.NewServiceReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, podOnlyAnnotationPrefixes, deploy.ContainerPort()),
 		PodDisruptionBudget: pdbReconciler,
 		pdbRequest:          pdbRequest,
 		PodMonitor:          pm,

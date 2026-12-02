@@ -120,6 +120,10 @@ func TestNodeLookup_AnswersFromTheCacheAndConfirmsAMissingNodeLive(t *testing.T)
 	ctx := context.Background()
 
 	for i := 0; i < 3; i++ {
+		node, err := lookup.CachedNode(ctx, "node-a")
+		if err != nil || node == nil || node.Name != "node-a" {
+			t.Fatalf("placement needs the same node the pass checks for presence: got %v, error %v", node, err)
+		}
 		exists, err := lookup.NodeExists(ctx, "node-a")
 		if err != nil || !exists {
 			t.Fatalf("node-a: got exists=%v err=%v, want the cache's yes", exists, err)

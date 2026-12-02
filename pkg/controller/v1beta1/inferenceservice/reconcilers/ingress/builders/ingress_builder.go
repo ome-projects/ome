@@ -32,9 +32,7 @@ type IngressBuilder struct {
 	pathService   interfaces.PathService
 }
 
-// NewIngressBuilder creates a new Kubernetes Ingress builder. The client
-// resolves each component's real backend port from its Service; it may be
-// nil, in which case constants.CommonISVCPort is used.
+// NewIngressBuilder builds routes using the port each backend Service declares.
 func NewIngressBuilder(c client.Client, scheme *runtime.Scheme, ingressConfig *controllerconfig.IngressConfig, isvcConfig *controllerconfig.InferenceServicesConfig,
 	domainService interfaces.DomainService, pathService interfaces.PathService) interfaces.IngressBuilder {
 	return &IngressBuilder{
@@ -45,13 +43,6 @@ func NewIngressBuilder(c client.Client, scheme *runtime.Scheme, ingressConfig *c
 		domainService: domainService,
 		pathService:   pathService,
 	}
-}
-
-// resolveServicePort returns the named Service's first port, falling back
-// to constants.CommonISVCPort when the Service can't be resolved. This
-// matches the port OME sets on the component Service.
-func (b *IngressBuilder) resolveServicePort(ctx context.Context, namespace, serviceName string) int32 {
-	return isvcutils.ResolveServicePort(ctx, b.client, namespace, serviceName, constants.CommonISVCPort)
 }
 
 func (b *IngressBuilder) BuildIngress(ctx context.Context, isvc *v1beta1.InferenceService) (client.Object, error) {
@@ -115,8 +106,14 @@ func (b *IngressBuilder) buildRouterRules(ctx context.Context, isvc *v1beta1.Inf
 	decoderName := constants.DecoderServiceName(isvc.Name)
 	engineName := constants.EngineServiceName(isvc.Name)
 
-	routerPort := b.resolveServicePort(ctx, isvc.Namespace, routerName)
-	enginePort := b.resolveServicePort(ctx, isvc.Namespace, engineName)
+	routerPort, err := isvcutils.ResolveServicePort(ctx, b.client, isvc.Namespace, routerName)
+	if err != nil {
+		return nil, err
+	}
+	enginePort, err := isvcutils.ResolveServicePort(ctx, b.client, isvc.Namespace, engineName)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1. Default/top-level host routes to router (since router exists)
 	host, err := b.generateIngressHost(string(constants.Router), true, routerName, isvc)
@@ -145,7 +142,10 @@ func (b *IngressBuilder) buildRouterRules(ctx context.Context, isvc *v1beta1.Inf
 		if err != nil {
 			return nil, fmt.Errorf("failed creating decoder ingress host: %w", err)
 		}
-		decoderPort := b.resolveServicePort(ctx, isvc.Namespace, decoderName)
+		decoderPort, err := isvcutils.ResolveServicePort(ctx, b.client, isvc.Namespace, decoderName)
+		if err != nil {
+			return nil, err
+		}
 		rules = append(rules, b.generateRule(decoderHost, decoderName, "/", decoderPort))
 	}
 
@@ -158,8 +158,14 @@ func (b *IngressBuilder) buildDecoderRules(ctx context.Context, isvc *v1beta1.In
 	decoderName := constants.DecoderServiceName(isvc.Name)
 	engineName := constants.EngineServiceName(isvc.Name)
 
-	enginePort := b.resolveServicePort(ctx, isvc.Namespace, engineName)
-	decoderPort := b.resolveServicePort(ctx, isvc.Namespace, decoderName)
+	enginePort, err := isvcutils.ResolveServicePort(ctx, b.client, isvc.Namespace, engineName)
+	if err != nil {
+		return nil, err
+	}
+	decoderPort, err := isvcutils.ResolveServicePort(ctx, b.client, isvc.Namespace, decoderName)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1. Default/top-level host routes to engine (since no router exists)
 	host, err := b.generateIngressHost(string(constants.Decoder), true, decoderName, isvc)
@@ -195,7 +201,10 @@ func (b *IngressBuilder) buildEngineOnlyRules(ctx context.Context, isvc *v1beta1
 		return nil, fmt.Errorf("failed creating top level engine ingress host: %w", err)
 	}
 
-	enginePort := b.resolveServicePort(ctx, isvc.Namespace, engineName)
+	enginePort, err := isvcutils.ResolveServicePort(ctx, b.client, isvc.Namespace, engineName)
+	if err != nil {
+		return nil, err
+	}
 	rules = append(rules, b.generateRule(host, engineName, "/", enginePort))
 
 	return rules, nil
@@ -213,7 +222,7 @@ func (b *IngressBuilder) generateRule(ingressHost string, componentName string, 
 						PathType: &pathType,
 						Backend: netv1.IngressBackend{
 							Service: &netv1.IngressServiceBackend{
-								Name: componentName,
+								Name: constants.ServiceObjectName(componentName),
 								Port: netv1.ServiceBackendPort{
 									Number: port,
 								},

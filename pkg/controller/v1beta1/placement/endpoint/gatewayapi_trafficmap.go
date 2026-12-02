@@ -107,11 +107,8 @@ func (p *gatewayAPITrafficMapPlan) Claims() []string {
 	return []string{gatewayAPIHTTPRouteClaim(p.routeKey)}
 }
 
-// Plan implements TrafficMapPublisher. The returned plan owns all mutable
-// values it contains, so later cache or caller mutations cannot alter Apply.
-// The plan removes the publication when the publisher is off or the owner
-// has no global host, and otherwise carries one serving cluster per entry,
-// sorted by cluster name. The checks run in the order they are listed.
+// Plan claims the service's route even when the publisher is off or the service
+// has no global host. Apply uses the owner and weights as they were when Plan ran.
 func (p *GatewayAPITrafficMapPublisher) Plan(
 	owner *v1beta1.InferenceService,
 	trafficMap *v1beta1.TrafficMap,
@@ -124,36 +121,47 @@ func (p *GatewayAPITrafficMapPublisher) Plan(
 		return nil, err
 	}
 	ownerCopy := owner.DeepCopy()
-	routeKey := types.NamespacedName{
-		Namespace: p.publisher.routeNamespace(ownerCopy),
-		Name:      p.publisher.routeName(ownerCopy),
-	}
+	routeKey := p.configuredRouteKey(ownerCopy)
 	if err := validateGatewayAPIRouteKey(routeKey); err != nil {
 		return nil, err
 	}
-	target := Target{
-		WeightsAuthoritative: true,
-	}
-	globalHost, err := p.publishHost(ownerCopy)
+	target, err := p.publicationTarget(ownerCopy, trafficMap.Spec.Entries)
 	if err != nil {
-		return nil, err
-	}
-	if globalHost == "" {
-		return newGatewayAPIWithdrawalPlan(ownerCopy, target, routeKey), nil
-	}
-	if err := p.checkPublishInputs(ownerCopy, globalHost, len(trafficMap.Spec.Entries)); err != nil {
-		return nil, err
-	}
-	target.GlobalHost = globalHost
-	if target.Clusters, err = p.servingClusters(ownerCopy, trafficMap.Spec.Entries); err != nil {
 		return nil, err
 	}
 	return &gatewayAPITrafficMapPlan{
 		owner:    ownerCopy,
 		target:   target,
 		routeKey: routeKey,
-		publish:  true,
+		publish:  target.GlobalHost != "",
 	}, nil
+}
+
+// configuredRouteKey uses the configured namespace for the route, or the
+// service's namespace when the configuration leaves it empty.
+func (p *GatewayAPITrafficMapPublisher) configuredRouteKey(owner *v1beta1.InferenceService) types.NamespacedName {
+	return types.NamespacedName{
+		Namespace: p.publisher.routeNamespace(owner),
+		Name:      p.publisher.routeName(owner),
+	}
+}
+
+// publicationTarget keeps the map's weights, including zero. Only a service
+// with a global host needs valid backends to publish.
+func (p *GatewayAPITrafficMapPublisher) publicationTarget(owner *v1beta1.InferenceService, entries []v1beta1.TrafficMapEntry) (Target, error) {
+	globalHost, err := p.publishHost(owner)
+	if err != nil {
+		return Target{}, err
+	}
+	target := Target{GlobalHost: globalHost, WeightsAuthoritative: true}
+	if globalHost == "" {
+		return target, nil
+	}
+	if err := p.checkPublishInputs(owner, globalHost, len(entries)); err != nil {
+		return Target{}, err
+	}
+	target.Clusters, err = p.servingClusters(owner, entries)
+	return target, err
 }
 
 // checkTrafficMapPlanInputs refuses a missing owner or TrafficMap, options the
@@ -297,14 +305,6 @@ func (p *GatewayAPITrafficMapPublisher) entryServiceName(owner *v1beta1.Inferenc
 		return "", fmt.Errorf("TrafficMap entry %q: %w", cluster, err)
 	}
 	return serviceName, nil
-}
-
-func newGatewayAPIWithdrawalPlan(
-	owner *v1beta1.InferenceService,
-	target Target,
-	routeKey types.NamespacedName,
-) *gatewayAPITrafficMapPlan {
-	return &gatewayAPITrafficMapPlan{owner: owner, target: target, routeKey: routeKey}
 }
 
 // Preflight rejects an HTTPRoute hostname collision before Drain or Apply can
@@ -514,10 +514,7 @@ func (p *GatewayAPITrafficMapPublisher) validateConfiguredRouteClaim(gatewayPlan
 	if len(claims) != 1 || claims[0] != gatewayPlan.routeKey {
 		return errors.New("Gateway API plan does not contain its route claim")
 	}
-	expectedRouteKey := types.NamespacedName{
-		Namespace: p.publisher.routeNamespace(gatewayPlan.owner),
-		Name:      p.publisher.routeName(gatewayPlan.owner),
-	}
+	expectedRouteKey := p.configuredRouteKey(gatewayPlan.owner)
 	if expectedRouteKey != gatewayPlan.routeKey {
 		return fmt.Errorf(
 			"Gateway API plan route %s does not match configured route %s", gatewayPlan.routeKey, expectedRouteKey)

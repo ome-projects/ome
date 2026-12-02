@@ -59,10 +59,74 @@ controller="$("${helm_bin}" template ome-resources "${chart_dir}" \
 controller_config="$("${helm_bin}" template ome-resources "${chart_dir}" \
   --namespace ome \
   --show-only templates/ome-controller/configmap.yaml)"
+# The flag tests use the arguments the default controller Deployment receives.
+settings_table="${chart_dir}/../../pkg/controller/v1beta1/controllerconfig/testdata/settings.tsv"
+expected_args="$(
+  while IFS=$'\t' read -r key manifest shipped rest; do
+    [[ "${key}" == --* && "${shipped}" != "-" ]] || continue
+    if [[ "${shipped}" == @* ]]; then
+      shipped="$("${yq_bin}" -r ".${shipped#@} | join(\",\")" "${chart_dir}/values.yaml")"
+    fi
+    echo "${key}=${shipped}"
+  done <"${settings_table}" | sort
+)"
+manager_args="$("${yq_bin}" -r '.spec.template.spec.containers[] | select(.name == "manager") | .args[]' <<<"${controller}" |
+  sed -E '/^--[^=]+$/s/$/=true/' | sort)"
+diff -u <(echo "${expected_args}") <(echo "${manager_args}") ||
+  fail "the installed manager arguments differ from the shipped column of settings.tsv"
 grep -Fq 'helm.sh/chart: ome-resources-0.1.0' <<<"${controller}" ||
   fail "controller chart version label was not rendered"
 grep -Fq 'app.kubernetes.io/version: "1.16.0"' <<<"${controller}" ||
   fail "controller app version label was not rendered"
+# The chart supplies the manager's ports, revision cleanup limits and replica controller switch.
+for flag in '--metrics-bind-address=:8080' '--webhook-port=9443' '--health-probe-addr=:8081' \
+  '--runtime-revision-retention=10' '--runtime-revision-grace-period=24h' \
+  '--runtime-revision-resync=5m' '--enable-inferencereplica-controller=true'; do
+  grep -Fq -- "- \"${flag}\"" <<<"${controller}" ||
+    fail "the controller is not passed ${flag}"
+done
+grep -Fq "prometheus.io/port: '8080'" <<<"${controller}" ||
+  fail "the controller pod does not name the metrics port for scraping"
+[ "$(grep -Fc -- 'port: 8081' <<<"${controller}")" -eq 2 ] ||
+  fail "the liveness and readiness probes do not use the health probe port"
+# A port moved in values moves the flag, the probes, the container port and
+# the scrape annotation together.
+moved_ports_controller="$("${helm_bin}" template ome-resources "${chart_dir}" \
+  --namespace ome \
+  --set ome.controller.metricsPort=9090 \
+  --set ome.controller.webhookPort=8443 \
+  --set ome.controller.healthProbePort=9091 \
+  --show-only templates/ome-controller/deployment.yaml)"
+for want in '- "--metrics-bind-address=:9090"' '- "--webhook-port=8443"' '- "--health-probe-addr=:9091"' \
+  "prometheus.io/port: '9090'" 'containerPort: 9090' 'containerPort: 8443'; do
+  grep -Fq -- "${want}" <<<"${moved_ports_controller}" ||
+    fail "moving a controller port did not render ${want}"
+done
+[ "$(grep -Fc -- 'port: 9091' <<<"${moved_ports_controller}")" -eq 2 ] ||
+  fail "moving healthProbePort did not move both probes"
+if grep -Fq -- '8081' <<<"${moved_ports_controller}"; then
+  fail "the old health probe port is still rendered after it moved"
+fi
+for port in metricsPort webhookPort healthProbePort; do
+  key="ome.controller.${port}"
+  if message="$("${helm_bin}" template ome-resources "${chart_dir}" --namespace ome \
+    --set "${key}=null" --show-only templates/ome-controller/deployment.yaml 2>&1)"; then
+    fail "clearing ${key} allowed the controller Deployment to render"
+  fi
+  grep -Fq "${key} is required" <<<"${message}" ||
+    fail "clearing ${key} did not report the missing value: ${message}"
+done
+# Zero retention keeps every revision. The replica controller switch accepts an explicit false.
+kept_revisions_controller="$("${helm_bin}" template ome-resources "${chart_dir}" \
+  --namespace ome \
+  --set ome.controller.runtimeRevision.retention=0 \
+  --set ome.controller.inferenceReplicaController.enabled=false \
+  --show-only templates/ome-controller/deployment.yaml)"
+if grep -Fq -- '--runtime-revision-retention' <<<"${kept_revisions_controller}"; then
+  fail "retention 0 still passes a retention flag"
+fi
+grep -Fq -- '- "--enable-inferencereplica-controller=false"' <<<"${kept_revisions_controller}" ||
+  fail "inferenceReplicaController.enabled=false was not passed to the controller"
 if grep -Fq -- '--pprof-bind-address' <<<"${controller}"; then
   fail "the controller serves pprof without pprofBindAddress set"
 fi
@@ -193,6 +257,11 @@ grep -Fq '"accelerators":{"acc-a":{"chipsPerHost":4,"sliceType":"type-a","topolo
   fail "tpuSliceProvisioning accelerators were not rendered as JSON"
 grep -Fq '"slice":{"annotations":{},"readyStates":["READY"]}' <<<"${tpu_slice_config}" ||
   fail "tpuSliceProvisioning did not keep explicitly empty slice annotations"
+grep -Fq '"defaultContainerPort": 8080' <<<"${controller_config}" ||
+  fail "deploy.defaultContainerPort was not rendered"
+grep -Fq '"defaultReadinessProbe": {"failureThreshold":3,"periodSeconds":10,"successThreshold":1,"timeoutSeconds":1}' <<<"${controller_config}" ||
+  fail "deploy.defaultReadinessProbe was not rendered"
+
 if grep -Fq 'minReadySeconds' <<<"${controller_config}"; then
   fail "deploy.minReadySeconds was rendered when unset"
 fi
@@ -233,6 +302,16 @@ for scenario in "no Kueue API" "no check name" "no controllerName"; do
     fail "an AdmissionCheck rendered with ${scenario}"
   fi
 done
+
+# The manager reads the JSON the chart puts in the ConfigMap.
+deploy_keys="$(awk -F '\t' '$1 ~ /^deploy\.[^.]+$/ { sub(/^deploy\./, "", $1); print $1 }' "${settings_table}")"
+expected_deploy="$(DEPLOY_KEYS="${deploy_keys}" "${yq_bin}" -o=json -I=0 '
+  .ome.controller | .defaultDeploymentMode = .deploymentMode |
+  with_entries(select(.key as $key | strenv(DEPLOY_KEYS) | split("\n") | any_c(. == $key))) |
+  with_entries(select(.value != null)) | sort_keys(..)' "${chart_dir}/values.yaml")"
+installed_deploy="$("${yq_bin}" -o=json -I=0 '.data.deploy | fromjson | sort_keys(..)' <<<"${controller_config}")"
+diff -u <(echo "${expected_deploy}") <(echo "${installed_deploy}") ||
+  fail "the installed deploy block differs from the chart settings checked in settings.tsv"
 
 # Both installations supply the same webhook, runtime inheritance and metrics settings.
 kustomize_config="${chart_dir}/../../config/configmap/inferenceservice.yaml"
@@ -424,7 +503,8 @@ inference_replica_webhook_path='/validate-ome-io-v1beta1-inferencereplica'
   fail "ValidatingWebhookConfiguration inferencereplica.ome.io was not rendered with path ${inference_replica_webhook_path}"
 control_plane_rendered="$("${helm_bin}" template ome-resources "${chart_dir}" \
   --namespace ome \
-  --set ome.multicluster.role=control-plane)"
+  --set ome.multicluster.role=control-plane \
+  --set ome.multicluster.config.placement.memberOperatorNamespace=operator-system)"
 [[ "$(webhook_paths "$(validating_webhook "${control_plane_rendered}" inferencereplica.ome.io)")" == "${inference_replica_webhook_path}" ]] ||
   fail "ValidatingWebhookConfiguration inferencereplica.ome.io was not rendered under the control-plane role"
 # The InferenceService validator renders by default and is skipped under the
@@ -963,6 +1043,7 @@ capacity_reader="$("${helm_bin}" template ome-resources "${chart_dir}" \
   --namespace placement-system \
   --set ome.multicluster.enabled=true \
   --set ome.multicluster.role=control-plane \
+  --set ome.multicluster.config.placement.memberOperatorNamespace=operator-system \
   --set ome.multicluster.config.placement.capacity.rootName=capacity-root \
   --show-only templates/ome-controller/rbac/placement_capacity.yaml)"
 for verb in get list watch; do
@@ -975,7 +1056,8 @@ grep -Fqx '  - acceleratorquotas' <<<"${capacity_reader}" || fail "capacity read
 grep -Fqx '  namespace: placement-system' <<<"${capacity_reader}" || fail "capacity reader binds the wrong namespace"
 for role in control-plane workload; do
   without_capacity="$("${helm_bin}" template ome-resources "${chart_dir}" \
-    --namespace ome --set ome.multicluster.enabled=true --set "ome.multicluster.role=${role}")"
+    --namespace ome --set ome.multicluster.enabled=true --set "ome.multicluster.role=${role}" \
+    --set ome.multicluster.config.placement.memberOperatorNamespace=operator-system)"
   if grep -Fq 'ome-placement-capacity-reader' <<<"${without_capacity}"; then
     fail "${role} acquired capacity reads without capacity configuration"
   fi
@@ -1015,6 +1097,19 @@ grep -Fq '"memberReadRetry":{"maxAttempts":3,"initialBackoff":"500ms","maxBackof
 grep -Fq '"observationGrace":"","memberReadRetry":{"maxAttempts":0,"initialBackoff":"","maxBackoff":""}' <<<"$(tr -d '[:space:]' <<<"${controller_config}")" ||
   fail "default placement configuration sets a member-read grace or retry"
 
+member_namespace_error='ome.multicluster.role=control-plane requires ome.multicluster.config.placement.memberOperatorNamespace'
+if control_plane_without_namespace="$("${helm_bin}" template ome-resources "${chart_dir}" \
+  --namespace ome \
+  --set ome.multicluster.enabled=true \
+  --set-string ome.multicluster.role=control-plane 2>&1)"; then
+  fail "a control plane was rendered without placement.memberOperatorNamespace"
+fi
+grep -Fq "${member_namespace_error}" <<<"${control_plane_without_namespace}" ||
+  fail "a control plane without placement.memberOperatorNamespace did not report the requirement"
+"${helm_bin}" template ome-resources "${chart_dir}" --namespace ome \
+  --set ome.multicluster.enabled=true --set-string ome.multicluster.role=workload >/dev/null ||
+  fail "a workload cluster must render without placement.memberOperatorNamespace"
+
 routing_topology_error='ome.multicluster.config.routing.enabled=true requires ome.multicluster.enabled=true and ome.multicluster.role=control-plane'
 
 if routing_without_multicluster="$("${helm_bin}" template ome-resources "${chart_dir}" \
@@ -1049,7 +1144,8 @@ routing_control_plane="$("${helm_bin}" template ome-resources "${chart_dir}" \
   --namespace ome \
   --set ome.multicluster.config.routing.enabled=true \
   --set ome.multicluster.enabled=true \
-  --set-string ome.multicluster.role=control-plane)"
+  --set-string ome.multicluster.role=control-plane \
+  --set ome.multicluster.config.placement.memberOperatorNamespace=operator-system)"
 grep -Fq $'"routing": {\n        "enabled": true' <<<"${routing_control_plane}" ||
   fail "control-plane routing was not enabled in the controller ConfigMap"
 grep -Fq -- '--enable-multicluster' <<<"${routing_control_plane}" ||

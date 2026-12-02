@@ -5,8 +5,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // TestGangAvoidsCordonedDomain covers the cordoned domain: a domain's
@@ -43,7 +41,7 @@ func TestGangAvoidsCordonedDomain(t *testing.T) {
 		}
 	}
 
-	pg := schedutil.MakePG("cordon", ns, 2, nil, nil)
+	pg := testPodGroup("cordon", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)

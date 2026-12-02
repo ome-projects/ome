@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -27,6 +28,8 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ingress/interfaces"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic"
+	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
+	"sigs.k8s.io/ome/pkg/rollout"
 )
 
 const (
@@ -94,13 +97,9 @@ func (g *GatewayAPIStrategy) Reconcile(ctx context.Context, isvc *v1beta1.Infere
 // reads the gateway's answer for each. It reports whether every route is
 // programmed and the policy accepted.
 func (g *GatewayAPIStrategy) reconcileRoutes(ctx context.Context, isvc *v1beta1.InferenceService) (bool, error) {
-	ready := true
-	for _, component := range routedComponents(isvc) {
-		routeReady, err := g.reconcileComponentHTTPRoute(ctx, isvc, component)
-		if err != nil {
-			return false, err
-		}
-		ready = ready && routeReady
+	ready, err := g.reconcileComponentHTTPRoutes(ctx, isvc, routedComponents(isvc)...)
+	if err != nil {
+		return false, err
 	}
 
 	// The default policy (ConsistentHash on the configured headers) is
@@ -210,19 +209,90 @@ func (g *GatewayAPIStrategy) setStatusEndpoints(isvc *v1beta1.InferenceService) 
 	return nil
 }
 
-// reconcileComponentHTTPRoute brings the Component's HTTPRoute to the desired
-// spec. It reports false, with IngressReady=False written here, when the
-// Component cannot back a route yet, when the route was created this pass or
-// when it was rewritten, because in each case the gateway has not programmed
-// the route as it now stands; the builders write no condition themselves.
-func (g *GatewayAPIStrategy) reconcileComponentHTTPRoute(ctx context.Context, isvc *v1beta1.InferenceService, componentType string) (bool, error) {
-	httpRoute, err := g.desiredHTTPRoute(ctx, isvc, componentType)
-	if err != nil || httpRoute == nil {
-		return false, err
+// Resolve the routes of a rollout group together. A missing decoder Service
+// must leave that group's engine and top-level routes on the same version.
+func (g *GatewayAPIStrategy) reconcileComponentHTTPRoutes(ctx context.Context, isvc *v1beta1.InferenceService, components ...string) (bool, error) {
+	groups := routeGroups(isvc, components)
+	routes := make(map[string]*gatewayapiv1.HTTPRoute, len(components))
+	ready := true
+	var buildErr error
+	for _, component := range components {
+		// Finish writing the groups whose ports are known even if another group must wait.
+		if _, built := routes[component]; !built && buildErr == nil {
+			buildErr = g.buildGroupRoutes(ctx, isvc, groups[component], routes)
+		}
+		route := routes[component]
+		if route == nil {
+			ready = false
+			continue
+		}
+		current, err := g.applyHTTPRoute(ctx, isvc, component, route)
+		if err != nil {
+			return false, err
+		}
+		ready = ready && current
 	}
+	var portErr *isvcutils.ServicePortError
+	if errors.As(buildErr, &portErr) {
+		markIngressNotReady(isvc, TargetServicePortNotAvailable, buildErr.Error())
+	}
+	return ready, buildErr
+}
 
+func routeGroups(isvc *v1beta1.InferenceService, components []string) map[string][]string {
+	groups := make(map[string][]string, len(components))
+	for _, name := range components {
+		groups[name] = []string{name}
+	}
+	spec := rollout.Effective(isvc, rollout.Policies{})
+	if spec == nil {
+		return groups
+	}
+	front := v1beta1.EngineComponent
+	if irprojector.RoleDeclared(isvc, v1beta1.RouterComponent) {
+		front = v1beta1.RouterComponent
+	}
+	for _, group := range spec.Groups {
+		var names []string
+		for _, name := range components {
+			role := v1beta1.ComponentType(name)
+			if name == builders.TopLevelComponent {
+				role = front
+			}
+			if slices.Contains(group.Components, role) {
+				names = append(names, name)
+			}
+		}
+		for _, name := range names {
+			groups[name] = names
+		}
+	}
+	return groups
+}
+
+func (g *GatewayAPIStrategy) buildGroupRoutes(ctx context.Context, isvc *v1beta1.InferenceService, names []string, routes map[string]*gatewayapiv1.HTTPRoute) error {
+	built := make([]*gatewayapiv1.HTTPRoute, len(names))
+	wait := false
+	for i, name := range names {
+		route, err := g.desiredHTTPRoute(ctx, isvc, name)
+		if err != nil {
+			return err
+		}
+		built[i] = route
+		wait = wait || route == nil
+	}
+	if wait {
+		clear(built)
+	}
+	for i, name := range names {
+		routes[name] = built[i]
+	}
+	return nil
+}
+
+func (g *GatewayAPIStrategy) applyHTTPRoute(ctx context.Context, isvc *v1beta1.InferenceService, componentType string, httpRoute *gatewayapiv1.HTTPRoute) (bool, error) {
 	existing := &gatewayapiv1.HTTPRoute{}
-	err = g.client.Get(ctx, types.NamespacedName{Name: httpRoute.Name, Namespace: isvc.Namespace}, existing)
+	err := g.client.Get(ctx, types.NamespacedName{Name: httpRoute.Name, Namespace: isvc.Namespace}, existing)
 	switch {
 	case apierr.IsNotFound(err):
 		return g.createHTTPRoute(ctx, isvc, componentType, httpRoute)

@@ -32,6 +32,7 @@ repos:
             config/crd/.*|
             site/assets/.*\.svg$|
             .*go\.sum$|
+            scheduler/kube137\.sum$|
             .*package-lock\.json$
           )$
 

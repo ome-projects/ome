@@ -316,7 +316,7 @@ ome:
       # placement: the fan-out placement controller, its status convergence + GC.
       placement:
         # Member namespace for runtime revisions, inherited runtimes and model settings.
-        # Capacity placement also requires this namespace.
+        # Required when role is control-plane; the chart refuses to render without it.
         memberOperatorNamespace: ""
         # Opt in after installing current member CRDs/controllers. Supply rootName,
         # maxAge, stabilityWindow, and refreshInterval.
@@ -507,6 +507,11 @@ ome:
       enabled: false
       maxUnavailable: 1
       unhealthyPodEvictionPolicy: AlwaysAllow
+    # The metrics port sets the scrape annotation, container port and Service target.
+    # The webhook Service uses webhookPort. Both health probes use healthProbePort.
+    metricsPort: 8080
+    webhookPort: 9443
+    healthProbePort: 8081
     # Additional annotations applied to the controller pod template.
     # Merged after the chart's default annotations (prometheus.io/scrape, etc.).
     # Typical use: metric-pipeline schema tagging, e.g.
@@ -549,6 +554,17 @@ ome:
     # CPU utilization target for an HPA without metrics or a target-utilization annotation.
     # Omit it to let Kubernetes supply its default metric.
     defaultCPUUtilizationPercent: 80
+    # A component Service uses this port when its container declares none.
+    # Leave it unset to require an explicit container port.
+    defaultContainerPort: 8080
+    # The TCP readiness probe added to a RawDeployment main container that
+    # declares none, on the container's first port or defaultContainerPort.
+    # Set every timing and threshold to enable the probe.
+    defaultReadinessProbe:
+      timeoutSeconds: 1
+      periodSeconds: 10
+      successThreshold: 1
+      failureThreshold: 3
     # The runner and the agent containers share these model directories.
     # Set each path required by the models this installation serves.
     modelPaths:
@@ -620,15 +636,9 @@ ome:
     # a single worker can't keep up with the reconcile backlog.
     inferenceServiceMaxConcurrentReconciles: 4
     inferenceReplicaMaxConcurrentReconciles: 4
-    # Client-side rate limit toward the local apiserver, shared by the manager
-    # cache/client, the direct clientset, and the webhook handlers. Source of
-    # truth for these values (the OME binary has NO built-in default; 0/unset
-    # falls back to controller-runtime's 20 QPS / 30 burst). The floor scales
-    # with the concurrent-reconcile counts above: each worker issues several
-    # reads and writes per pass, so leaving the default in place throttles the
-    # reconcile loop long before the apiserver is the bottleneck. Client-side
-    # throttling surfaces as "Waited for ... due to client-side throttling" in
-    # the controller log.
+    # The manager, clientset, and webhook handlers use these limits for local API requests.
+    # A positive rate requires a positive burst. A zero rate uses the connection's rate.
+    # Concurrent reconciles can log "Waited for ... due to client-side throttling" at a low rate.
     kubeAPIQPS: 100
     kubeAPIBurst: 200
     # Address the manager serves net/http/pprof on, for profiling a live
@@ -693,6 +703,18 @@ ome:
     # window; kept short so ConfigMap edits apply without a restart. Set to "0" to
     # disable caching (read the apiserver on every load).
     configCacheTTL: "30s"
+    # Cleanup keeps the newest revisions of each runtime and any revision a service references.
+    # Omit retention or gracePeriod to keep every revision.
+    runtimeRevision:
+      retention: 10
+      # Wait this long after finding an unused revision beyond the retention limit.
+      gracePeriod: "24h"
+      # Check again after this interval even if no revision or service changes.
+      resync: "5m"
+    # Managers that serve replicas require an explicit setting for the controller
+    # that creates their pods.
+    inferenceReplicaController:
+      enabled: true
     # AcceleratorResources lists the extended resource names OME recognizes as
     # GPU/accelerator capacity when inspecting a container's resources (GPU-enabled
     # checks, per-pod accelerator counts feeding multi-node PARALLELISM_SIZE
@@ -1008,6 +1030,9 @@ ome:
       # Removing this field disables the escalation, so an unplaceable pod
       # waits for an operator instead.
       unschedulableGracePeriod: 15m
+      # Setting gangDomainFullGracePeriod also returns an in-place gang rebuild
+      # to its recorded domain. If the scheduler refuses it past this window,
+      # the next attempt can use another domain.
       # gangDomainFullGracePeriod is a shorter window for one kind of
       # unschedulable gang member: the scheduler keeps a gang in the topology
       # domain where its other members already run, and that domain cannot
@@ -1017,8 +1042,9 @@ ome:
       # It runs from the same start as unschedulableGracePeriod, so when a
       # node stopped reporting, the wait for its pod counts too, and the
       # rebuilt member's first such refusal can end the attempt. The shorter
-      # of this and unschedulableGracePeriod applies; while a pod of the
-      # attempt is still terminating, only unschedulableGracePeriod does.
+      # of this and unschedulableGracePeriod applies. A pod rebuilt with a
+      # required domain waits at most its recorded time while another pod terminates.
+      # Other gangs use unschedulableGracePeriod until that pod is gone.
       # Unset by default: such a member then waits on
       # unschedulableGracePeriod.
       # gangDomainFullGracePeriod: 5m

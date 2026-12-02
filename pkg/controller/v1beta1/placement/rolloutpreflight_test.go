@@ -20,38 +20,6 @@ import (
 	"sigs.k8s.io/ome/pkg/rolloutpolicy"
 )
 
-const testRolloutPolicyName = "canary-std-v1"
-
-// canaryPolicyBody is a valid, portable canary progression (percent-only, no
-// analysis, final step at 100/100).
-func canaryPolicyBody() *v1beta1.GroupCanary {
-	return &v1beta1.GroupCanary{Steps: []v1beta1.RolloutGroupStep{
-		{Capacity: intstr.FromString("50%"), Traffic: 10,
-			Pause: &v1beta1.RolloutPause{Duration: &metav1.Duration{Duration: time.Minute}}},
-		{Capacity: intstr.FromString("100%"), Traffic: 100},
-	}}
-}
-
-func canaryRolloutPolicy(name string) *v1beta1.RolloutPolicy {
-	return &v1beta1.RolloutPolicy{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name},
-		Spec:       v1beta1.RolloutPolicySpec{Canary: canaryPolicyBody()},
-	}
-}
-
-// srcISVCWithRolloutRef is srcISVC plus a single ref-only rollout group — the
-// input that activates the rollout preflight and derive-time inflation.
-func srcISVCWithRolloutRef(selector string) *v1beta1.InferenceService {
-	isvc := srcISVC(selector)
-	isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
-		Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
-		PolicyRef: &v1beta1.RolloutPolicyRef{
-			Name: testRolloutPolicyName, Progression: v1beta1.RolloutProgressionCanary,
-		},
-	}}}
-	return isvc
-}
-
 func placedSrcISVCWithRolloutRef(selector string) *v1beta1.InferenceService {
 	isvc := srcISVCWithRolloutRef(selector)
 	url := &apis.URL{Scheme: "https", Host: "svc.example.com"}
@@ -68,15 +36,6 @@ func placedSrcISVCWithRolloutRef(selector string) *v1beta1.InferenceService {
 		Type: apis.ConditionReady, Status: corev1.ConditionTrue, Reason: placementReadyReasonReady,
 	}})
 	return isvc
-}
-
-// rolloutCapabilityLabels satisfies both the match selector and the
-// rollout-policy capability gate.
-func rolloutCapabilityLabels() map[string]string {
-	return map[string]string{
-		"gpu": "gb300",
-		constants.WorkloadClusterRolloutPolicyLabel: WorkloadClusterRolloutPolicyCapability,
-	}
 }
 
 func mustPortableDigest(t *testing.T, spec *v1beta1.RolloutPolicySpec) string {

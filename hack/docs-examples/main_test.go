@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,7 +15,18 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"sigs.k8s.io/ome/pkg/utils/testing/testetcd"
 )
+
+// TestMain gives every local etcd of the suite the shared-host timing before any test starts one.
+func TestMain(m *testing.M) {
+	if err := testetcd.SetEnvironment(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 // crdDir is the directory of OME's CRDs, from this package's directory.
 var crdDir = filepath.Join("..", "..", "config", "crd", "full")

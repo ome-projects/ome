@@ -2,15 +2,21 @@ package replay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -18,6 +24,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	types "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -1744,5 +1751,679 @@ timeline:
 	gone := PodRef{Index: 9}
 	if _, err := eventAppliers["pod.causeRemoved"](ctx, d, TimelineEvent{ID: "pod.causeRemoved", Args: EventArgs{Pod: &gone}}); err != nil {
 		t.Fatalf("a removal stages even when its pod is already gone: %v", err)
+	}
+}
+
+// A node outage and recovery change what the kubelet reports.
+
+func stageRecovery(t *testing.T, d *driver, line string) error {
+	t.Helper()
+	scenario, err := Parse([]byte(minimalScenario+"    events:\n      - "+line+"\n"), Vocabulary{Events: map[string][]string{}})
+	if err != nil {
+		return err
+	}
+	return d.apply(t.Context(), scenario.Timeline[0].Events[0])
+}
+
+func TestNodeRecoveredPublishesTheKubeletReport(t *testing.T) {
+	for _, loss := range []string{"UnreachableTaint", "NodeNotReady"} {
+		t.Run(loss, func(t *testing.T) {
+			d := mustDriver(t, podsOnTwoNodes)
+			ctx := t.Context()
+			other := corev1.Taint{Key: "example.com/maintenance", Effect: corev1.TaintEffectNoExecute}
+			added := metav1.NewTime(d.clock.Now())
+			prefer := corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectPreferNoSchedule, TimeAdded: &added}
+			outageKey := corev1.TaintNodeUnreachable
+			if loss == "NodeNotReady" {
+				outageKey = corev1.TaintNodeNotReady
+			}
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "worker-a", UID: "worker-a-uid", Labels: map[string]string{"pool": "workers"}},
+				Spec: corev1.NodeSpec{Unschedulable: true, Taints: []corev1.Taint{other, prefer,
+					{Key: outageKey, Effect: corev1.TaintEffectNoSchedule},
+					{Key: outageKey, Effect: corev1.TaintEffectNoExecute},
+				}},
+				Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+					{Type: corev1.NodeDiskPressure, Status: corev1.ConditionFalse},
+					{Type: corev1.NodeReady, Status: corev1.ConditionTrue},
+				}},
+			}
+			require.NoError(t, d.cli.Create(ctx, node))
+			for _, index := range []int32{0, 1, 2} {
+				require.NoError(t, d.apply(ctx, TimelineEvent{ID: "pod.nodeLost", Variant: loss, Args: EventArgs{Pod: &PodRef{Index: index}}}))
+			}
+			require.NoError(t, d.apply(ctx, TimelineEvent{ID: "pod.terminating", Args: EventArgs{Pod: &PodRef{Index: 1}}}))
+			require.NoError(t, d.apply(ctx, TimelineEvent{ID: "pod.stuckTerminating", Args: EventArgs{Pod: &PodRef{Index: 1}}}))
+
+			before := &corev1.PodList{}
+			endpoints := &discoveryv1.EndpointSliceList{}
+			require.NoError(t, d.cli.List(ctx, before))
+			require.NoError(t, d.cli.List(ctx, endpoints))
+			d.clock.Step(time.Minute)
+			now := metav1.NewTime(d.clock.Now())
+			require.NoError(t, stageRecovery(t, d, "node.recovered: {node: worker-a}"))
+
+			want := node.DeepCopy()
+			want.Spec.Taints = []corev1.Taint{other, prefer}
+			want.Status.Conditions[1] = corev1.NodeCondition{
+				Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady",
+				Message: "kubelet is posting ready status", LastTransitionTime: now, LastHeartbeatTime: now,
+			}
+			got := &corev1.Node{}
+			require.NoError(t, d.cli.Get(ctx, client.ObjectKeyFromObject(node), got))
+			want.ResourceVersion = got.ResourceVersion
+			require.Truef(t, apiequality.Semantic.DeepEqual(want, got), "want %+v, got %+v", want, got)
+			after := &corev1.PodList{}
+			afterEndpoints := &discoveryv1.EndpointSliceList{}
+			require.NoError(t, d.cli.List(ctx, after))
+			require.NoError(t, d.cli.List(ctx, afterEndpoints))
+			require.Equal(t, before.Items, after.Items)
+			require.Equal(t, endpoints.Items, afterEndpoints.Items)
+
+			for _, pod := range after.Items {
+				due, err := d.earliestNodeEvidence(ctx, []*corev1.Pod{&pod}, time.Minute)
+				require.NoError(t, err)
+				if pod.Spec.NodeName == "worker-a" {
+					require.True(t, due.IsZero())
+				} else {
+					require.True(t, due.Equal(now.Time))
+				}
+			}
+		})
+	}
+}
+
+type interruptedNodeUpdate struct{ client.Client }
+
+func (interruptedNodeUpdate) Update(context.Context, client.Object, ...client.UpdateOption) error {
+	return errors.New("node spec update interrupted")
+}
+
+func TestNodeRecoveredClearsALingeringTaintWithoutRedatingReady(t *testing.T) {
+	d := mustDriver(t, minimalScenario)
+	ctx := t.Context()
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-a"},
+		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
+			Type: corev1.NodeReady, Status: corev1.ConditionUnknown,
+		}}},
+		Spec: corev1.NodeSpec{Taints: []corev1.Taint{{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoExecute}}},
+	}
+	require.NoError(t, d.cli.Create(ctx, node))
+	d.clock.Step(time.Minute)
+	backend := d.cli
+	d.cli = interruptedNodeUpdate{backend}
+	require.ErrorContains(t, stageRecovery(t, d, "node.recovered: {node: worker-a}"), "node spec update interrupted")
+	report := &corev1.Node{}
+	require.NoError(t, backend.Get(ctx, client.ObjectKeyFromObject(node), report))
+	require.Equal(t, corev1.ConditionTrue, report.Status.Conditions[0].Status)
+	require.True(t, report.Status.Conditions[0].LastTransitionTime.Time.Equal(d.clock.Now()))
+	require.Equal(t, node.Spec.Taints, report.Spec.Taints)
+	d.cli = backend
+	d.clock.Step(time.Minute)
+	require.NoError(t, stageRecovery(t, d, "node.recovered: {node: worker-a}"))
+	got := &corev1.Node{}
+	require.NoError(t, d.cli.Get(ctx, client.ObjectKeyFromObject(node), got))
+	require.Empty(t, got.Spec.Taints)
+	require.Equal(t, report.Status, got.Status)
+}
+
+func TestNodeRecoveredRequiresAnExistingOutage(t *testing.T) {
+	d := mustDriver(t, podsOnTwoNodes)
+	ctx := t.Context()
+	ref := EventArgs{Pod: &PodRef{Index: 0}}
+	require.NoError(t, d.apply(ctx, TimelineEvent{ID: "pod.nodeLost", Variant: "NodeGone", Args: ref}))
+	require.NoError(t, d.cli.Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "cordoned"}, Spec: corev1.NodeSpec{Unschedulable: true}}))
+	for _, status := range []corev1.ConditionStatus{corev1.ConditionTrue, ""} {
+		name := "healthy"
+		if status == "" {
+			name = "invalid"
+		}
+		require.NoError(t, d.cli.Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}}}}))
+	}
+	for _, tc := range []struct{ name, line, reason string }{
+		{"missing name", "node.recovered: {}", "needs the name of the node"},
+		{"variant", "node.recovered[other]: {node: cordoned}", "takes no variant"},
+		{"pod argument", "node.recovered: {pod: {index: 0}}", `argument "pod" is not one of node`},
+		{"never observed", "node.recovered: {node: absent}", "has no Node object"},
+		{"deleted node", "node.recovered: {node: worker-a}", "has no Node object"},
+		{"cordon alone", "node.recovered: {node: cordoned}", "no Ready condition showing a loss"},
+		{"already recovered", "node.recovered: {node: healthy}", "already Ready and has no outage taint"},
+		{"invalid condition", "node.recovered: {node: invalid}", "invalid Ready status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := &corev1.NodeList{}, &corev1.NodeList{}
+			require.NoError(t, d.cli.List(ctx, before))
+			require.ErrorContains(t, stageRecovery(t, d, tc.line), tc.reason)
+			require.NoError(t, d.cli.List(ctx, after))
+			require.Equal(t, before.Items, after.Items)
+		})
+	}
+}
+
+func TestNodeLossKeepsOneClockForAllItsPods(t *testing.T) {
+	d := mustDriver(t, podsOnTwoNodes)
+	ctx := t.Context()
+	first := metav1.NewTime(d.clock.Now())
+	lose := func(index int32) {
+		require.NoError(t, d.apply(ctx, TimelineEvent{ID: "pod.nodeLost", Variant: "UnreachableTaint", Args: EventArgs{Pod: &PodRef{Index: index}}}))
+	}
+	lose(0)
+	d.clock.Step(time.Minute)
+	lose(1)
+	node := &corev1.Node{}
+	require.NoError(t, d.cli.Get(ctx, client.ObjectKey{Name: "worker-a"}, node))
+	require.Len(t, node.Spec.Taints, 1)
+	require.True(t, node.Spec.Taints[0].TimeAdded.Equal(&first))
+	require.Len(t, node.Status.Conditions, 1)
+	require.True(t, node.Status.Conditions[0].LastTransitionTime.Equal(&first))
+	require.Equal(t, corev1.ConditionUnknown, node.Status.Conditions[0].Status)
+	require.Equal(t, "NodeStatusUnknown", node.Status.Conditions[0].Reason)
+	require.NoError(t, stageRecovery(t, d, "node.recovered: {node: worker-a}"))
+	d.clock.Step(time.Minute)
+	second := metav1.NewTime(d.clock.Now())
+	lose(0)
+	require.NoError(t, d.cli.Get(ctx, client.ObjectKey{Name: "worker-a"}, node))
+	require.Len(t, node.Spec.Taints, 1)
+	require.True(t, node.Spec.Taints[0].TimeAdded.Equal(&second))
+	require.Equal(t, corev1.ConditionUnknown, node.Status.Conditions[0].Status)
+	require.True(t, node.Status.Conditions[0].LastTransitionTime.Equal(&second))
+}
+
+func TestPodReadyAfterNodeLossReportsItsOwnReadiness(t *testing.T) {
+	d := mustDriver(t, podsOnTwoNodes)
+	ctx := t.Context()
+	ref := PodRef{Index: 0}
+	name := d.podName(ref)
+	require.NoError(t, d.patchPod(ctx, name, func(p *corev1.Pod) {
+		for _, kind := range []corev1.PodConditionType{corev1.ContainersReady, corev1.PodReady} {
+			c := findCondition(p, kind)
+			c.Status, c.Reason, c.Message = corev1.ConditionFalse, "ContainersNotReady", "containers with unready status: [main]"
+		}
+		for i := range p.Status.ContainerStatuses {
+			p.Status.ContainerStatuses[i].Ready = false
+		}
+	}))
+	before, err := d.getPod(ctx, name)
+	require.NoError(t, err)
+	require.NoError(t, d.apply(ctx, TimelineEvent{ID: "pod.nodeLost", Variant: "UnreachableTaint", Args: EventArgs{Pod: &ref}}))
+	down, err := d.getPod(ctx, name)
+	require.NoError(t, err)
+	require.Equal(t, before.Status, down.Status)
+	d.clock.Step(time.Minute)
+	require.NoError(t, stageRecovery(t, d, "node.recovered: {node: worker-a}"))
+	require.NoError(t, d.apply(ctx, TimelineEvent{ID: "pod.ready", Args: EventArgs{Pod: &ref}}))
+	after, err := d.getPod(ctx, name)
+	require.NoError(t, err)
+	require.Equal(t, before.UID, after.UID)
+	require.Equal(t, before.Spec, after.Spec)
+	for _, kind := range []corev1.PodConditionType{corev1.ContainersReady, corev1.PodReady} {
+		c := findCondition(after, kind)
+		require.Equal(t, corev1.ConditionTrue, c.Status)
+		require.Empty(t, c.Reason)
+		require.Empty(t, c.Message)
+		require.True(t, c.LastTransitionTime.Time.Equal(d.clock.Now()))
+	}
+}
+
+// Removing a cordon allows scheduling on the named node.
+
+func TestUncordonOpensOnlyTheNamedNode(t *testing.T) {
+	d := mustDriver(t, podsOnTwoNodes)
+	ctx := t.Context()
+	taint := corev1.Taint{Key: "example.com/maintenance", Effect: corev1.TaintEffectNoSchedule}
+	for _, name := range []string{"worker-a", "worker-b"} {
+		require.NoError(t, d.writeNode(ctx, name, func(node *corev1.Node) {
+			node.Spec.Unschedulable = true
+			node.Spec.Taints = []corev1.Taint{taint}
+		}))
+	}
+	require.NoError(t, stageRecovery(t, d, "node.uncordoned: {node: worker-a}"))
+	for _, name := range []string{"worker-a", "worker-b"} {
+		node := &corev1.Node{}
+		require.NoError(t, d.cli.Get(ctx, client.ObjectKey{Name: name}, node))
+		require.Equal(t, name == "worker-b", node.Spec.Unschedulable)
+		require.Equal(t, []corev1.Taint{taint}, node.Spec.Taints)
+	}
+	require.ErrorContains(t, stageRecovery(t, d, "node.uncordoned: {node: worker-a}"), "already accepts pods")
+	require.Error(t, stageRecovery(t, d, "node.uncordoned: {node: absent}"))
+}
+
+// An image update changes the named container on the selected pod.
+
+func TestPodImageWritesOnlyTheNamedRunner(t *testing.T) {
+	ctx := t.Context()
+	d := mustDriver(t, resumedSurge)
+	source := d.podName(PodRef{Index: 0})
+	replacement := d.podName(PodRef{Index: 0, Ordinal: 1})
+	read := func(name string) *corev1.Pod {
+		t.Helper()
+		pod, err := d.getPod(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pod
+	}
+	if err := d.patchPod(ctx, source, func(p *corev1.Pod) {
+		p.Spec.NodeName = "node-a"
+		sidecar := corev1.Container{Name: "metrics", Image: "example.com/metrics:v1"}
+		p.Spec.Containers = append([]corev1.Container{sidecar}, p.Spec.Containers...)
+		p.Status.ContainerStatuses[0].RestartCount = 2
+	}); err != nil {
+		t.Fatal(err)
+	}
+	original := read(source)
+	peer := read(replacement)
+	template := d.spec.Image
+	ownerGeneration := d.owner.Generation
+	revisions := func() *appsv1.ControllerRevisionList {
+		t.Helper()
+		var list appsv1.ControllerRevisionList
+		if err := d.cli.List(ctx, &list); err != nil {
+			t.Fatal(err)
+		}
+		return &list
+	}
+	recorded := revisions()
+	const other = "example.com/runner:v3"
+	images := []string{other, other, original.Spec.Containers[1].Image}
+	before := original
+	for _, image := range images {
+		event := fmt.Sprintf("    events:\n      - pod.image: {pod: {index: 0}, image: %s, uid: %s}\n", image, original.UID)
+		s, err := Parse([]byte(resumedSurge+event), Vocabulary{Events: map[string][]string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.apply(ctx, s.Timeline[0].Events[0]); err != nil {
+			t.Fatal(err)
+		}
+		got := read(source)
+		want := before.DeepCopy()
+		if want.Spec.Containers[1].Image != image {
+			if got.ResourceVersion == before.ResourceVersion {
+				t.Fatal("the image changed without a new resource version")
+			}
+			want.Generation++
+			want.ResourceVersion = got.ResourceVersion
+			want.Spec.Containers[1].Image = image
+		}
+		if !equality.Semantic.DeepEqual(got, want) {
+			t.Fatalf("pod after setting %s = %+v, want %+v", image, got, want)
+		}
+		before = got
+	}
+	if !equality.Semantic.DeepEqual(peer, read(replacement)) || !equality.Semantic.DeepEqual(recorded, revisions()) ||
+		d.owner.Generation != ownerGeneration || d.spec.Image != template {
+		t.Fatal("the image write changed the replacement pod, a revision, or the desired template")
+	}
+	// The replacement can receive the write before its first runner starts.
+	pending := "    events:\n      - pod.image: {pod: {index: 0, ordinal: 1}, image: " + other + "}\n"
+	s, err := Parse([]byte(resumedSurge+pending), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.apply(ctx, s.Timeline[0].Events[0]); err != nil {
+		t.Fatal(err)
+	}
+	got := read(replacement)
+	if got.Spec.Containers[0].Image != other || got.UID != peer.UID || !equality.Semantic.DeepEqual(peer.Status, got.Status) {
+		t.Fatalf("pending replacement after the write = %+v", got)
+	}
+}
+
+func TestPodImageRevisionCheckStillFindsOtherChanges(t *testing.T) {
+	const events = "    events:\n      - pod.image: {pod: {index: 0}, image: broken}\n"
+	s, err := Parse([]byte(resumedSurge+events), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Run(t.Context(), s, Options{Observer: func(v TickView) {
+		p := v.Pods[0][0]
+		check := func(change func(*corev1.Pod), want int) {
+			t.Helper()
+			got := p.DeepCopy()
+			change(got)
+			v.PodWrites = []PodWrite{{Verb: "status-patch", Pod: got}}
+			if findings := CheckLabelTruth(v); len(findings) != want {
+				t.Errorf("got %v, want %d findings", findings, want)
+			}
+		}
+		check(func(*corev1.Pod) {}, 0)
+		check(func(p *corev1.Pod) { p.UID = "replacement" }, 1)
+		check(func(p *corev1.Pod) { p.Spec.Containers[0].Image = "unexpected" }, 1)
+		check(func(p *corev1.Pod) { p.Labels[query.LabelRevisionHash] = v.Pods[0][1].Labels[query.LabelRevisionHash] }, 1)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPodImageRefusesAnInvalidWrite(t *testing.T) {
+	for _, tc := range []struct{ event, want string }{
+		{"pod.image: {image: app}", "needs a pod reference"},
+		{"pod.image: {pod: {index: 0}}", "nonempty runner image"},
+		{"pod.image: {pod: {index: 0}, image: ' app'}", "whitespace"},
+		{"pod.image[x]: {pod: {index: 0}, image: app}", "takes no variant"},
+		{"pod.image: {pod: {index: 0}, image: app, container: metrics}", "not one of pod, image, uid"},
+		{"pod.image: {pod: {index: 5}, image: app}", "not found"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			s, err := Parse([]byte(resumedSurge+"    events:\n      - "+tc.event+"\n"), Vocabulary{})
+			if err == nil {
+				d := mustDriver(t, resumedSurge)
+				err = d.apply(t.Context(), s.Timeline[0].Events[0])
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPodImageRequiresTheSameLivePodToRestore(t *testing.T) {
+	for _, tc := range []struct{ name, change, want string }{
+		{"replaced", "pod.uidRotated: {pod: {index: 0}}", "has UID"},
+		{"deleting", "pod.terminating: {pod: {index: 0}}", "terminating or terminal"},
+		{"failed", "pod.phaseTerminal[Failed]: {pod: {index: 0}}", "terminating or terminal"},
+		{"no runner", "", "has no runner container"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { refusedRestore(t, tc.change, tc.want) })
+	}
+}
+
+// A refused restore leaves the pod untouched. An empty change tests a
+// template whose runner is missing from the pod.
+func refusedRestore(t *testing.T, change, want string) {
+	ctx := t.Context()
+	d := mustDriver(t, resumedSurge)
+	name := d.podName(PodRef{})
+	before, err := d.getPod(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := "    events:\n      - pod.image: {pod: {index: 0}, image: broken}\n"
+	if change != "" {
+		events += "      - " + change + "\n"
+	}
+	events += fmt.Sprintf("      - pod.image: {pod: {index: 0}, image: %s, uid: %s}\n", before.Spec.Containers[0].Image, before.UID)
+	s, err := Parse([]byte(resumedSurge+events), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := s.Timeline[0].Events
+	for _, ev := range steps[:len(steps)-1] {
+		if err := d.apply(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if change == "" {
+		d.spec.ContainerName = "missing-runner"
+	}
+	prior, err := d.getPod(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.apply(ctx, steps[len(steps)-1]); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("restore = %v, want %q", err, want)
+	}
+	after, err := d.getPod(ctx, name)
+	if err != nil || !equality.Semantic.DeepEqual(after, prior) {
+		t.Fatalf("a refused restore changed pod %s: %v", name, err)
+	}
+}
+
+// Readiness probes apply to the runners that declare them.
+
+func TestHealthyContainersWaitForEveryReadinessGate(t *testing.T) {
+	now := DefaultOptions().Start
+	pod := &corev1.Pod{}
+	pod.Spec.ReadinessGates = []corev1.PodReadinessGate{
+		{ConditionType: query.ServingConditionType},
+		{ConditionType: "example.com/available"},
+	}
+	setPodCondition(pod, corev1.ContainersReady, corev1.ConditionTrue, now)
+	setPodCondition(pod, query.ServingConditionType, corev1.ConditionTrue, now)
+	reportPodReadinessGates(pod, now)
+	require.Equal(t, corev1.ConditionFalse, findCondition(pod, corev1.PodReady).Status)
+
+	for _, status := range []corev1.ConditionStatus{corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionUnknown} {
+		setPodCondition(pod, pod.Spec.ReadinessGates[1].ConditionType, status, now)
+		reportPodReadinessGates(pod, now)
+		require.Equal(t, status == corev1.ConditionTrue, findCondition(pod, corev1.PodReady).Status == corev1.ConditionTrue)
+		require.Equal(t, corev1.ConditionTrue, findCondition(pod, corev1.ContainersReady).Status)
+	}
+}
+
+const twoPrefillGangs = `scenario: push-a-probe-to-the-prefill-leaders
+arrows: [T-ready-recreate]
+initial:
+  currentRevision: current
+  spec:
+    replicas: 2
+    workers: 3
+    topologyKey: kubernetes.io/hostname
+    image: registry.example.com/runtime:v1
+    strategy: RecreatePod
+    restartPolicy: RecreateInstanceOnPodRestart
+    instanceReadyTimeout: 90s
+    maxUnavailable: 10%
+    maxSurge: "0"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current}
+    - {index: 1, phase: Ready, runningRevision: current}
+  pods:
+    - {index: 0, runner: leader, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, ordinal: 0, node: node-a, ready: true, serving: true}
+    - {index: 0, runner: worker, ordinal: 1, node: node-a, ready: true, serving: true}
+    - {index: 0, runner: worker, ordinal: 2, node: node-a, ready: true, serving: true}
+    - {index: 1, runner: leader, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, ordinal: 0, node: node-a, ready: true, serving: true}
+    - {index: 1, runner: worker, ordinal: 1, node: node-a, ready: true, serving: true}
+    - {index: 1, runner: worker, ordinal: 2, node: node-a, ready: true, serving: true}
+timeline:
+  - tick: 1
+`
+
+func TestRevisionPushWritesTheProbeOnlyOnTheLeader(t *testing.T) {
+	d := mustDriver(t, twoPrefillGangs)
+	before := readProtocolObjects(t, d)
+	require.Len(t, before.pods.Items, 8)
+	for _, pod := range before.pods.Items {
+		require.NotEmpty(t, pod.Spec.NodeName, pod.Name)
+	}
+	probe := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"false"}}},
+		PeriodSeconds: 2, FailureThreshold: 2}
+	steps := []struct {
+		edit  string
+		want  *corev1.Probe
+		stage string
+	}{
+		{"annotations: {example.com/rev: v2}, readinessProbe: {exec: {command: ['false']}, periodSeconds: 2, failureThreshold: 2}", probe, "v2"},
+		{"annotations: {example.com/rev: v3}", probe, "v3"},
+		{"annotations: {example.com/rev: v3}, readinessProbe: null", nil, "v3"},
+	}
+	last := before.revisions.Items[0].Name
+	for i, step := range steps {
+		require.NoError(t, applyProtocolEvent(t, d, "spec.revision: {"+step.edit+"}"))
+		edit := readProtocolObjects(t, d)
+		require.Equal(t, before.replica.Generation+int64(i+1), edit.replica.Generation)
+		require.Len(t, edit.replica.Spec.Runners, 2)
+		for _, r := range edit.replica.Spec.Runners {
+			require.Equal(t, step.stage, r.Template.Annotations["example.com/rev"])
+			if r.Name == RunnerLeader {
+				require.Equal(t, step.want, r.Template.Spec.Containers[0].ReadinessProbe)
+			} else {
+				require.Equal(t, RunnerWorker, string(r.Name))
+				require.Nil(t, r.Template.Spec.Containers[0].ReadinessProbe)
+			}
+		}
+		require.NoError(t, d.runTick(t.Context(), Tick{Tick: i + 1}))
+		require.NotEqual(t, last, d.recordedTarget)
+		cr := &appsv1.ControllerRevision{}
+		require.NoError(t, d.cli.Get(t.Context(), client.ObjectKey{Namespace: d.opts.Namespace, Name: d.recordedTarget}, cr))
+		payload, err := revision.PayloadFromControllerRevision(cr)
+		require.NoError(t, err)
+		require.Equal(t, step.want, payload.PodSpec.Containers[0].ReadinessProbe)
+		require.Nil(t, payload.WorkerPodSpec.Containers[0].ReadinessProbe)
+		last = d.recordedTarget
+	}
+}
+
+func TestProbePushRebuildsOnePrefillGangAtATime(t *testing.T) {
+	const events = `    events: [{clock.advance: 2m}]
+  - tick: 2
+    events:
+      - spec.revision: {annotations: {example.com/rev: v2}, readinessProbe: {exec: {command: ['false']}}}
+  - tick: 3
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+`
+	walk := strings.Replace(twoPrefillGangs, "    strategy:", `    readinessProbe: {exec: {command: ['true']}}
+    workerReadinessProbe: {exec: {command: ['true']}}
+    strategy:`, 1)
+	s, err := Parse([]byte(walk+events), Vocabulary{})
+	require.NoError(t, err)
+	d, err := newDriver(t.Context(), s, Options{})
+	require.NoError(t, err)
+	before := readProtocolObjects(t, d)
+	for _, pod := range before.pods.Items {
+		check := pod.Spec.Containers[0].ReadinessProbe
+		require.NotNil(t, check, pod.Name)
+		require.Equal(t, []string{"true"}, check.Exec.Command, pod.Name)
+	}
+	for _, tick := range s.Timeline {
+		require.NoError(t, d.runTick(t.Context(), tick))
+	}
+	after := readProtocolObjects(t, d)
+	require.Len(t, after.pods.Items, 8)
+	newPods, newLeaders := 0, 0
+	for i, pod := range after.pods.Items {
+		old := before.pods.Items[i]
+		require.Equal(t, old.Name, pod.Name)
+		require.Equal(t, old.Labels[query.LabelInstanceIdx], pod.Labels[query.LabelInstanceIdx], pod.Name)
+		require.Equal(t, old.Labels[query.LabelInstanceIdx] == "0", pod.UID != old.UID, pod.Name)
+		probe := pod.Spec.Containers[0].ReadinessProbe
+		if pod.UID == old.UID {
+			require.Equal(t, old.Labels[query.LabelRevisionHash], pod.Labels[query.LabelRevisionHash])
+			require.Equal(t, old.Spec.Containers[0].ReadinessProbe, probe, pod.Name)
+			continue
+		}
+		newPods++
+		require.Equal(t, query.RevisionHashFromControllerRevisionName(d.recordedTarget), pod.Labels[query.LabelRevisionHash])
+		require.Equal(t, "v2", pod.Annotations["example.com/rev"])
+		if pod.Labels[query.LabelRunner] == RunnerLeader {
+			newLeaders++
+			require.NotNil(t, probe)
+			require.Equal(t, []string{"false"}, probe.Exec.Command)
+			require.EqualValues(t, 1, probe.TimeoutSeconds)
+		} else {
+			require.Equal(t, old.Spec.Containers[0].ReadinessProbe, probe, pod.Name)
+		}
+	}
+	require.Equal(t, 4, newPods)
+	require.Equal(t, 1, newLeaders)
+}
+
+func TestRevisionPushKeepsTheWorkersReadinessProbe(t *testing.T) {
+	walk := strings.Replace(twoPrefillGangs, "    workers: 3", `    workers: 3
+    readinessProbe: {exec: {command: ['true']}}
+    workerReadinessProbe: {httpGet: {path: /worker, port: 8080}}`, 1)
+	d := mustDriver(t, walk)
+	before := readProtocolObjects(t, d)
+	worker := before.replica.Spec.Runners[1].Template.Spec.Containers[0].ReadinessProbe
+	require.NotNil(t, worker)
+	require.Equal(t, "/worker", worker.HTTPGet.Path)
+	require.NoError(t, applyProtocolEvent(t, d, "spec.revision: {readinessProbe: {exec: {command: ['false']}}}"))
+	after := readProtocolObjects(t, d)
+	require.Equal(t, worker, after.replica.Spec.Runners[1].Template.Spec.Containers[0].ReadinessProbe)
+	require.NoError(t, d.runTick(t.Context(), Tick{Tick: 1}))
+	cr := &appsv1.ControllerRevision{}
+	require.NoError(t, d.cli.Get(t.Context(), client.ObjectKey{Namespace: d.opts.Namespace, Name: d.recordedTarget}, cr))
+	payload, err := revision.PayloadFromControllerRevision(cr)
+	require.NoError(t, err)
+	require.Equal(t, worker, payload.WorkerPodSpec.Containers[0].ReadinessProbe)
+	require.Equal(t, []string{"false"}, payload.PodSpec.Containers[0].ReadinessProbe.Exec.Command)
+}
+
+// Scaling updates the replica count on the stored object.
+
+func TestReplicaScaleWritesTheStoredCount(t *testing.T) {
+	d := mustDriver(t, minimalScenario)
+	key := client.ObjectKeyFromObject(d.owner)
+	read := func() *v1beta1.InferenceReplica {
+		t.Helper()
+		ir := &v1beta1.InferenceReplica{}
+		if err := d.cli.Get(t.Context(), key, ir); err != nil {
+			t.Fatal(err)
+		}
+		return ir
+	}
+	ir := read()
+	if ir.Spec.Replicas == nil || *ir.Spec.Replicas != 1 {
+		t.Fatalf("initial replica count = %v, want 1", ir.Spec.Replicas)
+	}
+	ir.Status = v1beta1.InferenceReplicaStatus{Replicas: 1, ReadyReplicas: 1, LabelSelector: "app=example"}
+	if err := d.cli.Status().Update(t.Context(), ir); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		event string
+		to    int32
+	}{{"spec.replicasUp", 3}, {"replica.scale", 3}, {"spec.replicasDown", 2}, {"replica.scale", 0}} {
+		before := read()
+		want := before.DeepCopy()
+		if *want.Spec.Replicas != step.to {
+			want.Generation++
+		}
+		want.Spec.Replicas = ptr.To(step.to)
+		if err := d.apply(t.Context(), TimelineEvent{ID: step.event, Args: EventArgs{To: &step.to}}); err != nil {
+			t.Fatal(err)
+		}
+		got := read()
+		if (got.ResourceVersion != before.ResourceVersion) != (got.Generation != before.Generation) {
+			t.Fatalf("%s to %d: resourceVersion %s to %s, generation %d to %d", step.event, step.to,
+				before.ResourceVersion, got.ResourceVersion, before.Generation, got.Generation)
+		}
+		want.ResourceVersion = got.ResourceVersion
+		if !equality.Semantic.DeepEqual(got, want) || d.owner.Generation != got.Generation || d.spec.Replicas != step.to {
+			t.Fatalf("%s to %d: stored replica = %+v, want %+v, driver reads %d", step.event, step.to, got, want, d.spec.Replicas)
+		}
+	}
+}
+
+func TestReplicaScaleRefusesInvalidWrites(t *testing.T) {
+	vocab := Vocabulary{Events: map[string][]string{}}
+	for _, tc := range []struct{ event, want string }{
+		{"replica.scale: {to: 0}", ""},
+		{"replica.scale: {}", "nonnegative"},
+		{"replica.scale: {to: -1}", "nonnegative"},
+		{"replica.scale[up]: {to: 2}", "no variant"},
+		{"replica.scale: {to: 2, component: decoder}", "argument"},
+		{"replica.scale: 2s", "nonnegative"},
+	} {
+		_, err := Parse([]byte(minimalScenario+"    events:\n      - "+tc.event+"\n"), vocab)
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.event, err, tc.want)
+		}
+	}
+	d := mustDriver(t, minimalScenario)
+	for _, id := range []string{"spec.replicasUp", "spec.replicasDown", "replica.scale"} {
+		err := d.apply(t.Context(), TimelineEvent{ID: id, Args: EventArgs{To: ptr.To(int32(-1))}})
+		if err == nil || !strings.Contains(err.Error(), "nonnegative") {
+			t.Errorf("%s to -1: %v", id, err)
+		}
+	}
+	d.ownerGone = true
+	err := d.apply(t.Context(), TimelineEvent{ID: "replica.scale", Args: EventArgs{To: ptr.To(int32(2))}})
+	if err == nil || !strings.Contains(err.Error(), "deleted") {
+		t.Errorf("write after the replica was deleted: %v", err)
 	}
 }

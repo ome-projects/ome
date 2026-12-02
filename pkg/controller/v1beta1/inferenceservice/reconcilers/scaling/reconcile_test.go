@@ -2,6 +2,10 @@ package scaling
 
 import (
 	"context"
+	"fmt"
+	"math/rand"
+	"os"
+	"sort"
 	"strings"
 	"testing"
 
@@ -18,34 +22,6 @@ import (
 	"sigs.k8s.io/ome/pkg/placement/protocol"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-// projection stands in for a follower's projector: it writes the count the
-// coordinator resolved, and nothing when it resolved none.
-type projection struct {
-	store  client.Client
-	writes int
-}
-
-func (p *projection) write(t *testing.T, ir *v1beta1.InferenceReplica, targets *Targets) {
-	t.Helper()
-	ctx := context.Background()
-	target := targets.Replicas(ir.Spec.Component)
-	if target == nil {
-		return
-	}
-	live := &v1beta1.InferenceReplica{}
-	if err := p.store.Get(ctx, client.ObjectKeyFromObject(ir), live); err != nil {
-		t.Fatal(err)
-	}
-	if live.Spec.Replicas != nil && *live.Spec.Replicas == *target {
-		return
-	}
-	live.Spec.Replicas = target
-	if err := p.store.Update(ctx, live); err != nil {
-		t.Fatal(err)
-	}
-	p.writes++
-}
 
 func TestReconcileFollowerScaleTransitions(t *testing.T) {
 	ctx := context.Background()
@@ -745,5 +721,782 @@ func TestReconcileWarnsOnceWhenNeitherSideDeclaresAMaximum(t *testing.T) {
 	}
 	if events := fakeclient.RecordedEvents(recorder); len(events) != 0 {
 		t.Fatalf("unexpected warning: %v", events)
+	}
+}
+
+// Follower counts track the scaling policy through rollouts and policy edits.
+
+func modelPath(st *modelState) string {
+	parts := make([]string, 0, len(st.path))
+	for _, mv := range st.path {
+		parts = append(parts, mv.String())
+	}
+	return strings.Join(parts, " -> ")
+}
+
+// modelShape is an anchor count with the ratio a follower tracks it at and
+// the count the ratio gives at that anchor.
+type modelShape struct {
+	anchor   int
+	ratio    string
+	follower int
+}
+
+// modelShapes are the anchor-to-follower shapes explored, the reference
+// prefill-to-decode shapes among them.
+var modelShapes = []modelShape{
+	{12, "0.666", 8}, {12, "0.667", 9}, {16, "0.5", 8}, {30, "0.333", 10},
+	{8, "1", 8}, {4, "2", 8}, {8, "0.5", 4}, {2, "0.5", 1},
+}
+
+// modelFollowerBounds are the follower's declared bounds; a max of 0 is
+// unset.
+var modelFollowerBounds = []struct{ min, max int }{{1, 0}, {2, 0}, {1, 16}, {2, 8}, {1, 4}}
+
+var modelRolls = []modelRoll{rollIdle, rollRecreate, rollSurge, rollRecreatePartitioned, rollRecreateCanary, rollSurgeCanary}
+
+// modelConfigs lists the configurations to explore: the reference shapes
+// under every roll with an external scaler on the anchor, the projector and
+// default-HPA anchors, two followers, a follower with a competing scaler,
+// a policy added mid-roll, then a seeded sample over the whole space.
+func modelConfigs(full bool) []modelConfig {
+	mk := func(shape modelShape, anchorScaler modelScaler, roll modelRoll, fmin, fmax int, router, conflict, without bool) modelConfig {
+		anchorRoll := rollIdle
+		if roll.canary() {
+			anchorRoll = roll
+		}
+		cfg := modelConfig{
+			members: []modelMember{
+				{comp: v1beta1.EngineComponent, min: shape.anchor, max: 2 * shape.anchor, scaler: anchorScaler, roll: anchorRoll},
+				{comp: v1beta1.DecoderComponent, min: fmin, max: fmax, roll: roll},
+			},
+			ratios:        map[v1beta1.ComponentType]string{v1beta1.DecoderComponent: shape.ratio},
+			ratioChoices:  modelRatioChoices,
+			startsWithout: without,
+			scales:        2, edits: 1, losses: 1, restarts: 1, lags: 1,
+			scaleDeltas: []int32{1, -1, 2, -2},
+		}
+		if router {
+			cfg.members = append(cfg.members, modelMember{comp: v1beta1.RouterComponent, min: 1, max: 8, runtimeScaler: conflict})
+			cfg.ratios[v1beta1.RouterComponent] = "0.25"
+		}
+		cfg.name = cfg.String()
+		return cfg
+	}
+	var out []modelConfig
+	for _, shape := range modelShapes[:4] {
+		for _, roll := range modelRolls[:5] {
+			for _, b := range []struct{ min, max int }{{2, 0}, {1, 16}} {
+				out = append(out, mk(shape, scalerExternal, roll, b.min, b.max, false, false, false))
+			}
+		}
+	}
+	even := modelShapes[4]
+	out = append(out,
+		mk(even, scalerNone, rollIdle, 1, 16, false, false, false),
+		mk(even, scalerNone, rollRecreateCanary, 1, 16, false, false, false),
+		mk(even, scalerDefault, rollIdle, 1, 16, false, false, false),
+		mk(even, scalerDefault, rollRecreate, 1, 16, false, false, false),
+		mk(modelShapes[0], scalerExternal, rollIdle, 2, 8, true, false, false),
+		mk(modelShapes[0], scalerExternal, rollRecreate, 2, 8, true, false, false),
+		mk(modelShapes[0], scalerExternal, rollIdle, 2, 8, true, true, false),
+		mk(modelShapes[0], scalerExternal, rollRecreate, 2, 16, false, false, true),
+		mk(modelShapes[0], scalerExternal, rollRecreateCanary, 2, 16, false, false, true),
+		mk(modelShapes[2], scalerExternal, rollSurgeCanary, 1, 16, false, false, false),
+	)
+	rng := rand.New(rand.NewSource(20261019))
+	sample := 30
+	if full {
+		sample = 100
+	}
+	scalers := []modelScaler{scalerExternal, scalerExternal, scalerDefault, scalerNone}
+	for n := 0; n < sample; n++ {
+		shape := modelShapes[rng.Intn(len(modelShapes))]
+		b := modelFollowerBounds[rng.Intn(len(modelFollowerBounds))]
+		out = append(out, mk(shape, scalers[rng.Intn(len(scalers))], modelRolls[rng.Intn(len(modelRolls))], b.min, b.max,
+			rng.Intn(4) == 0, rng.Intn(8) == 0, rng.Intn(5) == 0))
+	}
+	return out
+}
+
+// modelExplore explores every configuration keep admits and reports each
+// class of finding with the shortest path to it. count-wrong,
+// partition-wrong, waits-forever, no-fixpoint, pass-error,
+// follower-without-a-maximum, partition-lags-count and
+// released-record-wrong fail the test; held-by-follower-conflict, released-follower,
+// scale-up-creates-on-canary-revision, scale-down-removes-staged,
+// duplicate-clamped-warning, slow-settle and depth are reported only.
+func modelExplore(t *testing.T, keep func(modelConfig) bool) {
+	t.Helper()
+	full := os.Getenv("OME_SCALING_HUNT") == "full"
+	maxStates, maxDepth, runs := 40, 10, 3
+	if full {
+		maxStates, maxDepth, runs = 80, 16, 5
+	}
+	var configs []modelConfig
+	for _, cfg := range modelConfigs(full) {
+		if keep(cfg) {
+			configs = append(configs, cfg)
+		}
+	}
+	totals := map[string]int{}
+	configsWith := map[string]int{}
+	var states, passes, allRuns int
+	type example struct {
+		cfg     modelConfig
+		finding modelFinding
+	}
+	examples := map[string][]example{}
+	for n, cfg := range configs {
+		w := newModelWorld(t, cfg)
+		rep := w.explore(maxStates, maxDepth)
+		w.randomRuns(&rep, 1, runs, 3*maxDepth)
+		states += rep.states
+		passes += w.passes
+		allRuns += rep.runs
+		if full {
+			var parts []string
+			for class, c := range rep.counts {
+				parts = append(parts, fmt.Sprintf("%s=%d", class, c))
+			}
+			sort.Strings(parts)
+			t.Logf("config %d/%d [%s]: %d states, depth %d, %d passes: %s", n+1, len(configs), cfg.name, rep.states, rep.depth, w.passes, strings.Join(parts, " "))
+		}
+		for class, c := range rep.counts {
+			totals[class] += c
+			configsWith[class]++
+		}
+		for class, f := range rep.findings {
+			if len(examples[class]) < 8 {
+				examples[class] = append(examples[class], example{cfg: cfg, finding: f})
+			}
+		}
+	}
+	classes := make([]string, 0, len(totals))
+	for class := range totals {
+		classes = append(classes, class)
+	}
+	sort.Strings(classes)
+	t.Logf("%d configurations, %d states, %d random runs, %d passes", len(configs), states, allRuns, passes)
+	for _, class := range classes {
+		t.Logf("%s: %d states across %d configurations", class, totals[class], configsWith[class])
+		for _, ex := range examples[class] {
+			t.Logf("  [%s]\n    %s\n    path: %s\n    state: %s", ex.cfg.name, ex.finding.message, modelPath(ex.finding.state), ex.finding.state)
+		}
+		switch class {
+		case "count-wrong", "partition-wrong", "waits-forever", "no-fixpoint", "pass-error", "follower-without-a-maximum", "partition-lags-count", "released-record-wrong":
+			t.Errorf("%s: %d states (first: %s: %s)", class, totals[class], examples[class][0].cfg.name, examples[class][0].finding.message)
+		}
+	}
+}
+
+// TestScalingModel_FollowersReachTheirCountBesideAPlainRoll explores every
+// configuration without a canary: idle followers and followers under a
+// recreate, a surge or a partitioned roll, with the anchor scaled, the
+// policy edited and removed, bounds moved, pods lost and status writes
+// lost.
+func TestScalingModel_FollowersReachTheirCountBesideAPlainRoll(t *testing.T) {
+	modelExplore(t, func(c modelConfig) bool {
+		for _, m := range c.members {
+			if m.roll.canary() {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// TestScalingModel_FollowersReachTheirCountUnderACanaryStep explores the
+// same space with the follower and its anchor rolling under a canary group,
+// where a count change must land beside the step's partition.
+func TestScalingModel_FollowersReachTheirCountUnderACanaryStep(t *testing.T) {
+	modelExplore(t, func(c modelConfig) bool {
+		for _, m := range c.members {
+			if m.roll.canary() {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// TestScalingModel_AFollowerWithNoMaximumFollowsItsAnchor reads the
+// follower that declares minReplicas 2 and no maxReplicas, a common shape,
+// under 8 engines at a ratio of 1. No maxReplicas is no upper bound, so the
+// follower is written to 8; any other count fails.
+func TestScalingModel_AFollowerWithNoMaximumFollowsItsAnchor(t *testing.T) {
+	w := newModelWorld(t, picture(8, scalerExternal, "1", 2, 0, rollIdle, scalerDefault))
+	st, _ := w.initial()
+	decoder := st.members[1]
+	status := st.status
+	if decoder.replicas() != 8 {
+		t.Fatalf("the decoder carries %d Instances under 8 engines with no maxReplicas declared; want 8 (Ready %s)", decoder.replicas(), readyReason(status))
+	}
+	t.Logf("the decoder follows 8 engines to 8 with no maxReplicas declared (Ready %s)", readyReason(status))
+}
+
+// TestScalingModel_AFollowerCountAndItsCanaryPartitionLandWithinOnePass
+// doubles the anchor from 8 to 16 under a 25 percent step. The anchor's
+// replica carries 16 and partition 12 in one write. The decoder's replica
+// carries 16 with partition 12 in the same pass, since the coordinator
+// resolves the count before the projector runs, and the partition still
+// reads 12 after one more pass.
+func TestScalingModel_AFollowerCountAndItsCanaryPartitionLandWithinOnePass(t *testing.T) {
+	w := newModelWorld(t, picture(8, scalerExternal, "1", 1, 16, rollRecreateCanary, scalerDefault))
+	st, _ := w.initial()
+	if got := ptrText(st.members[1].partition()); got != "6" || st.members[1].replicas() != 8 {
+		t.Fatalf("before the scale the decoder carries %d Instances with partition %s; want 8 with partition 6", st.members[1].replicas(), got)
+	}
+	w.scaleAnchor(st, 0, 16)
+	if res := w.pass(st); res.err != nil {
+		t.Fatal(res.err)
+	}
+	engine, decoder := st.members[0], st.members[1]
+	if engine.replicas() != 16 || ptrText(engine.partition()) != "12" {
+		t.Fatalf("the engine carries %d Instances with partition %s; want 16 with partition 12 in one write", engine.replicas(), ptrText(engine.partition()))
+	}
+	if replicas, partition := decoder.replicas(), ptrText(decoder.partition()); replicas != 16 || partition != "12" {
+		t.Fatalf("the decoder carries %d Instances with partition %s; want 16 with partition 12 in the pass that saw the anchor move", replicas, partition)
+	}
+	t.Log("the decoder carries 16 Instances with partition 12 in the pass that saw the anchor move")
+	w.replicaControllers(st)
+	if res := w.pass(st); res.err != nil {
+		t.Fatal(res.err)
+	}
+	decoder = st.members[1]
+	if decoder.replicas() != 16 || ptrText(decoder.partition()) != "12" {
+		t.Fatalf("one pass later the decoder carries %d Instances with partition %s; want 16 with partition 12", decoder.replicas(), ptrText(decoder.partition()))
+	}
+}
+
+// TestScalingModel_AnAnchorTheProjectorScalesIsFollowedWithinTwoPasses
+// moves an anchor with no autoscaler, whose count the projector writes from
+// spec.engine.minReplicas, from 8 to 16. The coordinator reads the anchor
+// before the projectors run, so the decoder stands at 8 for the pass that
+// moved the anchor and carries 16 one pass later.
+func TestScalingModel_AnAnchorTheProjectorScalesIsFollowedWithinTwoPasses(t *testing.T) {
+	w := newModelWorld(t, picture(8, scalerNone, "1", 1, 16, rollIdle, scalerDefault))
+	st, _ := w.initial()
+	w.scaleAnchor(st, 0, 16)
+	if res := w.pass(st); res.err != nil {
+		t.Fatal(res.err)
+	}
+	if st.members[0].replicas() != 16 {
+		t.Fatalf("the engine carries %d Instances after its minReplicas moved to 16", st.members[0].replicas())
+	}
+	if st.members[1].replicas() != 8 {
+		t.Fatalf("the decoder carries %d Instances in the pass that moved the anchor; want 8 until the next pass (Ready %s)", st.members[1].replicas(), readyReason(st.status))
+	}
+	t.Logf("the decoder stands at 8 for the pass that moved the anchor (Ready %s)", readyReason(st.status))
+	w.replicaControllers(st)
+	if res := w.pass(st); res.err != nil {
+		t.Fatal(res.err)
+	}
+	if st.members[1].replicas() != 16 {
+		t.Fatalf("two passes after the anchor moved to 16 the decoder carries %d Instances", st.members[1].replicas())
+	}
+}
+
+// TestScalingModel_OneFollowerWithACompetingScalerHoldsEveryFollower
+// records the reading that one follower whose runtime declares an HPA
+// holds the other follower too: 12 engines, the decoder at 0.666 and the
+// router at 0.25 with a runtime HPA; the decoder stays at its minimum 2
+// instead of 8 and the status says FollowerAutoscalerConflict.
+func TestScalingModel_OneFollowerWithACompetingScalerHoldsEveryFollower(t *testing.T) {
+	cfg := picture(12, scalerExternal, "0.666", 2, 16, rollIdle, scalerDefault)
+	cfg.members = append(cfg.members, modelMember{comp: v1beta1.RouterComponent, min: 1, max: 8, runtimeScaler: true})
+	cfg.ratios[v1beta1.RouterComponent] = "0.25"
+	cfg.name = cfg.String()
+	w := newModelWorld(t, cfg)
+	st, findings := w.initial()
+	if reason := readyReason(st.status); reason != "FollowerAutoscalerConflict" {
+		t.Fatalf("Ready reason %q; want FollowerAutoscalerConflict", reason)
+	}
+	if st.members[1].replicas() != 2 {
+		t.Fatalf("the decoder carries %d Instances; the known reading holds it at its minimum 2 while the router's scaler conflicts", st.members[1].replicas())
+	}
+	for _, f := range findings {
+		if f.class == "count-wrong" {
+			t.Fatal(f.message)
+		}
+		t.Logf("%s: %s", f.class, f.message)
+	}
+}
+
+// TestScalingModel_SwappingAnchorAndFollowerHandsTheNewAnchorToTheDefaultHPA
+// records what an edit that makes the follower the anchor does: 8 engines
+// with no autoscaler (the projector writes their count) and 8 decoders
+// following at 1. After the swap the engine follows the decoder at 1 and
+// both stay at 8, and the decoder's replica carries the default HPA again,
+// whose bounds are its declared [1, 16]; from here the HPA, not the
+// operator's spec, decides the pair's size. An anchor with an External
+// autoscaler cannot be swapped, because admission requires a follower's
+// autoscaler to be None.
+func TestScalingModel_SwappingAnchorAndFollowerHandsTheNewAnchorToTheDefaultHPA(t *testing.T) {
+	w := newModelWorld(t, picture(8, scalerNone, "1", 1, 16, rollIdle, scalerDefault))
+	st, _ := w.initial()
+	if st.members[1].scalerClass() != v1beta1.AutoscalerNone || st.members[1].replicas() != 8 {
+		t.Fatalf("before the swap the decoder carries %d Instances with autoscaler %q; want 8 with None", st.members[1].replicas(), st.members[1].scalerClass())
+	}
+	next, findings := w.apply(st, modelMove{kind: "anchor-swap"})
+	for _, f := range findings {
+		if f.class == "count-wrong" || f.class == "no-fixpoint" {
+			t.Fatal(f.message)
+		}
+		t.Logf("%s: %s", f.class, f.message)
+	}
+	engine, decoder := next.members[0], next.members[1]
+	if engine.replicas() != 8 || decoder.replicas() != 8 {
+		t.Fatalf("after the swap the engine carries %d and the decoder %d Instances; want 8 and 8", engine.replicas(), decoder.replicas())
+	}
+	if decoder.scalerClass() != v1beta1.AutoscalerHPA || engine.scalerClass() != v1beta1.AutoscalerNone {
+		t.Fatalf("after the swap the decoder carries autoscaler %q and the engine %q; want HPA and None", decoder.scalerClass(), engine.scalerClass())
+	}
+	if reason := readyReason(next.status); reason != "Applied" {
+		t.Fatalf("Ready reason %q after the swap; want Applied", reason)
+	}
+	t.Logf("the swap settled in %d passes with policy %s", next.settledIn, next.policy)
+}
+
+// Scaling status and warnings reflect the current followers and their bounds.
+
+func allNative() map[v1beta1.ComponentType]constants.DeploymentModeType {
+	return map[v1beta1.ComponentType]constants.DeploymentModeType{
+		v1beta1.EngineComponent: constants.OMENative, v1beta1.DecoderComponent: constants.OMENative, v1beta1.RouterComponent: constants.OMENative,
+	}
+}
+
+func countReason(events []string, reason string) int {
+	n := 0
+	for _, e := range events {
+		if strings.Contains(e, reason) {
+			n++
+		}
+	}
+	return n
+}
+
+// The decoder follows an engine with no maximum on either side while the
+// router follower cannot be coordinated (skipped as RawDeployment, or not
+// yet projected). The unbounded warning fires once over three passes, and
+// the Ready message keeps the note so the next pass sees it.
+func TestReconcileUnboundedWarningFiresOnceWhileAnotherFollowerCannotFollow(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		routerMode constants.DeploymentModeType
+		reason     string
+	}{
+		{"router skipped as RawDeployment", constants.RawDeployment, "InvalidPolicy"},
+		{"router not yet projected", constants.OMENative, "FollowerUnavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "serving"}}
+			engine := projectedReplica(parent, v1beta1.EngineComponent, 8, v1beta1.AutoscalerExternal)
+			decoder := projectedReplica(parent, v1beta1.DecoderComponent, 2, "")
+			store := fakeclient.New(t, fakeclient.WithObjects(engine, decoder))
+			projector := &projection{store: store}
+			components := map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec{
+				v1beta1.EngineComponent:  {MinReplicas: ptr.To(2)},
+				v1beta1.DecoderComponent: {MinReplicas: ptr.To(2)},
+				v1beta1.RouterComponent:  {MinReplicas: ptr.To(1)},
+			}
+			modes := allNative()
+			modes[v1beta1.RouterComponent] = tc.routerMode
+			policy := proportionalPolicy("1")
+			policy.Proportional.Ratios[v1beta1.RouterComponent] = resource.MustParse("0.5")
+			recorder := record.NewFakeRecorder(16)
+			for i := 0; i < 3; i++ {
+				pass(t, store, projector, recorder, parent, policy, components, modes, decoder)
+			}
+			condition := readyCondition(t, parent)
+			if condition.Reason != tc.reason || !strings.Contains(condition.Message, "no maxReplicas") {
+				t.Fatalf("Ready must read %s and keep the unbounded note: %+v", tc.reason, condition)
+			}
+			if n := countReason(fakeclient.RecordedEvents(recorder), "ScalingFollowerUnbounded"); n != 1 {
+				t.Fatalf("ScalingFollowerUnbounded fired %d times over 3 passes, want 1", n)
+			}
+		})
+	}
+}
+
+// Engine 8 anchors a decoder held to 4 by its maxReplicas. The anchor loses
+// its desired count for one pass. Status keeps anchorDesired 8 and the
+// decoder entry through the hold, and the clamp warning does not fire again
+// when the anchor comes back with the same count.
+func TestReconcileAnchorHoldKeepsTheLastCountsAndTheClampWarnsOnce(t *testing.T) {
+	ctx := context.Background()
+	parent := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "serving"}}
+	engine := projectedReplica(parent, v1beta1.EngineComponent, 8, v1beta1.AutoscalerExternal)
+	decoder := projectedReplica(parent, v1beta1.DecoderComponent, 2, "")
+	store := fakeclient.New(t, fakeclient.WithObjects(engine, decoder))
+	projector := &projection{store: store}
+	components := map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec{
+		v1beta1.EngineComponent:  {MinReplicas: ptr.To(2), MaxReplicas: 10},
+		v1beta1.DecoderComponent: {MinReplicas: ptr.To(1), MaxReplicas: 4},
+	}
+	policy := proportionalPolicy("1")
+	recorder := record.NewFakeRecorder(16)
+	run := func() {
+		t.Helper()
+		pass(t, store, projector, recorder, parent, policy, components, allNative(), decoder)
+	}
+	setAnchor := func(replicas *int32) {
+		t.Helper()
+		live := &v1beta1.InferenceReplica{}
+		if err := store.Get(ctx, client.ObjectKeyFromObject(engine), live); err != nil {
+			t.Fatal(err)
+		}
+		live.Spec.Replicas = replicas
+		if err := store.Update(ctx, live); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run()
+	if n := countReason(fakeclient.RecordedEvents(recorder), "ScalingTargetClamped"); n != 1 {
+		t.Fatalf("first pass: %d clamp warnings, want 1", n)
+	}
+
+	setAnchor(nil)
+	run()
+	status := parent.Status.ScalingPolicy
+	condition := readyCondition(t, parent)
+	if condition.Reason != "AnchorUnavailable" {
+		t.Fatalf("want AnchorUnavailable, got %+v", condition)
+	}
+	if status.AnchorDesired != 8 || len(status.Followers) != 1 || status.Followers[0].Target != 4 || !status.Followers[0].Clamped {
+		t.Fatalf("hold must keep anchorDesired 8 and the decoder held at 4: %+v", status)
+	}
+	if !strings.Contains(condition.Message, "bounded to 4") {
+		t.Fatalf("hold must keep the clamp note: %q", condition.Message)
+	}
+
+	setAnchor(ptr.To(int32(8)))
+	run()
+	if n := countReason(fakeclient.RecordedEvents(recorder), "ScalingTargetClamped"); n != 0 {
+		t.Fatalf("clamp warning fired %d times again after the hold for an unchanged clamp", n)
+	}
+}
+
+// A follower that picks up its own scaler holds every follower. Status keeps
+// the last counts through that hold too, and the conflict warning still
+// fires once.
+func TestReconcileFollowerConflictHoldKeepsTheLastCounts(t *testing.T) {
+	ctx := context.Background()
+	parent := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "serving"}}
+	engine := projectedReplica(parent, v1beta1.EngineComponent, 6, v1beta1.AutoscalerExternal)
+	decoder := projectedReplica(parent, v1beta1.DecoderComponent, 2, "")
+	store := fakeclient.New(t, fakeclient.WithObjects(engine, decoder))
+	projector := &projection{store: store}
+	components := map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec{
+		v1beta1.EngineComponent:  {MinReplicas: ptr.To(1), MaxReplicas: 10},
+		v1beta1.DecoderComponent: {MinReplicas: ptr.To(1)},
+	}
+	policy := proportionalPolicy("0.5")
+	recorder := record.NewFakeRecorder(16)
+	run := func() {
+		t.Helper()
+		pass(t, store, projector, recorder, parent, policy, components, allNative(), decoder)
+	}
+	run()
+	live := &v1beta1.InferenceReplica{}
+	if err := store.Get(ctx, client.ObjectKeyFromObject(decoder), live); err != nil {
+		t.Fatal(err)
+	}
+	live.Spec.Autoscaler = &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerHPA}
+	if err := store.Update(ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	fakeclient.RecordedEvents(recorder)
+	run()
+	run()
+	status := parent.Status.ScalingPolicy
+	if readyCondition(t, parent).Reason != "FollowerAutoscalerConflict" {
+		t.Fatalf("want FollowerAutoscalerConflict: %+v", status.Conditions)
+	}
+	if status.AnchorDesired != 6 || len(status.Followers) != 1 || status.Followers[0].Target != 3 {
+		t.Fatalf("conflict hold must keep anchorDesired 6 and the decoder target 3: %+v", status)
+	}
+	if n := countReason(fakeclient.RecordedEvents(recorder), "FollowerAutoscalerConflict"); n != 1 {
+		t.Fatalf("conflict warning fired %d times over 2 passes, want 1", n)
+	}
+}
+
+// heldWorld is an engine at 8 anchoring a decoder held to 4 by its
+// maxReplicas, with helpers to move the anchor and change the decoder's
+// scaler between passes.
+type heldWorld struct {
+	t        *testing.T
+	store    client.Client
+	parent   *v1beta1.InferenceService
+	engine   *v1beta1.InferenceReplica
+	decoder  *v1beta1.InferenceReplica
+	recorder *record.FakeRecorder
+	run      func()
+}
+
+func newHeldWorld(t *testing.T) *heldWorld {
+	parent := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "serving"}}
+	engine := projectedReplica(parent, v1beta1.EngineComponent, 8, v1beta1.AutoscalerExternal)
+	decoder := projectedReplica(parent, v1beta1.DecoderComponent, 2, "")
+	store := fakeclient.New(t, fakeclient.WithObjects(engine, decoder))
+	projector := &projection{store: store}
+	components := map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec{
+		v1beta1.EngineComponent:  {MinReplicas: ptr.To(1), MaxReplicas: 20},
+		v1beta1.DecoderComponent: {MinReplicas: ptr.To(1), MaxReplicas: 4},
+	}
+	policy := proportionalPolicy("1")
+	w := &heldWorld{t: t, store: store, parent: parent, engine: engine, decoder: decoder,
+		recorder: record.NewFakeRecorder(64)}
+	w.run = func() {
+		t.Helper()
+		pass(t, store, projector, w.recorder, parent, policy, components, allNative(), decoder)
+	}
+	return w
+}
+
+func (w *heldWorld) update(obj *v1beta1.InferenceReplica, change func(*v1beta1.InferenceReplica)) {
+	w.t.Helper()
+	live := &v1beta1.InferenceReplica{}
+	if err := w.store.Get(context.Background(), client.ObjectKeyFromObject(obj), live); err != nil {
+		w.t.Fatal(err)
+	}
+	change(live)
+	if err := w.store.Update(context.Background(), live); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *heldWorld) setAnchor(replicas *int32) {
+	w.t.Helper()
+	w.update(w.engine, func(ir *v1beta1.InferenceReplica) { ir.Spec.Replicas = replicas })
+}
+
+func (w *heldWorld) setDecoderScaler(class v1beta1.AutoscalerClass) {
+	w.t.Helper()
+	w.update(w.decoder, func(ir *v1beta1.InferenceReplica) {
+		ir.Spec.Autoscaler = &v1beta1.ComponentAutoscaler{Class: class}
+	})
+}
+
+// requireSnapshotAt8 checks that status shows the counts of the last pass
+// before the hold: anchor 8, decoder held at 4, and the clamp note.
+func (w *heldWorld) requireSnapshotAt8(reason string) {
+	w.t.Helper()
+	status := w.parent.Status.ScalingPolicy
+	condition := readyCondition(w.t, w.parent)
+	if condition.Reason != reason {
+		w.t.Fatalf("want %s, got %+v", reason, condition)
+	}
+	if status.AnchorDesired != 8 || len(status.Followers) != 1 ||
+		status.Followers[0].Target != 4 || !status.Followers[0].Clamped {
+		w.t.Fatalf("hold must show anchorDesired 8 beside the decoder held at 4: anchorDesired=%d followers=%+v",
+			status.AnchorDesired, status.Followers)
+	}
+	for _, want := range []string{heldCountsNote, "bounded to 4 Instances by its maxReplicas (the ratio asks for 8)"} {
+		if !strings.Contains(condition.Message, want) {
+			w.t.Fatalf("hold message must carry %q: %q", want, condition.Message)
+		}
+	}
+}
+
+// The decoder, held to 4 while the engine asks for 8, gets its own HPA; the
+// engine then moves to 2 during the hold. Status keeps showing the engine at
+// 8 beside the decoder at 4, and the conflict warning fires once.
+func TestReconcileConflictHoldWhileTheAnchorMoves(t *testing.T) {
+	w := newHeldWorld(t)
+	w.run()
+	w.setDecoderScaler(v1beta1.AutoscalerHPA)
+	fakeclient.RecordedEvents(w.recorder)
+	w.run()
+	w.setAnchor(ptr.To(int32(2)))
+	w.run()
+	w.run()
+	w.run()
+	if n := countReason(fakeclient.RecordedEvents(w.recorder), "FollowerAutoscalerConflict"); n != 1 {
+		t.Errorf("conflict warning fired %d times over 4 hold passes, want 1", n)
+	}
+	w.requireSnapshotAt8("FollowerAutoscalerConflict")
+}
+
+// The engine moves on every pass of a conflict hold. Each pass shows the
+// same snapshot from before the hold and the warning fires once. When the
+// decoder's scaler is removed, status shows the fresh counts and the clamp
+// warning does not fire again.
+func TestReconcileConflictHoldKeepsOneSnapshotThenRecovers(t *testing.T) {
+	w := newHeldWorld(t)
+	w.run()
+	if n := countReason(fakeclient.RecordedEvents(w.recorder), "ScalingTargetClamped"); n != 1 {
+		t.Fatalf("first pass: %d clamp warnings, want 1", n)
+	}
+	w.setDecoderScaler(v1beta1.AutoscalerHPA)
+	for _, anchor := range []int32{8, 2, 5, 3, 12, 1} {
+		w.setAnchor(ptr.To(anchor))
+		w.run()
+		w.requireSnapshotAt8("FollowerAutoscalerConflict")
+	}
+	events := fakeclient.RecordedEvents(w.recorder)
+	if n := countReason(events, "FollowerAutoscalerConflict"); n != 1 {
+		t.Fatalf("conflict warning fired %d times over 6 hold passes, want 1: %v", n, events)
+	}
+	if n := countReason(events, "ScalingTargetClamped"); n != 0 {
+		t.Fatalf("clamp warning fired %d times during the hold", n)
+	}
+
+	w.setAnchor(ptr.To(int32(3)))
+	w.setDecoderScaler(v1beta1.AutoscalerNone)
+	w.run()
+	status := w.parent.Status.ScalingPolicy
+	entry := followerEntry(t, w.parent)
+	if status.AnchorDesired != 3 || entry.Target != 3 || entry.Clamped {
+		t.Fatalf("recovery must show fresh counts (anchor 3, decoder target 3, not clamped): anchorDesired=%d entry=%+v",
+			status.AnchorDesired, entry)
+	}
+	if message := readyCondition(t, w.parent).Message; strings.Contains(message, heldCountsNote) || strings.Contains(message, "bounded to") {
+		t.Fatalf("recovery message must drop the hold and clamp notes: %q", message)
+	}
+
+	w.setAnchor(ptr.To(int32(8)))
+	w.run()
+	w.run()
+	events = fakeclient.RecordedEvents(w.recorder)
+	if n := countReason(events, "ScalingTargetClamped"); n != 1 {
+		t.Fatalf("a new clamp after recovery warns once, got %d: %v", n, events)
+	}
+	if n := countReason(events, "FollowerAutoscalerConflict"); n != 0 {
+		t.Fatalf("conflict warning fired %d times after the scaler was removed", n)
+	}
+}
+
+// Recovering from a conflict hold at the count the hold showed keeps the
+// clamp unchanged, so the clamp warning does not fire again.
+func TestReconcileConflictHoldRecoveryAtTheSameCountDoesNotRewarnTheClamp(t *testing.T) {
+	w := newHeldWorld(t)
+	w.run()
+	w.setDecoderScaler(v1beta1.AutoscalerHPA)
+	w.setAnchor(ptr.To(int32(2)))
+	w.run()
+	w.run()
+	w.setAnchor(ptr.To(int32(8)))
+	w.setDecoderScaler(v1beta1.AutoscalerNone)
+	fakeclient.RecordedEvents(w.recorder)
+	w.run()
+	if n := countReason(fakeclient.RecordedEvents(w.recorder), "ScalingTargetClamped"); n != 0 {
+		t.Fatalf("clamp warning fired %d times after the hold for an unchanged clamp", n)
+	}
+	if entry := followerEntry(t, w.parent); entry.Target != 4 || !entry.Clamped {
+		t.Fatalf("decoder must be held at 4 again: %+v", entry)
+	}
+}
+
+// The engine loses its desired count for several passes. Every pass of the
+// AnchorUnavailable hold shows the same snapshot from before the hold.
+func TestReconcileAnchorUnavailableHoldKeepsTheSnapshot(t *testing.T) {
+	w := newHeldWorld(t)
+	w.run()
+	w.setAnchor(nil)
+	for i := 0; i < 3; i++ {
+		w.run()
+		w.requireSnapshotAt8("AnchorUnavailable")
+	}
+}
+
+// An HPA or KEDA anchor always has a maximum: with maxReplicas unset it is
+// its minimum. A follower of such an anchor is bounded, so no unbounded
+// warning or note appears.
+func TestReconcileScalerAnchorWithoutMaxReplicasIsBounded(t *testing.T) {
+	for _, class := range []v1beta1.AutoscalerClass{v1beta1.AutoscalerHPA, v1beta1.AutoscalerKEDA} {
+		t.Run(string(class), func(t *testing.T) {
+			parent := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "serving"}}
+			engine := projectedReplica(parent, v1beta1.EngineComponent, 2, class)
+			decoder := projectedReplica(parent, v1beta1.DecoderComponent, 2, "")
+			store := fakeclient.New(t, fakeclient.WithObjects(engine, decoder))
+			projector := &projection{store: store}
+			components := map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec{
+				v1beta1.EngineComponent:  {MinReplicas: ptr.To(2)},
+				v1beta1.DecoderComponent: {MinReplicas: ptr.To(1)},
+			}
+			recorder := record.NewFakeRecorder(16)
+			pass(t, store, projector, recorder, parent, proportionalPolicy("1"), components, allNative(), decoder)
+			if n := countReason(fakeclient.RecordedEvents(recorder), "ScalingFollowerUnbounded"); n != 0 {
+				t.Fatalf("unbounded warning for a %s anchor whose maximum is its minimum 2", class)
+			}
+			if message := readyCondition(t, parent).Message; strings.Contains(message, "no maxReplicas") {
+				t.Fatalf("unexpected unbounded note: %q", message)
+			}
+		})
+	}
+}
+
+// The engine at 8 anchors the decoder, held to 4 by its maxReplicas, and the
+// router at ratio 0.5 with no maxReplicas on either side. The policy then
+// drops the router or changes its ratio in the same pass the engine loses its
+// desired count. The hold keeps the decoder's last counts and its note, and
+// lists neither a router entry nor a router note under the new policy.
+func TestReconcileHeldStatusListsOnlyCurrentFollowers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*v1beta1.ScalingPolicy)
+	}{
+		{"router removed from the ratios", func(p *v1beta1.ScalingPolicy) {
+			delete(p.Proportional.Ratios, v1beta1.RouterComponent)
+		}},
+		{"router ratio changed", func(p *v1beta1.ScalingPolicy) {
+			p.Proportional.Ratios[v1beta1.RouterComponent] = resource.MustParse("0.25")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "serving"}}
+			engine := projectedReplica(parent, v1beta1.EngineComponent, 8, v1beta1.AutoscalerExternal)
+			decoder := projectedReplica(parent, v1beta1.DecoderComponent, 4, "")
+			router := projectedReplica(parent, v1beta1.RouterComponent, 4, "")
+			store := fakeclient.New(t, fakeclient.WithObjects(engine, decoder, router))
+			projector := &projection{store: store}
+			components := map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec{
+				v1beta1.EngineComponent:  {MinReplicas: ptr.To(1)},
+				v1beta1.DecoderComponent: {MinReplicas: ptr.To(1), MaxReplicas: 4},
+				v1beta1.RouterComponent:  {MinReplicas: ptr.To(1)},
+			}
+			policy := proportionalPolicy("1")
+			policy.Proportional.Ratios[v1beta1.RouterComponent] = resource.MustParse("0.5")
+			recorder := record.NewFakeRecorder(16)
+			pass(t, store, projector, recorder, parent, policy, components, allNative(), decoder)
+			if n := len(parent.Status.ScalingPolicy.Followers); n != 2 {
+				t.Fatalf("first pass: %d follower entries, want decoder and router", n)
+			}
+			routerNote := unboundedNote(v1beta1.RouterComponent, v1beta1.EngineComponent)
+			if !strings.Contains(readyCondition(t, parent).Message, routerNote) {
+				t.Fatalf("first pass must carry the router note: %q", readyCondition(t, parent).Message)
+			}
+
+			live := &v1beta1.InferenceReplica{}
+			if err := store.Get(context.Background(), client.ObjectKeyFromObject(engine), live); err != nil {
+				t.Fatal(err)
+			}
+			live.Spec.Replicas = nil
+			if err := store.Update(context.Background(), live); err != nil {
+				t.Fatal(err)
+			}
+			tc.change(policy)
+			pass(t, store, projector, recorder, parent, policy, components, allNative(), decoder)
+
+			status := parent.Status.ScalingPolicy
+			condition := readyCondition(t, parent)
+			if condition.Reason != "AnchorUnavailable" {
+				t.Fatalf("want AnchorUnavailable, got %+v", condition)
+			}
+			if status.AnchorDesired != 8 || len(status.Followers) != 1 ||
+				status.Followers[0].Component != v1beta1.DecoderComponent ||
+				status.Followers[0].Target != 4 || !status.Followers[0].Clamped {
+				t.Fatalf("hold must show anchorDesired 8 and only the decoder held at 4: anchorDesired=%d followers=%+v",
+					status.AnchorDesired, status.Followers)
+			}
+			if !strings.Contains(condition.Message, "decoder target is bounded to 4") {
+				t.Fatalf("hold must keep the decoder note: %q", condition.Message)
+			}
+			if strings.Contains(condition.Message, routerNote) {
+				t.Fatalf("hold must drop the router note: %q", condition.Message)
+			}
+		})
 	}
 }

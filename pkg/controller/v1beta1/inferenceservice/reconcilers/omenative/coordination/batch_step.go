@@ -752,7 +752,7 @@ func partitionHeldRows(ir *v1beta1.InferenceReplica, rows []v1beta1.OMENativeIns
 // against its desired count, capped by the group's surge budget, the way the
 // surge gate resolves it. Zero when the replica records no count.
 func resolveSurgeStep(ir *v1beta1.InferenceReplica, pacing v1beta1.CoordinationPacing) (desired, step int32) {
-	desired = effectiveDesiredReplicas(ir)
+	desired = EffectiveDesiredReplicas(ir)
 	if desired <= 0 {
 		return 0, 0
 	}
@@ -765,12 +765,9 @@ func resolveSurgeStep(ir *v1beta1.InferenceReplica, pacing v1beta1.CoordinationP
 	return desired, step
 }
 
-// effectiveDesiredReplicas is the count the replica's workload runs toward:
-// spec.replicas, held at the placement replica limit while a placement surge
-// pause defers growth, the cap desiredFromIR applies. An autoscaler can raise
-// spec.replicas above the limit, and no Instance is created for the excess,
-// so a batch counted against it could never settle. Zero when unresolved.
-func effectiveDesiredReplicas(ir *v1beta1.InferenceReplica) int32 {
+// EffectiveDesiredReplicas counts the requested instances that placement allows the replica to create.
+// A replica with no requested count contributes zero.
+func EffectiveDesiredReplicas(ir *v1beta1.InferenceReplica) int32 {
 	if ir == nil || ir.Spec.Replicas == nil || *ir.Spec.Replicas <= 0 {
 		return 0
 	}

@@ -15,6 +15,10 @@ scheduler:
   # 55 characters so chart-generated Service names remain valid.
   name: ome-scheduler
 
+  # Empty selects by API server version at render time. For offline rendering,
+  # set this to the build for the actual cluster: "1.35" (1.35/1.36) or "1.37".
+  binaryVersion: ""
+
   image:
     repository: ome-scheduler
     tag: latest

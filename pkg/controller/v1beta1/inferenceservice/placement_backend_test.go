@@ -288,22 +288,6 @@ func TestPlacementBackendReconcile(t *testing.T) {
 	}
 }
 
-// pendingPolicyWarnings drains the recorder and counts the warnings about a
-// marked service that has no execution policy yet.
-func pendingPolicyWarnings(recorder *record.FakeRecorder) int {
-	count := 0
-	for {
-		select {
-		case event := <-recorder.Events:
-			if strings.Contains(event, "PlacementExecutionPending") {
-				count++
-			}
-		default:
-			return count
-		}
-	}
-}
-
 func TestPlacementBackendConditionWrites(t *testing.T) {
 	for _, tt := range []struct {
 		name                            string

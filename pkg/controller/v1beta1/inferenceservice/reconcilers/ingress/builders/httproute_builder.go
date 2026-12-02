@@ -25,13 +25,6 @@ const (
 	RouterComponent   = "router"
 	DecoderComponent  = "decoder"
 	TopLevelComponent = "toplevel"
-
-	// Fallback backend ports used only when the component's Service can't
-	// be resolved (e.g. early reconcile before the Service exists). The
-	// authoritative port is the component Service's first port.
-	EngineDefaultPort  int32 = 30000
-	DecoderDefaultPort int32 = 30000
-	RouterDefaultPort  int32 = 30080
 )
 
 // HTTPRouteBuilder builds Gateway API HTTPRoute resources
@@ -43,9 +36,7 @@ type HTTPRouteBuilder struct {
 	pathService   interfaces.PathService
 }
 
-// NewHTTPRouteBuilder creates a new HTTPRoute builder. The client resolves
-// each component's real backend port from its Service; it may be nil, in
-// which case the default port consts are used.
+// NewHTTPRouteBuilder builds routes using the port each backend Service declares.
 func NewHTTPRouteBuilder(c client.Client, ingressConfig *controllerconfig.IngressConfig, isvcConfig *controllerconfig.InferenceServicesConfig,
 	domainService interfaces.DomainService, pathService interfaces.PathService) interfaces.HTTPRouteBuilder {
 	return &HTTPRouteBuilder{
@@ -55,13 +46,6 @@ func NewHTTPRouteBuilder(c client.Client, ingressConfig *controllerconfig.Ingres
 		domainService: domainService,
 		pathService:   pathService,
 	}
-}
-
-// resolveServicePort returns the named Service's first port, falling back
-// to defaultPort when the Service can't be resolved. This matches the
-// port OME sets on the component Service (its runner's containerPort).
-func (b *HTTPRouteBuilder) resolveServicePort(ctx context.Context, namespace, serviceName string, defaultPort int32) int32 {
-	return isvcutils.ResolveServicePort(ctx, b.client, namespace, serviceName, defaultPort)
 }
 
 func (b *HTTPRouteBuilder) BuildHTTPRoute(ctx context.Context, isvc *v1beta1.InferenceService, componentType string) (client.Object, error) {
@@ -266,29 +250,29 @@ func (b *HTTPRouteBuilder) addIsvcHeaders(name string, namespace string) gateway
 	}
 }
 
-// componentBackendRefs renders the backends of one Component's route from the
-// traffic targets its rollout engine publishes on status.components.<c>.traffic:
-// one weighted backendRef per target, on the per-revision Service the target
-// names, so the percentages in status and the weights the gateway applies are
-// one value. A Component that publishes no targets routes to its aggregate
-// Service alone, unweighted. A target's port is its own Service's port; while
-// that Service cannot be read, the Component's port stands in.
-func (b *HTTPRouteBuilder) componentBackendRefs(ctx context.Context, isvc *v1beta1.InferenceService, component v1beta1.ComponentType,
-	serviceName string, port int32,
-) []gatewayapiv1.HTTPBackendRef {
+// componentBackendRefs uses each receiving Service's declared port. With no
+// weighted targets the aggregate Service receives the component's traffic.
+func (b *HTTPRouteBuilder) componentBackendRefs(ctx context.Context, isvc *v1beta1.InferenceService, component v1beta1.ComponentType, serviceName string) ([]gatewayapiv1.HTTPBackendRef, error) {
 	targets := isvc.Status.Components[component].Traffic
 	refs := make([]gatewayapiv1.HTTPBackendRef, 0, len(targets))
 	for _, target := range targets {
 		if target.RevisionName == "" || target.Percent <= 0 {
 			continue
 		}
-		targetPort := b.resolveServicePort(ctx, isvc.Namespace, target.RevisionName, port)
-		refs = append(refs, serviceBackendRef(target.RevisionName, isvc.Namespace, targetPort, ptr.To(target.Percent)))
+		port, err := isvcutils.ResolveServicePort(ctx, b.client, isvc.Namespace, target.RevisionName)
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, serviceBackendRef(target.RevisionName, isvc.Namespace, port, ptr.To(target.Percent)))
 	}
-	if len(refs) == 0 {
-		return []gatewayapiv1.HTTPBackendRef{serviceBackendRef(serviceName, isvc.Namespace, port, nil)}
+	if len(refs) > 0 {
+		return refs, nil
 	}
-	return refs
+	port, err := isvcutils.ResolveServicePort(ctx, b.client, isvc.Namespace, serviceName)
+	if err != nil {
+		return nil, err
+	}
+	return []gatewayapiv1.HTTPBackendRef{serviceBackendRef(serviceName, isvc.Namespace, port, nil)}, nil
 }
 
 // serviceBackendRef is one Service backend of a route rule; a nil weight
@@ -298,7 +282,7 @@ func serviceBackendRef(serviceName, namespace string, port int32, weight *int32)
 		BackendRef: gatewayapiv1.BackendRef{
 			BackendObjectReference: gatewayapiv1.BackendObjectReference{
 				Kind:      ptr.To(gatewayapiv1.Kind(constants.ServiceKind)),
-				Name:      gatewayapiv1.ObjectName(serviceName),
+				Name:      gatewayapiv1.ObjectName(constants.ServiceObjectName(serviceName)),
 				Namespace: (*gatewayapiv1.Namespace)(&namespace),
 				Port:      (*gatewayapiv1.PortNumber)(&port),
 			},
@@ -348,10 +332,13 @@ func (b *HTTPRouteBuilder) buildEngineHTTPRoute(ctx context.Context, isvc *v1bet
 		timeout = toGatewayAPIDuration(*isvc.Spec.Engine.TimeoutSeconds)
 	}
 
-	port := b.resolveServicePort(ctx, isvc.Namespace, engineName, EngineDefaultPort)
+	refs, err := b.componentBackendRefs(ctx, isvc, v1beta1.EngineComponent, engineName)
+	if err != nil {
+		return nil, err
+	}
 	routeMatch := []gatewayapiv1.HTTPRouteMatch{b.createPathPrefixMatch(prefix)}
 	httpRouteRules := []gatewayapiv1.HTTPRouteRule{
-		b.createHTTPRouteRule(routeMatch, filters, b.componentBackendRefs(ctx, isvc, v1beta1.EngineComponent, engineName, port), timeout),
+		b.createHTTPRouteRule(routeMatch, filters, refs, timeout),
 	}
 
 	return b.buildHTTPRouteResource(isvc, engineName, httpRouteRules)
@@ -371,10 +358,13 @@ func (b *HTTPRouteBuilder) buildRouterHTTPRoute(ctx context.Context, isvc *v1bet
 		timeout = toGatewayAPIDuration(*isvc.Spec.Router.TimeoutSeconds)
 	}
 
-	port := b.resolveServicePort(ctx, isvc.Namespace, routerName, RouterDefaultPort)
+	refs, err := b.componentBackendRefs(ctx, isvc, v1beta1.RouterComponent, routerName)
+	if err != nil {
+		return nil, err
+	}
 	routeMatch := []gatewayapiv1.HTTPRouteMatch{b.createPathPrefixMatch(prefix)}
 	httpRouteRules := []gatewayapiv1.HTTPRouteRule{
-		b.createHTTPRouteRule(routeMatch, filters, b.componentBackendRefs(ctx, isvc, v1beta1.RouterComponent, routerName, port), timeout),
+		b.createHTTPRouteRule(routeMatch, filters, refs, timeout),
 	}
 
 	return b.buildHTTPRouteResource(isvc, constants.RouterServiceName(isvc.Name), httpRouteRules)
@@ -394,10 +384,13 @@ func (b *HTTPRouteBuilder) buildDecoderHTTPRoute(ctx context.Context, isvc *v1be
 		timeout = toGatewayAPIDuration(*isvc.Spec.Decoder.TimeoutSeconds)
 	}
 
-	port := b.resolveServicePort(ctx, isvc.Namespace, decoderName, DecoderDefaultPort)
+	refs, err := b.componentBackendRefs(ctx, isvc, v1beta1.DecoderComponent, decoderName)
+	if err != nil {
+		return nil, err
+	}
 	routeMatch := []gatewayapiv1.HTTPRouteMatch{b.createPathPrefixMatch(prefix)}
 	httpRouteRules := []gatewayapiv1.HTTPRouteRule{
-		b.createHTTPRouteRule(routeMatch, filters, b.componentBackendRefs(ctx, isvc, v1beta1.DecoderComponent, decoderName, port), timeout),
+		b.createHTTPRouteRule(routeMatch, filters, refs, timeout),
 	}
 
 	return b.buildHTTPRouteResource(isvc, constants.DecoderServiceName(isvc.Name), httpRouteRules)
@@ -411,13 +404,11 @@ func (b *HTTPRouteBuilder) buildTopLevelHTTPRoute(ctx context.Context, isvc *v1b
 	// Component's traffic targets.
 	var backendComponent v1beta1.ComponentType
 	var serviceName string
-	var port int32
 	var timeout *gatewayapiv1.Duration
 
 	if irprojector.RoleDeclared(isvc, v1beta1.RouterComponent) {
 		backendComponent = v1beta1.RouterComponent
 		serviceName = constants.RouterServiceName(isvc.Name)
-		port = b.resolveServicePort(ctx, isvc.Namespace, serviceName, RouterDefaultPort)
 		timeout = b.defaultTimeout()
 		if isvc.Spec.Router != nil && isvc.Spec.Router.TimeoutSeconds != nil {
 			timeout = toGatewayAPIDuration(*isvc.Spec.Router.TimeoutSeconds)
@@ -433,17 +424,20 @@ func (b *HTTPRouteBuilder) buildTopLevelHTTPRoute(ctx context.Context, isvc *v1b
 		// Engine-architecture post-Predictor world.
 		backendComponent = v1beta1.EngineComponent
 		serviceName = constants.EngineServiceName(isvc.Name)
-		port = b.resolveServicePort(ctx, isvc.Namespace, serviceName, EngineDefaultPort)
 		timeout = b.defaultTimeout()
 		if isvc.Spec.Engine != nil && isvc.Spec.Engine.TimeoutSeconds != nil {
 			timeout = toGatewayAPIDuration(*isvc.Spec.Engine.TimeoutSeconds)
 		}
 	}
 
+	refs, err := b.componentBackendRefs(ctx, isvc, backendComponent, serviceName)
+	if err != nil {
+		return nil, err
+	}
 	prefix := b.pathPrefix(isvc, isvc.Name)
 	routeMatch := []gatewayapiv1.HTTPRouteMatch{b.createPathPrefixMatch(prefix)}
 	httpRouteRules := []gatewayapiv1.HTTPRouteRule{
-		b.createHTTPRouteRule(routeMatch, filters, b.componentBackendRefs(ctx, isvc, backendComponent, serviceName, port), timeout),
+		b.createHTTPRouteRule(routeMatch, filters, refs, timeout),
 	}
 	if irprojector.RoleDeclared(isvc, v1beta1.RouterComponent) {
 		if rule, ok := b.capacityEndpointRule(ctx, isvc, serviceName, timeout); ok {

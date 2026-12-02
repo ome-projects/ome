@@ -82,12 +82,6 @@ func TestManager_SetClientTuning_RoundTrips(t *testing.T) {
 	assert.Equal(t, 7*time.Second, got.PerCallTimeout)
 }
 
-// --- CacheOptions -----------------------------------------------------------
-
-func isvcGK() schema.GroupKind {
-	return schema.GroupKind{Group: "ome.io", Kind: "InferenceService"}
-}
-
 func TestCacheOptions_EnabledOnlyWhenKindsPresent(t *testing.T) {
 	assert.False(t, CacheOptions{}.enabled(), "empty options must not enable caching")
 	assert.False(t, CacheOptions{CachedKinds: sets.New[schema.GroupKind]()}.enabled(),

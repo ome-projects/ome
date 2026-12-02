@@ -2,15 +2,23 @@ package inferencereplica
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"maps"
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -276,4 +284,303 @@ func TestConsumeReleaseHeld_LeavesInstanceRowsUntouched(t *testing.T) {
 	g.Expect(fresh.Status.InstanceStatuses).To(gomega.Equal(before), "no Instance row is written by the release")
 	g.Expect(ir.Status.InstanceStatuses).To(gomega.Equal(before), "the in-memory mirror keeps every row as it was")
 	assertAnnotationConsumed(t, g, c, ir)
+}
+
+// Releasing a held revision records an answer for each request.
+
+const releaseEventPrefix = "InferenceReplica default/llama-engine component=engine: "
+
+const releasedMessage = releaseEventPrefix + "Held retryBlock for revision llama-engine-aaaaaaaa removed at operator request (ome.io/release-held-revision annotation)"
+
+type releaseRequestCall struct {
+	verb   string
+	events int
+}
+
+type releaseRequestTest struct {
+	capturingRecorder
+	calls           []releaseRequestCall
+	statusError     error
+	annotationError error
+}
+
+// observe records each API call with the number of events that came before it.
+func (test *releaseRequestTest) observe(base client.WithWatch) client.Client {
+	return interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(requestContext context.Context, underlying client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			test.calls = append(test.calls, releaseRequestCall{"get", len(test.events)})
+			return underlying.Get(requestContext, key, object, options...)
+		},
+		SubResourceUpdate: func(requestContext context.Context, underlying client.Client, resource string, object client.Object, options ...client.SubResourceUpdateOption) error {
+			test.calls = append(test.calls, releaseRequestCall{resource, len(test.events)})
+			if test.statusError != nil {
+				return test.statusError
+			}
+			return underlying.SubResource(resource).Update(requestContext, object, options...)
+		},
+		Update: func(requestContext context.Context, underlying client.WithWatch, object client.Object, options ...client.UpdateOption) error {
+			test.calls = append(test.calls, releaseRequestCall{"update", len(test.events)})
+			if test.annotationError != nil {
+				return test.annotationError
+			}
+			return underlying.Update(requestContext, object, options...)
+		},
+	})
+}
+
+// prepare puts a held block, a waiting retry and the current revision on the same replica.
+func (test *releaseRequestTest) prepare(t *testing.T, value string, absent bool) (*Reconciler, client.Client, *v1beta1.InferenceReplica) {
+	t.Helper()
+	replica := releaseIR(value)
+	if absent {
+		delete(replica.Annotations, constants.ReleaseHeldRevisionAnnotationKey)
+	}
+	replica.Status.UpdateRevision = "llama-engine-cccccccc"
+	replica.Status.RetryBlocks = append(replica.Status.RetryBlocks, v1beta1.RetryBlock{
+		TargetRevision: replica.Status.UpdateRevision, State: v1beta1.RetryBlockRetryInProgress,
+	})
+	r, base, _, ir := newReleaseFixture(t, replica)
+	r.Client = test.observe(base.(client.WithWatch))
+	r.APIReader = r.Client
+	r.Recorder = test
+	return r, base, ir
+}
+
+// checkReleaseCopies checks what both the next pass and the rest of this pass can see.
+func checkReleaseCopies(t *testing.T, base client.Client, ir *v1beta1.InferenceReplica, status *v1beta1.InferenceReplicaStatus, annotations map[string]string) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	stored := &v1beta1.InferenceReplica{}
+	g.Expect(base.Get(t.Context(), client.ObjectKeyFromObject(ir), stored)).To(gomega.Succeed())
+	for _, replica := range []*v1beta1.InferenceReplica{stored, ir} {
+		g.Expect(replica.Status).To(gomega.Equal(*status))
+		g.Expect(replica.Annotations).To(gomega.Equal(annotations))
+	}
+}
+
+type releaseRequestAnswer struct {
+	name           string
+	value          string
+	absent         bool
+	parent         bool
+	noRecorder     bool
+	historyLimit   *int32
+	firstRemaining int
+	reason         string
+	message        string
+	calls          []releaseRequestCall
+}
+
+// TestReleaseHeldRequestAnswers checks which requests write status and where each answer is recorded.
+func TestReleaseHeldRequestAnswers(t *testing.T) {
+	release := []releaseRequestCall{{"get", 0}, {"status", 0}, {"get", 1}, {"update", 1}}
+	skip := []releaseRequestCall{{"get", 1}, {"update", 1}}
+	const skipped = "RetryBlockReleaseSkipped"
+	for _, answer := range []releaseRequestAnswer{
+		{name: "release a held block by hash", value: "aaaaaaaa", parent: true, firstRemaining: 1, reason: "RetryBlockReleased", message: releasedMessage, calls: release},
+		{name: "keep the current revision at zero history", value: "llama-engine-aaaaaaaa", historyLimit: ptr.To[int32](0), firstRemaining: 2, reason: "RetryBlockReleased", message: releasedMessage, calls: release},
+		{name: "keep a block in backoff", value: "bbbbbbbb", reason: skipped, message: releaseEventPrefix + "retryBlock for revision llama-engine-bbbbbbbb is Backoff, not Held; nothing to release", calls: skip},
+		{name: "keep a retry in progress", value: "cccccccc", parent: true, reason: skipped, message: releaseEventPrefix + "retryBlock for revision llama-engine-cccccccc is RetryInProgress, not Held; nothing to release", calls: skip},
+		{name: "answer an unknown revision", value: "unknown", parent: true, reason: skipped, message: releaseEventPrefix + `release requested for revision "unknown" but no retryBlock exists for it; nothing to release`, calls: skip},
+		{name: "answer an empty value", reason: skipped, message: releaseEventPrefix + `release requested for revision "" but no retryBlock exists for it; nothing to release`, calls: skip},
+		{name: "quote a malformed value", value: "aa\n\"", reason: skipped, message: releaseEventPrefix + `release requested for revision "aa\n\"" but no retryBlock exists for it; nothing to release`, calls: skip},
+		{name: "ignore an absent annotation", absent: true},
+		{name: "release without a recorder", value: "aaaaaaaa", noRecorder: true, firstRemaining: 1, calls: []releaseRequestCall{{"get", 0}, {"status", 0}, {"get", 0}, {"update", 0}}},
+	} {
+		t.Run(answer.name, answer.check)
+	}
+}
+
+// check compares the answer with the expected status, event and sequence of API calls.
+func (answer releaseRequestAnswer) check(t *testing.T) {
+	g := gomega.NewWithT(t)
+	test := &releaseRequestTest{}
+	r, base, ir := test.prepare(t, answer.value, answer.absent)
+	var parent *v1beta1.InferenceService
+	target := client.Object(ir)
+	if answer.parent {
+		parent = migrationParent(nil, false)
+		target = parent
+	}
+	if answer.noRecorder {
+		r.Recorder = nil
+	}
+	status := ir.Status.DeepCopy()
+	status.RetryBlocks = status.RetryBlocks[answer.firstRemaining:]
+	annotations := maps.Clone(ir.Annotations)
+	delete(annotations, constants.ReleaseHeldRevisionAnnotationKey)
+	requeue, err := r.consumeReleaseHeldRequest(t.Context(), r.Log, ir, parent, answer.historyLimit)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(requeue).To(gomega.BeFalse())
+	g.Expect(test.calls).To(gomega.Equal(answer.calls))
+	var events []capturedEvent
+	if answer.reason != "" {
+		events = []capturedEvent{{object: target, kind: "Normal", reason: answer.reason, message: answer.message}}
+	}
+	g.Expect(test.events).To(gomega.Equal(events))
+	checkReleaseCopies(t, base, ir, status, annotations)
+}
+
+func TestReleaseHeldRequestKeepsEarlierHeldRevision(t *testing.T) {
+	replica := releaseIR("bbbbbbbb")
+	replica.Status.RetryBlocks[1].State = v1beta1.RetryBlockHeld
+	reconciler, stored, _, ir := newReleaseFixture(t, replica)
+	wantStatus := ir.Status.DeepCopy()
+	wantStatus.RetryBlocks = wantStatus.RetryBlocks[:1]
+	wantAnnotations := maps.Clone(ir.Annotations)
+	delete(wantAnnotations, constants.ReleaseHeldRevisionAnnotationKey)
+
+	requeue, err := reconciler.consumeReleaseHeldRequest(t.Context(), reconciler.Log, ir, nil, nil)
+	assertions := gomega.NewWithT(t)
+	assertions.Expect(err).To(gomega.Succeed())
+	assertions.Expect(requeue).To(gomega.BeFalse())
+	checkReleaseCopies(t, stored, ir, wantStatus, wantAnnotations)
+}
+
+// TestReleaseHeldRequestAfterRefusedStatusWrite checks that a failed removal leaves the request for the next pass.
+func TestReleaseHeldRequestAfterRefusedStatusWrite(t *testing.T) {
+	g := gomega.NewWithT(t)
+	test := &releaseRequestTest{statusError: errors.New("status write refused")}
+	r, base, ir := test.prepare(t, "aaaaaaaa", false)
+	before := ir.DeepCopy()
+	requeue, err := r.consumeReleaseHeldRequest(t.Context(), r.Log, ir, nil, nil)
+	g.Expect(err).To(gomega.MatchError("release Held retry block (rev=llama-engine-aaaaaaaa): update IR status: status write refused"))
+	g.Expect(errors.Is(err, test.statusError)).To(gomega.BeTrue())
+	g.Expect(requeue).To(gomega.BeFalse())
+	g.Expect(test.calls).To(gomega.Equal([]releaseRequestCall{{"get", 0}, {"status", 0}}))
+	g.Expect(test.events).To(gomega.BeEmpty())
+	checkReleaseCopies(t, base, ir, &before.Status, before.Annotations)
+}
+
+func TestReleaseHeldRequestAppliesPositiveHistoryLimit(t *testing.T) {
+	replica := releaseIR("aaaaaaaa")
+	replica.Status.UpdateRevision = "llama-engine-cccccccc"
+	replica.Status.RetryBlocks = append(replica.Status.RetryBlocks,
+		v1beta1.RetryBlock{TargetRevision: replica.Status.UpdateRevision, State: v1beta1.RetryBlockRetryInProgress},
+		v1beta1.RetryBlock{TargetRevision: "llama-engine-dddddddd", State: v1beta1.RetryBlockBackoff},
+	)
+	reconciler, stored, _, ir := newReleaseFixture(t, replica)
+	wantStatus := ir.Status.DeepCopy()
+	wantStatus.RetryBlocks = wantStatus.RetryBlocks[2:]
+	wantAnnotations := maps.Clone(ir.Annotations)
+	delete(wantAnnotations, constants.ReleaseHeldRevisionAnnotationKey)
+
+	requeue, err := reconciler.consumeReleaseHeldRequest(t.Context(), reconciler.Log, ir, nil, ptr.To[int32](1))
+	assertions := gomega.NewWithT(t)
+	assertions.Expect(err).To(gomega.Succeed())
+	assertions.Expect(requeue).To(gomega.BeFalse())
+	checkReleaseCopies(t, stored, ir, wantStatus, wantAnnotations)
+}
+
+// TestReleaseHeldRequestAfterRefusedAnnotationWrite delivers the request again after only the status write succeeds.
+func TestReleaseHeldRequestAfterRefusedAnnotationWrite(t *testing.T) {
+	g := gomega.NewWithT(t)
+	test := &releaseRequestTest{annotationError: errors.New("annotation write refused")}
+	r, base, ir := test.prepare(t, "aaaaaaaa", false)
+	status := ir.Status.DeepCopy()
+	status.RetryBlocks = status.RetryBlocks[1:]
+	annotations := maps.Clone(ir.Annotations)
+	requeue, err := r.consumeReleaseHeldRequest(t.Context(), r.Log, ir, nil, nil)
+	g.Expect(err).To(gomega.MatchError("delete consumed release-held annotation: annotation write refused"))
+	g.Expect(errors.Is(err, test.annotationError)).To(gomega.BeTrue())
+	g.Expect(requeue).To(gomega.BeFalse())
+	g.Expect(test.calls).To(gomega.Equal([]releaseRequestCall{{"get", 0}, {"status", 0}, {"get", 1}, {"update", 1}}))
+	g.Expect(test.events).To(gomega.Equal([]capturedEvent{{object: ir, kind: "Normal", reason: "RetryBlockReleased", message: releasedMessage}}))
+	checkReleaseCopies(t, base, ir, status, annotations)
+
+	next := &v1beta1.InferenceReplica{}
+	g.Expect(base.Get(t.Context(), client.ObjectKeyFromObject(ir), next)).To(gomega.Succeed())
+	test.calls, test.annotationError = nil, nil
+	requeue, err = r.consumeReleaseHeldRequest(t.Context(), r.Log, next, nil, nil)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(requeue).To(gomega.BeFalse())
+	g.Expect(test.calls).To(gomega.Equal([]releaseRequestCall{{"get", 2}, {"update", 2}}))
+	g.Expect(test.events).To(gomega.HaveLen(2))
+	g.Expect(test.events[1]).To(gomega.Equal(capturedEvent{object: next, kind: "Normal", reason: "RetryBlockReleaseSkipped",
+		message: releaseEventPrefix + `release requested for revision "aaaaaaaa" but no retryBlock exists for it; nothing to release`}))
+	delete(annotations, constants.ReleaseHeldRevisionAnnotationKey)
+	checkReleaseCopies(t, base, next, status, annotations)
+}
+
+func TestReleaseHeldRequestReadsLatestReplica(t *testing.T) {
+	assertions := gomega.NewWithT(t)
+	reconciler, stored, _, ir := newReleaseFixture(t, releaseIR("aaaaaaaa"))
+	cache, _ := newCountingStatusClient(t, 0, ir.DeepCopy())
+	reconciler.Client = &staleReadingClient{Client: stored, reader: cache}
+	latest := ir.DeepCopy()
+	latest.Annotations["example.com/note"] = "added after the first read"
+	assertions.Expect(stored.Update(t.Context(), latest)).To(gomega.Succeed())
+
+	requeue, err := reconciler.consumeReleaseHeldRequest(t.Context(), reconciler.Log, ir, nil, nil)
+	assertions.Expect(err).To(gomega.Succeed())
+	assertions.Expect(requeue).To(gomega.BeFalse())
+	assertions.Expect(stored.Get(t.Context(), client.ObjectKeyFromObject(ir), latest)).To(gomega.Succeed())
+	assertions.Expect(latest.Annotations).To(gomega.HaveKeyWithValue("example.com/note", "added after the first read"))
+	assertions.Expect(latest.Annotations).NotTo(gomega.HaveKey(constants.ReleaseHeldRevisionAnnotationKey))
+	assertions.Expect(latest.Status.RetryBlocks).To(gomega.Equal(ir.Status.RetryBlocks))
+	assertions.Expect(latest.Status.RetryBlocks).To(gomega.HaveLen(1))
+	assertions.Expect(latest.Status.RetryBlocks[0].TargetRevision).To(gomega.Equal("llama-engine-bbbbbbbb"))
+}
+
+// TestReleaseHeldRequestRequeuesAfterAnnotationConflicts checks the one answer that asks for another pass.
+func TestReleaseHeldRequestRequeuesAfterAnnotationConflicts(t *testing.T) {
+	g := gomega.NewWithT(t)
+	test := &releaseRequestTest{annotationError: apierrors.NewConflict(v1beta1.Resource("inferencereplicas"), "llama-engine", errors.New("concurrent write"))}
+	r, base, ir := test.prepare(t, "aaaaaaaa", false)
+	annotations := maps.Clone(ir.Annotations)
+	status := ir.Status.DeepCopy()
+	status.RetryBlocks = status.RetryBlocks[1:]
+	requeue, err := r.consumeReleaseHeldRequest(t.Context(), r.Log, ir, nil, nil)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(requeue).To(gomega.BeTrue())
+	want := []releaseRequestCall{{"get", 0}, {"status", 0}}
+	for range retry.DefaultRetry.Steps {
+		want = append(want, releaseRequestCall{"get", 1}, releaseRequestCall{"update", 1})
+	}
+	g.Expect(test.calls).To(gomega.Equal(want))
+	g.Expect(test.events).To(gomega.Equal([]capturedEvent{{object: ir, kind: "Normal", reason: "RetryBlockReleased", message: releasedMessage}}))
+	checkReleaseCopies(t, base, ir, status, annotations)
+}
+
+type releaseRequestLog struct {
+	Message  string `json:"msg"`
+	Revision string `json:"revision"`
+	State    string `json:"state"`
+}
+
+func TestReleaseHeldRequestLogsEachAnswerBeforeItsEvent(t *testing.T) {
+	released := releaseRequestLog{Message: "Held RetryBlock released at operator request", Revision: "llama-engine-aaaaaaaa"}
+	for _, answer := range []struct {
+		name       string
+		value      string
+		priorCalls int
+		noRecorder bool
+		want       releaseRequestLog
+	}{
+		{"held", "aaaaaaaa", 2, false, released},
+		{"in backoff", "bbbbbbbb", 0, false, releaseRequestLog{Message: "RetryBlock release requested for a non-Held block; consuming as no-op", Revision: "llama-engine-bbbbbbbb", State: "Backoff"}},
+		{"missing", "missing", 0, false, releaseRequestLog{Message: "RetryBlock release requested for a revision with no block; consuming as no-op", Revision: "missing"}},
+		{"without a recorder", "aaaaaaaa", 2, true, released},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			assertions := gomega.NewWithT(t)
+			observed := &releaseRequestTest{}
+			reconciler, _, ir := observed.prepare(t, answer.value, false)
+			if answer.noRecorder {
+				reconciler.Recorder = nil
+			}
+			var entries []releaseRequestLog
+			logger := funcr.NewJSON(func(line string) {
+				var entry releaseRequestLog
+				assertions.Expect(json.Unmarshal([]byte(line), &entry)).To(gomega.Succeed())
+				entries = append(entries, entry)
+				assertions.Expect(observed.calls).To(gomega.HaveLen(answer.priorCalls))
+				assertions.Expect(observed.events).To(gomega.BeEmpty())
+			}, funcr.Options{})
+
+			_, err := reconciler.consumeReleaseHeldRequest(t.Context(), logger, ir, nil, nil)
+			assertions.Expect(err).To(gomega.Succeed())
+			assertions.Expect(entries).To(gomega.Equal([]releaseRequestLog{answer.want}))
+		})
+	}
 }

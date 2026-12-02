@@ -79,18 +79,12 @@ func persistMigrationHistory(ctx context.Context, deps workload.Deps, input work
 // written and the record closed, in that order, so a crash in the tail
 // re-runs steps that are safe to repeat.
 //
-// The revision the pair records is decided once, when the pair is
-// written, and carried as the target revision of both rows' operations:
-// the roll's target when the roll could take the source (a target the
-// source does not run, the Component not paused, the target's retry
-// record not holding, the partition not holding the Instance), so the
-// Instance is built once and the roll finds it done; otherwise the
-// operations name no revision and the surge runs what the source runs.
-// A target that moves after the pair is written does not retarget the
-// surge.
+// The move builds the rollout target when the rollout admits the source. Otherwise it builds
+// the source's version. A failed probe that lasts through the grace can trigger a retry
+// within the same deadline while every destination pod still has no serving condition.
 //
-// A multi-pod Instance moves as a whole: the surge copies the source's
-// runner layout and worker template from the revision the pair records; a gang
+// A multi-pod Instance moves as a whole. The selected version supplies the
+// worker count and template for the destination. A gang
 // surge waits one pass after its rows are written so the PodGroup pass
 // creates the surge's PodGroup before the gang's pods render; the node
 // to leave is the member the request names, else the routable member's;
@@ -137,6 +131,7 @@ func Migrate(ctx context.Context, deps workload.Deps, input workload.ReconcileIn
 		move.resumeCompletionTail,
 		move.endOnSurgeThatCannotStart,
 		move.confirmPairBeforeEffects,
+		move.retryUnreadyDestination,
 		move.resolveSurgeRevision,
 		move.finishWhenSourceIsGone,
 		move.planSurge,
@@ -592,6 +587,10 @@ func (m *migrationPass) rollTakesSource() bool {
 	if m.source == nil || m.target == nil || m.source.RunningRevision == "" || m.source.RunningRevision == m.target.Name {
 		return false
 	}
+	return m.rollAdmitsMoveRevision()
+}
+
+func (m *migrationPass) rollAdmitsMoveRevision() bool {
 	return rollTargetOpen(m.input, m.plan, m.target) && planGateAdmits(m.input) && !RollHeldIndices(m.input, m.plan, m.target)[m.sourceIdx]
 }
 
@@ -817,12 +816,8 @@ func (m *migrationPass) confirmPairBeforeEffects(ctx context.Context) (bool, err
 	return !confirmed, nil
 }
 
-// resolveSurgeRevision reads the revision the pair records
-// (replacementRevisionName) and its stored template, leader and worker
-// templates alike: the roll's target for a move admitted while the roll
-// could take the source, else the source's running revision, since a
-// move on its own changes placement, not the template. A source with no
-// recorded revision yet waits.
+// resolveSurgeRevision loads the stored leader and worker templates for the
+// version the move selected. The destination waits when they are unavailable.
 func (m *migrationPass) resolveSurgeRevision(ctx context.Context) (bool, error) {
 	rev, payload, err := storedRevisionAndSpec(ctx, m.deps, m.input, m.replacementRevisionName())
 	if err != nil {
@@ -847,13 +842,8 @@ func (m *migrationPass) finishWhenSourceIsGone(ctx context.Context) (bool, error
 	return m.finish(ctx)
 }
 
-// planSurge describes the surge Instance: the source's runner layout
-// (one pod, or a leader with its workers), the node exclusions the
-// source carries, and the overlay that keeps the surge off the node the
-// move leaves and draws it toward the nodes the request names. The
-// template is the stored one of the source's revision, so the surge
-// carries only the template keys that revision records, whatever the
-// current template added since.
+// planSurge builds the destination from its stored template. The source's
+// node exclusions and the move's placement rules apply to the new pods.
 func (m *migrationPass) planSurge(context.Context) (bool, error) {
 	tmpl, err := templateFromPayload(m.input, m.target, m.surgeRevision.Name, m.surgePayload)
 	if err != nil {
@@ -872,26 +862,28 @@ func (m *migrationPass) planSurge(context.Context) (bool, error) {
 	return false, nil
 }
 
-// surgeLayout mirrors the source's runner layout and node exclusions
-// from its plan entry. After the promote the plan releases the source's
-// index, so a tail pass may find no source entry; the surge's own entry
-// carries the same layout, so a gang keeps its shape instead of
-// collapsing to one pod. A single-pod surge is one "default" pod.
+// The selected version supplies the worker count even before the destination has a plan entry.
+// The source supplies the node exclusions for recorded relocations.
 func (m *migrationPass) surgeLayout() ([]workload.RunnerPlan, []workload.NodeExclusion) {
-	runners := []workload.RunnerPlan{{Name: "default", Size: 1}}
+	runners := []workload.RunnerPlan{{Name: workload.RunnerDefault, Size: 1}}
 	var excludedNodes []workload.NodeExclusion
-	if source := planInstance(m.plan, m.sourceIdx); source != nil {
+	entry := planInstance(m.plan, m.sourceIdx)
+	if entry != nil {
 		// Later requests wait for this move to finish. Its copy still avoids recorded relocations.
-		for _, exclusion := range source.ExcludedNodes {
+		for _, exclusion := range entry.ExcludedNodes {
 			if !exclusion.EveryRevision {
 				excludedNodes = append(excludedNodes, exclusion)
 			}
 		}
-		if m.gang {
-			runners = append([]workload.RunnerPlan(nil), source.Runners...)
-		}
-	} else if surge := planInstance(m.plan, m.surgeIdx); m.gang && surge != nil {
-		runners = append([]workload.RunnerPlan(nil), surge.Runners...)
+	}
+	if !m.gang {
+		return runners, excludedNodes
+	}
+	if surge := planInstance(m.plan, m.surgeIdx); surge != nil {
+		entry = surge
+	}
+	if entry != nil {
+		runners = slices.Clone(m.plan.RunnersFor(*entry, query.RevisionOf(m.surgeRevision).Name()))
 	}
 	return runners, excludedNodes
 }
@@ -925,20 +917,28 @@ func (m *migrationPass) overlayConflicts(podSpec, workerPodSpec *corev1.PodSpec)
 
 // Reject a move that takes a member off its only permitted node before creating the copy.
 func (m *migrationPass) checkTemplatePlacement(ctx context.Context, podSpec, workerPodSpec *corev1.PodSpec) (bool, error) {
+	tmpl := podTemplate{podSpec: podSpec, workerPodSpec: workerPodSpec}
+	requires, err := m.placementRequiresSource(ctx, tmpl, m.deps.Reader())
+	if err != nil || !requires {
+		return false, err
+	}
+	return m.rejectPlacement(ctx, podSpec, workerPodSpec)
+}
+
+func (m *migrationPass) placementRequiresSource(ctx context.Context, tmpl podTemplate, reader client.Reader) (bool, error) {
 	if m.req.FromNode == "" {
 		return false, nil
 	}
-	if m.overlayConflicts(podSpec, workerPodSpec) {
-		return m.rejectPlacement(ctx, podSpec, workerPodSpec)
+	if m.overlayConflicts(tmpl.podSpec, tmpl.workerPodSpec) {
+		return true, nil
 	}
-	tmpl := podTemplate{podSpec: podSpec, workerPodSpec: workerPodSpec}
-	choices, err := tmpl.memberNodeChoices(ctx, m.deps.Reader(), m.gang, nil)
+	choices, err := tmpl.memberNodeChoices(ctx, reader, m.gang, nil)
 	if err != nil {
 		return false, err
 	}
 	for _, allowed := range choices {
 		if len(allowed) == 1 && allowed.Has(m.req.FromNode) {
-			return m.rejectPlacement(ctx, podSpec, workerPodSpec)
+			return true, nil
 		}
 	}
 	return false, nil
@@ -1028,11 +1028,8 @@ func (m *migrationPass) freeSurgePodNames(ctx context.Context) (bool, error) {
 	return holding, nil
 }
 
-// createSurgePods creates the surge pods that are missing, from the
-// stored template of the source's revision, once the surge's
-// expectations are settled, and ends the pass. The expectations are the
-// surge's, not the source's, so surge creates and source deletes are
-// counted apart. The pass goes on only when every surge pod exists.
+// createSurgePods builds missing members on the destination's selected version.
+// The move tracks these creates separately from source deletes and waits for all members.
 func (m *migrationPass) createSurgePods(ctx context.Context) (bool, error) {
 	existing := query.IndexPodsByName(m.surgePods)
 	missing := make([]podTarget, 0, len(m.surgePodNames))
@@ -1118,6 +1115,24 @@ func (m *migrationPass) waitForSurge(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
+// Any serving condition means the pod may have carried traffic between observations.
+// A terminating member still holds its place.
+func (m *migrationPass) destinationFailedReadiness() bool {
+	if !m.ownsDestinationPods() {
+		return false
+	}
+	failed := false
+	for _, pod := range m.surgePods {
+		if podHasServingCondition(pod) || pod.DeletionTimestamp != nil {
+			return false
+		}
+		if evidence.PodRunningNotReady(pod) && evidence.ContainersUnreadyPastGrace(pod, m.input.Now(), m.input.StuckPodGrace) {
+			failed = true
+		}
+	}
+	return failed
+}
+
 // recordSurgeReady waits until the surge is in rotation and available,
 // the gates the expiry pass shares (surgeTailGatesPassed), confirms the
 // pair, and moves the record to SurgeReady.
@@ -1128,6 +1143,9 @@ func (m *migrationPass) recordSurgeReady(ctx context.Context) (bool, error) {
 	}
 	if !ready {
 		return m.waitOnReplacement(ctx)
+	}
+	if !m.sourceCanLeaveRotation() {
+		return true, nil
 	}
 	confirmed, err := confirmMigrationDrainPair(ctx, m.input, m.source, m.surge, m.requestUUID, m.surgeIdx, m.surgeRevision.Name, len(m.sourcePods) == 0)
 	if err != nil {
@@ -1140,6 +1158,17 @@ func (m *migrationPass) recordSurgeReady(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("Migrate: record Phase=SurgeReady (uuid=%s): %w", m.requestUUID, err)
 	}
 	return false, nil
+}
+
+// A peer can still need the source after a replacement on a different version starts serving.
+func (m *migrationPass) sourceCanLeaveRotation() bool {
+	if m.source == nil || m.source.RunningRevision == m.surgeRevision.Name || len(m.sourcePods) == 0 {
+		return true
+	}
+	if m.input.DrainGateForRevision != nil {
+		m.input.DrainGate = m.input.DrainGateForRevision(m.surgeRevision)
+	}
+	return drainAdmitted(m.input, m.sourcePods, m.surgeRevision.Name)
 }
 
 // recordSurgeWait updates the message only while the same replacement is starting.

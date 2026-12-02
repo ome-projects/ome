@@ -3,6 +3,7 @@ package lws
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -832,4 +833,121 @@ func TestCreateLWSTemplatesCarryDeclaredAndOMEAnnotationsOnly(t *testing.T) {
 		assert.False(t, ok, "a service annotation the Component does not declare reached the %s template: %q", name, value)
 	}
 	assert.Equal(t, "1", set.Annotations["editor.example.com/write-counter"], "the LeaderWorkerSet's own metadata keeps the service annotation")
+}
+
+// The leader and worker templates follow the configured annotation prefixes.
+
+func ownAnnotations() map[string]string {
+	return map[string]string{
+		"rdma.ome.io/auto-inject":          "true",
+		"runtime.ome.io/shm-profile":       "default",
+		"ome.io/inject-model-init":         "true",
+		"ome.io/inject-fine-tuned-adapter": "adapter-a",
+		"ome.io/inject-serving-sidecar":    "true",
+	}
+}
+
+func TestCreateLWSTemplatesFollowTheConfiguredPrefixes(t *testing.T) {
+	annotations := listedAnnotations()
+	maps.Copy(annotations, map[string]string{"editor.example.com/write-counter": "1", "scrape.example.com/port": "8080"})
+	// templates builds the set under the given list and returns its two pod
+	// templates.
+	templates := func(prefixes []string) lws.LeaderWorkerTemplate {
+		componentMeta := metav1.ObjectMeta{
+			Name: "service-engine", Namespace: "team-a",
+			Labels:      map[string]string{"app": "service-engine"},
+			Annotations: maps.Clone(annotations),
+		}
+		podSpec := func() *corev1.PodSpec {
+			return &corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "example.com/serving:v1"}}}
+		}
+		return createLWS(podSpec(), podSpec(), 7, &v1beta1.ComponentExtensionSpec{}, componentMeta, prefixes).Spec.LeaderWorkerTemplate
+	}
+
+	absent := templates(nil)
+	assert.Equal(t, ownAnnotations(), absent.LeaderTemplate.Annotations, "with no configured prefix the leader template carries OME's own five only")
+	assert.Equal(t, ownAnnotations(), absent.WorkerTemplate.Annotations, "with no configured prefix the worker template carries OME's own five only")
+
+	added := templates([]string{"scrape.example.com/"})
+	want := ownAnnotations()
+	want["scrape.example.com/port"] = "8080"
+	assert.Equal(t, want, added.LeaderTemplate.Annotations, "the leader template gains the key under the configured prefix")
+	assert.Equal(t, want, added.WorkerTemplate.Annotations, "the worker template gains the key under the configured prefix")
+}
+
+func TestReconcileRewritesTheLeaderWorkerSetWhenThePrefixListChanges(t *testing.T) {
+	scheme := runtime.NewScheme()
+	assert.NoError(t, lws.AddToScheme(scheme))
+	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+	key := types.NamespacedName{Name: constants.LWSName("service-engine"), Namespace: "team-a"}
+	// reconcile runs one pass under the given list and returns the two pod
+	// templates and the version of the stored set.
+	reconcile := func(prefixes []string) (lws.LeaderWorkerTemplate, string) {
+		componentMeta := metav1.ObjectMeta{
+			Name: "service-engine", Namespace: "team-a",
+			Labels:      map[string]string{"app": "service-engine"},
+			Annotations: listedAnnotations(),
+		}
+		podSpec := func() *corev1.PodSpec {
+			return &corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "example.com/serving:v1"}}}
+		}
+		_, err := NewLWSReconciler(cl, scheme, podSpec(), podSpec(), 7, &v1beta1.ComponentExtensionSpec{}, componentMeta, prefixes).Reconcile()
+		assert.NoError(t, err)
+		stored := &lws.LeaderWorkerSet{}
+		assert.NoError(t, cl.Get(context.TODO(), key, stored))
+		return stored.Spec.LeaderWorkerTemplate, stored.ResourceVersion
+	}
+
+	listed, listedVersion := reconcile(testingutils.ShippedPodOnlyAnnotationPrefixes(t))
+	assert.Equal(t, listedAnnotations(), listed.LeaderTemplate.Annotations, "under the chart's list the leader template carries all nine")
+
+	absent, absentVersion := reconcile(nil)
+	assert.Equal(t, ownAnnotations(), absent.LeaderTemplate.Annotations, "with no configured prefix the leader template carries OME's own five only")
+	assert.Equal(t, ownAnnotations(), absent.WorkerTemplate.Annotations, "with no configured prefix the worker template carries OME's own five only")
+	assert.NotEqual(t, listedVersion, absentVersion, "the changed templates are written")
+
+	back, backVersion := reconcile(testingutils.ShippedPodOnlyAnnotationPrefixes(t))
+	assert.Equal(t, listedAnnotations(), back.LeaderTemplate.Annotations, "the list's return writes all nine back")
+	assert.NotEqual(t, absentVersion, backVersion, "the changed templates are written again")
+}
+
+// The leader and worker templates carry the listed annotations.
+
+// listedAnnotations includes one key for each shipped prefix and each of OME's pod settings.
+func listedAnnotations() map[string]string {
+	return map[string]string{
+		"k8s.grafana.com/scrape":           "true",
+		"loki.grafana.com/scrape":          "true",
+		"prometheus.io/scrape":             "true",
+		"networking.gke.io/interfaces":     `[{"interfaceName":"eth0"}]`,
+		"rdma.ome.io/auto-inject":          "true",
+		"runtime.ome.io/shm-profile":       "default",
+		"ome.io/inject-model-init":         "true",
+		"ome.io/inject-fine-tuned-adapter": "adapter-a",
+		"ome.io/inject-serving-sidecar":    "true",
+	}
+}
+
+func TestCreateLWSTemplatesCarryEveryListedEntry(t *testing.T) {
+	const anotherScrapeKey = "prometheus.io/scheme"
+	listed := listedAnnotations()
+	listed[anotherScrapeKey] = "https"
+	annotations := maps.Clone(listed)
+	maps.Copy(annotations, map[string]string{"editor.example.com/write-counter": "1", "scrape.example.com/port": "8080"})
+	componentMeta := metav1.ObjectMeta{
+		Name: "service-engine", Namespace: "team-a",
+		Labels:      map[string]string{"app": "service-engine"},
+		Annotations: maps.Clone(annotations),
+	}
+	podSpec := func() *corev1.PodSpec {
+		return &corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "example.com/serving:v1"}}}
+	}
+
+	set := createLWS(podSpec(), podSpec(), 7, &v1beta1.ComponentExtensionSpec{}, componentMeta, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
+
+	templates := set.Spec.LeaderWorkerTemplate
+	assert.Equal(t, listed, templates.LeaderTemplate.Annotations, "the leader template carries the listed annotations and no other")
+	delete(listed, "prometheus.io/scrape")
+	assert.Equal(t, listed, templates.WorkerTemplate.Annotations, "the worker template carries the same without the scrape switch")
+	assert.Equal(t, annotations, set.Annotations, "the LeaderWorkerSet's own metadata keeps every annotation")
 }

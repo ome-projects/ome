@@ -47,6 +47,7 @@ func NewRouter(deps *ComponentDeps, in ComponentInputs, routerSpec *v1beta1.Rout
 			ScrapeConfig:              scrapeConfig(&base),
 			Log:                       base.Log,
 			PodOnlyAnnotationPrefixes: deps.Config.PodOnlyPrefixes(),
+			DeployConfig:              deps.DeployConfig,
 			AutoscalerDefaults:        deps.AutoscalerDefaults,
 		},
 	}

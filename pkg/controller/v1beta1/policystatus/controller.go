@@ -103,38 +103,42 @@ func SetupWithManager[P client.Object](mgr ctrl.Manager, name string, kind Kind[
 		Complete(r)
 }
 
+// Reconcile reports the policy's readiness and how many components or rollout groups reference it.
 func (r *Reconciler[P]) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	policy, err := r.readPolicy(ctx, req.NamespacedName)
+	if err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	attached, err := r.countReferences(ctx, policy)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	changed, result, err := r.buildStatus(policy, attached)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.writeStatusIfChanged(ctx, policy, changed, result)
+}
+
+// readPolicy uses the registered kind to look up the policy named by the request.
+func (r *Reconciler[P]) readPolicy(ctx context.Context, key client.ObjectKey) (P, error) {
 	policy := r.Kind.NewPolicy()
-	if err := r.Get(ctx, req.NamespacedName, policy); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
-	}
+	err := r.Get(ctx, key, policy)
+	return policy, err
+}
 
-	attached, err := r.attachedReferences(ctx, policy)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
+// buildStatus applies the kind's conditions and reports whether status changed
+// and when the controller should check the configuration again.
+func (r *Reconciler[P]) buildStatus(policy P, attached int32) (bool, ctrl.Result, error) {
 	digest, digestErr := r.Kind.Digest(policy)
-	ready, consultedConfig, err := r.Kind.Ready(policy, r.Config, digestErr)
+	ready, consultedConfiguration, err := r.Kind.Ready(policy, r.Config, digestErr)
 	if err != nil {
-		return ctrl.Result{}, err
+		return false, ctrl.Result{}, err
 	}
 
-	// The operator configuration sends this controller no watch event, and
-	// the generation predicate drops resyncs, so a pass that read it checks
-	// again when the cached copy expires. Without that, a binding edit would
-	// not change Ready until the policy itself is rewritten. A cache
-	// lifetime of zero means live reads and no periodic check.
-	result := ctrl.Result{}
-	if consultedConfig {
-		if ttl := r.Config.Cache.TTL(); ttl > 0 {
-			result.RequeueAfter = ttl
-		}
-	}
-
+	result := r.nextConfigurationCheck(consultedConfiguration)
 	before := policy.DeepCopyObject()
 	status := r.Kind.Status(policy)
 	*status.ObservedGeneration = policy.GetGeneration()
@@ -142,8 +146,21 @@ func (r *Reconciler[P]) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	*status.Attached = attached
 	apimeta.SetStatusCondition(status.Conditions, ready)
 	apimeta.SetStatusCondition(status.Conditions, r.Kind.InUse(policy.GetGeneration(), attached))
+	return !equality.Semantic.DeepEqual(before, policy), result, nil
+}
 
-	if equality.Semantic.DeepEqual(before, policy) {
+// nextConfigurationCheck schedules a check when the cached configuration expires.
+// The controller watches policies and services, so a configuration edit alone sends it no event.
+func (r *Reconciler[P]) nextConfigurationCheck(consultedConfiguration bool) ctrl.Result {
+	if !consultedConfiguration {
+		return ctrl.Result{}
+	}
+	return ctrl.Result{RequeueAfter: max(r.Config.Cache.TTL(), 0)}
+}
+
+// writeStatusIfChanged requests a retry on conflict so the next pass reads the current policy.
+func (r *Reconciler[P]) writeStatusIfChanged(ctx context.Context, policy P, changed bool, result ctrl.Result) (ctrl.Result, error) {
+	if !changed {
 		return result, nil
 	}
 	if updateErr := r.Status().Update(ctx, policy); updateErr != nil {
@@ -155,11 +172,9 @@ func (r *Reconciler[P]) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	return result, nil
 }
 
-// attachedReferences counts the components or rollout groups in the policy's
-// namespace that reference it, not the InferenceServices. One service that
-// references the policy from two places counts twice, so the count matches
-// what removing one reference releases.
-func (r *Reconciler[P]) attachedReferences(ctx context.Context, policy P) (int32, error) {
+// countReferences counts each component or rollout group that names the policy in its namespace.
+// One service that references the policy from two places counts twice.
+func (r *Reconciler[P]) countReferences(ctx context.Context, policy P) (int32, error) {
 	consumers := &v1beta1.InferenceServiceList{}
 	if err := r.List(ctx, consumers,
 		client.InNamespace(policy.GetNamespace()),

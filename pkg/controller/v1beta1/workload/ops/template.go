@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +25,7 @@ import (
 // constructors below build the pair, so no caller can stamp one revision
 // while rendering another.
 type podTemplate struct {
+	returnToDomain  time.Duration
 	revision        query.RevisionID
 	podSpec         *corev1.PodSpec
 	workerPodSpec   *corev1.PodSpec

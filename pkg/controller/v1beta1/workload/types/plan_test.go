@@ -1,12 +1,18 @@
 package types
 
 import (
-	"math/rand"
+	"flag"
+	randv1 "math/rand"
+	"math/rand/v2"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
 )
 
 // TestDeadlineAt pins the unconfigured case: with no readiness window an
@@ -136,7 +142,7 @@ func TestSurgeIndexAllocator_HandsOutTheLowestFreeIndexesInOrder(t *testing.T) {
 // once the earlier surges' claims are recorded on their sources, as the
 // gang surge records its claim in the snapshot.
 func TestSurgeIndexAllocator_AgreesWithOneReadOfTheRowsPerSurge(t *testing.T) {
-	rng := rand.New(rand.NewSource(3137))
+	rng := randv1.New(randv1.NewSource(3137))
 	for round := 0; round < 2000; round++ {
 		var rows []InstanceStatus
 		for idx := int32(0); idx < 48; idx++ {
@@ -245,7 +251,7 @@ func TestComponentPlan_TotalPodsFor(t *testing.T) {
 // and an unrecorded one included, to the pod count of the layout
 // RunnersFor builds.
 func TestComponentPlan_TotalPodsFor_CountsTheLayoutRunnersForBuilds(t *testing.T) {
-	r := rand.New(rand.NewSource(25))
+	r := randv1.New(randv1.NewSource(25))
 	layouts := func() []RunnerPlan {
 		switch r.Intn(5) {
 		case 0:
@@ -333,5 +339,327 @@ func TestComponentPlan_InstanceAt_AliasesThePlan(t *testing.T) {
 	plan := ComponentPlan{Instances: []InstancePlan{{Index: 0}, {Index: 1}}}
 	if got := plan.InstanceAt(1); got != &plan.Instances[1] {
 		t.Fatalf("InstanceAt(1) = %p, want the plan's entry at %p", got, &plan.Instances[1])
+	}
+}
+
+// The plan uses the worker count recorded for the requested revision when one is available.
+
+// layoutOf is a leader beside workers wide workers.
+func layoutOf(workers int32) []RunnerPlan {
+	return []RunnerPlan{{Name: RunnerLeader, Size: 1}, {Name: RunnerWorker, Size: workers}}
+}
+
+// runnersForPicture is one reading of an Instance's layout at a revision.
+type runnersForPicture struct {
+	name string
+	plan ComponentPlan
+	inst InstancePlan
+	rev  string
+	want []RunnerPlan
+}
+
+// runnersForPictures are the layouts an Instance renders: the plan's
+// layout, or the Instance's own entry when the plan carries none, every
+// worker at the width the revision recorded when the plan knows it, in the
+// layout's order, and nil when there is no layout.
+func runnersForPictures() []runnersForPicture {
+	single := []RunnerPlan{{Name: RunnerDefault, Size: 1}}
+	widths := map[string]int32{"rev-a": 7, "rev-b": 3, "rev-z": 0}
+	planned := ComponentPlan{Runners: layoutOf(7), WorkerSizeByRevision: widths}
+	bare := ComponentPlan{WorkerSizeByRevision: widths}
+	return []runnersForPicture{
+		{name: "the plan's layout at the width the revision recorded", plan: planned, inst: InstancePlan{Runners: single}, rev: "rev-b", want: layoutOf(3)},
+		{name: "the plan's layout at its own width when the revision recorded that width", plan: planned, inst: InstancePlan{Runners: layoutOf(2)}, rev: "rev-a", want: layoutOf(7)},
+		{name: "the plan's layout as the target renders it at a revision with no recorded width", plan: planned, inst: InstancePlan{Runners: layoutOf(2)}, rev: "rev-unknown", want: layoutOf(7)},
+		{name: "the plan's layout as the target renders it at no revision", plan: planned, inst: InstancePlan{Runners: layoutOf(2)}, rev: "", want: layoutOf(7)},
+		{name: "the plan's layout at a recorded width of zero keeps the leader", plan: planned, inst: InstancePlan{}, rev: "rev-z", want: layoutOf(0)},
+		{name: "the Instance's entry at the recorded width when the plan carries no layout", plan: bare, inst: InstancePlan{Runners: layoutOf(9)}, rev: "rev-b", want: layoutOf(3)},
+		{name: "the Instance's entry at its own width at a revision with no recorded width", plan: bare, inst: InstancePlan{Runners: layoutOf(9)}, rev: "rev-unknown", want: layoutOf(9)},
+		{name: "the Instance's entry at its own width at no revision", plan: bare, inst: InstancePlan{Runners: layoutOf(9)}, rev: "", want: layoutOf(9)},
+		{name: "nil when neither the plan nor the Instance carries a layout", plan: bare, inst: InstancePlan{}, rev: "rev-a", want: nil},
+		{name: "nil for an empty layout on both", plan: ComponentPlan{Runners: []RunnerPlan{}, WorkerSizeByRevision: widths}, inst: InstancePlan{Runners: []RunnerPlan{}}, rev: "rev-a", want: nil},
+		{name: "the Instance's entry when the plan's layout is empty", plan: ComponentPlan{Runners: []RunnerPlan{}, WorkerSizeByRevision: widths}, inst: InstancePlan{Runners: layoutOf(9)}, rev: "rev-b", want: layoutOf(3)},
+		{name: "a single-pod layout keeps its one runner at a recorded width", plan: ComponentPlan{Runners: single, WorkerSizeByRevision: widths}, inst: InstancePlan{Runners: layoutOf(9)}, rev: "rev-b", want: single},
+		{name: "every worker takes the width, the rest keep theirs, in order", plan: ComponentPlan{Runners: []RunnerPlan{{Name: RunnerWorker, Size: 2}, {Name: RunnerLeader, Size: 1}, {Name: RunnerWorker, Size: 5}, {Name: RunnerDefault, Size: 4}}, WorkerSizeByRevision: widths}, inst: InstancePlan{}, rev: "rev-b", want: []RunnerPlan{{Name: RunnerWorker, Size: 3}, {Name: RunnerLeader, Size: 1}, {Name: RunnerWorker, Size: 3}, {Name: RunnerDefault, Size: 4}}},
+		{name: "the plan's layout with no widths recorded at all", plan: ComponentPlan{Runners: layoutOf(7)}, inst: InstancePlan{Runners: layoutOf(2)}, rev: "rev-b", want: layoutOf(7)},
+	}
+}
+
+// TestComponentPlan_RunnersFor_OnEveryPicture holds the layout an Instance
+// renders at a revision on every picture, runner for runner and in order,
+// and nil (not an empty layout) where there is nothing to render.
+func TestComponentPlan_RunnersFor_OnEveryPicture(t *testing.T) {
+	for _, c := range runnersForPictures() {
+		t.Run(c.name, func(t *testing.T) {
+			got := c.plan.RunnersFor(c.inst, c.rev)
+			if diff := cmp.Diff(c.want, got); diff != "" {
+				t.Errorf("layout (-want +got):\n%s", diff)
+			}
+			if c.want == nil && got != nil {
+				t.Errorf("layout is %#v, want nil", got)
+			}
+			if count := c.plan.TotalPodsFor(c.inst, c.rev); count != (InstancePlan{Runners: got}).TotalPods() {
+				t.Errorf("TotalPodsFor counts %d pods, the layout has %d", count, (InstancePlan{Runners: got}).TotalPods())
+			}
+		})
+	}
+}
+
+// TestComponentPlan_RunnersFor_LeavesThePlanAndTheEntryAsTheyWere: reading
+// a layout at another width changes neither the plan's layout nor the
+// Instance's entry, and the layout read at another width is the caller's
+// own, so writing into it reaches neither.
+func TestComponentPlan_RunnersFor_LeavesThePlanAndTheEntryAsTheyWere(t *testing.T) {
+	widths := map[string]int32{"rev-b": 3}
+	plan := ComponentPlan{Runners: layoutOf(7), WorkerSizeByRevision: widths}
+	inst := InstancePlan{Runners: layoutOf(5)}
+
+	fromPlan := plan.RunnersFor(inst, "rev-b")
+	if diff := cmp.Diff(layoutOf(3), fromPlan); diff != "" {
+		t.Fatalf("layout at the recorded width (-want +got):\n%s", diff)
+	}
+	fromPlan[1].Size = 99
+	fromPlan[0].Name = "elsewhere"
+	if diff := cmp.Diff(layoutOf(7), plan.Runners); diff != "" {
+		t.Errorf("the plan's layout after a reading at another width and a write into it (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(layoutOf(5), inst.Runners); diff != "" {
+		t.Errorf("the Instance's entry after a reading at another width and a write into it (-want +got):\n%s", diff)
+	}
+
+	bare := ComponentPlan{WorkerSizeByRevision: widths}
+	fromEntry := bare.RunnersFor(inst, "rev-b")
+	if diff := cmp.Diff(layoutOf(3), fromEntry); diff != "" {
+		t.Fatalf("entry at the recorded width (-want +got):\n%s", diff)
+	}
+	fromEntry[1].Size = 99
+	if diff := cmp.Diff(layoutOf(5), inst.Runners); diff != "" {
+		t.Errorf("the Instance's entry after its own reading at another width and a write into it (-want +got):\n%s", diff)
+	}
+
+	for _, rev := range []string{"rev-b", "rev-unknown", ""} {
+		plan.RunnersFor(inst, rev)
+		bare.RunnersFor(inst, rev)
+	}
+	if diff := cmp.Diff(layoutOf(7), plan.Runners); diff != "" {
+		t.Errorf("the plan's layout after readings at every kind of revision (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(layoutOf(5), inst.Runners); diff != "" {
+		t.Errorf("the Instance's entry after readings at every kind of revision (-want +got):\n%s", diff)
+	}
+}
+
+// Reading a runner layout agrees with resolving it on a copy.
+
+// runnersForCopied is the reading RunnersFor replaces, kept here as the
+// reference: the layout copied for every Instance, then every worker set
+// to the width the revision recorded.
+func runnersForCopied(p ComponentPlan, inst InstancePlan, rev string) []RunnerPlan {
+	base := p.Runners
+	if len(base) == 0 {
+		base = inst.Runners
+	}
+	out := append([]RunnerPlan(nil), base...)
+	size, known := p.WorkerSizeByRevision[rev]
+	if rev == "" || !known {
+		return out
+	}
+	for i := range out {
+		if out[i].Name == RunnerWorker {
+			out[i].Size = size
+		}
+	}
+	return out
+}
+
+// randomLayout is one of the layouts a plan or an Instance's entry carries:
+// none, an empty one, a single runner, a leader and workers of any width,
+// workers on both sides of a leader, or a leader alone.
+func randomLayout(rng *rand.Rand) []RunnerPlan {
+	switch rng.IntN(6) {
+	case 0:
+		return nil
+	case 1:
+		return []RunnerPlan{}
+	case 2:
+		return []RunnerPlan{{Name: RunnerDefault, Size: 1}}
+	case 3:
+		return layoutOf(int32(rng.IntN(9)))
+	case 4:
+		return []RunnerPlan{{Name: RunnerWorker, Size: int32(rng.IntN(5))}, {Name: RunnerLeader, Size: 1}, {Name: RunnerWorker, Size: int32(rng.IntN(5))}}
+	default:
+		return []RunnerPlan{{Name: RunnerLeader, Size: 1}}
+	}
+}
+
+// randomLayoutDraw is one plan, one Instance and one revision: widths
+// recorded for some revisions or none, the revision asked for among them or
+// not, equal to the layout's width or not, and empty one draw in eight.
+func randomLayoutDraw(rng *rand.Rand) (ComponentPlan, InstancePlan, string) {
+	plan := ComponentPlan{Runners: randomLayout(rng)}
+	inst := InstancePlan{Index: int32(rng.IntN(5000)), Runners: randomLayout(rng)}
+	revisions := []string{"rev-a", "rev-b", "rev-c", "rev-d"}
+	if rng.IntN(4) > 0 {
+		plan.WorkerSizeByRevision = map[string]int32{}
+		for _, revision := range revisions {
+			if rng.IntN(2) == 0 {
+				plan.WorkerSizeByRevision[revision] = int32(rng.IntN(9))
+			}
+		}
+	}
+	rev := revisions[rng.IntN(len(revisions))]
+	if rng.IntN(8) == 0 {
+		rev = ""
+	}
+	return plan, inst, rev
+}
+
+// sameLayout reports whether got is layout itself, not a copy of it.
+func sameLayout(got, layout []RunnerPlan) bool {
+	return len(got) > 0 && len(layout) > 0 && &got[0] == &layout[0]
+}
+
+// TestComponentPlan_RunnersFor_AgreesWithTheCopyingFormOnRandomPlans draws
+// 200,000 plans and holds the layout RunnersFor reads to the copied one,
+// runner for runner and nil where the copy is nil; the plan's and the
+// Instance's layouts are as they were after the reading, and a layout read
+// at another width is the caller's own, so a write into it reaches
+// neither.
+func TestComponentPlan_RunnersFor_AgreesWithTheCopyingFormOnRandomPlans(t *testing.T) {
+	rng := rand.New(rand.NewPCG(27, 1106))
+	const draws = 200000
+	var shared, copied, none int
+	for draw := 0; draw < draws; draw++ {
+		plan, inst, rev := randomLayoutDraw(rng)
+		planBefore := slices.Clone(plan.Runners)
+		instBefore := slices.Clone(inst.Runners)
+		want := runnersForCopied(plan, inst, rev)
+		got := plan.RunnersFor(inst, rev)
+		if diff := cmp.Diff(want, got); diff != "" || (want == nil) != (got == nil) {
+			t.Fatalf("draw %d: plan %+v, entry %+v, revision %q: layout (-copied +read):\n%s\nnil: copied %t, read %t", draw, plan, inst, rev, diff, want == nil, got == nil)
+		}
+		if count := plan.TotalPodsFor(inst, rev); count != (InstancePlan{Runners: got}).TotalPods() {
+			t.Fatalf("draw %d: TotalPodsFor counts %d, the layout has %d", draw, count, (InstancePlan{Runners: got}).TotalPods())
+		}
+		switch {
+		case got == nil:
+			none++
+		case sameLayout(got, plan.Runners) || sameLayout(got, inst.Runners):
+			shared++
+		default:
+			copied++
+			got[0].Size = -1
+		}
+		if !slices.Equal(planBefore, plan.Runners) || !slices.Equal(instBefore, inst.Runners) {
+			t.Fatalf("draw %d: the reading at %q changed the plan's layout (%+v, was %+v) or the entry (%+v, was %+v)", draw, rev, plan.Runners, planBefore, inst.Runners, instBefore)
+		}
+	}
+	t.Logf("%d draws: %d read a layout itself, %d a copy at another width, %d none", draws, shared, copied, none)
+}
+
+// Reading runner layouts for an idle component has a fixed allocation budget.
+
+var updateLayoutGolden = flag.Bool("update-layout", false, "re-record testdata/layout_allocations.json from this run")
+
+// layoutShape is one shape of a Component at rest: how many Instances it
+// has and how many pods each runs.
+type layoutShape struct {
+	name            string
+	instances, pods int
+}
+
+// layoutShapes are the budget's shapes: the largest reference replica of
+// single-pod Instances and a quarter of it, 160 gangs of a leader and seven
+// workers, and the largest reference gang service, 1,725 gangs of a
+// leader and one worker.
+func layoutShapes() []layoutShape {
+	return []layoutShape{
+		{name: "1000x1", instances: 1000, pods: 1},
+		{name: "4000x1", instances: 4000, pods: 1},
+		{name: "160x8", instances: 160, pods: 8},
+		{name: "1725x2", instances: 1725, pods: 2},
+	}
+}
+
+// restingRevision is the revision every Instance of a resting Component
+// runs, which is the roll's target.
+const restingRevision = "svc-engine-rev-a"
+
+// restingPlan is the plan of a Component at rest as BuildPlan builds it:
+// the layout the spec revision renders, every Instance's entry at that
+// layout, and the width the spec revision recorded for a gang.
+func restingPlan(shape layoutShape) ComponentPlan {
+	layout := []RunnerPlan{{Name: RunnerDefault, Size: 1}}
+	widths := map[string]int32{}
+	if shape.pods > 1 {
+		layout = []RunnerPlan{{Name: RunnerLeader, Size: 1}, {Name: RunnerWorker, Size: int32(shape.pods - 1)}}
+		widths[restingRevision] = int32(shape.pods - 1)
+	}
+	plan := ComponentPlan{
+		Component:            ComponentEngine,
+		Replicas:             int32(shape.instances),
+		Instances:            make([]InstancePlan, shape.instances),
+		Runners:              layout,
+		WorkerSizeByRevision: widths,
+	}
+	for i := range plan.Instances {
+		plan.Instances[i] = InstancePlan{Index: int32(i), Incarnation: 1, Runners: layout}
+	}
+	return plan
+}
+
+// layoutSink keeps the layouts a measured read builds from being optimized
+// away.
+var layoutSink int
+
+// readEveryLayout reads every Instance's layout at the revision it runs, as
+// the create pass does on every pass.
+func readEveryLayout(plan ComponentPlan) {
+	runners := 0
+	for i := range plan.Instances {
+		runners += len(plan.RunnersFor(plan.Instances[i], restingRevision))
+	}
+	layoutSink = runners
+}
+
+// checkLayoutsAtRest holds what every Instance reads at rest: the layout
+// the plan renders, runner for runner.
+func checkLayoutsAtRest(t *testing.T, shape layoutShape, plan ComponentPlan) {
+	t.Helper()
+	for i := range plan.Instances {
+		got := plan.RunnersFor(plan.Instances[i], restingRevision)
+		if diff := cmp.Diff(plan.Runners, got); diff != "" {
+			t.Fatalf("%s: Instance %d reads another layout than the plan renders (-want +got):\n%s", shape.name, i, diff)
+		}
+	}
+}
+
+// BenchmarkRunnersForAtRest is the cost of reading every Instance's layout
+// at the revision it runs over a Component at rest, per shape.
+func BenchmarkRunnersForAtRest(b *testing.B) {
+	for _, shape := range layoutShapes() {
+		plan := restingPlan(shape)
+		b.Run(shape.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				readEveryLayout(plan)
+			}
+		})
+	}
+}
+
+// TestRunnersForAtRestStaysWithinBudget holds the allocations and the bytes
+// of reading every Instance's layout at the revision it runs over a
+// Component at rest, to the recorded golden, at 1,000 and 4,000 single-pod
+// Instances, 160 gangs of eight and 1,725 gangs of two. Beside the golden:
+// every Instance reads the layout the plan renders.
+func TestRunnersForAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "layout_allocations.json"), *updateLayoutGolden)
+	defer golden.Close()
+	for _, shape := range layoutShapes() {
+		plan := restingPlan(shape)
+		checkLayoutsAtRest(t, shape, plan)
+		golden.Check(shape.name+"/layout/allocations", func() { readEveryLayout(plan) })
+		golden.CheckBytes(shape.name+"/layout/bytes", func() { readEveryLayout(plan) })
 	}
 }

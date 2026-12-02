@@ -26,7 +26,6 @@ const defaultRuntimeName = "runtime-a"
 type runtimeFixture struct {
 	name           string
 	schedulerName  string
-	readinessProbe *corev1.Probe
 	autoSync       *bool
 	live, recorded map[v1beta1.ComponentType]corev1.Container
 	// syncs counts the ome.io/runtime-sync values the scenario wrote, for a
@@ -36,18 +35,17 @@ type runtimeFixture struct {
 
 func newRuntimeFixture(state *RuntimeState) *runtimeFixture {
 	r := &runtimeFixture{
-		name:           state.Name,
-		schedulerName:  state.SchedulerName,
-		readinessProbe: state.ReadinessProbe.DeepCopy(),
-		autoSync:       state.AutoSync,
-		live:           make(map[v1beta1.ComponentType]corev1.Container),
-		recorded:       make(map[v1beta1.ComponentType]corev1.Container),
+		name:          state.Name,
+		schedulerName: state.SchedulerName,
+		autoSync:      state.AutoSync,
+		live:          make(map[v1beta1.ComponentType]corev1.Container),
+		recorded:      make(map[v1beta1.ComponentType]corev1.Container),
 	}
 	if r.name == "" {
 		r.name = defaultRuntimeName
 	}
-	for _, c := range v1beta1.RoleTypes() {
-		runner := corev1.Container{Name: string(c), Image: state.Image, Env: state.Env, Args: state.Args}
+	for _, c := range state.pieces() {
+		runner := corev1.Container{Name: string(c), Image: state.Image, Env: state.Env, Args: state.Args, ReadinessProbe: state.ReadinessProbe}
 		r.live[c] = *runner.DeepCopy()
 		r.recorded[c] = *runner.DeepCopy()
 	}
@@ -144,9 +142,9 @@ func (r *runtimeFixture) hash(runners map[v1beta1.ComponentType]corev1.Container
 	spec := &v1beta1.ServingRuntimeSpec{}
 	spec.SchedulerName = r.schedulerName
 	for _, c := range v1beta1.RoleTypes() {
-		runner := runners[c]
-		runner.ReadinessProbe = r.readinessProbe.DeepCopy()
-		spec.Containers = append(spec.Containers, runner)
+		if runner, ok := runners[c]; ok {
+			spec.Containers = append(spec.Containers, runner)
+		}
 	}
 	_, short, err := runtimerevision.Hash(spec)
 	if err != nil {
@@ -205,6 +203,16 @@ func (r *runtimeFixture) edit(pieces []v1beta1.ComponentType, args EventArgs) bo
 	return changed
 }
 
+// The observer sees the live write even when the service still renders its recorded runtime revision.
+func (d *driver) writeRuntimeRunners(pieces []v1beta1.ComponentType, args EventArgs) (map[v1beta1.ComponentType]corev1.Container, bool) {
+	previous := maps.Clone(d.runtime.live)
+	changed := d.runtime.edit(pieces, args)
+	if changed && d.opts.ObserveRuntimeEdit != nil {
+		d.opts.ObserveRuntimeEdit(previous, maps.Clone(d.runtime.live))
+	}
+	return previous, changed
+}
+
 // Keep the order in which the kubelet expands references to other variables.
 func renderEnv(env []corev1.EnvVar) string {
 	parts := make([]string, 0, len(env))
@@ -227,21 +235,11 @@ func requireRuntime(d *driver, ev TimelineEvent) (*runtimeFixture, error) {
 	return d.runtime, nil
 }
 
-// runtimePieces is the pieces a runtime event edits: the one the event
-// names, else every piece of the runtime.
-func runtimePieces(ev TimelineEvent) ([]v1beta1.ComponentType, error) {
-	if ev.Args.Component == "" {
-		return v1beta1.RoleTypes(), nil
-	}
-	c := v1beta1.ComponentType(ev.Args.Component)
-	if !knownComponent(ev.Args.Component) {
-		return nil, fmt.Errorf("replay: %s: component %q is not engine, decoder or router", ev.Key(), ev.Args.Component)
-	}
-	return []v1beta1.ComponentType{c}, nil
-}
-
-// piecesValue renders the pieces an event edits: the one it names, or all.
+// The trace distinguishes an explicit selection from an edit of the whole runtime.
 func piecesValue(ev TimelineEvent) string {
+	if ev.Args.Components != nil {
+		return componentList(ev.Args.Components)
+	}
 	if ev.Args.Component == "" {
 		return "all"
 	}
@@ -300,6 +298,9 @@ func applyTargetChangeOrRuntimeEdit(ctx context.Context, d *driver, ev TimelineE
 	if ev.Variant == "runtime" {
 		return applyRuntimeEdit(ctx, d, ev)
 	}
+	if ev.Args.Components != nil {
+		return "", fmt.Errorf("replay: %s: components selects runners on a runtime edit", ev.Key())
+	}
 	if ev.Args.RunnerArgs != nil {
 		return "", fmt.Errorf("replay: %s: args edits the runtime runner", ev.Key())
 	}
@@ -321,12 +322,12 @@ func applyRuntimeEdit(ctx context.Context, d *driver, ev TimelineEvent) (string,
 	if !r.follows() {
 		return "", fmt.Errorf("replay: %s: the service renders a recorded revision of %s (spec.runtime.autoSync false); a live edit is runtime.drifted", ev.Key(), r.name)
 	}
-	pieces, err := runtimePieces(ev)
+	pieces, err := r.runtimePieces(ev)
 	if err != nil {
 		return "", err
 	}
-	previous := maps.Clone(r.live)
-	if !r.edit(pieces, ev.Args) {
+	previous, changed := d.writeRuntimeRunners(pieces, ev.Args)
+	if !changed {
 		return "", fmt.Errorf("replay: %s: %s already renders the requested fields on %s: an edit that changes no template is a resync", ev.Key(), r.name, componentList(pieces))
 	}
 	isvc, err := d.liveService(ctx)
@@ -337,7 +338,7 @@ func applyRuntimeEdit(ctx context.Context, d *driver, ev TimelineEvent) (string,
 	if err != nil {
 		return "", err
 	}
-	if len(templates) == 0 && (ev.Args.Env != nil || ev.Args.RunnerArgs != nil) {
+	if ev.Args.Components == nil && len(templates) == 0 && (ev.Args.Env != nil || ev.Args.RunnerArgs != nil) {
 		return "", fmt.Errorf("replay: %s: every service runner kept its template: an edit that changes no template is a resync", ev.Key())
 	}
 	detail := fmt.Sprintf("pieces=%s templates=%s", piecesValue(ev), componentList(templates))
@@ -369,11 +370,11 @@ func applyRuntimeDrift(_ context.Context, d *driver, ev TimelineEvent) (string, 
 	if r.follows() {
 		return "", fmt.Errorf("replay: %s: the service follows the live runtime %s (spec.runtime.autoSync true); a live edit rolls it: stage replica.targetBumped[runtime]", ev.Key(), r.name)
 	}
-	pieces, err := runtimePieces(ev)
+	pieces, err := r.runtimePieces(ev)
 	if err != nil {
 		return "", err
 	}
-	if !r.edit(pieces, ev.Args) {
+	if _, changed := d.writeRuntimeRunners(pieces, ev.Args); !changed {
 		return "", fmt.Errorf("replay: %s: the live %s already renders %s on %s; an edit that moves no hash is a resync", ev.Key(), r.name, image, componentList(pieces))
 	}
 	identity, err := r.identity()
@@ -454,7 +455,7 @@ func applyRuntimeEditRefused(_ context.Context, d *driver, ev TimelineEvent) (st
 	if ev.Args.Reason == "" {
 		return "", fmt.Errorf("replay: %s needs the reason the webhook refused the edit with", ev.Key())
 	}
-	if _, err := runtimePieces(ev); err != nil {
+	if _, err := r.runtimePieces(ev); err != nil {
 		return "", err
 	}
 	identity, err := r.identity()

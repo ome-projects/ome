@@ -9,6 +9,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/kube-scheduler/framework"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/nodeports"
 
 	"sigs.k8s.io/ome/scheduler/pkg/placement"
 	"sigs.k8s.io/ome/scheduler/pkg/topology"
@@ -211,4 +212,163 @@ func TestPostFilter_VetoesAcrossDomains_ActivateOncePerUntriedDomain(t *testing.
 			t.Fatalf("activations after the veto in %s = %d, want %d", step.domain, h.activateCalls, step.activations)
 		}
 	}
+}
+
+func TestHeldGangWaitsForItsLeadersPortOnASharedNode(t *testing.T) {
+	t.Run("the other gang releases after filtering", func(t *testing.T) {
+		checkSharedPortRetry(t, false)
+	})
+	t.Run("the other gang releases during filtering", func(t *testing.T) {
+		checkSharedPortRetry(t, true)
+	})
+	t.Run("the shared node is cordoned", func(t *testing.T) {
+		f, leader, state := leaderWithBusyPorts(t, true)
+		f.g.PostFilter(t.Context(), state, leader, nil)
+		if f.g.assignments.Reserving("team/h") || !f.g.assignments.Reserving("team/second") {
+			t.Fatal("only the gang whose original nodes passed the port check should keep its reservation")
+		}
+	})
+	t.Run("the leader's reservation ended during filtering", func(t *testing.T) {
+		f, leader, state := leaderWithBusyPorts(t, false)
+		releasePortTestGroup(t, f, "team/h")
+		f.g.PostFilter(t.Context(), state, leader, nil)
+		releasePortTestGroup(t, f, "team/second")
+		if f.h.activated[podAttemptKey(leader)] != nil {
+			t.Fatal("the second release requeued the leader of an expired reservation")
+		}
+	})
+}
+
+func checkSharedPortRetry(t *testing.T, releaseDuringFilter bool) {
+	t.Helper()
+	f, leader, state := leaderWithBusyPorts(t, false)
+	if releaseDuringFilter {
+		releasePortTestGroup(t, f, "team/second")
+	}
+	if _, status := f.g.PostFilter(t.Context(), state, leader, nil); status.Code() != framework.Unschedulable {
+		t.Fatalf("the leader must retry after its port check failed, got %v", status)
+	}
+	ordinary := gpuPod("4")
+	if f.g.Filter(t.Context(), newCycleState(), ordinary, f.nodes[0]).IsSuccess() {
+		t.Fatal("a standalone pod could take an original node needed by the leader's three workers")
+	}
+	if !releaseDuringFilter {
+		if f.h.activated[podAttemptKey(leader)] != nil {
+			t.Fatal("the scheduler retried the leader while the other gang still held the shared node")
+		}
+		releasePortTestGroup(t, f, "team/second")
+	}
+	if f.h.activated[podAttemptKey(leader)] != leader {
+		t.Fatal("the scheduler must retry the leader once the shared node is free")
+	}
+	state = newCycleState()
+	candidates, status := f.g.PreFilter(t.Context(), state, leader, f.nodes)
+	shared := f.nodes[len(f.nodes)-1]
+	name := shared.Node().Name
+	if !status.IsSuccess() || candidates == nil || !candidates.NodeNames.Has(name) || !nodeports.Fits(leader, shared) {
+		t.Fatalf("the leader needs its free port on %s after release, got %v, %v", name, candidates, status)
+	}
+	if status := f.g.Filter(t.Context(), state, leader, shared); !status.IsSuccess() {
+		t.Fatalf("the leader could not use the shared node after release: %v", status)
+	}
+}
+
+func TestHeldGangCanChangeRacksWhenTheSharedPortIsBusy(t *testing.T) {
+	f, leader, _ := leaderWithBusyPorts(t, false)
+	sharedIndex := len(f.nodes) - 1
+	shared := f.nodes[sharedIndex].Node()
+	listener := f.nodes[0].GetPods()[0].GetPod().DeepCopy()
+	listener.Name, listener.Spec.NodeName = "shared-listener", shared.Name
+	f.nodes[sharedIndex] = nodeInfo(shared, listener)
+	if nodeports.Fits(leader, f.nodes[sharedIndex]) {
+		t.Fatal("the listener must occupy the leader's port on the shared node")
+	}
+	for _, name := range []string{"c1", "c2", "c3", "c4"} {
+		f.nodes = append(f.nodes, nodeInfo(gpuNode(name, "c", "4")))
+	}
+	f.h.snapshot = f.nodes
+	state := newCycleState()
+	ports := enableSharedNodePortFilter(t, f, state, leader)
+	candidates, status := f.g.PreFilter(t.Context(), state, leader, f.nodes)
+	if !status.IsSuccess() || candidates == nil || candidates.NodeNames.Len() != 4 {
+		t.Fatalf("the first reservation must offer its four original nodes, got %v, %v", candidates, status)
+	}
+	for _, info := range f.nodes[:4] {
+		if !candidates.NodeNames.Has(info.Node().Name) || !ports.Filter(t.Context(), state, leader, info).IsRejected() {
+			t.Fatalf("the port check must reject original node %s", info.Node().Name)
+		}
+	}
+	_, post := f.g.PostFilter(t.Context(), state, leader, nil)
+	if !f.g.Filter(t.Context(), newCycleState(), gpuPod("4"), f.nodes[0]).IsSuccess() {
+		t.Errorf("a standalone pod cannot use the first original node after all five ports failed: %v", post)
+	}
+	if !f.g.assignments.Reserving("team/second") {
+		t.Fatal("the other gang must keep its reservation")
+	}
+	state = newCycleState()
+	candidates, status = f.g.PreFilter(t.Context(), state, leader, f.nodes)
+	for _, info := range f.nodes[sharedIndex+1:] {
+		if !status.IsSuccess() || candidates == nil || !candidates.NodeNames.Has(info.Node().Name) ||
+			!nodeports.Fits(leader, info) || !f.g.Filter(t.Context(), state, leader, info).IsSuccess() {
+			t.Fatalf("the next attempt needs four free nodes in rack c, got %v, %v", candidates, status)
+		}
+	}
+}
+
+func TestHeldGangChecksTheSharedPortWithoutOfferingTheNode(t *testing.T) {
+	f, leader, state := leaderWithBusyPorts(t, false)
+	enableSharedNodePortFilter(t, f, state, leader)
+	f.g.PostFilter(t.Context(), state, leader, nil)
+	if !f.g.assignments.Reserving("team/h") {
+		t.Fatal("the leader's port is free on the shared node, so the workers still need their nodes")
+	}
+	if state.GetSkipFilterPlugins().Has(Name) {
+		t.Fatal("testing the shared node disabled the reservation check for the scheduling cycle")
+	}
+	releasePortTestGroup(t, f, "team/second")
+	if f.h.activated[podAttemptKey(leader)] != leader {
+		t.Fatal("the leader must retry after the node with its port becomes available")
+	}
+}
+
+// A rejected leader can retry in another domain if its gang fits there.
+
+// TestPostFilter_FollowerVetoed_ActivatesReplanOnlyIfAnotherDomainFits: a member vetoed in the
+// domain a sibling took is requeued to plan again exactly when the planner saw
+// another domain with room for the gang. With a second free domain the leader
+// is woken and its retry plans there; with that domain held by another
+// forming gang, or absent, the veto wakes nobody.
+func TestPostFilter_FollowerVetoed_ActivatesReplanOnlyIfAnotherDomainFits(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("another domain fits", func(t *testing.T) {
+		g, h, nodes, leader, worker := heldGang("x1", "x2", "y1", "y2")
+		if d := heldRound(t, g, h, nodes, leader, worker); d != "x" {
+			t.Fatalf("first round used domain %s, want the best-fit tie x", d)
+		}
+		// The gate woke the leader once; the veto woke it once more to re-plan.
+		if h.activateCalls != 2 || h.activated["team/leader"] == nil {
+			t.Fatalf("wake-ups after the veto = %d %v, want 2, both for the leader", h.activateCalls, wokenPods(h))
+		}
+		if _, woken := h.activated["team/worker"]; woken {
+			t.Fatalf("woken pods = %v, want the gate-waiting worker left out", wokenPods(h))
+		}
+		retry := newCycleState()
+		if _, st := g.PreFilter(ctx, retry, leader, nodes); !st.IsSuccess() || readAssignment(retry).domain != "y" {
+			t.Fatalf("leader retry = %+v, %v, want an assignment in the untried domain y", readAssignment(retry), st)
+		}
+	})
+
+	t.Run("other domain reserved by a forming gang", func(t *testing.T) {
+		g, h, nodes, leader, worker := heldGang("x1", "x2", "y1", "y2")
+		if _, _, ok := g.assignments.Choose(placement.Gang{Group: "team/other", TopologyKey: testKey}, topology.FreeByDomain{"y": 2}, map[string][]string{"y": {"y1", "y2"}}, 2); !ok {
+			t.Fatal("failed to reserve domain y for another gang")
+		}
+		if d := heldRound(t, g, h, nodes, leader, worker); d != "x" {
+			t.Fatalf("round used domain %s, want x", d)
+		}
+		if h.activateCalls != 1 {
+			t.Fatalf("wake-ups after the veto = %d %v, want 1 (the gate waking the leader, the veto waking nobody)", h.activateCalls, wokenPods(h))
+		}
+	})
 }

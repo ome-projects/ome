@@ -12,36 +12,6 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
 
-// ratioSplitSource declares a static Split source whose engine and decoder
-// minimums set the per-member ratio.
-func ratioSplitSource(engine int, decoder *int) *v1beta1.InferenceService {
-	source := srcISVCSplit("accelerator=gpu-a", 0)
-	source.Spec.Placement.Split = nil
-	source.Spec.Engine.MinReplicas = ptr.To(engine)
-	source.Spec.Decoder = &v1beta1.DecoderSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: decoder}, Runner: &v1beta1.RunnerSpec{Container: corev1.Container{Name: "ome-container", Image: "img"}}}
-	return source
-}
-
-func weightedAffinity(weights map[string]int32) []v1beta1.ClusterAffinityTerm {
-	var out []v1beta1.ClusterAffinityTerm
-	for _, name := range []string{"member-a", "member-b"} {
-		out = append(out, v1beta1.ClusterAffinityTerm{Weights: &v1beta1.ClusterAffinityWeights{Engine: &v1beta1.ReplicaRatio{Min: ptr.To(weights[name])}}, MatchFields: []v1beta1.ClusterSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{name}}}})
-	}
-	return out
-}
-
-// settledCandidates turns a proposal into the accepted plan's candidates with
-// every member at its desired share.
-func settledCandidates(assignments map[string]v1beta1.CandidateAllocationStatus) []v1beta1.CandidatePlacement {
-	var out []v1beta1.CandidatePlacement
-	for _, name := range []string{"member-a", "member-b"} {
-		a := assignments[name]
-		a.CurrentReplicas = a.DesiredReplicas
-		out = append(out, v1beta1.CandidatePlacement{Cluster: name, Allocation: &a})
-	}
-	return out
-}
-
 func TestSplitMemberFloorsFollowTheRatio(t *testing.T) {
 	type member struct{ Engine, Decoder int32 }
 	for _, tt := range []struct {
@@ -362,4 +332,391 @@ func memberMinimumsFor(source *v1beta1.InferenceService, candidates []v1beta1.Ca
 	}
 	trimmed, _, err := minimums.memberShares(source, candidates, member, held)
 	return trimmed, err
+}
+
+// routerFloors plans the source over both members, settles every member, and
+// returns each member's router floor; a member without one reports -1.
+func routerFloors(t *testing.T, source *v1beta1.InferenceService) (map[string]int32, error) {
+	t.Helper()
+	proposal, err := desiredSplitPlan(source, twoMembers(), nil)
+	if err != nil {
+		return nil, err
+	}
+	candidates := settledCandidates(proposal.Assignments)
+	out := map[string]int32{}
+	for _, candidate := range candidates {
+		floors, err := memberMinimumsFor(source, candidates, candidate, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", candidate.Cluster, err)
+		}
+		router, divided := floorMap(floors)[v1beta1.RouterComponent]
+		if !divided {
+			router = -1
+		}
+		out[candidate.Cluster] = router
+	}
+	return out, nil
+}
+
+func TestDividedRouterFloors(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		source  func() *v1beta1.InferenceService
+		want    map[string]int32
+		wantErr string
+	}{
+		{name: "routers with the engine's weights follow the engine shares", source: func() *v1beta1.InferenceService {
+			return dividedRouterSource(3, map[string]int32{"member-a": 3, "member-b": 1})
+		}, want: map[string]int32{"member-a": 2, "member-b": 1}},
+		{name: "routers with their own weights split by them", source: func() *v1beta1.InferenceService {
+			return dividedRouterSource(4, map[string]int32{"member-a": 1, "member-b": 1})
+		}, want: map[string]int32{"member-a": 2, "member-b": 2}},
+		{name: "fewer routers than engine members holds the plan", source: func() *v1beta1.InferenceService {
+			return dividedRouterSource(1, map[string]int32{"member-a": 3, "member-b": 1})
+		}, wantErr: "router minimum 1 cannot give each of the 2 homes"},
+		{name: "a term without a router weight contributes the engine's", source: func() *v1beta1.InferenceService {
+			return dividedRouterSource(4, map[string]int32{"member-a": 1})
+		}, want: map[string]int32{"member-a": 2, "member-b": 2}},
+		{name: "an engine weight leaves every member the full router policy", source: func() *v1beta1.InferenceService {
+			return dividedRouterSource(3, nil)
+		}, want: map[string]int32{"member-a": -1, "member-b": -1}},
+		{name: "a default weight divides the routers by it", source: func() *v1beta1.InferenceService {
+			return engineWeightToDefault(dividedRouterSource(3, nil))
+		}, want: map[string]int32{"member-a": 2, "member-b": 1}},
+		{name: "a router weight beside default divides the routers by the router weight", source: func() *v1beta1.InferenceService {
+			return engineWeightToDefault(dividedRouterSource(4, map[string]int32{"member-a": 1, "member-b": 1}))
+		}, want: map[string]int32{"member-a": 2, "member-b": 2}},
+		{name: "a default weight with fewer routers than engine members holds the plan", source: func() *v1beta1.InferenceService {
+			return engineWeightToDefault(dividedRouterSource(1, nil))
+		}, wantErr: "router minimum 1 cannot give each of the 2"},
+		{name: "a source without weights divides the routers by the engine shares", source: func() *v1beta1.InferenceService {
+			return withoutWeights(dividedRouterSource(3, nil))
+		}, want: map[string]int32{"member-a": 2, "member-b": 1}},
+		{name: "a source without weights and fewer routers than engine members holds the plan", source: func() *v1beta1.InferenceService {
+			return withoutWeights(dividedRouterSource(1, nil))
+		}, wantErr: "router minimum 1 cannot give each of the 2"},
+		{name: "split replicas scale the router minimum in the declared ratio", source: func() *v1beta1.InferenceService {
+			source := withoutWeights(dividedRouterSource(4, nil))
+			source.Spec.Placement.Split = &v1beta1.SplitSpec{Replicas: ptr.To[int32](8)}
+			return source
+		}, want: map[string]int32{"member-a": 4, "member-b": 4}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := routerFloors(t, tt.source())
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("router floors (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestDividedRouterMemberBounds(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		unweighted bool
+		ceiling    int32
+		want       map[string][2]int
+	}{
+		{name: "weighted routers divide the router maxReplicas by their max ratios", want: map[string][2]int{"member-a": {2, 4}, "member-b": {1, 4}}},
+		{name: "routers without weights are fixed at their share", unweighted: true, want: map[string][2]int{"member-a": {2, 2}, "member-b": {1, 1}}},
+		{name: "routers without weights scale a local ceiling by the router ratio", unweighted: true, ceiling: 3, want: map[string][2]int{"member-a": {2, 3}, "member-b": {1, 3}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := dividedRouterSource(3, map[string]int32{"member-a": 3, "member-b": 1})
+			if tt.unweighted {
+				withoutWeights(source)
+			}
+			if tt.ceiling > 0 {
+				source.Spec.Placement.Split = &v1beta1.SplitSpec{MaxPerCluster: engineCap(tt.ceiling)}
+			}
+			proposal, err := desiredSplitPlan(source, twoMembers(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidates := settledCandidates(proposal.Assignments)
+			got := map[string][2]int{}
+			for _, candidate := range candidates {
+				bounds, err := splitPlannedBounds(source, candidates, candidate, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				member := source.DeepCopy()
+				setPlannedReplicas(member, bounds)
+				got[candidate.Cluster] = [2]int{*member.Spec.Router.MinReplicas, member.Spec.Router.MaxReplicas}
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("router bounds (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+type componentFloors struct{ Engine, Decoder int32 }
+
+// settledFloors plans the source over both members, settles every member at its
+// desired share, and returns each member's floors.
+func settledFloors(t *testing.T, source *v1beta1.InferenceService) (map[string]componentFloors, error) {
+	t.Helper()
+	proposal, err := desiredSplitPlan(source, twoMembers(), nil)
+	if err != nil {
+		return nil, err
+	}
+	candidates := settledCandidates(proposal.Assignments)
+	out := map[string]componentFloors{}
+	for _, candidate := range candidates {
+		floors, err := memberMinimumsFor(source, candidates, candidate, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", candidate.Cluster, err)
+		}
+		var h componentFloors
+		for _, floor := range floors {
+			switch floor.Component {
+			case v1beta1.EngineComponent:
+				h.Engine = floor.Replicas
+			case v1beta1.DecoderComponent:
+				h.Decoder = floor.Replicas
+			}
+		}
+		out[candidate.Cluster] = h
+	}
+	return out, nil
+}
+
+func TestSplitByComponentWeights(t *testing.T) {
+	twoToOne := map[string]int32{"member-a": 2, "member-b": 1}
+	even := map[string]int32{"member-a": 1, "member-b": 1}
+	for _, tt := range []struct {
+		name    string
+		source  func() *v1beta1.InferenceService
+		want    map[string]componentFloors
+		wantErr string
+	}{
+		{name: "the same weights split as the engine weights alone", source: func() *v1beta1.InferenceService { return componentSplitSource(4, 12, twoToOne, twoToOne) },
+			want: map[string]componentFloors{"member-a": {3, 9}, "member-b": {1, 3}}},
+		{name: "proportional weights split as the engine weights alone", source: func() *v1beta1.InferenceService {
+			return componentSplitSource(4, 12, twoToOne, map[string]int32{"member-a": 4, "member-b": 2})
+		}, want: map[string]componentFloors{"member-a": {3, 9}, "member-b": {1, 3}}},
+		{name: "different decoder weights split the decoders by their own weights", source: func() *v1beta1.InferenceService { return componentSplitSource(4, 12, twoToOne, even) },
+			want: map[string]componentFloors{"member-a": {3, 6}, "member-b": {1, 6}}},
+		{name: "a decoder weight on a cluster without an engine goes unused", source: func() *v1beta1.InferenceService { return componentSplitSource(1, 3, twoToOne, even) },
+			want: map[string]componentFloors{"member-a": {1, 3}, "member-b": {0, 0}}},
+		{name: "fewer decoders than engine members holds the plan", source: func() *v1beta1.InferenceService {
+			return componentSplitSource(2, 1, even, map[string]int32{"member-a": 3, "member-b": 1})
+		}, wantErr: "decoder minimum 1 cannot give each of the 2 homes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := settledFloors(t, tt.source())
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("floors (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Decoder weights equal to the engine's must reproduce the plan the engine
+// weights make on their own: the same shares and the same member floors.
+func TestEqualDecoderWeightsMatchTheEngineWeightsAlone(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		engine, decoder   int
+		weights           map[string]int32
+		engineMaxReplicas int
+	}{
+		{name: "even weights", engine: 60, decoder: 40, weights: map[string]int32{"member-a": 1, "member-b": 1}},
+		{name: "weighted with a remainder", engine: 60, decoder: 40, weights: map[string]int32{"member-a": 2, "member-b": 1}},
+		{name: "prefill-heavy", engine: 5, decoder: 2, weights: map[string]int32{"member-a": 3, "member-b": 2}},
+		{name: "an engine maxReplicas", engine: 12, decoder: 36, weights: map[string]int32{"member-a": 1, "member-b": 1}, engineMaxReplicas: 16},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			shared := ratioSplitSource(tt.engine, ptr.To(tt.decoder))
+			shared.Spec.Placement.ClusterAffinity = weightedAffinity(tt.weights)
+			perComponent := componentSplitSource(tt.engine, tt.decoder, tt.weights, tt.weights)
+			for _, source := range []*v1beta1.InferenceService{shared, perComponent} {
+				source.Spec.Engine.MaxReplicas = tt.engineMaxReplicas
+			}
+			want, wantErr := settledFloors(t, shared)
+			got, gotErr := settledFloors(t, perComponent)
+			if wantErr != nil || gotErr != nil {
+				t.Fatalf("engine weights: %v; decoder weights: %v", wantErr, gotErr)
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("floors with decoder weights differ (-engine weights +decoder weights):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestServingFloorsFollowTheServiceRatio(t *testing.T) {
+	twoToOne := map[string]int32{"member-a": 2, "member-b": 1}
+	status := func(ready int32) *v1beta1.InferenceReplicaStatus {
+		out := &v1beta1.InferenceReplicaStatus{ReadyReplicas: ready}
+		for i := range ready {
+			out.InstanceStatuses = append(out.InstanceStatuses, v1beta1.OMENativeInstanceStatus{Index: i, Phase: v1beta1.OMENativeInstanceReady, Admitted: true})
+		}
+		return out
+	}
+	ready := func(engine, decoder int32) map[v1beta1.ComponentType]*v1beta1.InferenceReplicaStatus {
+		return map[v1beta1.ComponentType]*v1beta1.InferenceReplicaStatus{v1beta1.EngineComponent: status(engine), v1beta1.DecoderComponent: status(decoder)}
+	}
+	for _, tt := range []struct {
+		name   string
+		source *v1beta1.InferenceService
+		want   map[string]int32
+	}{
+		// 3 prefill and 6 decode serve twice what 1 prefill and 6 decode do in a
+		// 1:3 service.
+		{name: "own decoder weights weigh each member against the service ratio",
+			source: componentSplitSource(4, 12, twoToOne, map[string]int32{"member-a": 1, "member-b": 1}), want: map[string]int32{"member-a": 2, "member-b": 1}},
+		{name: "matching weights keep each member's own floors",
+			source: componentSplitSource(4, 12, twoToOne, twoToOne), want: map[string]int32{"member-a": 3, "member-b": 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proposal, err := desiredSplitPlan(tt.source, twoMembers(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidates := settledCandidates(proposal.Assignments)
+			tt.source.Status.Placement = &v1beta1.PlacementStatus{Candidates: candidates}
+			components := []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}
+			got := map[string]int32{}
+			for _, candidate := range candidates {
+				floors, err := memberMinimumsFor(tt.source, candidates, candidate, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				memberFloors := floorMap(floors)
+				got[candidate.Cluster] = placementReadyReplicas(components, ready(memberFloors[v1beta1.EngineComponent], memberFloors[v1beta1.DecoderComponent]), servingFloors(tt.source, memberFloors))
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("ready units (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestProportionalWeights(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		a, b map[string]int64
+		want bool
+	}{
+		{name: "equal", a: map[string]int64{"member-a": 2, "member-b": 1}, b: map[string]int64{"member-a": 2, "member-b": 1}, want: true},
+		{name: "scaled", a: map[string]int64{"member-a": 2, "member-b": 1}, b: map[string]int64{"member-a": 6, "member-b": 3}, want: true},
+		{name: "different", a: map[string]int64{"member-a": 2, "member-b": 1}, b: map[string]int64{"member-a": 1, "member-b": 1}},
+		{name: "a member only one map weighs", a: map[string]int64{"member-a": 1}, b: map[string]int64{"member-a": 1, "member-b": 1}},
+		{name: "large weights do not overflow", a: map[string]int64{"member-a": 1 << 62, "member-b": 1 << 61}, b: map[string]int64{"member-a": 2, "member-b": 1}, want: true},
+		{name: "both empty", want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := proportionalWeights(tt.a, tt.b); got != tt.want {
+				t.Errorf("proportionalWeights = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+// copyMinimums holds a member copy's engine and decoder minReplicas.
+type copyMinimums struct{ Engine, Decoder int }
+
+// threeMemberMinimums plans a source over member-a, member-b and member-c, one
+// term each with no engine weight and the given decoder weight (zero leaves it
+// unset), settles every member at its desired share, and returns the
+// minReplicas each member copy gets.
+func threeMemberMinimums(t *testing.T, engine, decoder int, decoderWeights [3]int32) (map[string]copyMinimums, error) {
+	t.Helper()
+	names := []string{"member-a", "member-b", "member-c"}
+	source := ratioSplitSource(engine, ptr.To(decoder))
+	source.Spec.Placement.ClusterAffinity = nil
+	var clusters []v1beta1.WorkloadCluster
+	for i, name := range names {
+		term := v1beta1.ClusterAffinityTerm{MatchFields: []v1beta1.ClusterSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{name}}}}
+		if decoderWeights[i] > 0 {
+			term.Weights = &v1beta1.ClusterAffinityWeights{Decoder: &v1beta1.ReplicaRatio{Min: ptr.To(decoderWeights[i])}}
+		}
+		source.Spec.Placement.ClusterAffinity = append(source.Spec.Placement.ClusterAffinity, term)
+		clusters = append(clusters, wc(name, true, nil))
+	}
+	proposal, err := desiredSplitPlan(source, clusters, nil)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []v1beta1.CandidatePlacement
+	for _, name := range names {
+		a := proposal.Assignments[name]
+		a.CurrentReplicas = a.DesiredReplicas
+		candidates = append(candidates, v1beta1.CandidatePlacement{Cluster: name, Allocation: &a})
+	}
+	out := map[string]copyMinimums{}
+	for _, candidate := range candidates {
+		bounds, err := splitPlannedBounds(source, candidates, candidate, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", candidate.Cluster, err)
+		}
+		member := source.DeepCopy()
+		setPlannedReplicas(member, bounds)
+		out[candidate.Cluster] = copyMinimums{Engine: *member.Spec.Engine.MinReplicas, Decoder: *member.Spec.Decoder.MinReplicas}
+	}
+	return out, nil
+}
+
+// A one-point weight edit can switch the decoder from following the engine
+// shares to its own weights. Over three equal clusters the engine lands 2,1,1;
+// decoder weights 99,99,99 follow it to 20,10,10, while 99,99,100 split by
+// themselves to 13,13,14, which moves seven decoders.
+func TestDecoderWeightEditJumpsFromEngineSharesToOwnWeights(t *testing.T) {
+	follow, err := threeMemberMinimums(t, 4, 40, [3]int32{99, 99, 99})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(map[string]copyMinimums{"member-a": {2, 20}, "member-b": {1, 10}, "member-c": {1, 10}}, follow); diff != "" {
+		t.Errorf("minimums with weights 99,99,99 (-want +got):\n%s", diff)
+	}
+	own, err := threeMemberMinimums(t, 4, 40, [3]int32{99, 99, 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(map[string]copyMinimums{"member-a": {2, 13}, "member-b": {1, 13}, "member-c": {1, 14}}, own); diff != "" {
+		t.Errorf("minimums with weights 99,99,100 (-want +got):\n%s", diff)
+	}
+	moved := 0
+	for name, before := range follow {
+		moved += max(before.Decoder-own[name].Decoder, 0)
+	}
+	if moved != 7 {
+		t.Errorf("decoders moved = %d, want 7", moved)
+	}
+}
+
+// With fewer decoders than clusters that hold an engine, the plan holds: 4
+// prefill and 2 decode over three equal clusters put engines on all three.
+// One more decoder gives each cluster one and resolves it.
+func TestPrefillHeavyServiceHoldsOverThreeClusters(t *testing.T) {
+	if _, err := threeMemberMinimums(t, 4, 2, [3]int32{}); err == nil || !strings.Contains(err.Error(), "decoder minimum 2 cannot give each of the 3") {
+		t.Fatalf("error = %v, want the plan held for 2 decoders over 3 clusters", err)
+	}
+	got, err := threeMemberMinimums(t, 4, 3, [3]int32{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(map[string]copyMinimums{"member-a": {2, 1}, "member-b": {1, 1}, "member-c": {1, 1}}, got); diff != "" {
+		t.Errorf("minimums with 3 decoders (-want +got):\n%s", diff)
+	}
 }

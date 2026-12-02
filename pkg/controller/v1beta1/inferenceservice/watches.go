@@ -17,21 +17,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
+	"sigs.k8s.io/ome/pkg/validation"
 )
 
-// isvcGroupKind identifies an InferenceService controller owner reference,
-// matched by group and kind so a same-kind owner from another API group does
-// not count.
-var isvcGroupKind = v1beta1.SchemeGroupVersion.WithKind("InferenceService").GroupKind()
+var (
+	isvcGroupKind = v1beta1.SchemeGroupVersion.WithKind("InferenceService").GroupKind()
+	irGroupKind   = v1beta1.SchemeGroupVersion.WithKind("InferenceReplica").GroupKind()
+)
 
-// endpointSliceToISVC maps an EndpointSlice to the InferenceService whose
-// Service it belongs to: the per-Component headless Service, the routed
-// per-revision Services and their headless twins alike. A Service the
-// InferenceService controls names it through the owner reference, whatever
-// the Service is called; a Service that cannot be read, or that another
-// kind controls, is parsed by name. The coordination pass counts a pod for
-// the traffic split only once its routed Service lists it, so the slice
-// that lists the pod must start the pass that reads it.
+// An endpoint change enqueues the InferenceService that owns the Service.
+// For a standalone replica's serving endpoints, it enqueues each service that names the replica.
+// The mapper can use the Service name when it cannot read the owner.
 func (r *InferenceServiceReconciler) endpointSliceToISVC(ctx context.Context, obj client.Object) []reconcile.Request {
 	slice, ok := obj.(*discoveryv1.EndpointSlice)
 	if !ok {
@@ -42,13 +39,30 @@ func (r *InferenceServiceReconciler) endpointSliceToISVC(ctx context.Context, ob
 		return nil
 	}
 	svc := &v1.Service{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: slice.Namespace, Name: serviceName}, svc); err == nil {
-		if ref := metav1.GetControllerOf(svc); ref != nil &&
-			schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind).GroupKind() == isvcGroupKind {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: slice.Namespace, Name: ref.Name}}}
-		}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: slice.Namespace, Name: serviceName}, svc); err != nil {
+		return EndpointSliceToISVC(ctx, slice)
 	}
-	return EndpointSliceToISVC(ctx, obj)
+	ref := metav1.GetControllerOf(svc)
+	if ref == nil {
+		return EndpointSliceToISVC(ctx, slice)
+	}
+	owner := types.NamespacedName{Namespace: slice.Namespace, Name: ref.Name}
+	kind := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind).GroupKind()
+	if kind == isvcGroupKind {
+		return []reconcile.Request{{NamespacedName: owner}}
+	}
+	parsed := EndpointSliceToISVC(ctx, slice)
+	if kind != irGroupKind || len(parsed) == 0 {
+		return parsed
+	}
+	ir := &v1beta1.InferenceReplica{}
+	if err := r.Get(ctx, owner, ir); err != nil || ir.UID != ref.UID {
+		return parsed
+	}
+	if parent := validation.ProjectedBy(ir); parent != "" {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: owner.Namespace, Name: parent}}}
+	}
+	return r.composersOfReplicaName(ctx, owner.Namespace, owner.Name)
 }
 
 // headlessServiceSuffix is the trailing component of the per-Component
@@ -73,8 +87,7 @@ const perRevisionServiceInfix = "-rev-"
 // `<prefix>-<component>-headless`, `<prefix>-<component>-rev-<hash>` and
 // `<prefix>-<component>-rev-<hash>-headless`, prefix being the replica's
 // name prefix: the InferenceService name for a projected replica, which is
-// what the parse recovers. The controller's mapper asks the Service's owner
-// first and parses only a Service it cannot read.
+// what the parse recovers.
 func EndpointSliceToISVC(ctx context.Context, obj client.Object) []reconcile.Request {
 	slice, ok := obj.(*discoveryv1.EndpointSlice)
 	if !ok {
@@ -132,6 +145,29 @@ func isvcFromHeadlessServiceName(name string) (string, v1beta1.ComponentType, bo
 		}
 	}
 	return "", "", false
+}
+
+// A delete event carries the replica's name, so the index can still find the services that reference it.
+func (r *InferenceServiceReconciler) referencedReplicaToISVC(ctx context.Context, obj client.Object) []reconcile.Request {
+	ir, ok := obj.(*v1beta1.InferenceReplica)
+	if !ok || validation.ProjectedBy(ir) != "" {
+		return nil
+	}
+	return r.composersOfReplicaName(ctx, ir.Namespace, ir.Name)
+}
+
+// Each service that references the replica reconciles its routing and status.
+func (r *InferenceServiceReconciler) composersOfReplicaName(ctx context.Context, namespace, replica string) []reconcile.Request {
+	composers, err := irprojector.ComposersOf(ctx, r.Client, namespace, replica)
+	if err != nil {
+		r.Log.Error(err, "Could not list InferenceServices that reference the replica", "replica", namespace+"/"+replica)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range composers {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&composers[i])})
+	}
+	return reqs
 }
 
 // isvcReconcileTriggerPredicate gates the controller's For(&InferenceService{})

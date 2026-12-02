@@ -18,6 +18,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 	"sigs.k8s.io/ome/pkg/render"
 )
@@ -42,9 +43,10 @@ func NewDeploymentReconciler(client kclient.Client,
 	componentExt *v1beta1.ComponentExtensionSpec,
 	podSpec *corev1.PodSpec,
 	resolvedAutoscaler *v1beta1.ComponentAutoscaler,
-	podOnlyAnnotationPrefixes []string) *DeploymentReconciler {
+	podOnlyAnnotationPrefixes []string,
+	deploy *controllerconfig.DeployConfig) *DeploymentReconciler {
 	ownedReplicas := controllerOwnedReplicas(resolvedAutoscaler, componentExt)
-	deployment := createRawDeployment(componentMeta, componentExt, podSpec, podOnlyAnnotationPrefixes)
+	deployment := createRawDeployment(componentMeta, componentExt, podSpec, podOnlyAnnotationPrefixes, deploy)
 	// A new Deployment starts at the declared minReplicas whatever the class: no
 	// scaler has written a count yet. The update path decides ownership.
 	deployment.Spec.Replicas = initialReplicas(componentExt)
@@ -86,7 +88,8 @@ func initialReplicas(componentExt *v1beta1.ComponentExtensionSpec) *int32 {
 func createRawDeployment(componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
 	podSpec *corev1.PodSpec,
-	podOnlyAnnotationPrefixes []string) *appsv1.Deployment {
+	podOnlyAnnotationPrefixes []string,
+	deploy *controllerconfig.DeployConfig) *appsv1.Deployment {
 
 	// Deep-copy the metadata so pod-template label stamping cannot leak into
 	// the caller's maps or the Deployment's own object-level metadata.
@@ -102,7 +105,7 @@ func createRawDeployment(componentMeta metav1.ObjectMeta,
 	// of a service annotation leaves the template, and the ReplicaSet behind
 	// it, alone.
 	podMetadata.Annotations = render.PodTemplateAnnotations(podMetadata.Annotations, componentExt.Annotations, podOnlyAnnotationPrefixes)
-	setDefaultPodSpec(podSpec)
+	setDefaultPodSpec(podSpec, deploy)
 
 	deployment := &appsv1.Deployment{
 		ObjectMeta: deploymentMeta,
@@ -186,7 +189,9 @@ func (r *DeploymentReconciler) checkDeploymentExist() (constants.CheckResultType
 	return constants.CheckResultExisted, existingDeployment, nil
 }
 
-func setDefaultPodSpec(podSpec *corev1.PodSpec) {
+// setDefaultPodSpec fills the pod fields the API server would default and
+// the container defaults the deploy block configures.
+func setDefaultPodSpec(podSpec *corev1.PodSpec, deploy *controllerconfig.DeployConfig) {
 	if podSpec.DNSPolicy == "" {
 		podSpec.DNSPolicy = corev1.DNSClusterFirst
 	}
@@ -203,10 +208,10 @@ func setDefaultPodSpec(podSpec *corev1.PodSpec) {
 	if podSpec.SchedulerName == "" {
 		podSpec.SchedulerName = corev1.DefaultSchedulerName
 	}
-	setDefaultContainerSettings(podSpec)
+	setDefaultContainerSettings(podSpec, deploy)
 }
 
-func setDefaultContainerSettings(podSpec *corev1.PodSpec) {
+func setDefaultContainerSettings(podSpec *corev1.PodSpec, deploy *controllerconfig.DeployConfig) {
 	for i := range podSpec.Containers {
 		container := &podSpec.Containers[i]
 		if container.TerminationMessagePath == "" {
@@ -218,31 +223,40 @@ func setDefaultContainerSettings(podSpec *corev1.PodSpec) {
 		if container.ImagePullPolicy == "" {
 			container.ImagePullPolicy = corev1.PullIfNotPresent
 		}
-		setDefaultReadinessProbe(container)
+		setDefaultReadinessProbe(container, deploy)
 	}
 }
 
-func setDefaultReadinessProbe(container *corev1.Container) {
-	if container.Name == constants.MainContainerName {
-		if container.ReadinessProbe == nil {
-			port := int32(8080)
-			if len(container.Ports) > 0 {
-				port = container.Ports[0].ContainerPort
-			}
-			container.ReadinessProbe = &corev1.Probe{
-				ProbeHandler: corev1.ProbeHandler{
-					TCPSocket: &corev1.TCPSocketAction{
-						Port: intstr.IntOrString{
-							IntVal: port,
-						},
-					},
+// setDefaultReadinessProbe adds the configured TCP probe when the main
+// container declares none. It uses the declared container port or the
+// configured serving port.
+func setDefaultReadinessProbe(container *corev1.Container, deploy *controllerconfig.DeployConfig) {
+	if container.Name != constants.MainContainerName || container.ReadinessProbe != nil ||
+		deploy == nil || deploy.DefaultReadinessProbe == nil {
+		return
+	}
+	var port int32
+	switch {
+	case len(container.Ports) > 0:
+		port = container.Ports[0].ContainerPort
+	case deploy.DefaultContainerPort != nil:
+		port = *deploy.DefaultContainerPort
+	default:
+		return
+	}
+	probe := deploy.DefaultReadinessProbe
+	container.ReadinessProbe = &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			TCPSocket: &corev1.TCPSocketAction{
+				Port: intstr.IntOrString{
+					IntVal: port,
 				},
-				TimeoutSeconds:   1,
-				PeriodSeconds:    10,
-				SuccessThreshold: 1,
-				FailureThreshold: 3,
-			}
-		}
+			},
+		},
+		TimeoutSeconds:   probe.TimeoutSeconds,
+		PeriodSeconds:    probe.PeriodSeconds,
+		SuccessThreshold: probe.SuccessThreshold,
+		FailureThreshold: probe.FailureThreshold,
 	}
 }
 

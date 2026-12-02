@@ -19,60 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
-	"knative.dev/pkg/apis"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
-
-const testProbeResponseBytes int64 = 64
-
-var (
-	testMap      = types.NamespacedName{Name: "model-service", Namespace: "team-a"}
-	testOwnerUID = types.UID("isvc-uid")
-	testProbeNow = time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
-)
-
-// testProbeConfig is fully specified because enabled probes have no implicit
-// behavioral defaults.
-func testProbeConfig() ProbeConfig {
-	return ProbeConfig{
-		Path:             "/healthz/deep",
-		Method:           http.MethodGet,
-		AcceptStatuses:   []int{200},
-		GateStatuses:     []int{500, 502, 503},
-		Period:           time.Second,
-		Timeout:          500 * time.Millisecond,
-		FailureThreshold: 3,
-		SuccessThreshold: 2,
-		AllFailedPolicy:  AllFailedPolicyPreserveTraffic,
-	}
-}
-
-func testProbePolicy(t *testing.T, config ProbeConfig) ResolvedProbePolicy {
-	t.Helper()
-	digest, err := probePolicyDigest(config)
-	if err != nil {
-		t.Fatalf("probePolicyDigest() error = %v", err)
-	}
-	return ResolvedProbePolicy{Enabled: true, Probe: config, PolicyDigest: digest}
-}
-
-func newTestProber(
-	t *testing.T,
-	client *http.Client,
-	clk *clocktesting.FakeClock,
-	workers int,
-	queueCapacity int,
-	maxResponseBytes int64,
-) *Prober {
-	t.Helper()
-	executor, _, _ := startTestObserverExecutor(t, workers, queueCapacity)
-	prober, err := NewProber(executor, client, clk, maxResponseBytes)
-	if err != nil {
-		t.Fatalf("NewProber() error = %v", err)
-	}
-	return prober
-}
 
 func testProbeTarget(rawURL, digest string) Target {
 	return Target{
@@ -1168,12 +1117,6 @@ func TestProbeOne_EndpointWithPathThenClosed_JoinsPathThenFails(t *testing.T) {
 	}
 }
 
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
-}
-
 type trackingBody struct {
 	reader io.Reader
 	read   int
@@ -1269,15 +1212,6 @@ func TestTrafficMapOwnerUID_RefusesAMapAnotherOwnerWrote(t *testing.T) {
 			}
 		})
 	}
-}
-
-func mustAPISURL(t *testing.T, raw string) *apis.URL {
-	t.Helper()
-	parsed, err := apis.ParseURL(raw)
-	if err != nil {
-		t.Fatalf("ParseURL(%q) error = %v", raw, err)
-	}
-	return parsed
 }
 
 // The pass refuses, before any probe runs, a nil context, a policy whose

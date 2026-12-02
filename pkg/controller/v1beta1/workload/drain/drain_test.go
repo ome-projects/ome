@@ -3,16 +3,22 @@ package drain
 import (
 	"context"
 	"errors"
+	"flag"
+	"math/rand"
+	"path/filepath"
+	"strconv"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -1236,4 +1242,588 @@ func TestBatcher_RoutesNothing_ReturnsTheReadErrors(t *testing.T) {
 	if _, err := NewBatcher(cr, "ns").RoutesNothing(context.Background(), "svc"); !errors.Is(err, getFailed) {
 		t.Fatalf("expected the Service lookup error, got %v", err)
 	}
+}
+
+// Reading endpoints leaves the cached slices intact.
+
+// heldSlices is a Service's EndpointSlices held as the informer cache holds
+// them: one pod routed, one draining, one of another Service, one of
+// another namespace; with a copy of each to prove them unchanged.
+func heldSlices() (held []client.Object, before []client.Object) {
+	held = []client.Object{
+		sliceForService("ns", "svc-1", "svc", endpointSpec{podName: "routed", address: "10.0.0.1", ready: ptr.To(true)}),
+		sliceForService("ns", "svc-2", "svc", endpointSpec{podName: "draining", address: "10.0.0.2", ready: ptr.To(false)}),
+		sliceForService("ns", "other-1", "other", endpointSpec{podName: "elsewhere", address: "10.0.0.3", ready: ptr.To(true)}),
+		sliceForService("far", "svc-1", "svc", endpointSpec{podName: "far", address: "10.0.0.4", ready: ptr.To(true)}),
+	}
+	for _, obj := range held {
+		before = append(before, obj.DeepCopyObject().(client.Object))
+	}
+	return held, before
+}
+
+func checkHeldUnchanged(t *testing.T, held, before []client.Object) {
+	t.Helper()
+	for i := range held {
+		if !equality.Semantic.DeepEqual(held[i], before[i]) {
+			t.Errorf("the reading changed the held slice %s/%s", held[i].GetNamespace(), held[i].GetName())
+		}
+	}
+}
+
+// TestEndpointSlicesForService_ListsTheServicesSlicesOfTheNamespace holds the
+// list to the Service's own slices in the namespace, in one list.
+func TestEndpointSlicesForService_ListsTheServicesSlicesOfTheNamespace(t *testing.T) {
+	held, before := heldSlices()
+	reader := fakeclient.ReadFromMemory(held...)
+	slices, err := EndpointSlicesForService(context.Background(), reader, "ns", "svc")
+	if err != nil {
+		t.Fatalf("EndpointSlicesForService: %v", err)
+	}
+	if len(slices) != 2 || slices[0].Name != "svc-1" || slices[1].Name != "svc-2" {
+		t.Fatalf("listed %d slices, want svc-1 and svc-2 of namespace ns", len(slices))
+	}
+	if reader.Lists != 1 {
+		t.Fatalf("listed %d times, want once", reader.Lists)
+	}
+	checkHeldUnchanged(t, held, before)
+}
+
+// TestBatcher_LeavesTheHeldSlicesAsTheyWere holds the drain and rotation
+// readings to reading alone: the slices the cache holds are the same
+// objects after every reading of the Batcher.
+func TestBatcher_LeavesTheHeldSlicesAsTheyWere(t *testing.T) {
+	held, before := heldSlices()
+	reader := fakeclient.ReadFromMemory(held...)
+	b := NewBatcher(reader, "ns")
+	ctx := context.Background()
+	readings := map[string]bool{}
+	for _, name := range []string{"routed", "draining", "absent"} {
+		pod := testPod("ns", name)
+		drained, err := b.IsPodDrained(ctx, "svc", pod)
+		if err != nil {
+			t.Fatalf("IsPodDrained(%s): %v", name, err)
+		}
+		inRotation, err := b.IsPodInRotation(ctx, "svc", pod)
+		if err != nil {
+			t.Fatalf("IsPodInRotation(%s): %v", name, err)
+		}
+		readings[name+" drained"], readings[name+" in rotation"] = drained, inRotation
+	}
+	want := map[string]bool{
+		"routed drained": false, "routed in rotation": true,
+		"draining drained": true, "draining in rotation": false,
+		"absent drained": true, "absent in rotation": false,
+	}
+	for name, reading := range want {
+		if readings[name] != reading {
+			t.Errorf("%s = %v, want %v", name, readings[name], reading)
+		}
+	}
+	if reader.Lists != 1 {
+		t.Errorf("the Batcher listed %d times, want once for the Service", reader.Lists)
+	}
+	checkHeldUnchanged(t, held, before)
+	if list := (&discoveryv1.EndpointSliceList{}); reader.List(ctx, list, client.InNamespace("ns")) != nil || len(list.Items) != 3 {
+		t.Errorf("the namespace holds %d slices after the readings, want 3", len(list.Items))
+	}
+}
+
+// Endpoint lookups stay within their allocation budget as the service grows.
+
+// updateEndpointIndexAllocations re-records the endpoint index's golden.
+var updateEndpointIndexAllocations = flag.Bool("update-endpoint-index", false, "re-record testdata/endpoint_index_allocations.json from this run")
+
+// indexFleetEndpointsPerSlice is the endpoints controller's slice size in
+// the fixture: a Service of 4,000 pods spans 40 slices.
+const indexFleetEndpointsPerSlice = 100
+
+// indexFleetNamespace is the one namespace of the fixture.
+const indexFleetNamespace = "fleet"
+
+// indexedService is one routed Service's EndpointSlices as the endpoints
+// controller keeps them, with the pods a pass reads against them. Every
+// routed pod of the Component (a gang's leader, a single pod itself) is one
+// endpoint. At rest every endpoint is Ready, Serving and not Terminating.
+// Under a roll the first terminating endpoints are Ready and Terminating,
+// the pods leaving; the notReady after them are not Ready, the pods coming
+// up.
+type indexedService struct {
+	// name is <shape>/<component>, or <shape>/<component>/rolling.
+	name    string
+	service string
+	slices  []discoveryv1.EndpointSlice
+	pods    []*corev1.Pod
+	// terminating and notReady count the endpoints in those states, from
+	// the front of the list.
+	terminating, notReady int
+	// built is the index of the last build, kept so the build is not
+	// optimized away.
+	built endpointIndex
+}
+
+// indexedServices is every routed Service of the coordination pass
+// fixture's reference shapes, the fleet of 1,725 gangs of two, and the
+// quarter shape under a roll at a budget of ten percent: a tenth of its
+// pods leaving, a tenth coming up.
+func indexedServices() []*indexedService {
+	shapes := []struct {
+		name                  string
+		endpoints             int
+		terminating, notReady int
+	}{
+		{name: "engine/1000x1", endpoints: 1000},
+		{name: "engine/4000x1", endpoints: 4000},
+		{name: "engine/160x8", endpoints: 160},
+		{name: "engine/1725x2", endpoints: 1725},
+		{name: "prefill-decode/12:8/engine", endpoints: 12},
+		{name: "prefill-decode/12:8/decoder", endpoints: 8},
+		{name: "prefill-decode/12:8/router", endpoints: 4},
+		{name: "prefill-decode/30:10/engine", endpoints: 30},
+		{name: "prefill-decode/30:10/decoder", endpoints: 10},
+		{name: "prefill-decode/30:10/router", endpoints: 4},
+		{name: "engine/1000x1/rolling", endpoints: 1000, terminating: 100, notReady: 100},
+	}
+	out := make([]*indexedService, 0, len(shapes))
+	for _, shape := range shapes {
+		out = append(out, newIndexedService(shape.name, shape.endpoints, shape.terminating, shape.notReady))
+	}
+	return out
+}
+
+// newIndexedService builds the Service's slices and pods for the shape.
+func newIndexedService(name string, endpoints, terminating, notReady int) *indexedService {
+	s := &indexedService{name: name, service: "svc-" + strconv.Itoa(endpoints), terminating: terminating, notReady: notReady}
+	for idx := 0; idx < endpoints; idx++ {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Namespace: indexFleetNamespace,
+			Name:      s.service + "-engine-" + strconv.Itoa(idx) + "-0",
+			UID:       types.UID("uid-" + strconv.Itoa(idx)),
+		}}
+		s.pods = append(s.pods, pod)
+		if idx%indexFleetEndpointsPerSlice == 0 {
+			s.slices = append(s.slices, discoveryv1.EndpointSlice{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: indexFleetNamespace,
+					Name:      s.service + "-" + strconv.Itoa(idx/indexFleetEndpointsPerSlice),
+					Labels:    map[string]string{discoveryv1.LabelServiceName: s.service},
+				},
+				AddressType: discoveryv1.AddressTypeIPv4,
+				Ports:       []discoveryv1.EndpointPort{{Name: ptr.To("serving"), Port: ptr.To(int32(8000)), Protocol: ptr.To(corev1.ProtocolTCP)}},
+			})
+		}
+		ready, leaving := idx >= terminating+notReady || idx < terminating, idx < terminating
+		slice := &s.slices[len(s.slices)-1]
+		slice.Endpoints = append(slice.Endpoints, discoveryv1.Endpoint{
+			Addresses:  []string{"10." + strconv.Itoa(idx/65536%256) + "." + strconv.Itoa(idx/256%256) + "." + strconv.Itoa(idx%256)},
+			Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(ready), Serving: ptr.To(ready), Terminating: ptr.To(leaving)},
+			NodeName:   ptr.To("node-" + strconv.Itoa(idx)),
+			TargetRef:  &corev1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID},
+		})
+	}
+	return s
+}
+
+// index builds the Service's endpoint index, as a Batcher does the first
+// time a pass reads the Service.
+func (s *indexedService) index() {
+	s.built = indexEndpoints(s.slices)
+}
+
+// batcherReadings reads every pod of the Service through a Batcher over a
+// cache stand-in that hands out the held slices, and counts the answers.
+type batcherReadings struct {
+	drained, routed, inRotation int
+}
+
+// read answers the three readings for every pod off one read of the
+// Service and counts them; the first reading lists and indexes, the rest
+// look up.
+func (s *indexedService) read(b *Batcher) (batcherReadings, error) {
+	ctx := context.Background()
+	var n batcherReadings
+	for _, pod := range s.pods {
+		drained, err := b.IsPodDrained(ctx, s.service, pod)
+		if err != nil {
+			return n, err
+		}
+		routed, err := b.IsPodRouted(ctx, s.service, pod)
+		if err != nil {
+			return n, err
+		}
+		inRotation, err := b.IsPodInRotation(ctx, s.service, pod)
+		if err != nil {
+			return n, err
+		}
+		if drained {
+			n.drained++
+		}
+		if routed {
+			n.routed++
+		}
+		if inRotation {
+			n.inRotation++
+		}
+	}
+	return n, nil
+}
+
+// checkReadings holds the Batcher's answers over the Service to the shape:
+// a pod is routed unless its endpoint is not Ready, in rotation unless it
+// is also Terminating, drained when not routed; the Service is listed once
+// and no slice is copied; and once the Service is read, the readings of
+// every pod allocate nothing.
+func (s *indexedService) checkReadings(t *testing.T) {
+	t.Helper()
+	held := make([]*discoveryv1.EndpointSlice, len(s.slices))
+	for i := range s.slices {
+		held[i] = &s.slices[i]
+	}
+	reader := fakeclient.ReadFromMemory(slicesAsObjects(held)...)
+	b := NewBatcher(reader, indexFleetNamespace)
+	n, err := s.read(b)
+	if err != nil {
+		t.Fatalf("%s: %v", s.name, err)
+	}
+	want := batcherReadings{drained: s.notReady, routed: len(s.pods) - s.notReady, inRotation: len(s.pods) - s.notReady - s.terminating}
+	if n != want {
+		t.Errorf("%s: the readings count %+v over %d pods, want %+v", s.name, n, len(s.pods), want)
+	}
+	if reader.Lists != 1 || reader.Copies != 0 {
+		t.Errorf("%s: the Batcher listed %d times and the cache copied %d slices, want one list and no copy", s.name, reader.Lists, reader.Copies)
+	}
+	if allocations := allocbudget.Measure(func() { _, _ = s.read(b) }); allocations != 0 {
+		t.Errorf("%s: the readings of %d pods after the read allocate %d times, want none", s.name, len(s.pods), allocations)
+	}
+}
+
+// TestEndpointIndexAtRestStaysWithinBudget holds what the index of one
+// routed Service's EndpointSlices costs, per reference shape. A Batcher
+// builds it the first time a pass reads the Service: the coordination pass
+// once per routed Service on every pass, the drain and rotation gates for
+// the pods of an attempt in flight.
+func TestEndpointIndexAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "endpoint_index_allocations.json"), *updateEndpointIndexAllocations)
+	defer golden.Close()
+	for _, s := range indexedServices() {
+		allocations, bytes := allocbudget.Smallest(s.index)
+		golden.CheckCount(s.name+"/allocations", allocations)
+		golden.CheckCount(s.name+"/bytes", bytes)
+		s.checkReadings(t)
+	}
+}
+
+// BenchmarkEndpointIndex prints the time of one index build per shape,
+// with its endpoints beside it.
+func BenchmarkEndpointIndex(b *testing.B) {
+	for _, s := range indexedServices() {
+		b.Run(s.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				s.index()
+			}
+			b.ReportMetric(float64(len(s.pods)), "endpoints/op")
+		})
+	}
+}
+
+// Indexed lookups agree with reading every endpoint for the pod.
+
+// slicesAsObjects is the slices as a cache stand-in holds them.
+func slicesAsObjects(slices []*discoveryv1.EndpointSlice) []client.Object {
+	out := make([]client.Object, 0, len(slices))
+	for _, slice := range slices {
+		out = append(out, slice)
+	}
+	return out
+}
+
+// endpointNamesPod is the naming rule of the index, written out: a
+// TargetRef of kind Pod or of no kind, with the pod's name, in the pod's
+// namespace or in no namespace. An endpoint with no TargetRef names no pod.
+func endpointNamesPod(ep *discoveryv1.Endpoint, pod *corev1.Pod) bool {
+	ref := ep.TargetRef
+	if ref == nil || (ref.Kind != "" && ref.Kind != "Pod") || ref.Name != pod.Name {
+		return false
+	}
+	return ref.Namespace == "" || ref.Namespace == pod.Namespace
+}
+
+// readingsByTheRule is the rule the index answers, written out as a walk
+// over every endpoint of the Service's slices: the pod is routed when some
+// endpoint naming it is Ready (a missing Ready reads as Ready), and in
+// rotation when some endpoint naming it is Ready and not Terminating (a
+// missing Terminating reads as not terminating).
+func readingsByTheRule(slices []discoveryv1.EndpointSlice, pod *corev1.Pod) (routed, inRotation bool) {
+	for i := range slices {
+		for j := range slices[i].Endpoints {
+			ep := &slices[i].Endpoints[j]
+			if !endpointNamesPod(ep, pod) {
+				continue
+			}
+			ready := ep.Conditions.Ready == nil || *ep.Conditions.Ready
+			terminating := ep.Conditions.Terminating != nil && *ep.Conditions.Terminating
+			routed = routed || ready
+			inRotation = inRotation || (ready && !terminating)
+		}
+	}
+	return routed, inRotation
+}
+
+// podReadings is the Batcher's three answers for one pod.
+type podReadings struct {
+	drained, routed, inRotation bool
+}
+
+// batcherReadingsOf asks the Batcher's three readings for pod against service.
+func batcherReadingsOf(t *testing.T, b *Batcher, service string, pod *corev1.Pod) podReadings {
+	t.Helper()
+	ctx := context.Background()
+	drained, err := b.IsPodDrained(ctx, service, pod)
+	if err != nil {
+		t.Fatalf("IsPodDrained(%s/%s): %v", pod.Namespace, pod.Name, err)
+	}
+	routed, err := b.IsPodRouted(ctx, service, pod)
+	if err != nil {
+		t.Fatalf("IsPodRouted(%s/%s): %v", pod.Namespace, pod.Name, err)
+	}
+	inRotation, err := b.IsPodInRotation(ctx, service, pod)
+	if err != nil {
+		t.Fatalf("IsPodInRotation(%s/%s): %v", pod.Namespace, pod.Name, err)
+	}
+	return podReadings{drained: drained, routed: routed, inRotation: inRotation}
+}
+
+// ruleEndpoint builds one endpoint whose TargetRef names pod, with the Ready
+// and Terminating conditions given; a nil pointer leaves the condition out.
+func ruleEndpoint(pod *corev1.Pod, ready, terminating *bool) discoveryv1.Endpoint {
+	return discoveryv1.Endpoint{
+		Addresses:  []string{"10.0.0.1"},
+		Conditions: discoveryv1.EndpointConditions{Ready: ready, Terminating: terminating},
+		TargetRef:  &corev1.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name},
+	}
+}
+
+// ruleSlice builds one slice of service in namespace with the endpoints.
+func ruleSlice(namespace, name, service string, endpoints ...discoveryv1.Endpoint) *discoveryv1.EndpointSlice {
+	return &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: map[string]string{discoveryv1.LabelServiceName: service}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints:   endpoints,
+	}
+}
+
+// withRef rewrites the endpoint's TargetRef kind and namespace.
+func withRef(ep discoveryv1.Endpoint, kind, namespace string) discoveryv1.Endpoint {
+	ep.TargetRef = &corev1.ObjectReference{Kind: kind, Namespace: namespace, Name: ep.TargetRef.Name}
+	return ep
+}
+
+// withoutRef drops the endpoint's TargetRef.
+func withoutRef(ep discoveryv1.Endpoint) discoveryv1.Endpoint {
+	ep.TargetRef = nil
+	return ep
+}
+
+// TestEndpointIndex_ReadsEveryEndpointOfThePod holds the Batcher's three
+// readings, picture by picture, to the rule: routed when some endpoint
+// naming the pod is Ready, in rotation when one of those is not
+// Terminating, drained when not routed. Every list holds a slice of the
+// Service, so no reading falls back to the Service's existence.
+func TestEndpointIndex_ReadsEveryEndpointOfThePod(t *testing.T) {
+	yes, no := ptr.To(true), ptr.To(false)
+	p := testPod("ns", "p1")
+	far := testPod("far", "p1")
+	other := testPod("ns", "p2")
+	one := func(endpoints ...discoveryv1.Endpoint) []*discoveryv1.EndpointSlice {
+		return []*discoveryv1.EndpointSlice{ruleSlice("ns", "svc-1", "svc", endpoints...)}
+	}
+	two := func(first, second discoveryv1.Endpoint) []*discoveryv1.EndpointSlice {
+		return []*discoveryv1.EndpointSlice{ruleSlice("ns", "svc-1", "svc", first), ruleSlice("ns", "svc-2", "svc", second)}
+	}
+	rows := []struct {
+		name               string
+		slices             []*discoveryv1.EndpointSlice
+		pod                *corev1.Pod
+		routed, inRotation bool
+	}{
+		{"a Ready endpoint routes the pod and puts it in rotation", one(ruleEndpoint(p, yes, nil)), p, true, true},
+		{"a Ready endpoint that is not Terminating does the same", one(ruleEndpoint(p, yes, no)), p, true, true},
+		{"an endpoint with no Ready condition reads as Ready", one(ruleEndpoint(p, nil, nil)), p, true, true},
+		{"a not-Ready endpoint routes nothing", one(ruleEndpoint(p, no, nil)), p, false, false},
+		{"a Ready, Terminating endpoint routes the pod but keeps it out of rotation", one(ruleEndpoint(p, yes, yes)), p, true, false},
+		{"a Terminating endpoint with no Ready condition is routed, out of rotation", one(ruleEndpoint(p, nil, yes)), p, true, false},
+		{"a not-Ready, Terminating endpoint routes nothing", one(ruleEndpoint(p, no, yes)), p, false, false},
+		{"two endpoints of the pod, not Ready then Ready", one(ruleEndpoint(p, no, nil), ruleEndpoint(p, yes, nil)), p, true, true},
+		{"two endpoints of the pod, Ready then not Ready", one(ruleEndpoint(p, yes, nil), ruleEndpoint(p, no, nil)), p, true, true},
+		{"two endpoints of the pod, Terminating then not Terminating", one(ruleEndpoint(p, yes, yes), ruleEndpoint(p, yes, no)), p, true, true},
+		{"two endpoints of the pod, not Terminating then Terminating", one(ruleEndpoint(p, yes, no), ruleEndpoint(p, yes, yes)), p, true, true},
+		{"the Terminating endpoint in the first slice, the other in the second", two(ruleEndpoint(p, yes, yes), ruleEndpoint(p, yes, no)), p, true, true},
+		{"the other endpoint in the first slice, the Terminating one in the second", two(ruleEndpoint(p, yes, no), ruleEndpoint(p, yes, yes)), p, true, true},
+		{"the not-Ready endpoint in the first slice, the Ready one in the second", two(ruleEndpoint(p, no, nil), ruleEndpoint(p, yes, nil)), p, true, true},
+		{"the Ready endpoint in the first slice, the not-Ready one in the second", two(ruleEndpoint(p, yes, nil), ruleEndpoint(p, no, nil)), p, true, true},
+		{"two Terminating endpoints of the pod keep it out of rotation", one(ruleEndpoint(p, yes, yes), ruleEndpoint(p, yes, yes)), p, true, false},
+		{"two not-Ready endpoints route nothing", one(ruleEndpoint(p, no, nil), ruleEndpoint(p, no, nil)), p, false, false},
+		{"the same endpoint listed twice counts once", one(ruleEndpoint(p, yes, nil), ruleEndpoint(p, yes, nil)), p, true, true},
+		{"an endpoint naming another pod says nothing about this one", one(ruleEndpoint(other, yes, nil)), p, false, false},
+		{"a TargetRef with no namespace names the pod in any namespace", one(withRef(ruleEndpoint(p, yes, nil), "Pod", "")), far, true, true},
+		{"a TargetRef of another namespace names no pod of this one", one(ruleEndpoint(p, yes, nil)), far, false, false},
+		{"a TargetRef of kind Node names no pod", one(withRef(ruleEndpoint(p, yes, nil), "Node", "ns")), p, false, false},
+		{"a TargetRef of no kind names the pod", one(withRef(ruleEndpoint(p, yes, nil), "", "ns")), p, true, true},
+		{"an endpoint with no TargetRef names no pod", one(withoutRef(ruleEndpoint(p, yes, nil))), p, false, false},
+		{"a Serving endpoint that is not Ready routes nothing", one(func() discoveryv1.Endpoint {
+			ep := ruleEndpoint(p, no, no)
+			ep.Conditions.Serving = yes
+			return ep
+		}()), p, false, false},
+		{"an endpoint of another Service's slice is not read", []*discoveryv1.EndpointSlice{ruleSlice("ns", "svc-1", "svc", ruleEndpoint(other, yes, nil)), ruleSlice("ns", "other-1", "other", ruleEndpoint(p, yes, nil))}, p, false, false},
+		{"a slice of the Service in another namespace is not read", []*discoveryv1.EndpointSlice{ruleSlice("ns", "svc-1", "svc", ruleEndpoint(other, yes, nil)), ruleSlice("far", "svc-1", "svc", ruleEndpoint(p, yes, nil))}, p, false, false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			reader := fakeclient.ReadFromMemory(slicesAsObjects(row.slices)...)
+			got := batcherReadingsOf(t, NewBatcher(reader, "ns"), "svc", row.pod)
+			want := podReadings{drained: !row.routed, routed: row.routed, inRotation: row.inRotation}
+			if got != want {
+				t.Errorf("the Batcher reads %+v, want %+v", got, want)
+			}
+			ofService := slicesOfService(row.slices, "ns", "svc")
+			if routed, inRotation := readingsByTheRule(ofService, row.pod); routed != row.routed || inRotation != row.inRotation {
+				t.Errorf("the rule reads routed=%v inRotation=%v, want %v %v: the row disagrees with the rule", routed, inRotation, row.routed, row.inRotation)
+			}
+			if reader.Lists != 1 || reader.Copies != 0 {
+				t.Errorf("the Batcher listed %d times and the cache copied %d slices, want one list and no copy", reader.Lists, reader.Copies)
+			}
+		})
+	}
+}
+
+// slicesOfService is the slices the Batcher's list hands back: the ones of
+// service in namespace, in the order held.
+func slicesOfService(slices []*discoveryv1.EndpointSlice, namespace, service string) []discoveryv1.EndpointSlice {
+	var out []discoveryv1.EndpointSlice
+	for _, slice := range slices {
+		if slice.Namespace == namespace && slice.Labels[discoveryv1.LabelServiceName] == service {
+			out = append(out, *slice)
+		}
+	}
+	return out
+}
+
+// TestEndpointIndex_AgreesWithTheRuleOnRandomSlices reads 3,000 random
+// slice lists through the Batcher and holds its three readings to the
+// rule written out, for eight pods each: one to four slices, of the
+// Service or another, in the namespace or another, with up to six
+// endpoints whose TargetRef is missing or names one of three pods by any
+// kind and namespace, under every Ready and Terminating value; the
+// Service itself present or not. With no slice of the Service the Batcher
+// answers from the Service's existence: drained when it is absent, routed
+// either way, never in rotation.
+func TestEndpointIndex_AgreesWithTheRuleOnRandomSlices(t *testing.T) {
+	rng := rand.New(rand.NewSource(45))
+	pick := func(options ...string) string { return options[rng.Intn(len(options))] }
+	condition := func() *bool {
+		switch rng.Intn(3) {
+		case 0:
+			return nil
+		case 1:
+			return ptr.To(true)
+		default:
+			return ptr.To(false)
+		}
+	}
+	var pods []*corev1.Pod
+	for _, namespace := range []string{"ns", "far"} {
+		for _, name := range []string{"p0", "p1", "p2", "p3"} {
+			pods = append(pods, testPod(namespace, name))
+		}
+	}
+	for list := 0; list < 3000; list++ {
+		var held []client.Object
+		var slices []*discoveryv1.EndpointSlice
+		for i := 1 + rng.Intn(4); i > 0; i-- {
+			slice := ruleSlice(pick("ns", "ns", "ns", "far"), "s"+strconv.Itoa(i), pick("svc", "svc", "svc", "other"))
+			for j := rng.Intn(7); j > 0; j-- {
+				ep := discoveryv1.Endpoint{
+					Addresses:  []string{"10.0." + strconv.Itoa(i) + "." + strconv.Itoa(j)},
+					Conditions: discoveryv1.EndpointConditions{Ready: condition(), Serving: condition(), Terminating: condition()},
+				}
+				if rng.Intn(12) != 0 {
+					ep.TargetRef = &corev1.ObjectReference{Kind: pick("Pod", "Pod", "Pod", "", "Node"), Namespace: pick("ns", "ns", "far", ""), Name: pick("p0", "p1", "p2")}
+				}
+				slice.Endpoints = append(slice.Endpoints, ep)
+			}
+			slices = append(slices, slice)
+			held = append(held, slice)
+		}
+		serviceExists := rng.Intn(2) == 0
+		if serviceExists {
+			held = append(held, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "svc"}})
+		}
+		b := NewBatcher(fakeclient.ReadFromMemory(held...), "ns")
+		ofService := slicesOfService(slices, "ns", "svc")
+		for _, pod := range pods {
+			got := batcherReadingsOf(t, b, "svc", pod)
+			want := podReadings{drained: !serviceExists, routed: true}
+			if len(ofService) > 0 {
+				routed, inRotation := readingsByTheRule(ofService, pod)
+				want = podReadings{drained: !routed, routed: routed, inRotation: inRotation}
+			}
+			if got != want {
+				t.Fatalf("list %d, pod %s/%s: the Batcher reads %+v, the rule %+v over %d slices of the Service (service exists: %v)", list, pod.Namespace, pod.Name, got, want, len(ofService), serviceExists)
+			}
+		}
+	}
+}
+
+// The cache supplies the service's slices without copying them.
+
+// TestEndpointSlicesForService_AsksTheCacheForItsOwnSlices holds the list
+// to the request the cache answers without a copy: the namespace, the
+// Service's label, and the deep copy switched off. A plain fake client
+// answers the request as the apiserver would, the switch unread.
+func TestEndpointSlicesForService_AsksTheCacheForItsOwnSlices(t *testing.T) {
+	lists := fakeclient.CountingVerb(fakeclient.List).OnKind(&discoveryv1.EndpointSliceList{})
+	reader := fakeclient.New(t, lists,
+		fakeclient.WithObjects(sliceForService("ns", "svc-1", "svc", endpointSpec{podName: "routed", address: "10.0.0.1", ready: ptr.To(true)})))
+	slices, err := EndpointSlicesForService(context.Background(), reader, "ns", "svc")
+	if err != nil {
+		t.Fatalf("EndpointSlicesForService: %v", err)
+	}
+	if len(slices) != 1 || slices[0].Name != "svc-1" {
+		t.Fatalf("listed %d slices, want svc-1", len(slices))
+	}
+	options := fakeclient.OptionsOf[client.ListOptions](lists)
+	if len(options) != 1 {
+		t.Fatalf("recorded %d EndpointSlice lists, want 1", len(options))
+	}
+	asked := options[0]
+	if asked.Namespace != "ns" {
+		t.Errorf("the list asked namespace %q, want ns", asked.Namespace)
+	}
+	if asked.LabelSelector == nil || asked.LabelSelector.String() != discoveryv1.LabelServiceName+"=svc" {
+		t.Errorf("the list asked labels %v, want %s=svc", asked.LabelSelector, discoveryv1.LabelServiceName)
+	}
+	if asked.UnsafeDisableDeepCopy == nil || !*asked.UnsafeDisableDeepCopy {
+		t.Errorf("the list asked for copies; want the cache's own slices (UnsafeDisableDeepCopy)")
+	}
+}
+
+// TestEndpointSlicesForService_ReadsTheHeldSlicesWithoutACopy holds the
+// list over a cache stand-in to no copy at all: the slices handed back are
+// the held ones.
+func TestEndpointSlicesForService_ReadsTheHeldSlicesWithoutACopy(t *testing.T) {
+	held, before := heldSlices()
+	reader := fakeclient.ReadFromMemory(held...)
+	slices, err := EndpointSlicesForService(context.Background(), reader, "ns", "svc")
+	if err != nil {
+		t.Fatalf("EndpointSlicesForService: %v", err)
+	}
+	if reader.Copies != 0 {
+		t.Errorf("the cache copied %d slices for the list, want none", reader.Copies)
+	}
+	if want := held[0].(*discoveryv1.EndpointSlice); len(slices) != 2 || slices[0].Endpoints[0].TargetRef != want.Endpoints[0].TargetRef {
+		t.Errorf("the list handed back a copy of %s; want the held slice's own endpoints", want.Name)
+	}
+	checkHeldUnchanged(t, held, before)
 }

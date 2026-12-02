@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,9 +15,40 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	settings "sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig/testdata"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ownedscaler"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
+
+func TestAutoscalerWithoutMetricsUsesTheInstalledCPUTarget(t *testing.T) {
+	target := autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "engine"}
+	for _, tc := range []struct {
+		name       string
+		cm         *v1.ConfigMap
+		wantMetric bool
+	}{
+		{"shipped", settings.ShippedConfigMap(t), true},
+		{"earlier installation", settings.EarlierConfigMap(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := controllerconfig.ParseDeployConfig(tc.cm)
+			require.NoError(t, err)
+			hpa := createHPA(metav1.ObjectMeta{}, target, nil, 1, 3, cfg.DefaultCPUUtilizationPercent)
+			if !tc.wantMetric {
+				require.Empty(t, hpa.Spec.Metrics)
+				return
+			}
+			require.Len(t, hpa.Spec.Metrics, 1)
+			require.Equal(t, autoscalingv2.ResourceMetricSourceType, hpa.Spec.Metrics[0].Type)
+			resource := hpa.Spec.Metrics[0].Resource
+			require.NotNil(t, resource)
+			require.Equal(t, autoscalingv2.UtilizationMetricType, resource.Target.Type)
+			require.Equal(t, v1.ResourceCPU, resource.Name)
+			require.Equal(t, ptr.To[int32](80), resource.Target.AverageUtilization)
+		})
+	}
+}
 
 // TestCreateHPA_IRScaleTarget verifies the IR-managed wiring: when the
 // caller passes an InferenceReplica scaleTargetRef and a nil HPAAutoscaler,
@@ -434,4 +466,27 @@ func TestMatchesIgnoresServerDefaultedBehavior(t *testing.T) {
 		_ = kind.Matches(desired, existing)
 		assert.NotNil(t, existing.Spec.Behavior, "kind.Matches must not mutate the existing HPA")
 	})
+}
+
+// The deploy settings supply the CPU target.
+
+func TestCreateHPA_CPUTargetFromTheDeployBlock(t *testing.T) {
+	componentMeta := metav1.ObjectMeta{Name: "foo-engine", Namespace: "ns"}
+	scaleTargetRef := autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "foo-engine"}
+
+	got := createHPA(componentMeta, scaleTargetRef, nil, 1, 5, ptr.To[int32](60))
+	if len(got.Spec.Metrics) != 1 || got.Spec.Metrics[0].Resource == nil || got.Spec.Metrics[0].Resource.Name != v1.ResourceCPU ||
+		*got.Spec.Metrics[0].Resource.Target.AverageUtilization != 60 {
+		t.Fatalf("configured target 60: got metrics %+v", got.Spec.Metrics)
+	}
+
+	bare := createHPA(componentMeta, scaleTargetRef, nil, 1, 5, nil)
+	if len(bare.Spec.Metrics) != 0 {
+		t.Fatalf("no configured target: want no metric, got %+v", bare.Spec.Metrics)
+	}
+	live := bare.DeepCopy()
+	live.Spec.Metrics = defaultHPAMetrics(ptr.To[int32](80))
+	if !specEqual(bare, live) {
+		t.Fatal("a server-defaulted metric must not read as a change when OME writes none")
+	}
 }

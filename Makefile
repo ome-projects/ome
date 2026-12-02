@@ -391,7 +391,10 @@ ome-status-preflight: ## 🔍 Build the InferenceReplica status transition prefl
 .PHONY: run-ome-manager
 run-ome-manager: manifests generate fmt vet ## Run ome-manager binary from local host against the configured Kubernetes cluster in ~/.kube/config or KUBECONFIG env.
 	@echo "🏃‍♂️ Running ome-manager..."
-	$(GO_BUILD_ENV) $(GO_CMD) run ./cmd/manager/main.go
+	$(GO_BUILD_ENV) $(GO_CMD) run ./cmd/manager \
+		--metrics-bind-address=:8080 --health-probe-addr=:8081 --webhook-port=9443 \
+		--enable-inferencereplica-controller=true \
+		--runtime-revision-retention=10 --runtime-revision-grace-period=24h --runtime-revision-resync=5m
 
 .PHONY: run-model-agent
 run-model-agent: fmt vet ## Run model-agent binary from local host against the configured Kubernetes cluster in ~/.kube/config or KUBECONFIG env.

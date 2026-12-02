@@ -2,12 +2,14 @@ package evidence
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -55,55 +57,54 @@ func WedgeReason(pod *corev1.Pod, reason string) string {
 	return fmt.Sprintf("pod %s unready (%s) past the stuck-pod grace after serving", pod.Name, reason)
 }
 
-// CrashLoopWedgedPod is CrashLoopWedge's reading with the wedged pod and
-// its kubelet reason instead of the repair's Reason: nil when the row
-// holds no wedge, with the grace left as CrashLoopWedge reports it.
-// unreadyIsWedge admits the promoted-then-unready shape; without it only
-// a parked pod is a wedge, and only parked pods report a grace left.
-func CrashLoopWedgedPod(input types.ReconcileInput, s *types.InstanceStatus, expected int32, pods []*corev1.Pod, unreadyIsWedge bool) (*corev1.Pod, string, time.Duration) {
-	return CrashLoopWedgedPodOn(input, s, expected, pods, input.ObservedState.CurrentRevision, unreadyIsWedge)
+// CrashLoopWedgedPod checks the component's current revision for a pod in a
+// terminal wait or, when requested, a pod that lost readiness after serving.
+func CrashLoopWedgedPod(input types.ReconcileInput, row *types.InstanceStatus, expected int32, pods []*corev1.Pod, includeUnready bool) (*corev1.Pod, string, time.Duration) {
+	return CrashLoopWedgedPodOn(input, row, expected, pods, input.ObservedState.CurrentRevision, includeUnready)
 }
 
-// CrashLoopWedgedPodOn is CrashLoopWedgedPod read against rev instead of
-// the Component's current revision. A roll promotes a row onto the
-// revision it runs ahead of the current one, so a reader that already
-// knows the wedged set is that row's own — the retry ladder rebuilding a
-// crash it counted on the running revision — reads the wedge there; the
-// repair of a wedge no counted crash is behind stays on the current
-// revision, and an off-current wedge is the escalation's. A parked pod
-// is named ahead of an unready one.
-func CrashLoopWedgedPodOn(input types.ReconcileInput, s *types.InstanceStatus, expected int32, pods []*corev1.Pod, rev string, unreadyIsWedge bool) (*corev1.Pod, string, time.Duration) {
-	if s == nil || s.Phase != types.InstancePhaseReady || s.Operation != nil {
+// CrashLoopWedgedPodOn checks the requested revision. Among pods at or past grace,
+// terminal waits take priority over lost readiness. When none qualifies, it returns
+// the shortest remaining grace period, or zero if no timer is running.
+func CrashLoopWedgedPodOn(input types.ReconcileInput, row *types.InstanceStatus, expected int32, pods []*corev1.Pod, revision string, includeUnready bool) (*corev1.Pod, string, time.Duration) {
+	grace := input.StuckPodGrace
+	if !readyRowWithoutOperation(row) || grace <= 0 || query.PodSetFullyServing(pods, expected) {
 		return nil, "", 0
 	}
-	if input.StuckPodGrace <= 0 {
-		return nil, "", 0
-	}
-	if query.PodSetFullyServing(pods, expected) {
-		return nil, "", 0
-	}
-	members := liveOnRevision(pods, query.RevisionFromName(rev))
+	members := liveOnRevision(pods, query.RevisionFromName(revision))
 	now := input.Now()
-	var graceLeft time.Duration
-	earliest := func(left time.Duration) {
-		if left > 0 && (graceLeft == 0 || left < graceLeft) {
-			graceLeft = left
-		}
+	pod, reason, graceLeft := firstPodInTerminalWaitPastGrace(members, now, grace)
+	if pod != nil || !includeUnready {
+		return pod, reason, graceLeft
 	}
-	for _, pod := range members {
-		if reason, wedged := PodWedgedPastGrace(pod, now, input.StuckPodGrace); wedged {
+	return firstPodUnreadyPastGraceAfterServing(members, now, grace, graceLeft)
+}
+
+// A Ready row can be checked for repair when no operation owns its pods.
+func readyRowWithoutOperation(row *types.InstanceStatus) bool {
+	return row != nil && row.Phase == types.InstancePhaseReady && row.Operation == nil
+}
+
+// A pod in back-off or another terminal wait gets its grace period from creation.
+func firstPodInTerminalWaitPastGrace(pods []*corev1.Pod, now time.Time, grace time.Duration) (*corev1.Pod, string, time.Duration) {
+	var graceLeft time.Duration
+	for _, pod := range pods {
+		if reason, waiting := PodWedgedPastGrace(pod, now, grace); waiting {
 			return pod, reason, 0
 		}
-		earliest(TerminalWaitingGraceLeft(pod, now, input.StuckPodGrace))
+		graceLeft = types.EarliestPositive(graceLeft, TerminalWaitingGraceLeft(pod, now, grace))
 	}
-	if !unreadyIsWedge {
-		return nil, "", graceLeft
-	}
-	for _, pod := range members {
-		if PodUnreadyPastGrace(pod, now, input.StuckPodGrace) {
+	return nil, "", graceLeft
+}
+
+// A pod that lost readiness after serving gets its grace period from that loss.
+// A pod that never became ready leaves the remaining wait alone.
+func firstPodUnreadyPastGraceAfterServing(pods []*corev1.Pod, now time.Time, grace, graceLeft time.Duration) (*corev1.Pod, string, time.Duration) {
+	for _, pod := range pods {
+		if PodUnreadyPastGrace(pod, now, grace) {
 			return pod, ReasonContainersNotReady, 0
 		}
-		earliest(UnreadyGraceLeft(pod, now, input.StuckPodGrace))
+		graceLeft = types.EarliestPositive(graceLeft, UnreadyGraceLeft(pod, now, grace))
 	}
 	return nil, "", graceLeft
 }
@@ -180,15 +181,15 @@ func countPresent(pods []*corev1.Pod) int {
 	return present
 }
 
-// liveOnRevision lists the live pods of a set that belong to rev.
+// Readers can use the original list when every pod belongs to the revision.
 func liveOnRevision(pods []*corev1.Pod, rev query.RevisionID) []*corev1.Pod {
-	var members []*corev1.Pod
-	for _, pod := range pods {
-		if podLive(pod) && podOnRevision(pod, rev) {
-			members = append(members, pod)
-		}
+	outside := func(pod *corev1.Pod) bool {
+		return !podLive(pod) || !podOnRevision(pod, rev)
 	}
-	return members
+	if slices.ContainsFunc(pods, outside) {
+		return slices.DeleteFunc(slices.Clone(pods), outside)
+	}
+	return pods
 }
 
 // PodSetLost reports whether nothing of a pod set is left that could
@@ -286,9 +287,33 @@ func PodSetShortOfMember(pods []*corev1.Pod, desired int32) bool {
 // A replacement gang can serve before the replica reports its version.
 // Each pod records the size OME gave that gang when it created it.
 func PodSetShortOfMemberOnRevision(pods []*corev1.Pod, desired int32, revision string) bool {
-	return PodSetShortOfMemberAtRevisionWidths(pods, desired, revision, func(_ query.RevisionID, members []*corev1.Pod) (int32, bool) {
-		return query.RenderedWidthOfGang(members)
-	})
+	return PodSetShortOfMemberAtRevisionWidths(pods, desired, revision, replacementWidth)
+}
+
+// A gang spends a place in the group's unavailable budget as soon as its pods
+// show that it cannot serve. The replica can still carry its last serving count.
+func GangShortOfServingMembers(pods []*corev1.Pod, desired int32, revision string) bool {
+	short := func(members []*corev1.Pod, width int32) bool {
+		return (desired > 1 || width > 1) && status.CountServingPods(members) < width
+	}
+	running := query.RevisionFromName(revision)
+	if !running.IsZero() {
+		members := liveOnRevision(pods, running)
+		present := countPresent(members) > 0
+		if present && !short(members, desired) {
+			return false
+		}
+		if len(members) == len(pods) {
+			return present
+		}
+	}
+	widthOf := func(rev query.RevisionID, members []*corev1.Pod) (int32, bool) {
+		if !running.IsZero() && (rev.IsZero() || rev.Same(running)) {
+			return desired, true
+		}
+		return replacementWidth(rev, members)
+	}
+	return replacementGangsShort(pods, desired, widthOf, short)
 }
 
 // When the last member of the recorded version disappears, each other version
@@ -304,6 +329,23 @@ func PodSetShortOfMemberAtRevisionWidths(pods []*corev1.Pod, desired int32, revi
 	if onRevision > 0 {
 		return onRevision < desired
 	}
+	return replacementGangsShort(pods, desired, widthOf, func(members []*corev1.Pod, width int32) bool {
+		return int32(len(members)) < width
+	})
+}
+
+// OME labels a single-pod instance with the default runner. Only a gang
+// receives a member count in its containers.
+func replacementWidth(rev query.RevisionID, members []*corev1.Pod) (int32, bool) {
+	if !rev.IsZero() && len(members) > 0 && !slices.ContainsFunc(members, func(pod *corev1.Pod) bool {
+		return pod.Labels[query.LabelRunner] != types.RunnerDefault
+	}) {
+		return 1, true
+	}
+	return query.RenderedWidthOfGang(members)
+}
+
+func replacementGangsShort(pods []*corev1.Pod, desired int32, widthOf func(query.RevisionID, []*corev1.Pod) (int32, bool), short func([]*corev1.Pod, int32) bool) bool {
 	replacements := make(map[query.RevisionID][]*corev1.Pod)
 	for _, pod := range pods {
 		if podPresent(pod) {
@@ -316,7 +358,7 @@ func PodSetShortOfMemberAtRevisionWidths(pods []*corev1.Pod, desired int32, revi
 		if !known {
 			width = desired
 		}
-		if int32(len(members)) >= width {
+		if !short(members, width) {
 			return false
 		}
 	}

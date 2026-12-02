@@ -109,7 +109,12 @@ func podHoldsCordonedNode(pod *corev1.Pod, cordoned map[string]struct{}) bool {
 // lookup lives for one pass. Not safe for concurrent use.
 type NodeLookup struct {
 	readers workload.NodeReaders
-	exists  map[string]bool
+	nodes   map[string]observedNode
+}
+
+type observedNode struct {
+	node      *corev1.Node
+	confirmed bool
 }
 
 // NewNodeLookup builds the lookup over the two Node readers. A nil live
@@ -118,41 +123,47 @@ func NewNodeLookup(readers workload.NodeReaders) *NodeLookup {
 	return &NodeLookup{readers: readers}
 }
 
-// NodeExists reports whether the cluster holds a Node called name. The
-// cached read skips the deep copy: only the answer is kept, never the
-// object. A read error other than NotFound is returned, and the caller
-// leaves the pods on that node alone this pass.
+// NodeExists confirms a cache miss once per node and pass.
 func (l *NodeLookup) NodeExists(ctx context.Context, name string) (bool, error) {
-	if known, ok := l.exists[name]; ok {
-		return known, nil
+	node, err := l.CachedNode(ctx, name)
+	if err != nil || node != nil || l.readers.Live == nil || l.nodes[name].confirmed {
+		return node != nil, err
 	}
-	exists, err := nodeHeldBy(ctx, l.readers.Cache, name, client.UnsafeDisableDeepCopy)
+	node, err = readNode(ctx, l.readers.Live, name)
 	if err != nil {
+		delete(l.nodes, name)
 		return false, err
 	}
-	if !exists && l.readers.Live != nil {
-		exists, err = nodeHeldBy(ctx, l.readers.Live, name)
-		if err != nil {
-			return false, err
-		}
-	}
-	if l.exists == nil {
-		l.exists = map[string]bool{}
-	}
-	l.exists[name] = exists
-	return exists, nil
+	l.nodes[name] = observedNode{node: node, confirmed: true}
+	return node != nil, nil
 }
 
-// nodeHeldBy asks one reader for the Node, turning NotFound into false.
-func nodeHeldBy(ctx context.Context, reader client.Reader, name string, opts ...client.GetOption) (bool, error) {
-	err := reader.Get(ctx, client.ObjectKey{Name: name}, &corev1.Node{}, opts...)
+// CachedNode shares the pass's read-only node objects with gang placement.
+// An unknown node supplies no domain until the informer observes it.
+func (l *NodeLookup) CachedNode(ctx context.Context, name string) (*corev1.Node, error) {
+	if node, read := l.nodes[name]; read {
+		return node.node, nil
+	}
+	node, err := readNode(ctx, l.readers.Cache, name, client.UnsafeDisableDeepCopy)
+	if err == nil {
+		if l.nodes == nil {
+			l.nodes = make(map[string]observedNode)
+		}
+		l.nodes[name] = observedNode{node: node}
+	}
+	return node, err
+}
+
+func readNode(ctx context.Context, reader client.Reader, name string, opts ...client.GetOption) (*corev1.Node, error) {
+	node := &corev1.Node{}
+	err := reader.Get(ctx, client.ObjectKey{Name: name}, node, opts...)
 	switch {
 	case err == nil:
-		return true, nil
+		return node, nil
 	case apierrors.IsNotFound(err):
-		return false, nil
+		return nil, nil
 	}
-	return false, fmt.Errorf("read node %s: %w", name, err)
+	return nil, fmt.Errorf("read node %s: %w", name, err)
 }
 
 // PodNodeNameField is the Pod field a binding sets. The apiserver serves

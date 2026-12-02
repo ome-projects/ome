@@ -145,6 +145,7 @@ type gangPassShared struct {
 	// inventory is the owner's PodGroups when the caller brought them; nil
 	// means the name is read on its own.
 	inventory *PodGroupInventory
+	nodes     *query.NodeLookup
 }
 
 // surgeGangWrite is the surge callback's write record together with the
@@ -190,7 +191,7 @@ type gangWrite struct {
 func (w *gangWrite) readName(ctx context.Context) error {
 	if w.inventory != nil {
 		w.existing, w.found = w.inventory.ByName(w.name)
-		return nil
+		return w.readRunningDomain(ctx)
 	}
 	existing := &schedulingv1alpha1.PodGroup{}
 	err := w.deps.Reader().Get(ctx, client.ObjectKey{Namespace: w.input.Key.Namespace, Name: w.name}, existing)
@@ -202,7 +203,7 @@ func (w *gangWrite) readName(ctx context.Context) error {
 	default:
 		return fmt.Errorf("get %s/%s: %w", w.input.Key.Namespace, w.name, err)
 	}
-	return nil
+	return w.readRunningDomain(ctx)
 }
 
 // observe records what readName found as the Instance's gang reading and
@@ -348,6 +349,10 @@ func (w *gangWrite) revisionKeyForWorkers(key string, known bool) (string, bool)
 // topologyFromPods is the key the gang keeps when no PodGroup is written:
 // the one its live pods already carry, or the plan's when it has none.
 func (w *gangWrite) topologyFromPods() (string, error) {
+	if obs := w.input.Gangs.For(w.inst.Index); obs.RunningDomain != "" {
+		obs.RunningDomain = ""
+		w.input.Gangs.Record(w.inst.Index, obs)
+	}
 	plan := w.planForLivePods()
 	_, recorded := plan.InstanceTopologyKeys[w.inst.Index]
 	return podgroup.EffectiveTopologyKeyForPodsWithRecord(plan.TopologyKeyForInstanceAndPods(w.inst.Index, len(w.pods)),

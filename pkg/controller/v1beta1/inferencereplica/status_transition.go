@@ -44,58 +44,75 @@ func (r *Reconciler) reconcileStoredRepresentation(ctx context.Context, log logr
 			return false, ctrl.Result{}, nil
 		}
 	}
-	result, err := r.convertStoredRepresentation(ctx, log, ir, source)
+	result, err := r.convertStoredRepresentation(ctx, log, ir)
 	return true, result, err
 }
 
-// convertStoredRepresentation rewrites the stored representation of ir once,
-// with its logical rows unchanged and no lifecycle effect on this pass, and
-// requeues so the next pass starts from the converged object. The write
-// retries from an uncached decoded read on conflict; an object that was
-// replaced, already converged, or whose fresh selection no longer differs
-// from its stored representation is left alone.
-func (r *Reconciler) convertStoredRepresentation(ctx context.Context, log logr.Logger, ir *v1beta1.InferenceReplica, source irstatus.Encoding) (ctrl.Result, error) {
+type storedStatusConversion struct {
+	from, to  irstatus.Encoding
+	instances int
+}
+
+// convertStoredRepresentation retries conflicts against the latest rows.
+// After a write or a decision to keep the stored form, the next pass resumes reconciliation.
+func (r *Reconciler) convertStoredRepresentation(ctx context.Context, log logr.Logger, ir *v1beta1.InferenceReplica) (ctrl.Result, error) {
 	key := client.ObjectKeyFromObject(ir)
 	writer := r.statusWriter()
-	converted := false
-	rows := 0
-	var to irstatus.Encoding
+	var converted *storedStatusConversion
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		fresh := &v1beta1.InferenceReplica{}
-		freshSource, err := irstatus.GetDecoded(ctx, r.liveReader(), key, fresh)
-		if err != nil {
+		fresh, source, err := r.readReplicaForConversion(ctx, key, ir)
+		if fresh == nil {
 			return err
 		}
-		if fresh.UID != ir.UID || freshSource == r.InstanceStatusTarget {
+		rows := len(fresh.Status.InstanceStatuses)
+		err = convertInferenceReplicaStatus(ctx, writer, fresh, source)
+		if errors.Is(err, ErrStatusConversionConverged) {
 			return nil
 		}
-		rows = len(fresh.Status.InstanceStatuses)
-		if err := convertInferenceReplicaStatus(ctx, writer, fresh, freshSource); err != nil {
-			if errors.Is(err, ErrStatusConversionConverged) {
-				return nil
-			}
-			return err
+		if err == nil {
+			converted = &storedStatusConversion{from: source, to: r.InstanceStatusTarget, instances: rows}
 		}
-		source, to = freshSource, r.InstanceStatusTarget
-		converted = true
-		return nil
+		return err
 	})
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		if _, codec := irstatus.ErrorReasonOf(err); codec {
-			return ctrl.Result{}, r.instanceStatusDecodeError(ir, err)
-		}
-		return ctrl.Result{}, fmt.Errorf("InferenceReplica %s/%s: rewrite stored status as %s: %w", ir.Namespace, ir.Name, r.InstanceStatusTarget, err)
+		return ctrl.Result{}, r.statusConversionError(ir, err)
 	}
-	if converted {
-		log.Info("Rewrote the stored per-Instance status representation", "from", source, "to", to, "instances", rows)
-		if r.Recorder != nil {
-			r.Recorder.Eventf(ir, corev1.EventTypeNormal, EventReasonInstanceStatusConverted,
-				"InferenceReplica %s/%s per-Instance status was rewritten from %s to %s (%d Instances); lifecycle reconciliation resumes on the next pass",
-				ir.Namespace, ir.Name, source, to, rows)
-		}
+	if converted != nil {
+		r.reportStatusConversion(log, ir, converted)
 	}
 	return ctrl.Result{Requeue: true}, nil
+}
+
+// readReplicaForConversion returns no replica if the live object was replaced or already uses the target form.
+func (r *Reconciler) readReplicaForConversion(ctx context.Context, key client.ObjectKey, ir *v1beta1.InferenceReplica) (*v1beta1.InferenceReplica, irstatus.Encoding, error) {
+	fresh := &v1beta1.InferenceReplica{}
+	source, err := irstatus.GetDecoded(ctx, r.liveReader(), key, fresh)
+	if err != nil {
+		return nil, "", err
+	}
+	if fresh.UID != ir.UID || source == r.InstanceStatusTarget {
+		return nil, "", nil
+	}
+	return fresh, source, nil
+}
+
+// statusConversionError ignores deletion, reports unreadable status and keeps the cause of other write or read errors.
+func (r *Reconciler) statusConversionError(ir *v1beta1.InferenceReplica, err error) error {
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if _, codec := irstatus.ErrorReasonOf(err); codec {
+		return r.instanceStatusDecodeError(ir, err)
+	}
+	return fmt.Errorf("InferenceReplica %s/%s: rewrite stored status as %s: %w", ir.Namespace, ir.Name, r.InstanceStatusTarget, err)
+}
+
+// A successful update can return different rows. The log and event describe the rows OME submitted.
+func (r *Reconciler) reportStatusConversion(log logr.Logger, ir *v1beta1.InferenceReplica, converted *storedStatusConversion) {
+	log.Info("Rewrote the stored per-Instance status representation", "from", converted.from, "to", converted.to, "instances", converted.instances)
+	if r.Recorder != nil {
+		r.Recorder.Eventf(ir, corev1.EventTypeNormal, EventReasonInstanceStatusConverted,
+			"InferenceReplica %s/%s per-Instance status was rewritten from %s to %s (%d Instances); lifecycle reconciliation resumes on the next pass",
+			ir.Namespace, ir.Name, converted.from, converted.to, converted.instances)
+	}
 }

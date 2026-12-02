@@ -152,8 +152,25 @@ if "${helm_bin}" template ome-scheduler "${chart_dir}" \
   fail "overlong scheduler resource/profile name unexpectedly passed values schema validation"
 fi
 
-# The image contains kube-scheduler 1.35 APIs and is not a cross-minor binary.
-for unsupported_version in 1.34.99 1.36.0; do
+# A change of Kubernetes minor changes at most the executable in the same image.
+render_for() {
+  local version="$1"
+  shift
+  "${helm_bin}" template ome-scheduler "${chart_dir}" --namespace ome-system \
+    --kube-version "${version}" "$@"
+}
+assert_contains $'        command:\n        - /ome-scheduler\n'
+modern="${rendered/$'        - /ome-scheduler\n'/$'        - /ome-scheduler-kube137\n'}"
+[[ "$(render_for 1.36.2)" == "${rendered}" ]] || fail '1.36 must use the unchanged 1.35 deployment'
+for version in 1.37.0 "${SCHEDULER_KUBE_TEST_VERSION:-1.37.2-provider.1+build}"; do
+  [[ "$(render_for "${version}")" == "${modern}" ]] || fail "unexpected changes for ${version}"
+done
+[[ "$(render_for 1.35.0 --set-string scheduler.binaryVersion=1.37)" == "${modern}" ]] || fail 'binaryVersion 1.37 did not select its binary'
+[[ "$(render_for 1.37.2 --set-string scheduler.binaryVersion=1.35)" == "${rendered}" ]] || fail 'binaryVersion 1.35 did not select its binary'
+if render_for 1.37.2 --set-string scheduler.binaryVersion=other >/dev/null 2>&1; then
+  fail 'unknown binary version unexpectedly rendered'
+fi
+for unsupported_version in 1.34.99 1.38.0-rc.1 1.38.0; do
   if "${helm_bin}" template ome-scheduler "${chart_dir}" \
     --kube-version "${unsupported_version}" >/dev/null 2>&1; then
     fail "unsupported Kubernetes ${unsupported_version} unexpectedly rendered"

@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
+	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -21,11 +21,7 @@ func isvcForURL() *v1beta1.InferenceService {
 	}
 }
 
-// The caller separates "the Service is not there" from a real failure by asking
-// apierrors.IsNotFound, so the API status error has to survive the trip. Adding
-// context around it keeps that (errors.Wrapf preserves the match); swapping it
-// for a plain error would not, and would make every InferenceService's first
-// reconcile a failed one again.
+// A missing Service can appear on a later pass. The caller needs the Kubernetes error to recognize it.
 func TestSetExternalServiceURLSurfacesNotFoundToTheCaller(t *testing.T) {
 	r := &InferenceServiceReconciler{
 		Client: fakeclient.New(t),
@@ -40,9 +36,9 @@ func TestSetExternalServiceURLSurfacesNotFoundToTheCaller(t *testing.T) {
 }
 
 func TestSetExternalServiceURLUsesTheServicePortAndScheme(t *testing.T) {
-	svc := &corev1.Service{
+	svc := &v1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
-		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 30080}}},
+		Spec:       v1.ServiceSpec{Ports: []v1.ServicePort{{Port: 30080}}},
 	}
 	r := &InferenceServiceReconciler{
 		Client: fakeclient.New(t, fakeclient.WithObjects(svc)),
@@ -59,10 +55,8 @@ func TestSetExternalServiceURLUsesTheServicePortAndScheme(t *testing.T) {
 	assert.Equal(t, isvc.Status.URL.Host, isvc.Status.Address.URL.Host)
 }
 
-// A Service with no ports is not an error; the InferenceService port stands in,
-// so the URL is still addressable rather than being left unset.
-func TestSetExternalServiceURLFallsBackToTheDefaultPort(t *testing.T) {
-	svc := &corev1.Service{
+func TestSetExternalServiceURLRefusesAServiceWithoutPorts(t *testing.T) {
+	svc := &v1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: "sample", Namespace: "default"},
 	}
 	r := &InferenceServiceReconciler{
@@ -70,9 +64,9 @@ func TestSetExternalServiceURLFallsBackToTheDefaultPort(t *testing.T) {
 	}
 
 	isvc := isvcForURL()
-	require.NoError(t, r.setExternalServiceURL(context.Background(), isvc,
-		&controllerconfig.IngressConfig{UrlScheme: "http"}))
-
-	require.NotNil(t, isvc.Status.URL)
-	assert.Equal(t, "sample.default.svc.cluster.local:8080", isvc.Status.URL.Host)
+	err := r.setExternalServiceURL(context.Background(), isvc, &controllerconfig.IngressConfig{UrlScheme: "http"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "has no ports")
+	assert.Nil(t, isvc.Status.URL)
+	assert.Nil(t, isvc.Status.Address)
 }

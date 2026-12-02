@@ -3,6 +3,7 @@ package render
 import (
 	"context"
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -16,12 +17,50 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	settings "sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig/testdata"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 func newRenderClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	return fakeclient.New(t, fakeclient.WithObjects(objects...))
+}
+
+func TestLeaderAndWorkerWithoutASizeOrDefaultFailToRender(t *testing.T) {
+	runner := &v1beta1.RunnerSpec{Container: corev1.Container{Name: "runner"}}
+	spec := &v1beta1.EngineSpec{Leader: &v1beta1.LeaderSpec{Runner: runner}, Worker: &v1beta1.WorkerSpec{Runner: runner}}
+	service := &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{Engine: spec}}
+	shipped := settings.ShippedConfigMap(t)
+	rows := settings.Rows(t)
+	for _, tc := range []struct {
+		name      string
+		cm        *corev1.ConfigMap
+		wantError string
+	}{
+		{"shipped", shipped, ""},
+		{"earlier installation", settings.EarlierConfigMap(), rows["deploy.replicas.defaultWorkerSize"].Absent},
+		{"worker size omitted", settings.WithValue(t, settings.ChartDeployConfigMap(t, reflect.TypeFor[controllerconfig.DeployConfig]()), "deploy.replicas.defaultWorkerSize", ""), rows["deploy.replicas.defaultWorkerSize"].Absent},
+		{"omitted replica defaults", settings.WithValue(t, shipped, "deploy.replicas", ""), rows["deploy.replicas"].Absent},
+		{"empty replica defaults", settings.WithValue(t, shipped, "deploy.replicas", "{}"), rows["deploy.replicas"].Empty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deploy, err := controllerconfig.ParseDeployConfig(tc.cm)
+			require.NoError(t, err)
+			resolved := &Resolved{Specs: Specs{Engine: spec.DeepCopy()}}
+			mode := constants.OMENative
+			require.NoError(t, PrepareRole(resolved, v1beta1.EngineComponent, &mode, deploy))
+			piece := &Piece{Client: newRenderClient(t), DeploymentMode: resolved.Modes[v1beta1.EngineComponent], InferenceServiceConfig: &controllerconfig.InferenceServicesConfig{}}
+			got, err := RenderComponent(t.Context(), piece, service, resolved.Specs, v1beta1.EngineComponent)
+			if tc.wantError != "" {
+				require.EqualError(t, err, settings.ErrorAfterStartup(t, tc.wantError))
+				t.Log(err)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, got.MultiPod)
+			require.Equal(t, 1, got.WorkerSize)
+		})
+	}
 }
 
 func TestRenderGroupRequiresAWorkerCount(t *testing.T) {

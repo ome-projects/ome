@@ -7,8 +7,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // TestGangMembersCreatedBeforePodGroupHold covers the PodGroup-cache-lag gap:
@@ -49,7 +47,7 @@ func TestGangMembersCreatedBeforePodGroupHold(t *testing.T) {
 	}
 
 	// The PodGroup appears: the held members requeue and the gang forms in domain a.
-	pg := schedutil.MakePG("pglag", ns, 2, nil, nil)
+	pg := testPodGroup("pglag", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)
@@ -125,7 +123,7 @@ func TestConcurrentGangBurst(t *testing.T) {
 					return
 				}
 			}
-			pg := schedutil.MakePG(gangName(gi), ns, int32(gangSize), nil, nil)
+			pg := testPodGroup(gangName(gi), ns, int32(gangSize))
 			pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 			pg.Spec.ScheduleTimeoutSeconds = &pgTimeout
 			if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {

@@ -13,6 +13,7 @@
           "maxLength": 55,
           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
         },
+        "binaryVersion": {"type": "string", "enum": ["", "1.35", "1.37"]},
         "replicaCount": {"type": "integer", "minimum": 1},
         "leaderElect": {"type": "boolean"},
         "leaderElection": {

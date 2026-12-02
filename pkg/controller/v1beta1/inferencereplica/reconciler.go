@@ -16,9 +16,8 @@
 // pkg/webhook/admission/inferencereplica/). This controller is the only
 // writer of InferenceReplica.status.
 //
-// The controller is enabled by default; the
-// --enable-inferencereplica-controller manager flag lets operators
-// flip it off if a regression lands.
+// The install sets --enable-inferencereplica-controller on each manager that
+// serves InferenceReplicas.
 package inferencereplica
 
 import (

@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ingress/builders"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ingress/interfaces"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ingress/services"
+	omefake "sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
+	"sigs.k8s.io/ome/pkg/validation"
 )
 
 func TestGatewayAPIStrategy_GetName(t *testing.T) {
@@ -159,6 +161,7 @@ func TestGatewayAPIStrategy_Reconcile(t *testing.T) {
 			// route programming status (matches apiserver semantics).
 			fakeClient := fakeclient.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(backendServices(tt.isvc)...).
 				WithObjects(objs...).
 				WithStatusSubresource(&gatewayapiv1.HTTPRoute{}).
 				Build()
@@ -237,6 +240,7 @@ func TestGatewayAPIStrategy_Reconcile_AcceptedRoutesDuringScaleUp(t *testing.T) 
 
 			fakeClient := fakeclient.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(backendServices(isvc)...).
 				WithObjects(append([]client.Object{isvc}, existingHTTPRoutes...)...).
 				WithStatusSubresource(&gatewayapiv1.HTTPRoute{}).
 				Build()
@@ -304,6 +308,7 @@ func TestGatewayAPIStrategy_Reconcile_GateOnTrafficIntent(t *testing.T) {
 
 			fakeClient := fakeclient.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(backendServices(isvc)...).
 				WithObjects(isvc).
 				Build()
 
@@ -409,12 +414,13 @@ func TestGatewayAPIStrategy_ReconcileComponentHTTPRoute(t *testing.T) {
 
 			fakeClient := fakeclient.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(backendServices(tt.isvc)...).
 				WithObjects(objs...).
 				Build()
 
 			strategy := createGatewayAPIStrategyWithClient(t, fakeClient)
 
-			ready, err := strategy.(*GatewayAPIStrategy).reconcileComponentHTTPRoute(context.Background(), tt.isvc, tt.componentType)
+			ready, err := strategy.(*GatewayAPIStrategy).reconcileComponentHTTPRoutes(context.Background(), tt.isvc, tt.componentType)
 
 			if tt.expectedError {
 				assert.Error(t, err)
@@ -484,7 +490,7 @@ func TestGatewayAPIStrategy_ReconcileComponentHTTPRoute_TypedNilBuilderDoesNotPa
 				t.Fatalf("reconcileComponentHTTPRoute panicked on a typed-nil HTTPRoute: %v", r)
 			}
 		}()
-		ready, err = strategy.reconcileComponentHTTPRoute(context.Background(), isvc, builders.DecoderComponent)
+		ready, err = strategy.reconcileComponentHTTPRoutes(context.Background(), isvc, builders.DecoderComponent)
 	}()
 
 	require.Error(t, err, "a typed-nil route with no error is a broken builder contract")
@@ -628,6 +634,7 @@ func TestGatewayAPIStrategy_Reconcile_CreatePassInformerLagNotReady(t *testing.T
 	createdRoutes := map[string]bool{}
 	fakeClient := fakeclient.NewClientBuilder().
 		WithScheme(scheme).
+		WithObjects(backendServices(isvc)...).
 		WithObjects(isvc).
 		WithStatusSubresource(&gatewayapiv1.HTTPRoute{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -682,6 +689,7 @@ func TestGatewayAPIStrategy_Reconcile_AlreadyExistsCacheLagNotReady(t *testing.T
 	// NotFound — a cache that lags a Create from a previous pass.
 	fakeClient := fakeclient.NewClientBuilder().
 		WithScheme(scheme).
+		WithObjects(backendServices(isvc)...).
 		WithObjects(isvc,
 			createReadyHTTPRoute("test-isvc-engine", "default"),
 			createReadyHTTPRoute("test-isvc", "default")).
@@ -723,6 +731,7 @@ func TestGatewayAPIStrategy_RoutesCreatedInOnePass_TopLevelRouteFirst(t *testing
 	var created []string
 	fakeClient := fakeclient.NewClientBuilder().
 		WithScheme(scheme).
+		WithObjects(backendServices(isvc)...).
 		WithObjects(isvc).
 		WithStatusSubresource(&gatewayapiv1.HTTPRoute{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -1076,7 +1085,7 @@ func makeHTTPRouteSpecsCurrent(
 ) {
 	t.Helper()
 	builder := builders.NewHTTPRouteBuilder(
-		nil,
+		fakeclient.NewClientBuilder().WithObjects(backendServices(isvc)...).Build(),
 		ingressConfig,
 		&controllerconfig.InferenceServicesConfig{},
 		services.NewDomainService(),
@@ -1401,12 +1410,14 @@ func TestGatewayAPIStrategy_Reconcile_RoutesFollowTrafficTargets(t *testing.T) {
 		createReadyHTTPRoute(isvc.Name, isvc.Namespace),
 	}
 	makeHTTPRouteSpecsCurrent(t, isvc, gatewayTestIngressConfig(), routes)
-	c := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(routes...).Build()
+	c := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(routes...).WithObjects(backendServices(isvc)...).
+		WithObjects(testServingService(isvc.Namespace, stableRev, 9000), testServingService("other", canaryRev, 9100)).Build()
 	strategy := createGatewayAPIStrategyWithClient(t, c)
 
 	type backend struct {
 		name   string
 		weight *int32
+		port   gatewayapiv1.PortNumber
 	}
 	backendsOf := func(name string) []backend {
 		route := &gatewayapiv1.HTTPRoute{}
@@ -1414,14 +1425,16 @@ func TestGatewayAPIStrategy_Reconcile_RoutesFollowTrafficTargets(t *testing.T) {
 		require.Len(t, route.Spec.Rules, 1)
 		out := make([]backend, 0, len(route.Spec.Rules[0].BackendRefs))
 		for _, ref := range route.Spec.Rules[0].BackendRefs {
-			out = append(out, backend{name: string(ref.Name), weight: ref.Weight})
+			require.NotNil(t, ref.Port)
+			out = append(out, backend{name: string(ref.Name), weight: ref.Weight, port: *ref.Port})
 		}
 		return out
 	}
 	weight := func(w int32) *int32 { return &w }
 
 	require.NoError(t, strategy.Reconcile(context.Background(), isvc))
-	assert.Equal(t, []backend{{name: "test-isvc-engine"}}, backendsOf("test-isvc-engine"),
+	aggregate := []backend{{name: "test-isvc-engine", port: 8080}}
+	assert.Equal(t, aggregate, backendsOf("test-isvc-engine"),
 		"premise: with no targets the route backs onto the aggregate Service")
 	assert.Equal(t, corev1.ConditionTrue, isvc.Status.GetCondition(v1beta1.IngressReady).Status,
 		"premise: the accepted routes are current")
@@ -1430,9 +1443,15 @@ func TestGatewayAPIStrategy_Reconcile_RoutesFollowTrafficTargets(t *testing.T) {
 		v1beta1.ComponentTrafficTarget{RevisionName: stableRev, Percent: 90},
 		v1beta1.ComponentTrafficTarget{RevisionName: canaryRev, Percent: 10, LatestRevision: true},
 	)
+	require.ErrorContains(t, strategy.Reconcile(context.Background(), isvc), canaryRev)
+	require.Equal(t, TargetServicePortNotAvailable, isvc.Status.GetCondition(v1beta1.IngressReady).Reason)
+	for _, name := range []string{"test-isvc-engine", "test-isvc"} {
+		require.Equal(t, aggregate, backendsOf(name))
+	}
+	require.NoError(t, c.Create(context.Background(), testServingService(isvc.Namespace, canaryRev, 9100)))
 	require.NoError(t, strategy.Reconcile(context.Background(), isvc))
 	for _, name := range []string{"test-isvc-engine", "test-isvc"} {
-		assert.Equal(t, []backend{{name: stableRev, weight: weight(90)}, {name: canaryRev, weight: weight(10)}},
+		assert.Equal(t, []backend{{name: stableRev, weight: weight(90), port: 9000}, {name: canaryRev, weight: weight(10), port: 9100}},
 			backendsOf(name), "%s must carry the step's split", name)
 	}
 	assert.Equal(t, corev1.ConditionFalse, isvc.Status.GetCondition(v1beta1.IngressReady).Status,
@@ -1441,14 +1460,134 @@ func TestGatewayAPIStrategy_Reconcile_RoutesFollowTrafficTargets(t *testing.T) {
 	setEngineTraffic(v1beta1.ComponentTrafficTarget{RevisionName: canaryRev, Percent: 100, LatestRevision: true})
 	require.NoError(t, strategy.Reconcile(context.Background(), isvc))
 	for _, name := range []string{"test-isvc-engine", "test-isvc"} {
-		assert.Equal(t, []backend{{name: canaryRev, weight: weight(100)}}, backendsOf(name),
+		assert.Equal(t, []backend{{name: canaryRev, weight: weight(100), port: 9100}}, backendsOf(name),
 			"%s must follow the cutover", name)
 	}
 
 	setEngineTraffic()
 	require.NoError(t, strategy.Reconcile(context.Background(), isvc))
 	for _, name := range []string{"test-isvc-engine", "test-isvc"} {
-		assert.Equal(t, []backend{{name: "test-isvc-engine"}}, backendsOf(name),
+		assert.Equal(t, aggregate, backendsOf(name),
 			"%s must return to the aggregate Service once no targets are published", name)
+	}
+}
+
+func TestPairedRoutesWaitForBothRevisionPorts(t *testing.T) {
+	t.Run("grouped", func(t *testing.T) { checkRoutesDuringDecoderPortWait(t, true) })
+	t.Run("independent", func(t *testing.T) { checkRoutesDuringDecoderPortWait(t, false) })
+}
+
+func TestRouteGroupFinishesWhileAnIndependentEngineWaitsForItsPort(t *testing.T) {
+	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
+	mode := constants.OMENative
+	isvc.Spec.DeploymentMode = &mode
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+		Components: []v1beta1.ComponentType{v1beta1.RouterComponent, v1beta1.DecoderComponent},
+	}}}
+	require.NoError(t, validation.ValidateCoordination(&isvc.Spec))
+	setComponentStatusReadyGateway(isvc)
+	c := omefake.New(t, omefake.WithTypes(gatewayapiv1.Install), omefake.WithObjects(backendServices(isvc)...))
+	strategy := createGatewayAPIStrategyWithClient(t, c)
+	isvc.Status.Components = make(map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec)
+	for _, version := range []string{"v1", "v2"} {
+		for _, role := range v1beta1.ServiceRoles(&isvc.Spec).Declared() {
+			name := string(role.Type) + "-" + version
+			isvc.Status.Components[role.Type] = v1beta1.ComponentStatusSpec{
+				Traffic: []v1beta1.ComponentTrafficTarget{{RevisionName: name, Percent: 100}},
+			}
+			if name != "engine-v2" {
+				require.NoError(t, c.Create(t.Context(), testServingService(isvc.Namespace, name, 9100)))
+			}
+		}
+		err := strategy.Reconcile(t.Context(), isvc)
+		if version == "v1" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "engine-v2")
+			condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+			require.NotNil(t, condition)
+			require.Equal(t, TargetServicePortNotAvailable, condition.Reason)
+			require.Contains(t, condition.Message, "engine-v2")
+		}
+	}
+	for routeName, backend := range map[string]string{
+		isvc.Name: "router-v2", constants.RouterServiceName(isvc.Name): "router-v2",
+		constants.DecoderServiceName(isvc.Name): "decoder-v2", constants.EngineServiceName(isvc.Name): "engine-v1",
+	} {
+		route := &gatewayapiv1.HTTPRoute{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: isvc.Namespace, Name: routeName}, route))
+		require.Len(t, route.Spec.Rules, 1)
+		require.Len(t, route.Spec.Rules[0].BackendRefs, 1)
+		assert.Equal(t, backend, string(route.Spec.Rules[0].BackendRefs[0].Name), routeName)
+	}
+}
+
+func checkRoutesDuringDecoderPortWait(t *testing.T, grouped bool) {
+	t.Helper()
+	isvc := createTestInferenceServiceWithDecoderGateway("model", "team-a")
+	if grouped {
+		isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+			Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+		}}}
+	}
+	setComponentStatusReadyGateway(isvc)
+	engine, decoder := constants.EngineServiceName(isvc.Name), constants.DecoderServiceName(isvc.Name)
+	routes := []client.Object{createReadyHTTPRoute(isvc.Name, isvc.Namespace),
+		createReadyHTTPRoute(engine, isvc.Namespace), createReadyHTTPRoute(decoder, isvc.Namespace)}
+	makeHTTPRouteSpecsCurrent(t, isvc, gatewayTestIngressConfig(), routes)
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, gatewayapiv1.Install(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	c := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(routes...).WithObjects(backendServices(isvc)...).
+		WithObjects(testServingService(isvc.Namespace, "engine-v2", 9000)).Build()
+	strategy := createGatewayAPIStrategyWithClient(t, c)
+	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+		v1beta1.EngineComponent:  {Traffic: []v1beta1.ComponentTrafficTarget{{RevisionName: "engine-v2", Percent: 100}}},
+		v1beta1.DecoderComponent: {Traffic: []v1beta1.ComponentTrafficTarget{{RevisionName: "decoder-v2", Percent: 100}}},
+	}
+	backend := func(name string) string {
+		t.Helper()
+		route := &gatewayapiv1.HTTPRoute{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: isvc.Namespace, Name: name}, route))
+		require.Len(t, route.Spec.Rules, 1)
+		require.Len(t, route.Spec.Rules[0].BackendRefs, 1)
+		return string(route.Spec.Rules[0].BackendRefs[0].Name)
+	}
+	require.ErrorContains(t, strategy.Reconcile(t.Context(), isvc), "decoder-v2")
+	engineDuringWait := "engine-v2"
+	if grouped {
+		engineDuringWait = engine
+	}
+	require.Equal(t, engineDuringWait, backend(isvc.Name))
+	require.Equal(t, engineDuringWait, backend(engine))
+	require.Equal(t, decoder, backend(decoder))
+	require.NoError(t, c.Create(t.Context(), testServingService(isvc.Namespace, "decoder-v2", 9100)))
+	require.NoError(t, strategy.Reconcile(t.Context(), isvc))
+	require.Equal(t, "engine-v2", backend(isvc.Name))
+	require.Equal(t, "engine-v2", backend(engine))
+	require.Equal(t, "decoder-v2", backend(decoder))
+}
+
+// The InferenceService owns the routes it creates.
+
+// The test: the service controls every HTTPRoute a pass creates, so the
+// routes go when the service goes and the HTTPRoute watch re-enqueues the
+// service when the gateway programs them.
+func TestGatewayAPIStrategy_Reconcile_RoutesAreControlledByTheService(t *testing.T) {
+	isvc := createTestInferenceServiceGateway("test-isvc", "default")
+	isvc.UID = types.UID("test-isvc-uid")
+	setComponentStatusReadyGateway(isvc)
+	cl := omefake.New(t, omefake.WithScheme(omefake.Scheme(t, gatewayapiv1.Install)),
+		omefake.WithObjects(isvc, targetServiceRaw(isvc, 8000)))
+	strategy := createGatewayAPIStrategyWithClient(t, cl)
+
+	require.NoError(t, strategy.Reconcile(context.Background(), isvc))
+	routes := &gatewayapiv1.HTTPRouteList{}
+	require.NoError(t, cl.List(context.Background(), routes, client.InNamespace(isvc.Namespace)))
+	require.Len(t, routes.Items, 2, "the engine route and the top-level route")
+	for i := range routes.Items {
+		require.True(t, metav1.IsControlledBy(&routes.Items[i], isvc), "HTTPRoute %s is controlled by the service", routes.Items[i].Name)
 	}
 }

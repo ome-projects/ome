@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
@@ -16,7 +17,9 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podgroup"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -2237,4 +2240,216 @@ func TestRender_EveryStampedLabelIsWorkloadOwned(t *testing.T) {
 	if query.WorkloadOwnedLabel("example.com/tier") {
 		t.Error("a template label must not be workload-owned")
 	}
+}
+
+func TestDrainBudgetReadsARenderedSinglePodReplacement(t *testing.T) {
+	plan, instance, runner := singlePodPlan()
+	pod, err := testRenderWithRevision(basicISVC(), basicPodSpec(), nil, plan, instance, runner, 0, "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod.Status = testfixture.ServingPod(pod.Name).Status
+	if why := gangUnavailableReason([]*corev1.Pod{pod}, 4, "engine-old"); why != "" {
+		t.Fatalf("a serving replacement of one pod spent an outage: %s", why)
+	}
+	testfixture.NodeLost(pod)
+	if why := gangUnavailableReason([]*corev1.Pod{pod}, 4, "engine-old"); why == "" {
+		t.Fatal("the replacement lost readiness and the group counted it as serving")
+	}
+}
+
+// Replacement gang members respect the placement choice for their gang.
+
+func TestRebuiltGangRequiresItsPreviousDomain(t *testing.T) {
+	r := runningGangOfTwo(t)
+	r.removeOldGang(t)
+	for _, pod := range r.replacements(t) {
+		required := nodeaffinity.GetRequiredNodeAffinity(&pod)
+		for i, node := range r.nodes {
+			allowed, err := required.Match(node)
+			if err != nil || allowed != (i < 2) {
+				t.Errorf("%s on %s (%s): allowed=%t, want %t: %v", pod.Name, node.Name, node.Labels[r.plan.TopologyKey], allowed, i < 2, err)
+			}
+		}
+	}
+}
+
+func TestReadyGangKeepsItsDomainAfterAnInterruptedRoll(t *testing.T) {
+	for _, replaceWorker := range []bool{false, true} {
+		r := runningGangOfTwo(t)
+		r.recreationCount = 3
+		if replaceWorker {
+			worker := r.oldPods[1]
+			worker.Labels[query.LabelInstanceIncarnation] = "2"
+			if err := r.deps.Client.Update(t.Context(), worker); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.input.ObservedState.InstanceStatuses = []workload.InstanceStatus{{
+			Index: r.inst.Index, Phase: workload.InstancePhaseReady, Incarnation: 2, RunningRevision: "example-model-engine-v1",
+		}}
+		r.observeGroup(t)
+		r.input.ObservedState.InstanceStatuses = []workload.InstanceStatus{{
+			Index: r.inst.Index, Phase: workload.InstancePhaseUpdating, Incarnation: 3,
+			RunningRevision: "example-model-engine-v1", TargetRevision: r.target.Name,
+			Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepDrain, TargetRevision: r.target.Name},
+		}}
+		r.removeOldGang(t)
+		for _, pod := range r.replacements(t) {
+			allowed, err := nodeaffinity.GetRequiredNodeAffinity(&pod).Match(r.nodes[2])
+			if err != nil || allowed {
+				t.Errorf("worker replaced=%t: %s can take the east node=%t, want false: %v", replaceWorker, pod.Name, allowed, err)
+			}
+		}
+	}
+}
+
+func TestRetryKeepsItsPlacementChoiceWhenTheOldGangIsStillVisible(t *testing.T) {
+	r := runningGangOfTwo(t)
+	r.observeGroup(t)
+	r.recreationCount = 3
+	r.input.ObservedState.InstanceStatuses = []workload.InstanceStatus{{
+		Index: r.inst.Index, Phase: workload.InstancePhaseUpdating, Incarnation: 3,
+		RunningRevision: "example-model-engine-v1", TargetRevision: r.target.Name,
+		Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepDrain, TargetRevision: r.target.Name},
+	}}
+	r.removeOldGang(t)
+	for _, pod := range r.replacements(t) {
+		requireNoRecordedDomain(t, &pod, r.plan.TopologyKey)
+	}
+}
+
+func TestTwoRebuildsKeepOneDomainRecordAndOneRule(t *testing.T) {
+	r := runningGangOfTwo(t)
+	for _, version := range []string{"v2", "v3"} {
+		r.removeOldGang(t)
+		record := podgroup.RunningDomain{Key: r.plan.TopologyKey, Value: "west", Members: 2, Build: r.recreationCount - 1}
+		if got := r.input.Gangs.For(r.inst.Index).RunningDomain; got != record.String() {
+			t.Fatalf("PodGroup placement before %s = %q, want %q", version, got, record.String())
+		}
+		r.target.Name = "example-model-engine-" + version
+		r.input.DesiredSpec.PodSpec.Containers[0].Image = "example.com/runtime:" + version
+		pods := r.replacements(t)
+		for i := range pods {
+			pod := &pods[i]
+			selector := requiredNodeSelector(pod.Spec.Affinity)
+			if selector == nil || len(selector.NodeSelectorTerms) != 1 {
+				t.Fatalf("%s needs one node selector term, got %v", pod.Name, selector)
+			}
+			rules := selector.NodeSelectorTerms[0].MatchExpressions
+			if len(rules) != 1 || rules[0].Key != record.Key || rules[0].Operator != corev1.NodeSelectorOpIn ||
+				len(rules[0].Values) != 1 || rules[0].Values[0] != record.Value {
+				t.Fatalf("%s needs one rule for domain %s, got %v", pod.Name, record.Value, rules)
+			}
+			pod.Spec.NodeName = r.nodes[i].Name
+			if err := r.deps.Client.Update(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.Status.Phase = corev1.PodRunning
+			if err := r.deps.Client.Status().Update(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+			r.deps.Expectations.ObservedCreate(r.input.Key.Namespace, r.input.Key.OwnerName, r.plan.Component, r.inst.Index)
+			r.oldPods = append(r.oldPods, pod)
+		}
+		r.inst = r.rebuilt
+		r.recreationCount++
+	}
+}
+
+func TestMissingRebuildMemberKeepsItsLeadersPlacementChoice(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		firstWait, nextWait time.Duration
+		domainNode          int
+	}{
+		{"wait enabled after the leader starts", 0, time.Minute, 2},
+		{"wait removed after the leader starts", time.Minute, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runningGangOfTwo(t)
+			r.removeOldGang(t)
+			r.input.GangDomainFullGrace = tc.firstWait
+			r.keepOnlyRebuildLeader(t, tc.domainNode)
+			r.input.GangDomainFullGrace = tc.nextWait
+			for _, pod := range r.replacements(t) {
+				if pod.Labels[query.LabelRunner] != workload.RunnerWorker {
+					continue
+				}
+				allowed, err := nodeaffinity.GetRequiredNodeAffinity(&pod).Match(r.nodes[tc.domainNode])
+				if err != nil || !allowed {
+					t.Errorf("the worker cannot join the leader's domain: allowed=%t, error=%v", allowed, err)
+				}
+				got, _ := time.ParseDuration(pod.Annotations[query.AnnotationRebuildDomainGrace])
+				if got != tc.firstWait {
+					t.Errorf("the worker has a domain wait of %s, its leader accepted %s", got, tc.firstWait)
+				}
+			}
+		})
+	}
+}
+
+func TestMissingWorkerKeepsTheWaitOfItsRunningGang(t *testing.T) {
+	r := runningGangOfTwo(t)
+	r.removeOldGang(t)
+	pods := r.replacements(t)
+	for i := range pods {
+		pod := &pods[i]
+		pod.Spec.NodeName = r.nodes[i].Name
+		if err := r.deps.Client.Update(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+		pod.Status.Phase = corev1.PodRunning
+		if err := r.deps.Client.Status().Update(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+		r.deps.Expectations.ObservedCreate(r.input.Key.Namespace, r.input.Key.OwnerName, r.plan.Component, r.inst.Index)
+	}
+	r.observeGroup(t)
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Labels[query.LabelRunner] == workload.RunnerLeader {
+			r.newPods = append(r.newPods, pod)
+		} else if err := r.deps.Client.Delete(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.observeGroup(t)
+	for _, pod := range r.replacements(t) {
+		if pod.Annotations[query.AnnotationRebuildDomainGrace] == "" {
+			t.Errorf("%s lost the placement wait while filling the running gang", pod.Name)
+		}
+	}
+}
+
+func TestMissingWorkerKeepsPlacementWhenDomainNodesAreTainted(t *testing.T) {
+	r := runningGangOfTwo(t)
+	r.input.GangDomainFullGrace = time.Minute
+	r.removeOldGang(t)
+	r.keepOnlyRebuildLeader(t, 0)
+	for _, node := range r.nodes[:2] {
+		node.Spec.Taints = []corev1.Taint{{Key: "reserved", Effect: corev1.TaintEffectNoSchedule}}
+		if err := r.deps.Client.Update(t.Context(), node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pod := range r.replacements(t) {
+		if pod.Labels[query.LabelRunner] != workload.RunnerWorker {
+			continue
+		}
+		acceptsEast, err := nodeaffinity.GetRequiredNodeAffinity(&pod).Match(r.nodes[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		wait := pod.Annotations[query.AnnotationRebuildDomainGrace]
+		if acceptsEast || wait != time.Minute.String() {
+			t.Errorf("replacement worker accepts east=%t, domain wait=%q, want west with a one-minute wait", acceptsEast, wait)
+		}
+		acceptsWest, err := nodeaffinity.GetRequiredNodeAffinity(&pod).Match(r.nodes[0])
+		if err != nil || !acceptsWest {
+			t.Errorf("replacement worker should still require its leader's domain: accepts west=%t, error=%v", acceptsWest, err)
+		}
+		return
+	}
+	t.Fatal("OME did not replace the missing worker")
 }

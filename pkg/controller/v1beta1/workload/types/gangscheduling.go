@@ -55,6 +55,8 @@ type GangObservation struct {
 	Name    string
 	State   GangState
 	Message string
+	// RunningDomain is the placement recorded on this owner's PodGroup.
+	RunningDomain string
 }
 
 // GangObservations collects the per-Instance PodGroup classification for

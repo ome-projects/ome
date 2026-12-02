@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,10 +24,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // minimalISVC builds an ISVC with the minimum metadata Ensure* needs
@@ -2187,5 +2193,722 @@ func TestObservedWorkerWidth(t *testing.T) {
 	}
 	if width, known := ObservedWorkerWidth(rows, nil, name); known || width != 0 {
 		t.Fatalf("Ready rows without pods report nothing: got (%d, %v)", width, known)
+	}
+}
+
+// A live read resolves a missing or mismatched cached revision.
+
+// cachedView is the manager's client as the revision bookkeeping sees it:
+// reads come from the copies the cache shows, writes go to the live store.
+type cachedView struct {
+	client.Client
+	shows client.Reader
+}
+
+func (c *cachedView) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.shows.Get(ctx, key, obj, opts...)
+}
+
+func (c *cachedView) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return c.shows.List(ctx, list, opts...)
+}
+
+// twoReaderConfirm is a spec revision minted on the live store, with the
+// inputs of its confirmation and the live reads and writes counted.
+type twoReaderConfirm struct {
+	replica   *v1beta1.InferenceReplica
+	scope     *metav1.OwnerReference
+	key       Key
+	hash      string
+	raw       []byte
+	live      client.WithWatch
+	liveReads *fakeclient.Calls
+	writes    *fakeclient.Calls
+}
+
+func newTwoReaderConfirm(t *testing.T) *twoReaderConfirm {
+	t.Helper()
+	service := minimalISVC("svc", "prod", 1)
+	replica := projectedReplica("svc-engine", "replica-1", service)
+	scope := ScopeOwner(replica, testISVCGVK.GroupKind())
+	hash, raw, err := Hash(basicPodSpecForRevision(), nil, nil, service.UID)
+	if err != nil {
+		t.Fatalf("Hash: %v", err)
+	}
+	liveReads := fakeclient.CountingVerb(fakeclient.Get).OnKind(&appsv1.ControllerRevision{})
+	writes := fakeclient.CountingWrites()
+	live := fakeclient.New(t, fakeclient.WithObjects(service, replica), liveReads, writes)
+	s := &twoReaderConfirm{replica: replica, scope: scope, key: testKey(service, workload.ComponentEngine), hash: hash, raw: raw, live: live, liveReads: liveReads, writes: writes}
+	if _, collision, err := EnsureControllerRevisionFromHash(context.Background(), live, live, replica, testIRGVK, s.key, hash, raw, scope); err != nil || collision {
+		t.Fatalf("mint: collision=%v err=%v", collision, err)
+	}
+	return s
+}
+
+// stored reads the revision the live store holds.
+func (s *twoReaderConfirm) stored(t *testing.T) *appsv1.ControllerRevision {
+	t.Helper()
+	cr := &appsv1.ControllerRevision{}
+	if err := s.live.Get(context.Background(), client.ObjectKey{Namespace: s.key.Namespace, Name: Name(s.key, s.hash)}, cr); err != nil {
+		t.Fatalf("read the stored revision: %v", err)
+	}
+	return cr
+}
+
+// confirmThrough confirms the revision with a cache that shows exactly the
+// objects handed in and the live store as the live reader, and returns the
+// answer with the live reads and the writes it made.
+func (s *twoReaderConfirm) confirmThrough(t *testing.T, cached ...client.Object) (cr *appsv1.ControllerRevision, collision bool, liveReads, writes int) {
+	t.Helper()
+	view := &cachedView{Client: s.live, shows: fakeclient.New(t, fakeclient.WithObjects(cached...))}
+	readsBefore, writesBefore := s.liveReads.Count(), s.writes.Count()
+	cr, collision, err := EnsureControllerRevisionFromHash(context.Background(), view, s.live, s.replica, testIRGVK, s.key, s.hash, s.raw, s.scope)
+	if err != nil {
+		t.Fatalf("EnsureControllerRevisionFromHash: %v", err)
+	}
+	return cr, collision, s.liveReads.Count() - readsBefore, s.writes.Count() - writesBefore
+}
+
+// A revision the cache shows as this owner's, with the same payload and the
+// scope owner on it, is confirmed from the cache: no live read, no write.
+func TestEnsureControllerRevision_RevisionAtRestIsConfirmedFromTheCache(t *testing.T) {
+	s := newTwoReaderConfirm(t)
+	cr, collision, liveReads, writes := s.confirmThrough(t, s.stored(t))
+	if collision || cr == nil || cr.Name != Name(s.key, s.hash) {
+		t.Fatalf("confirm: collision=%v cr=%v", collision, cr)
+	}
+	if liveReads != 0 || writes != 0 {
+		t.Fatalf("a revision at rest on the cached copy: live reads=%d writes=%d, want none", liveReads, writes)
+	}
+}
+
+// A cached copy that does not name the scope owner yet is decided on the
+// live object: the owner is written there, from a live base.
+func TestEnsureControllerRevision_CopyWithoutTheScopeOwnerIsDecidedLive(t *testing.T) {
+	s := newTwoReaderConfirm(t)
+	behind := s.stored(t)
+	behind.OwnerReferences = behind.OwnerReferences[:1]
+	cr, collision, liveReads, writes := s.confirmThrough(t, behind)
+	if collision || cr == nil {
+		t.Fatalf("confirm: collision=%v cr=%v", collision, cr)
+	}
+	if liveReads != 1 {
+		t.Fatalf("live reads=%d, want 1: a copy with something to write is decided on the live object", liveReads)
+	}
+	if writes != 0 {
+		t.Fatalf("writes=%d, want 0: the live object already names the scope owner", writes)
+	}
+}
+
+// A cache that does not show the revision yet is decided on the live
+// object, which holds it: one live read, nothing minted.
+func TestEnsureControllerRevision_MissingCopyIsDecidedLive(t *testing.T) {
+	s := newTwoReaderConfirm(t)
+	cr, collision, liveReads, writes := s.confirmThrough(t)
+	if collision || cr == nil || cr.Name != Name(s.key, s.hash) {
+		t.Fatalf("confirm: collision=%v cr=%v", collision, cr)
+	}
+	if liveReads != 1 || writes != 0 {
+		t.Fatalf("live reads=%d writes=%d, want 1 and 0", liveReads, writes)
+	}
+}
+
+// A cached copy another owner controls is no answer either way: the live
+// object decides, and being this owner's it is confirmed with no collision.
+func TestEnsureControllerRevision_CopyOfAnotherOwnerIsDecidedLive(t *testing.T) {
+	s := newTwoReaderConfirm(t)
+	other := minimalISVC("other", "prod", 1)
+	otherOwned := s.stored(t)
+	otherOwned.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(projectedReplica("other-engine", "replica-9", other), testIRGVK)}
+	cr, collision, liveReads, writes := s.confirmThrough(t, otherOwned)
+	if collision || cr == nil || !RetainedBy(cr, s.replica.UID, s.scope) {
+		t.Fatalf("confirm: collision=%v retained=%v", collision, cr != nil && RetainedBy(cr, s.replica.UID, s.scope))
+	}
+	if liveReads != 1 || writes != 0 {
+		t.Fatalf("live reads=%d writes=%d, want 1 and 0", liveReads, writes)
+	}
+}
+
+// A cached copy whose payload differs from the templates is decided on the
+// live object: a collision is reported from what the apiserver holds.
+func TestEnsureControllerRevision_CopyWithAnotherPayloadIsDecidedLive(t *testing.T) {
+	s := newTwoReaderConfirm(t)
+	stale := s.stored(t)
+	stale.Data.Raw = append([]byte(nil), `{"other":true}`...)
+	live := s.stored(t)
+	live.Data.Raw = stale.Data.Raw
+	if err := s.live.Update(context.Background(), live); err != nil {
+		t.Fatalf("rewrite the live payload: %v", err)
+	}
+	_, collision, liveReads, _ := s.confirmThrough(t, s.stored(t))
+	if !collision {
+		t.Fatal("a live revision with another payload is a collision")
+	}
+	if liveReads != 1 {
+		t.Fatalf("live reads=%d, want 1", liveReads)
+	}
+}
+
+// Confirming a cached revision stays within its read and allocation budgets.
+
+var updateConfirmGoldens = flag.Bool("update-revision-confirm", false, "re-record testdata/revision_confirm_allocations.json from this run")
+
+// confirmShape is one spec revision a replica pass confirms on every pass:
+// the templates it records.
+type confirmShape struct {
+	name     string
+	template Template
+}
+
+// confirmShapes are the budget's shapes: a single-pod Component and a gang
+// of a leader and seven workers.
+func confirmShapes() []confirmShape {
+	return []confirmShape{
+		{name: "single", template: Template{PodSpec: basicPodSpecForRevision()}},
+		{name: "gang/1+7", template: Template{
+			PodSpec: basicPodSpecForRevision(), WorkerPodSpec: basicPodSpecForRevision(),
+			WorkerSize: 7, TopologyKey: "topology.kubernetes.io/zone",
+		}},
+	}
+}
+
+// cachedRevision answers a Get of the one revision from a copy held in
+// memory, one deep copy per read, the way the informer cache answers the
+// controller. Every other call reaches the fake apiserver it wraps, whose
+// reads cost a JSON decode, as a live read does.
+type cachedRevision struct {
+	client.Client
+	key   client.ObjectKey
+	held  *appsv1.ControllerRevision
+	reads int
+}
+
+func (c *cachedRevision) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	cr, ok := obj.(*appsv1.ControllerRevision)
+	if !ok || key != c.key || c.held == nil {
+		return c.Client.Get(ctx, key, obj, opts...)
+	}
+	c.reads++
+	c.held.DeepCopyInto(cr)
+	return nil
+}
+
+// refresh takes the stored revision as the copy the cache holds, or none
+// when the store has none.
+func (c *cachedRevision) refresh(tb testing.TB) {
+	tb.Helper()
+	held := &appsv1.ControllerRevision{}
+	switch err := c.Client.Get(context.Background(), c.key, held); {
+	case apierrors.IsNotFound(err):
+		c.held = nil
+	case err != nil:
+		tb.Fatalf("refresh the cached revision: %v", err)
+	default:
+		c.held = held
+	}
+}
+
+// confirmFixture is one projected replica whose spec revision is minted
+// and at rest behind the fake apiserver: the cache the confirmation reads
+// through, the fake apiserver as the live reader, the inputs of the
+// confirmation, and the counts of the live reads and the writes it makes.
+type confirmFixture struct {
+	replica   *v1beta1.InferenceReplica
+	scope     *metav1.OwnerReference
+	key       Key
+	hash      string
+	raw       []byte
+	cache     *cachedRevision
+	apiserver client.WithWatch
+	liveReads *fakeclient.Calls
+	writes    *fakeclient.Calls
+}
+
+// newConfirmFixture mints the revision through the production path, then
+// confirms it until one call writes nothing, so the measured call is the
+// steady one.
+func newConfirmFixture(tb testing.TB, shape confirmShape) *confirmFixture {
+	tb.Helper()
+	service := minimalISVC("svc", "prod", 1)
+	replica := projectedReplica("svc-engine", "replica-1", service)
+	scope := ScopeOwner(replica, testISVCGVK.GroupKind())
+	key := testKey(service, workload.ComponentEngine)
+	hash, raw, err := HashTemplate(shape.template, nil, service.UID)
+	if err != nil {
+		tb.Fatalf("%s: HashTemplate: %v", shape.name, err)
+	}
+	liveReads := fakeclient.CountingVerb(fakeclient.Get).OnKind(&appsv1.ControllerRevision{})
+	writes := fakeclient.CountingWrites()
+	apiserver := fakeclient.New(tb, fakeclient.WithObjects(service, replica), liveReads, writes)
+	f := &confirmFixture{
+		replica: replica, scope: scope, key: key, hash: hash, raw: raw,
+		cache:     &cachedRevision{Client: apiserver, key: client.ObjectKey{Namespace: key.Namespace, Name: Name(key, hash)}},
+		apiserver: apiserver,
+		liveReads: liveReads,
+		writes:    writes,
+	}
+	f.settle(tb)
+	return f
+}
+
+// confirm is one confirmation of the spec revision, as the replica pass
+// makes it on every pass.
+func (f *confirmFixture) confirm(tb testing.TB) {
+	tb.Helper()
+	cr, collision, err := EnsureControllerRevisionFromHash(context.Background(), f.cache, f.apiserver, f.replica, testIRGVK, f.key, f.hash, f.raw, f.scope)
+	if err != nil || collision || cr == nil || cr.Name != f.cache.key.Name {
+		tb.Fatalf("EnsureControllerRevisionFromHash: collision=%v err=%v cr=%v", collision, err, cr)
+	}
+}
+
+// confirmCounting runs one confirmation and returns the revision's live
+// reads, its cache reads and the writes it made.
+func (f *confirmFixture) confirmCounting(tb testing.TB) (liveReads, cacheReads, writes int) {
+	tb.Helper()
+	liveBefore, cacheBefore, writesBefore := f.liveReads.Count(), f.cache.reads, f.writes.Count()
+	f.confirm(tb)
+	return f.liveReads.Count() - liveBefore, f.cache.reads - cacheBefore, f.writes.Count() - writesBefore
+}
+
+// settle confirms until one call writes nothing: the first call mints the
+// revision.
+func (f *confirmFixture) settle(tb testing.TB) {
+	tb.Helper()
+	for i := 0; i < 4; i++ {
+		_, _, writes := f.confirmCounting(tb)
+		f.cache.refresh(tb)
+		if writes == 0 {
+			return
+		}
+	}
+	tb.Fatalf("the revision did not come to rest in 4 confirmations")
+}
+
+// BenchmarkRevisionConfirmAtRest is the cost of confirming the spec
+// revision of a replica at rest, as every replica pass does, with the
+// revision's live reads it makes beside the time.
+func BenchmarkRevisionConfirmAtRest(b *testing.B) {
+	for _, shape := range confirmShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newConfirmFixture(b, shape)
+			b.ReportAllocs()
+			start := f.liveReads.Count()
+			b.ResetTimer()
+			for b.Loop() {
+				f.confirm(b)
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(f.liveReads.Count()-start)/float64(b.N), "revision-live-reads/op")
+		})
+	}
+}
+
+// TestRevisionConfirmAtRestStaysWithinBudget holds the allocations of
+// confirming the spec revision of a replica at rest, for a single-pod
+// Component and a gang of eight, to the recorded golden, with the live
+// reads of the revision and the cache reads it makes. A revision at rest is
+// confirmed from the cached copy, so it is read live no times, and nothing
+// is written.
+func TestRevisionConfirmAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "revision_confirm_allocations.json"), *updateConfirmGoldens)
+	defer golden.Close()
+	for _, shape := range confirmShapes() {
+		f := newConfirmFixture(t, shape)
+		golden.Check(shape.name+"/allocations", func() { f.confirm(t) })
+		liveReads, cacheReads, writes := f.confirmCounting(t)
+		golden.CheckCount(shape.name+"/revision-live-reads", int64(liveReads))
+		golden.CheckCount(shape.name+"/revision-cache-reads", int64(cacheReads))
+		if liveReads != 0 {
+			t.Errorf("%s: the confirmation read the revision live %d times; a cached copy with nothing to write is the pass's answer", shape.name, liveReads)
+		}
+		if writes != 0 {
+			t.Errorf("%s: the confirmation wrote %d times; a revision at rest is not written", shape.name, writes)
+		}
+	}
+}
+
+// Deleting old revisions requires a current list that protects the revisions in use.
+
+// twoReaderHistory is a revision history minted on the live store, the
+// newest revision the one every row runs, with the live lists and the
+// writes counted.
+type twoReaderHistory struct {
+	key       Key
+	names     []string
+	live      client.WithWatch
+	liveLists *fakeclient.Calls
+	writes    *fakeclient.Calls
+}
+
+func newTwoReaderHistory(t *testing.T, minted int) *twoReaderHistory {
+	t.Helper()
+	service := minimalISVC("svc", "prod", 1)
+	replica := projectedReplica("svc-engine", "replica-1", service)
+	scope := ScopeOwner(replica, testISVCGVK.GroupKind())
+	liveLists := fakeclient.CountingVerb(fakeclient.List).OnKind(&appsv1.ControllerRevisionList{})
+	writes := fakeclient.CountingWrites()
+	live := fakeclient.New(t, fakeclient.WithObjects(service, replica), liveLists, writes)
+	h := &twoReaderHistory{key: testKey(service, workload.ComponentEngine), live: live, liveLists: liveLists, writes: writes}
+	for i := 0; i < minted; i++ {
+		template := Template{PodSpec: &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: fmt.Sprintf("serving:v%d", i+1)}}}}
+		hash, raw, err := HashTemplate(template, nil, service.UID)
+		if err != nil {
+			t.Fatalf("HashTemplate: %v", err)
+		}
+		cr, collision, err := EnsureControllerRevisionFromHash(context.Background(), live, live, replica, testIRGVK, h.key, hash, raw, scope)
+		if err != nil || collision {
+			t.Fatalf("mint revision %d: collision=%v err=%v", i+1, collision, err)
+		}
+		h.names = append(h.names, cr.Name)
+	}
+	return h
+}
+
+// running is the revision every row runs: the newest.
+func (h *twoReaderHistory) running() string { return h.names[len(h.names)-1] }
+
+// stored reads the history the live store holds, oldest first.
+func (h *twoReaderHistory) stored(t *testing.T) []client.Object {
+	t.Helper()
+	list := &appsv1.ControllerRevisionList{}
+	if err := h.live.List(context.Background(), list); err != nil {
+		t.Fatalf("list the stored history: %v", err)
+	}
+	slices.SortFunc(list.Items, func(a, b appsv1.ControllerRevision) int { return int(a.Revision - b.Revision) })
+	out := make([]client.Object, 0, len(list.Items))
+	for i := range list.Items {
+		out = append(out, &list.Items[i])
+	}
+	return out
+}
+
+// storedNames is the names of the stored history, oldest first.
+func (h *twoReaderHistory) storedNames(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	for _, cr := range h.stored(t) {
+		names = append(names, cr.GetName())
+	}
+	return names
+}
+
+// sweepThrough sweeps the history with a cache that shows exactly the
+// objects handed in and the live store as the live reader, and returns the
+// live lists and the writes the sweep made.
+func (h *twoReaderHistory) sweepThrough(t *testing.T, limit int, cache client.Reader) (liveLists, writes int) {
+	t.Helper()
+	view := &cachedView{Client: h.live, shows: cache}
+	listsBefore, writesBefore := h.liveLists.Count(), h.writes.Count()
+	if err := RetainControllerRevisions(context.Background(), view, h.live, h.key, limit, h.running()); err != nil {
+		t.Fatalf("RetainControllerRevisions: %v", err)
+	}
+	return h.liveLists.Count() - listsBefore, h.writes.Count() - writesBefore
+}
+
+// cacheShowing is a cache that shows exactly the objects handed in.
+func cacheShowing(t *testing.T, objects ...client.Object) client.Reader {
+	t.Helper()
+	return fakeclient.New(t, fakeclient.WithObjects(objects...))
+}
+
+// A history the cache shows at the limit is decided on the cache: no live
+// list, nothing deleted.
+func TestRetainControllerRevisions_AHistoryAtTheLimitIsDecidedOnTheCache(t *testing.T) {
+	h := newTwoReaderHistory(t, 11)
+	liveLists, writes := h.sweepThrough(t, 10, cacheShowing(t, h.stored(t)...))
+	if liveLists != 0 || writes != 0 {
+		t.Fatalf("a history at the limit on the cached copy: live lists=%d writes=%d, want none", liveLists, writes)
+	}
+	if got := h.storedNames(t); !slices.Equal(got, h.names) {
+		t.Fatalf("the history is %v, want every revision kept: %v", got, h.names)
+	}
+}
+
+// A history the cache shows over the limit is decided on the live list: one
+// live list, and the oldest revisions past the limit deleted from it.
+func TestRetainControllerRevisions_AHistoryOverTheLimitIsDecidedOnTheLiveList(t *testing.T) {
+	h := newTwoReaderHistory(t, 13)
+	liveLists, writes := h.sweepThrough(t, 10, cacheShowing(t, h.stored(t)...))
+	if liveLists != 1 {
+		t.Fatalf("live lists=%d, want 1: a deletion is decided on the live list", liveLists)
+	}
+	if writes != 2 {
+		t.Fatalf("writes=%d, want 2: the two oldest revisions past the limit", writes)
+	}
+	if got, want := h.storedNames(t), h.names[2:]; !slices.Equal(got, want) {
+		t.Fatalf("the history is %v, want the two oldest gone: %v", got, want)
+	}
+}
+
+// A cache that does not show a revision minted since keeps the history as
+// it is, one revision past the limit, until it shows it; the sweep that
+// sees the whole history lists live and deletes the oldest.
+func TestRetainControllerRevisions_ACacheBehindAMintKeepsTheHistoryUntilItShowsIt(t *testing.T) {
+	h := newTwoReaderHistory(t, 12)
+	whole := h.stored(t)
+	mintedSince := whole[len(whole)-2]
+	behind := slices.DeleteFunc(slices.Clone(whole), func(o client.Object) bool { return o.GetName() == mintedSince.GetName() })
+
+	liveLists, writes := h.sweepThrough(t, 10, cacheShowing(t, behind...))
+	if liveLists != 0 || writes != 0 {
+		t.Fatalf("a cache behind a mint: live lists=%d writes=%d, want none", liveLists, writes)
+	}
+	if got := h.storedNames(t); !slices.Equal(got, h.names) {
+		t.Fatalf("the history is %v, want every revision kept: %v", got, h.names)
+	}
+
+	liveLists, writes = h.sweepThrough(t, 10, cacheShowing(t, whole...))
+	if liveLists != 1 || writes != 1 {
+		t.Fatalf("the cache showing the whole history: live lists=%d writes=%d, want 1 and 1", liveLists, writes)
+	}
+	if got, want := h.storedNames(t), h.names[1:]; !slices.Equal(got, want) {
+		t.Fatalf("the history is %v, want the oldest gone: %v", got, want)
+	}
+}
+
+// A cache that still shows a revision the live store no longer holds is
+// decided on the live list: one live list, nothing deleted, no delete of
+// the gone revision issued.
+func TestRetainControllerRevisions_ACacheShowingADeletedRevisionIsDecidedLive(t *testing.T) {
+	h := newTwoReaderHistory(t, 11)
+	whole := h.stored(t)
+	gone := whole[0].(*appsv1.ControllerRevision).DeepCopy()
+	gone.Name, gone.Revision, gone.ResourceVersion, gone.UID = gone.Name+"-gone", 0, "", ""
+
+	liveLists, writes := h.sweepThrough(t, 10, cacheShowing(t, append(whole, gone)...))
+	if liveLists != 1 {
+		t.Fatalf("live lists=%d, want 1: a cache over the limit sends the sweep to the live list", liveLists)
+	}
+	if writes != 0 {
+		t.Fatalf("writes=%d, want 0: the live history is at the limit", writes)
+	}
+	if got := h.storedNames(t); !slices.Equal(got, h.names) {
+		t.Fatalf("the history is %v, want every revision kept: %v", got, h.names)
+	}
+}
+
+// A cache that cannot list the history is decided on the live list.
+func TestRetainControllerRevisions_ACacheThatCannotListIsDecidedLive(t *testing.T) {
+	h := newTwoReaderHistory(t, 13)
+	refusing := fakeclient.New(t, fakeclient.FailingVerb(fakeclient.List, fakeclient.EveryCall, errors.New("cache not synced")).OnKind(&appsv1.ControllerRevisionList{}))
+	liveLists, writes := h.sweepThrough(t, 10, refusing)
+	if liveLists != 1 || writes != 2 {
+		t.Fatalf("a cache that cannot list: live lists=%d writes=%d, want 1 and 2", liveLists, writes)
+	}
+	if got, want := h.storedNames(t), h.names[2:]; !slices.Equal(got, want) {
+		t.Fatalf("the history is %v, want the two oldest gone: %v", got, want)
+	}
+}
+
+// A revision a live name protects is kept whichever list decides: the
+// oldest revision, named as the one a row still runs, survives a sweep over
+// the limit beside the newest kept ones.
+func TestRetainControllerRevisions_ALiveNameIsProtectedOnBothLists(t *testing.T) {
+	h := newTwoReaderHistory(t, 13)
+	oldest := h.names[0]
+	view := &cachedView{Client: h.live, shows: cacheShowing(t, h.stored(t)...)}
+	if err := RetainControllerRevisions(context.Background(), view, h.live, h.key, 10, h.running(), oldest); err != nil {
+		t.Fatalf("RetainControllerRevisions: %v", err)
+	}
+	got := h.storedNames(t)
+	want := append([]string{oldest}, h.names[2:]...)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the history is %v, want the protected oldest and the ten newest beside the running one: %v", got, want)
+	}
+}
+
+// Keeping revision history at its limit bounds the cost of an idle pass.
+
+var updateRetentionGoldens = flag.Bool("update-revision-retention", false, "re-record testdata/revision_retention_allocations.json from this run")
+
+// retentionShape is one replica's revision history at rest: the revisions
+// the replica has run, the newest the one every row runs, under the limit
+// the sweep keeps the others to.
+type retentionShape struct {
+	name   string
+	minted int
+	limit  int
+}
+
+// retentionShapes are the budget's shapes: a replica that has run one
+// revision, and one that has run more than the limit the chart sets, ten,
+// so its history is what the sweep keeps.
+func retentionShapes() []retentionShape {
+	return []retentionShape{
+		{name: "one-revision", minted: 1, limit: 10},
+		{name: "ten-kept", minted: 14, limit: 10},
+	}
+}
+
+// kept is the revisions no row runs that the history holds at rest: every
+// older one up to the limit.
+func (s retentionShape) kept() int {
+	return min(s.minted-1, s.limit)
+}
+
+// cachedRevisions answers a List of the history's revisions from copies held
+// in memory, one deep copy per revision as the informer cache answers the
+// controller, and counts the lists. Every other call reaches the fake
+// apiserver it wraps, whose reads cost a JSON decode, as a live read does.
+type cachedRevisions struct {
+	client.Client
+	held  []appsv1.ControllerRevision
+	lists int
+}
+
+func (c *cachedRevisions) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	revisions, ok := list.(*appsv1.ControllerRevisionList)
+	if !ok {
+		return c.Client.List(ctx, list, opts...)
+	}
+	c.lists++
+	revisions.Items = make([]appsv1.ControllerRevision, len(c.held))
+	for i := range c.held {
+		c.held[i].DeepCopyInto(&revisions.Items[i])
+	}
+	return nil
+}
+
+// refresh takes the stored revisions as the copies the cache holds.
+func (c *cachedRevisions) refresh(tb testing.TB) {
+	tb.Helper()
+	list := &appsv1.ControllerRevisionList{}
+	if err := c.Client.List(context.Background(), list); err != nil {
+		tb.Fatalf("refresh the cached revisions: %v", err)
+	}
+	c.held = list.Items
+}
+
+// retentionFixture is one replica's revision history at rest behind the
+// fake apiserver: the cache the sweep reads through, the fake apiserver as
+// the live reader, the sweep's inputs, and the counts of the live lists and
+// the writes it makes.
+type retentionFixture struct {
+	key       Key
+	limit     int
+	live      string
+	cache     *cachedRevisions
+	apiserver client.WithWatch
+	liveLists *fakeclient.Calls
+	writes    *fakeclient.Calls
+}
+
+// newRetentionFixture mints the history through the production path, the
+// newest revision the one every row runs; then sweeps until one sweep
+// writes nothing, so the measured sweep is the steady one over a history
+// the sweep itself trimmed to the limit.
+func newRetentionFixture(tb testing.TB, shape retentionShape) *retentionFixture {
+	tb.Helper()
+	service := minimalISVC("svc", "prod", 1)
+	replica := projectedReplica("svc-engine", "replica-1", service)
+	scope := ScopeOwner(replica, testISVCGVK.GroupKind())
+	key := testKey(service, workload.ComponentEngine)
+	liveLists := fakeclient.CountingVerb(fakeclient.List).OnKind(&appsv1.ControllerRevisionList{})
+	writes := fakeclient.CountingWrites()
+	apiserver := fakeclient.New(tb, fakeclient.WithObjects(service, replica), liveLists, writes)
+	f := &retentionFixture{
+		key: key, limit: shape.limit,
+		cache:     &cachedRevisions{Client: apiserver},
+		apiserver: apiserver,
+		liveLists: liveLists,
+		writes:    writes,
+	}
+	for i := 0; i < shape.minted; i++ {
+		template := Template{PodSpec: &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: fmt.Sprintf("serving:v%d", i+1)}}}}
+		hash, raw, err := HashTemplate(template, nil, service.UID)
+		if err != nil {
+			tb.Fatalf("%s: HashTemplate: %v", shape.name, err)
+		}
+		if _, collision, err := EnsureControllerRevisionFromHash(context.Background(), apiserver, apiserver, replica, testIRGVK, key, hash, raw, scope); err != nil || collision {
+			tb.Fatalf("%s: mint revision %d: collision=%v err=%v", shape.name, i+1, collision, err)
+		}
+		f.live = Name(key, hash)
+	}
+	f.cache.refresh(tb)
+	f.settle(tb)
+	return f
+}
+
+// sweep is one retention sweep of the history, as the replica pass makes it
+// after every status write.
+func (f *retentionFixture) sweep(tb testing.TB) {
+	tb.Helper()
+	if err := RetainControllerRevisions(context.Background(), f.cache, f.apiserver, f.key, f.limit, f.live); err != nil {
+		tb.Fatalf("RetainControllerRevisions: %v", err)
+	}
+}
+
+// sweepCounting runs one sweep and returns the live lists, the cache lists
+// and the writes it made.
+func (f *retentionFixture) sweepCounting(tb testing.TB) (liveLists, cacheLists, writes int) {
+	tb.Helper()
+	liveBefore, cacheBefore, writesBefore := f.liveLists.Count(), f.cache.lists, f.writes.Count()
+	f.sweep(tb)
+	return f.liveLists.Count() - liveBefore, f.cache.lists - cacheBefore, f.writes.Count() - writesBefore
+}
+
+// settle sweeps until one sweep writes nothing: the first one trims the
+// history to the limit.
+func (f *retentionFixture) settle(tb testing.TB) {
+	tb.Helper()
+	for i := 0; i < 4; i++ {
+		_, _, writes := f.sweepCounting(tb)
+		f.cache.refresh(tb)
+		if writes == 0 {
+			return
+		}
+	}
+	tb.Fatalf("the history did not come to rest in 4 sweeps")
+}
+
+// revisions reads the history the live store holds.
+func (f *retentionFixture) revisions(tb testing.TB) []appsv1.ControllerRevision {
+	tb.Helper()
+	list := &appsv1.ControllerRevisionList{}
+	if err := f.apiserver.List(context.Background(), list); err != nil {
+		tb.Fatalf("list the stored revisions: %v", err)
+	}
+	return list.Items
+}
+
+// BenchmarkRevisionRetentionAtRest is the cost of the retention sweep over a
+// replica's history at rest, as every replica pass makes it, with the live
+// lists it makes beside the time.
+func BenchmarkRevisionRetentionAtRest(b *testing.B) {
+	for _, shape := range retentionShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newRetentionFixture(b, shape)
+			b.ReportAllocs()
+			start := f.liveLists.Count()
+			b.ResetTimer()
+			for b.Loop() {
+				f.sweep(b)
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(f.liveLists.Count()-start)/float64(b.N), "revision-live-lists/op")
+		})
+	}
+}
+
+// TestRevisionRetentionAtRestStaysWithinBudget holds the allocations of the
+// retention sweep over a replica's history at rest, for a history of one
+// revision and one kept at the limit of ten, to the recorded golden, with
+// the live lists and the cache lists it makes. A history at rest keeps the
+// revision every row runs and the kept ones, and the sweep writes nothing.
+func TestRevisionRetentionAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "revision_retention_allocations.json"), *updateRetentionGoldens)
+	defer golden.Close()
+	for _, shape := range retentionShapes() {
+		f := newRetentionFixture(t, shape)
+		golden.Check(shape.name+"/allocations", func() { f.sweep(t) })
+		liveLists, cacheLists, writes := f.sweepCounting(t)
+		golden.CheckCount(shape.name+"/revision-live-lists", int64(liveLists))
+		golden.CheckCount(shape.name+"/revision-cache-lists", int64(cacheLists))
+		if writes != 0 {
+			t.Errorf("%s: the sweep wrote %d times; a history at rest is not written", shape.name, writes)
+		}
+		if got, want := len(f.revisions(t)), shape.kept()+1; got != want {
+			t.Errorf("%s: the history holds %d revisions, want %d: the one every row runs and the %d kept", shape.name, got, want, shape.kept())
+		}
 	}
 }

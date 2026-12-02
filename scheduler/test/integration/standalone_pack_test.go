@@ -12,8 +12,6 @@ import (
 	schedconfig "k8s.io/kubernetes/pkg/scheduler/apis/config"
 	fwkruntime "k8s.io/kubernetes/pkg/scheduler/framework/runtime"
 
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
-
 	"sigs.k8s.io/ome/scheduler/pkg/plugins/gangpack"
 )
 
@@ -25,7 +23,7 @@ import (
 // standalone (non-gang) pods have a domain to pack into.
 func standalonePackOptions(t *testing.T) []scheduler.Option {
 	t.Helper()
-	cfg, err := schedutil.NewDefaultSchedulerComponentConfig()
+	cfg, err := defaultSchedulerConfig()
 	if err != nil {
 		t.Fatalf("default scheduler config: %v", err)
 	}
@@ -56,7 +54,7 @@ func standalonePackOptions(t *testing.T) []scheduler.Option {
 	})
 	return []scheduler.Option{
 		scheduler.WithProfiles(cfg.Profiles...),
-		scheduler.WithFrameworkOutOfTreeRegistry(fwkruntime.Registry{gangpack.Name: gangpack.New}),
+		scheduler.WithFrameworkOutOfTreeRegistry(fwkruntime.Registry{gangpack.Name: newGangPack}),
 	}
 }
 
@@ -153,7 +151,7 @@ func TestStandalonePackingLeavesGangsIntact(t *testing.T) {
 		}
 	}
 
-	pg := schedutil.MakePG("gang", ns, 2, nil, nil)
+	pg := testPodGroup("gang", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)

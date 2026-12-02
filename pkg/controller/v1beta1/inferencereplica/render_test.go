@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -17,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
@@ -1017,5 +1020,350 @@ func TestISVCRenderHook_SeparateGroupsStillServingPeers(t *testing.T) {
 		if got, _ := envValue(ctr, "OME_DECODER_REVISION_ENDPOINT"); got != "llama-decoder-rev-dec456.prod.svc.cluster.local" {
 			t.Errorf("container %q: OME_DECODER_REVISION_ENDPOINT = %q, want the paired decoder revision", ctr.Name, got)
 		}
+	}
+}
+
+// The condition for a blocked render uses the time of the pass.
+
+// TestBlockedRenderConditionTakesThePassClock: the Ready=False a replica
+// without pod templates reports transitions at the pass's clock, never at
+// the wall clock.
+func TestBlockedRenderConditionTakesThePassClock(t *testing.T) {
+	ir := baselineIR("llama-engine", "prod", 1)
+	r, _ := clockedReconciler(t, ir)
+	blocked := &renderBlocked{Reason: ReasonRenderFailed, Message: "no runtime matches the model"}
+	if _, err := r.reportRenderBlocked(context.Background(), ir, blocked); err != nil {
+		t.Fatalf("report the blocked render: %v", err)
+	}
+	expectTransitionAtThePassClock(t, getFreshIR(t, r, ir).Status.Conditions, InferenceReplicaConditionReady)
+}
+
+// Rendered templates use the configured prefixes.
+
+func operatorConfigWithPrefixes(t *testing.T, prefixes []string) kubernetes.Interface {
+	t.Helper()
+	data, err := json.Marshal(prefixes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kubefake.NewSimpleClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.OMENamespace},
+		Data: map[string]string{
+			controllerconfig.PodOnlyAnnotationPrefixesConfigName: string(data),
+			controllerconfig.ModelPathsConfigName:                shippedModelPaths(t),
+		},
+	})
+}
+
+func TestRenderFromRefs_TemplateFollowsTheConfiguredPrefixes(t *testing.T) {
+	own := map[string]string{
+		"rdma.ome.io/auto-inject":          "true",
+		"runtime.ome.io/shm-profile":       "default",
+		"ome.io/inject-model-init":         "true",
+		"ome.io/inject-fine-tuned-adapter": "adapter-a",
+		"ome.io/inject-serving-sidecar":    "true",
+	}
+	others := map[string]string{
+		"k8s.grafana.com/scrape":       "true",
+		"loki.grafana.com/scrape":      "true",
+		"prometheus.io/scrape":         "true",
+		"networking.gke.io/interfaces": `[{"interfaceName":"eth0"}]`,
+		"scrape.example.com/port":      "8080",
+	}
+	template := func(clientset kubernetes.Interface) map[string]string {
+		model, rt := refsCatalog()
+		ir := refsReplica()
+		ir.Annotations = map[string]string{}
+		for _, set := range []map[string]string{own, others} {
+			for key, value := range set {
+				ir.Annotations[key] = value
+			}
+		}
+		r, _, _ := renderingReconciler(t, model, rt, ir)
+		if clientset != nil {
+			r.Clientset = clientset
+		}
+		runners, err := r.renderFromRefs(context.Background(), ir)
+		if err != nil {
+			t.Fatalf("renderFromRefs: %v", err)
+		}
+		if len(runners) != 1 {
+			t.Fatalf("runners = %+v, want one", runners)
+		}
+		return runners[0].Template.Annotations
+	}
+
+	absent := template(nil)
+	for key, want := range own {
+		if absent[key] != want {
+			t.Errorf("no configured prefix: template annotation %s = %q, want %q", key, absent[key], want)
+		}
+	}
+	for key := range others {
+		if value, ok := absent[key]; ok {
+			t.Errorf("no configured prefix: %s=%q reached the pod template", key, value)
+		}
+	}
+
+	added := template(operatorConfigWithPrefixes(t, []string{"scrape.example.com/"}))
+	if added["scrape.example.com/port"] != "8080" {
+		t.Errorf("one configured prefix: template annotations %v, want scrape.example.com/port=8080", added)
+	}
+	if value, ok := added["prometheus.io/scrape"]; ok {
+		t.Errorf("one configured prefix: prometheus.io/scrape=%q reached the pod template", value)
+	}
+}
+
+// Rendered pods carry the listed annotations.
+
+func TestRenderFromRefs_TemplateCarriesEveryListedEntry(t *testing.T) {
+	listed := map[string]string{
+		"k8s.grafana.com/scrape":           "true",
+		"loki.grafana.com/scrape":          "true",
+		"prometheus.io/scrape":             "true",
+		"networking.gke.io/interfaces":     `[{"interfaceName":"eth0"}]`,
+		"rdma.ome.io/auto-inject":          "true",
+		"runtime.ome.io/shm-profile":       "default",
+		"ome.io/inject-model-init":         "true",
+		"ome.io/inject-fine-tuned-adapter": "adapter-a",
+		"ome.io/inject-serving-sidecar":    "true",
+	}
+	unlisted := []string{"editor.example.com/write-counter", "scrape.example.com/port"}
+	model, rt := refsCatalog()
+	ir := refsReplica()
+	ir.Annotations = map[string]string{unlisted[0]: "1", unlisted[1]: "8080"}
+	for key, value := range listed {
+		ir.Annotations[key] = value
+	}
+	r, _, _ := renderingReconciler(t, model, rt, ir)
+	r.Clientset = operatorConfigWithPrefixes(t, pkgtest.ShippedPodOnlyAnnotationPrefixes(t))
+
+	runners, err := r.renderFromRefs(context.Background(), ir)
+	if err != nil {
+		t.Fatalf("renderFromRefs: %v", err)
+	}
+	if len(runners) != 1 || runners[0].Name != v1beta1.RunnerNameDefault {
+		t.Fatalf("runners = %+v, want one default runner", runners)
+	}
+	template := runners[0].Template.Annotations
+	for key, want := range listed {
+		if template[key] != want {
+			t.Errorf("template annotation %s = %q, want %q", key, template[key], want)
+		}
+	}
+	for _, key := range unlisted {
+		if value, ok := template[key]; ok {
+			t.Errorf("%s=%q reached the pod template, though the list does not name it", key, value)
+		}
+	}
+}
+
+// Rendering from references resolves the runtime, model and operator settings.
+
+// editOperatorConfig rewrites blocks of the operator ConfigMap the rendering
+// reconciler reads and keeps the rest of the map as the fixture ships it.
+func editOperatorConfig(t *testing.T, r *Reconciler, blocks map[string]string) {
+	t.Helper()
+	cms := r.Clientset.CoreV1().ConfigMaps(constants.OMENamespace)
+	cm, err := cms.Get(context.Background(), constants.InferenceServiceConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cm.Data == nil {
+		cm.Data = map[string]string{}
+	}
+	maps.Copy(cm.Data, blocks)
+	if _, err := cms.Update(context.Background(), cm, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// advisoryCatalog is a model and a named runtime whose declared formats do
+// not list the model's.
+func advisoryCatalog() (*v1beta1.ClusterBaseModel, *v1beta1.ClusterServingRuntime) {
+	model, rt := refsCatalog()
+	rt.Spec.SupportedModelFormats = []v1beta1.SupportedModelFormat{{Name: "other", ModelFormat: &v1beta1.ModelFormat{Name: "other"}, AutoSelect: ptr.To(true)}}
+	return model, rt
+}
+
+func TestRenderFromRefs_RetriesAnOperatorConfigThatDoesNotLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		blocks map[string]string
+		absent bool
+		want   string
+	}{
+		{name: "a malformed InferenceService block", blocks: map[string]string{controllerconfig.PodMonitorConfigName: "{"}, want: "load rendering config: "},
+		{name: "a malformed deploy block", blocks: map[string]string{controllerconfig.DeployConfigName: "{"}, want: "load deploy config: "},
+		{name: "the InferenceService block is read before the deploy block", blocks: map[string]string{controllerconfig.PodMonitorConfigName: "{", controllerconfig.DeployConfigName: "{"}, want: "load rendering config: "},
+		{name: "a ConfigMap that is not there", absent: true, want: "load rendering config: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, rt := refsCatalog()
+			ir := refsReplica()
+			r, _, _ := renderingReconciler(t, model, rt, ir)
+			if tc.absent {
+				if err := r.Clientset.CoreV1().ConfigMaps(constants.OMENamespace).Delete(context.Background(), constants.InferenceServiceConfigMapName, metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				editOperatorConfig(t, r, tc.blocks)
+			}
+
+			runners, err := r.renderFromRefs(context.Background(), ir)
+			var blocked *renderBlocked
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || errors.As(err, &blocked) || runners != nil {
+				t.Fatalf("renderFromRefs = %v, %v; want no runners and a retried error opening with %q", runners, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenderFromRefs_ReportsAControllerWithoutAClientset(t *testing.T) {
+	model, rt := refsCatalog()
+	ir := refsReplica()
+	r, _, _ := renderingReconciler(t, model, rt, ir)
+	r.Clientset = nil
+
+	_, err := r.renderFromRefs(context.Background(), ir)
+	blocked := blockedRender(t, err, ReasonRenderFailed)
+	if !strings.Contains(blocked.Message, "not configured") {
+		t.Errorf("message = %q, want it to say rendering is not configured", blocked.Message)
+	}
+}
+
+func TestRenderFromRefs_AdvisoryEventNamesTheRuntimeAndTheModel(t *testing.T) {
+	model, rt := advisoryCatalog()
+	ir := refsReplica()
+	r, _, rec := renderingReconciler(t, model, rt, ir)
+
+	runners, err := r.renderFromRefs(context.Background(), ir)
+	if err != nil || len(runners) != 1 {
+		t.Fatalf("renderFromRefs = %v, %v; want the named runtime rendered", runners, err)
+	}
+	events := drainEvents(rec)
+	const opening = "Warning " + EventReasonRuntimeCompatibilityAdvisory + " Runtime " + refsRuntimeName + " does not declare support for model " + refsModelName + " ("
+	const closing = "); proceeding because the runtime was named explicitly"
+	if len(events) != 1 || !strings.HasPrefix(events[0], opening) || !strings.HasSuffix(events[0], closing) {
+		t.Fatalf("events = %q, want one warning opening with %q and closing with %q", events, opening, closing)
+	}
+}
+
+func TestRenderFromRefs_AdvisoryWithoutARecorderStillRenders(t *testing.T) {
+	model, rt := advisoryCatalog()
+	ir := refsReplica()
+	r, _, _ := renderingReconciler(t, model, rt, ir)
+	r.Recorder = nil
+
+	runners, err := r.renderFromRefs(context.Background(), ir)
+	if err != nil || len(runners) != 1 {
+		t.Fatalf("renderFromRefs without a recorder = %v, %v; want the named runtime rendered", runners, err)
+	}
+}
+
+func TestRenderFromRefs_LogsAnAutoSelectedRuntimeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		named     bool
+		wantLines int
+	}{
+		{name: "an auto-selected runtime is logged", wantLines: 1},
+		{name: "a named runtime is not", named: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, rt := refsCatalog()
+			ir := refsReplica()
+			if !tc.named {
+				ir.Spec.RuntimeRef = nil
+			}
+			r, _, _ := renderingReconciler(t, model, rt, ir)
+			var lines []string
+			ctx := logr.NewContext(context.Background(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{Verbosity: 1}))
+
+			runners, err := r.renderFromRefs(ctx, ir)
+			if err != nil || len(runners) != 1 {
+				t.Fatalf("renderFromRefs = %v, %v; want one runner", runners, err)
+			}
+			var hits []string
+			for _, line := range lines {
+				if strings.Contains(line, `"msg"="Auto-selected runtime"`) {
+					hits = append(hits, line)
+				}
+			}
+			if len(hits) != tc.wantLines {
+				t.Fatalf("auto-selection log lines = %q, want %d", hits, tc.wantLines)
+			}
+			if tc.wantLines == 1 && (!strings.Contains(hits[0], `"runtime"="`+refsRuntimeName+`"`) || !strings.Contains(hits[0], `"model"="`+refsModelName+`"`)) {
+				t.Fatalf("auto-selection log line = %q, want the runtime and the model named", hits[0])
+			}
+		})
+	}
+}
+
+func TestRenderFromRefs_PieceMissingMessageNamesTheRuntimeKind(t *testing.T) {
+	model, rt := refsCatalog()
+	namespaced := &v1beta1.ServingRuntime{ObjectMeta: metav1.ObjectMeta{Name: "runtime-ns", Namespace: refsNamespace}, Spec: *rt.Spec.DeepCopy()}
+	for _, tc := range []struct {
+		name    string
+		runtime string
+		want    string
+	}{
+		{name: "a cluster runtime", runtime: refsRuntimeName, want: `ClusterServingRuntime "runtime-a" has no decoder piece; a decoder replica cannot render from it`},
+		{name: "a namespaced runtime", runtime: "runtime-ns", want: `ServingRuntime "runtime-ns" has no decoder piece; a decoder replica cannot render from it`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ir := refsReplica()
+			ir.Spec.Component = v1beta1.DecoderComponent
+			ir.Spec.RuntimeRef.Name = tc.runtime
+			r, _, _ := renderingReconciler(t, model, rt, namespaced, ir)
+
+			_, err := r.renderFromRefs(context.Background(), ir)
+			if blocked := blockedRender(t, err, ReasonRuntimePieceMissing); blocked.Message != tc.want {
+				t.Fatalf("message = %q, want %q", blocked.Message, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenderFromRefs_ReportsAPieceThatCannotRender(t *testing.T) {
+	model, rt := refsCatalog()
+	rt.Spec.EngineConfig = &v1beta1.EngineSpec{}
+	ir := refsReplica()
+	r, _, _ := renderingReconciler(t, model, rt, ir)
+
+	_, err := r.renderFromRefs(context.Background(), ir)
+	blocked := blockedRender(t, err, ReasonRenderFailed)
+	if !strings.Contains(blocked.Message, "no containers found in pod spec") {
+		t.Errorf("message = %q, want the renderer's words", blocked.Message)
+	}
+}
+
+func TestRenderFromRefs_AppliesTheOperatorBlocksToTheRenderedPod(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// blocks are the operator ConfigMap blocks the row sets.
+		blocks map[string]string
+		want   func(*testing.T, corev1.PodSpec)
+	}{
+		{name: "the deploy block's termination grace period reaches the pod",
+			blocks: map[string]string{controllerconfig.DeployConfigName: `{"defaultDeploymentMode":"RawDeployment","terminationGracePeriodSeconds":45}`},
+			want: func(t *testing.T, pod corev1.PodSpec) {
+				if got := ptr.Deref(pod.TerminationGracePeriodSeconds, 0); got != 45 {
+					t.Fatalf("terminationGracePeriodSeconds = %d, want the deploy block's 45", got)
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, rt := refsCatalog()
+			ir := refsReplica()
+			r, _, _ := renderingReconciler(t, model, rt, ir)
+			editOperatorConfig(t, r, tc.blocks)
+
+			runners, err := r.renderFromRefs(context.Background(), ir)
+			if err != nil || len(runners) != 1 {
+				t.Fatalf("renderFromRefs = %v, %v; want one runner", runners, err)
+			}
+			tc.want(t, runners[0].Template.Spec)
+		})
 	}
 }

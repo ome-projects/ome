@@ -139,6 +139,12 @@ func (s *Server) Close() {
 	s.closeOnce.Do(s.server.Close)
 }
 
+// DisableKeepAlives closes idle connections. Each active connection stays
+// open until its request ends, including watches that are still streaming.
+func (s *Server) DisableKeepAlives() {
+	s.server.Config.SetKeepAlivesEnabled(false)
+}
+
 // Config reaches the server. Client-side rate limiting is off: the limit is
 // the real client's, and a test measures the server's answers, not the wait
 // for a token.

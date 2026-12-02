@@ -1,0 +1,28 @@
+{
+  "recordedOn": {
+    "date": "2026-12-01",
+    "machine": "linux/amd64, 384 cores, go1.26.11"
+  },
+  "reason": "Kubernetes 1.37's PodRequests aggregates container resources with additional resource-list copies. The gang cycle allocates more than with 1.35; the same node-read and drain budgets still apply.",
+  "tolerancePercent": 4,
+  "budgets": {
+    "nodes=504/gang=2/pending=100/filter": 0,
+    "nodes=504/gang=2/pending=100/gang": 402,
+    "nodes=504/gang=2/pending=100/permit-admit": 5,
+    "nodes=504/gang=2/pending=100/permit-wait": 7,
+    "nodes=504/gang=2/pending=100/prefilter-first": 208,
+    "nodes=504/gang=2/pending=100/prefilter-follower": 56,
+    "nodes=504/gang=4/pending=100/filter": 0,
+    "nodes=504/gang=4/pending=100/gang": 710,
+    "nodes=504/gang=4/pending=100/permit-admit": 5,
+    "nodes=504/gang=4/pending=100/permit-wait": 7,
+    "nodes=504/gang=4/pending=100/prefilter-first": 230,
+    "nodes=504/gang=4/pending=100/prefilter-follower": 56,
+    "nodes=504/gang=8/pending=56/filter": 0,
+    "nodes=504/gang=8/pending=56/gang": 1474,
+    "nodes=504/gang=8/pending=56/permit-admit": 5,
+    "nodes=504/gang=8/pending=56/permit-wait": 7,
+    "nodes=504/gang=8/pending=56/prefilter-first": 278,
+    "nodes=504/gang=8/pending=56/prefilter-follower": 54
+  }
+}

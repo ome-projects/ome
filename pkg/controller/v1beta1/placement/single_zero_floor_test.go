@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"testing"
 	"time"
 
@@ -376,54 +375,6 @@ func TestZeroFloorMemberObservation(t *testing.T) {
 			}
 		})
 	}
-}
-
-func acknowledgeSingleFloor(t *testing.T, f *backendFixture, name string, replicas int32) {
-	t.Helper()
-	worker := f.workers[name]
-	member := &v1beta1.InferenceService{}
-	if err := worker.Get(t.Context(), client.ObjectKeyFromObject(f.source), member); err != nil {
-		t.Fatal(err)
-	}
-	p, err := protocol.FromDerived(member)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, component := range declaredComponents(f.source) {
-		ir := &v1beta1.InferenceReplica{}
-		if err := worker.Get(t.Context(), client.ObjectKey{Namespace: member.Namespace, Name: member.Name + "-" + string(component)}, ir); err != nil {
-			t.Fatal(err)
-		}
-		ir.Generation++
-		ir.Spec.Replicas, ir.Spec.PlacementExecution = ptr.To(replicas), p.DeepCopy()
-		ir.Annotations = map[string]string{constants.InferenceReplicaParentGenerationAnnotationKey: strconv.FormatInt(member.Generation, 10)}
-		ir.Status.ObservedGeneration, ir.Status.PlacementObservedGeneration = ir.Generation, ir.Generation
-		if replicas == 0 {
-			ir.Status.InstanceStatuses, ir.Status.ReadyReplicas = nil, 0
-		}
-		if err := worker.Update(t.Context(), ir); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if replicas == 0 {
-		pods := &corev1.PodList{}
-		if err := worker.List(t.Context(), pods, client.InNamespace(member.Namespace)); err != nil {
-			t.Fatal(err)
-		}
-		for i := range pods.Items {
-			if err := worker.Delete(t.Context(), &pods.Items[i]); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-}
-
-// unreadablePodInventory returns a connection to the named member whose Pod
-// inventory cannot be listed while its component inventory stays readable, so
-// only the planned observation of that member fails.
-func unreadablePodInventory(f *backendFixture, name string) workloadcluster.SelectivelyCachingClient {
-	unreadable := fakeclient.Wrap(f.t, f.workers[name], fakeclient.FailingVerb(fakeclient.List, fakeclient.EveryCall, fmt.Errorf("inventory unavailable")).OnKind(&corev1.PodList{}))
-	return workloadcluster.NewNeverCachingClient(unreadable)
 }
 
 func TestSingleZeroFloorWinnerRetention(t *testing.T) {

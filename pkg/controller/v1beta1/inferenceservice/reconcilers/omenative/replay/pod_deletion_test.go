@@ -8,7 +8,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -17,21 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
-
-const podDeletionWalk = `scenario: deleting-pod
-cells: [run/example-cell]
-initial:
-  service:
-    components:
-      engine: {replicas: 1, image: registry.example.com/runtime:v1}
-  replicas:
-    engine: {nodeName: node-a, terminationGracePeriodSeconds: 45}
-timeline:
-  - tick: 1
-`
 
 // deletingPodCase is one pod deleted with a grace period: the first pod of
 // the Instance or the surge pod beside it, with its runner Ready or not.
@@ -172,43 +158,6 @@ func (tc deletingPodCase) checkDeletingPod(t *testing.T, d *driver, tick int, or
 	row := ir.Status.InstanceStatuses[0]
 	if row.PodCount != 2 || row.AvailablePodCount != 1 || row.ServingPodCount != 1 {
 		t.Errorf("tick %d: listed, available, serving = %d, %d, %d", tick, row.PodCount, row.AvailablePodCount, row.ServingPodCount)
-	}
-}
-
-func routedEngineEndpoints(d *driver, slice discoveryv1.EndpointSlice) bool {
-	m := d.members[v1beta1.EngineComponent]
-	for _, cr := range m.revisions {
-		name := query.PerRevisionServiceName(d.opts.ServiceName, v1beta1convert.ComponentTypeToWorkload(m.component), query.RevisionHashFromControllerRevisionName(cr.Name))
-		if slice.Labels[discoveryv1.LabelServiceName] == name {
-			return true
-		}
-	}
-	return false
-}
-
-func checkDeletingEndpoint(t *testing.T, d *driver, name string, serving *bool) {
-	t.Helper()
-	var slices discoveryv1.EndpointSliceList
-	if err := d.cluster.cli.List(context.Background(), &slices); err != nil {
-		t.Fatal(err)
-	}
-	var matches int
-	for _, slice := range slices.Items {
-		if !routedEngineEndpoints(d, slice) {
-			continue
-		}
-		for _, ep := range slice.Endpoints {
-			if ep.TargetRef == nil || ep.TargetRef.Name != name {
-				continue
-			}
-			matches++
-			if serving == nil || !ptr.Equal(ep.Conditions.Serving, serving) || ptr.Deref(ep.Conditions.Ready, true) || !ptr.Deref(ep.Conditions.Terminating, false) {
-				t.Errorf("unexpected endpoint for %s: %+v", name, ep.Conditions)
-			}
-		}
-	}
-	if (serving == nil && matches != 0) || (serving != nil && matches != 1) {
-		t.Errorf("%d endpoints for %s, serving=%v", matches, name, serving)
 	}
 }
 

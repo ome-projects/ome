@@ -397,9 +397,7 @@ const (
 
 // InferenceService Endpoint Ports
 const (
-	InferenceServiceDefaultHttpPort = "8080"
-	CommonISVCPort                  = 8080
-	AggregateMetricsPortName        = "aggr-metric"
+	AggregateMetricsPortName = "aggr-metric"
 )
 
 // Labels to put on kservice
@@ -700,12 +698,18 @@ func EngineServiceName(name string) string {
 	return name + "-engine"
 }
 
+// ServiceObjectName gives a Service and its consumers the same DNS label.
+func ServiceObjectName(name string) string {
+	return TruncateNameWithMaxLength(name, k8svalidation.DNS1035LabelMaxLength)
+}
+
 // ServiceHostname is the in-cluster DNS name of a Service. With a cluster
 // domain it is the full "<name>.<namespace>.svc.<clusterDomain>"; without
 // one it is the namespaced short name "<name>.<namespace>", which a pod's
 // DNS search path still resolves. The domain comes from configuration; the
 // binary carries no built-in value.
 func ServiceHostname(name, namespace, clusterDomain string) string {
+	name = ServiceObjectName(name)
 	if clusterDomain == "" {
 		return name + "." + namespace
 	}

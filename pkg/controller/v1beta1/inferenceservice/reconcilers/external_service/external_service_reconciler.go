@@ -157,7 +157,7 @@ func (r *ExternalServiceReconciler) buildExternalService(ctx context.Context, is
 	// Get the target port from the internal service
 	targetPort, err := isvcutils.TargetServicePort(ctx, r.client, isvc, irprojector.RoleDeclared(isvc, v1beta1.RouterComponent))
 	if err != nil {
-		targetPort = constants.CommonISVCPort
+		return nil, err
 	}
 
 	desired := &corev1.Service{

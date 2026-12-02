@@ -4,25 +4,39 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus/irstatustest"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/audit"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // migrationTestRecordWindow is the status-record horizon the seam tests
@@ -1121,4 +1135,705 @@ func TestMigrationRecordCopiesItsHintList(t *testing.T) {
 	stored.HintTargetNodes = []string{}
 	g.Expect(migrationToWorkload(stored).HintTargetNodes).To(gomega.BeNil(), "an empty hint list reads as none")
 	g.Expect(migrationFromWorkload(workloadtypes.MigrationRecord{HintTargetNodes: []string{}}).HintTargetNodes).To(gomega.BeNil())
+}
+
+// Migration history needs a live read when a request or a move is in progress.
+
+var updateMigrationSyncGoldens = flag.Bool("update-migration-sync", false, "re-record testdata/migration_sync_allocations.json from this run")
+
+// migrationSyncRows is the largest reference replica: 4,000 Instances in
+// one object.
+const migrationSyncRows = 4000
+
+// migrationSyncColumnBound is the row bound the operator configures for the
+// column form of the status.
+const migrationSyncColumnBound = 20000
+
+// migrationSyncShape is one replica the migration sync runs over: its rows,
+// the migration records the stored object and the pass's copy carry, and
+// the migration request annotations on the parent.
+type migrationSyncShape struct {
+	name     string
+	rows     int
+	rowsOf   func(int) []v1beta1.OMENativeInstanceStatus
+	records  []v1beta1.MigrationStatus
+	requests map[string]string
+}
+
+// migrationSyncShapes are the budget's shapes at 4,000 Instances: at rest
+// with every row equal, at rest as a reference replica stores it (every row
+// with its own readySince), and the same replica with one migration in
+// flight.
+func migrationSyncShapes() []migrationSyncShape {
+	return []migrationSyncShape{
+		{name: "uniform/4000/at-rest", rows: migrationSyncRows, rowsOf: irstatustest.UniformRows},
+		{name: "readySince/4000/at-rest", rows: migrationSyncRows, rowsOf: irstatustest.ReadySinceRows},
+		{name: "readySince/4000/in-flight", rows: migrationSyncRows, rowsOf: irstatustest.ReadySinceRows,
+			records: []v1beta1.MigrationStatus{acceptedEntry("u-in-flight")}},
+	}
+}
+
+// migrationSyncFixture is one replica behind the fake apiserver with the
+// reconciler's two views of it: the cache the pass's copy came from, and
+// the live reader whose reads of the replica are counted.
+type migrationSyncFixture struct {
+	reconciler *Reconciler
+	cache      client.Client
+	// passCopy is the replica as the pass holds it: decoded from the cache.
+	passCopy *v1beta1.InferenceReplica
+	parent   *v1beta1.InferenceService
+	// liveReads counts the live reads of the replica; writes counts every
+	// write through either view.
+	liveReads *fakeclient.Calls
+	writes    *fakeclient.Calls
+}
+
+// newMigrationSyncFixture stores the replica in the column form production
+// writes, with the shape's records, and decodes the pass's copy from it. No
+// audit record exists, as on a replica that never migrated.
+func newMigrationSyncFixture(tb testing.TB, shape migrationSyncShape) *migrationSyncFixture {
+	tb.Helper()
+	ir := baselineIR("llama-engine", "default", int32(shape.rows))
+	ir.Status = *irstatustest.LogicalStatus(shape.rowsOf(shape.rows))
+	for _, entry := range shape.records {
+		ir.Status.Migrations = append(ir.Status.Migrations, *entry.DeepCopy())
+	}
+	selection, err := irstatus.SelectCandidate(&ir.Status, migrationSyncColumnBound)
+	if err != nil || selection.Selected != irstatus.EncodingColumnarV2 {
+		tb.Fatalf("%s: SelectCandidate() = %+v, %v; the column form must be selected", shape.name, selection, err)
+	}
+	stored := ir.DeepCopy()
+	stored.Status = *selection.SelectedCandidate().Status
+	parent := migrationParent(shape.requests, false)
+
+	writes := fakeclient.CountingWrites()
+	cache := fakeclient.New(tb,
+		fakeclient.WithObjects(stored, parent),
+		fakeclient.WithStatusSubresource(&v1beta1.InferenceReplica{}),
+		writes)
+	liveReads := fakeclient.CountingVerb(fakeclient.Get).OnKind(&v1beta1.InferenceReplica{})
+	live := fakeclient.Wrap(tb, cache, liveReads)
+
+	decoder := irstatus.NewDecoder(migrationSyncColumnBound)
+	passCopy := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(context.Background(), irstatus.NewReader(cache, decoder), client.ObjectKeyFromObject(stored), passCopy); err != nil {
+		tb.Fatalf("%s: decode the pass's copy: %v", shape.name, err)
+	}
+	return &migrationSyncFixture{
+		reconciler: &Reconciler{
+			Client:                cache,
+			APIReader:             live,
+			Log:                   logf.Log.WithName("migration-sync"),
+			Recorder:              record.NewFakeRecorder(16),
+			Expectations:          workloadtypes.NewExpectations(),
+			InstanceStatusDecoder: decoder,
+			InstanceStatusTarget:  irstatus.EncodingColumnarV2,
+			Clock:                 clocktesting.NewFakeClock(migrationTestNow),
+		},
+		cache:     cache,
+		passCopy:  passCopy,
+		parent:    parent,
+		liveReads: liveReads,
+		writes:    writes,
+	}
+}
+
+// sync runs one migration sync of the pass over the fixture's copy.
+func (f *migrationSyncFixture) sync(tb testing.TB) {
+	tb.Helper()
+	if err := f.reconciler.syncMigrationEntries(context.Background(), f.reconciler.Log, f.passCopy, f.parent, migrationTestTimeout, migrationTestRecordWindow); err != nil {
+		tb.Fatalf("syncMigrationEntries: %v", err)
+	}
+}
+
+// syncCountingLiveReads runs one sync and returns the live reads of the
+// replica it made.
+func (f *migrationSyncFixture) syncCountingLiveReads(tb testing.TB) int {
+	tb.Helper()
+	before := f.liveReads.Count()
+	f.sync(tb)
+	return f.liveReads.Count() - before
+}
+
+// storedRecords reads the migration records the stored replica carries.
+func (f *migrationSyncFixture) storedRecords(tb testing.TB) []v1beta1.MigrationStatus {
+	tb.Helper()
+	fresh := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(context.Background(), irstatus.NewReader(f.cache, f.reconciler.InstanceStatusDecoder), client.ObjectKeyFromObject(f.passCopy), fresh); err != nil {
+		tb.Fatalf("read the stored replica: %v", err)
+	}
+	return fresh.Status.Migrations
+}
+
+// BenchmarkMigrationSync is the cost of the migration sync of one replica
+// pass at fleet size, with the live reads of the replica it makes beside
+// the time.
+func BenchmarkMigrationSync(b *testing.B) {
+	for _, shape := range migrationSyncShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newMigrationSyncFixture(b, shape)
+			b.ReportAllocs()
+			start := f.liveReads.Count()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				f.sync(b)
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(f.liveReads.Count()-start)/float64(b.N), "live-reads/op")
+		})
+	}
+}
+
+// TestMigrationSyncStaysWithinBudget holds the allocations and the live
+// reads of the migration sync of one pass at 4,000 Instances to the
+// recorded golden. A read count of 0 or 1 has no slack under the golden's
+// tolerance, so the reads are held exactly. A pass with nothing to import
+// or trim writes nothing.
+func TestMigrationSyncStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "migration_sync_allocations.json"), *updateMigrationSyncGoldens)
+	defer golden.Close()
+	for _, shape := range migrationSyncShapes() {
+		f := newMigrationSyncFixture(t, shape)
+		golden.Check(shape.name+"/allocations", func() { f.sync(t) })
+		reads := f.syncCountingLiveReads(t)
+		golden.CheckCount(shape.name+"/live-reads", int64(reads))
+		t.Logf("%s: %d live reads of the replica per sync", shape.name, reads)
+		if n := f.writes.Count(); n != 0 {
+			t.Errorf("%s: the sync wrote %d times; a pass with nothing to import or trim writes nothing", shape.name, n)
+		}
+	}
+}
+
+// smallMigrationSyncShape is a replica of eight Instances for the behaviour
+// tests, with the given records stored and the given requests on the parent.
+func smallMigrationSyncShape(records []v1beta1.MigrationStatus, requests map[string]string) migrationSyncShape {
+	return migrationSyncShape{name: "uniform/8", rows: 8, rowsOf: irstatustest.UniformRows, records: records, requests: requests}
+}
+
+func TestSyncMigrationEntries_ReplicaAtRestIsNotReadLive(t *testing.T) {
+	f := newMigrationSyncFixture(t, smallMigrationSyncShape(nil, nil))
+
+	reads := f.syncCountingLiveReads(t)
+
+	if reads != 0 {
+		t.Errorf("live reads of the replica = %d, want 0: the copy carries no record, nothing is importable and the parent carries no request", reads)
+	}
+	if n := f.writes.Count(); n != 0 {
+		t.Errorf("writes = %d, want 0", n)
+	}
+	if len(f.passCopy.Status.Migrations) != 0 {
+		t.Errorf("the copy's records = %+v, want none", f.passCopy.Status.Migrations)
+	}
+}
+
+func TestSyncMigrationEntries_RecordInFlightIsRefreshedFromLive(t *testing.T) {
+	live := acceptedEntry("u-moving")
+	live.Phase = v1beta1.MigrationPhaseSurgeReady
+	f := newMigrationSyncFixture(t, smallMigrationSyncShape([]v1beta1.MigrationStatus{live}, nil))
+	// The copy is one write behind: it still shows the record as Accepted.
+	f.passCopy.Status.Migrations[0].Phase = v1beta1.MigrationPhaseAccepted
+
+	reads := f.syncCountingLiveReads(t)
+
+	if reads != 1 {
+		t.Errorf("live reads of the replica = %d, want 1: a copy with a record is read live so the pass acts on the record's live phase", reads)
+	}
+	if n := f.writes.Count(); n != 0 {
+		t.Errorf("writes = %d, want 0: nothing to import or trim", n)
+	}
+	if got := f.passCopy.Status.Migrations; len(got) != 1 || got[0].Phase != v1beta1.MigrationPhaseSurgeReady {
+		t.Errorf("the copy's records = %+v, want u-moving at SurgeReady, the live phase", got)
+	}
+}
+
+func TestSyncMigrationEntries_RequestOnTheParentIsRefreshedFromLive(t *testing.T) {
+	requests := map[string]string{audit.MigrationRequestAnnotationPrefix + "u-asked": `{"component":"engine","instance":0}`}
+	f := newMigrationSyncFixture(t, smallMigrationSyncShape([]v1beta1.MigrationStatus{acceptedEntry("u-asked")}, requests))
+	// The copy is one write behind: the previous pass accepted the request
+	// and the record is not in the cache yet.
+	f.passCopy.Status.Migrations = nil
+
+	reads := f.syncCountingLiveReads(t)
+
+	if reads != 1 {
+		t.Errorf("live reads of the replica = %d, want 1: a request on the parent is classified against the records the replica carries live", reads)
+	}
+	if n := f.writes.Count(); n != 0 {
+		t.Errorf("writes = %d, want 0", n)
+	}
+	if got := f.passCopy.Status.Migrations; len(got) != 1 || got[0].RequestUUID != "u-asked" {
+		t.Errorf("the copy's records = %+v, want the accepted record u-asked mirrored onto it", got)
+	}
+}
+
+func TestSyncMigrationEntries_ReplacedReplicaAtRestIsLeftAlone(t *testing.T) {
+	f := newMigrationSyncFixture(t, smallMigrationSyncShape([]v1beta1.MigrationStatus{acceptedEntry("u-1")}, nil))
+	// The pass holds the copy of a replica that was deleted and re-created
+	// under the same name; the copy is at rest.
+	f.passCopy.UID = "deleted-uid"
+	f.passCopy.Status.Migrations = nil
+
+	reads := f.syncCountingLiveReads(t)
+
+	if reads != 0 {
+		t.Errorf("live reads of the replica = %d, want 0: a copy at rest is not read, so the replacement is found by the first write of the pass", reads)
+	}
+	if n := f.writes.Count(); n != 0 {
+		t.Errorf("writes = %d, want 0: nothing lands on the replacement", n)
+	}
+	if got := f.storedRecords(t); len(got) != 1 || got[0].RequestUUID != "u-1" {
+		t.Errorf("stored records = %+v, want the replacement's own record u-1 untouched", got)
+	}
+}
+
+// Importing migration history preserves its times and placement.
+
+// The import keeps unfinished manual requests in their recorded order.
+func TestImportableMigrationRows(t *testing.T) {
+	now := metav1.NewTime(migrationTestNow)
+	start := metav1.NewTime(migrationTestNow.Add(-time.Minute))
+	row := startedRow("a", "engine", 2, 0, "maintenance", start.Format(time.RFC3339))
+	row.Revision = "earlier"
+	row.HintTargetNodes = []string{"node-b", "node-c"}
+	record := v1beta1.MigrationStatus{
+		RequestUUID: "a", SourceInstance: 2, FromNode: "node-a", SurgeInstance: ptr.To(int32(0)),
+		Trigger: v1beta1.MigrationTriggerManual, Phase: v1beta1.MigrationPhaseAccepted,
+		Reason: "maintenance", HintTargetNodes: []string{"node-b", "node-c"},
+		StartedAt: start, AllocatedAt: &start, Deadline: metav1.NewTime(now.Add(migrationTestTimeout)),
+	}
+	manual := []v1beta1.MigrationStatus{record}
+	completed := audit.Entry{RequestUUID: "a", Component: "decoder", Phase: audit.PhaseCompleted}
+	failed := audit.Entry{RequestUUID: "a", Phase: audit.PhaseFailed}
+	forceDeleted := failed
+	forceDeleted.Reason = audit.ReasonForceDelete
+	sibling := row
+	sibling.Component = "decoder"
+	auto := row
+	auto.Reason = audit.ReasonAutoRecover
+	force := row
+	force.Reason = audit.ReasonForceDelete
+	unknown := row
+	unknown.Phase = "other"
+	other := row
+	other.RequestUUID = "b"
+	otherRecord := record
+	otherRecord.RequestUUID = "b"
+	for _, test := range []struct {
+		name    string
+		history *audit.Ledger
+		want    []v1beta1.MigrationStatus
+	}{
+		{"no history", nil, nil},
+		{"empty history", &audit.Ledger{}, nil},
+		{"completed in another component after the start", &audit.Ledger{Entries: []audit.Entry{row, completed}}, nil},
+		{"failed before the start", &audit.Ledger{Entries: []audit.Entry{failed, row}}, nil},
+		{"force deletion with the same request identifier leaves the migration open", &audit.Ledger{Entries: []audit.Entry{forceDeleted, row}}, manual},
+		{"only started work for this component qualifies", &audit.Ledger{Entries: []audit.Entry{sibling, unknown, auto, force}}, nil},
+		{"eligible starts keep history order including repeats", &audit.Ledger{Entries: []audit.Entry{other, row, other}}, []v1beta1.MigrationStatus{otherRecord, record, otherRecord}},
+		{"two distinct requests keep history order", &audit.Ledger{Entries: []audit.Entry{other, row}}, []v1beta1.MigrationStatus{otherRecord, record}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			before, err := json.Marshal(test.history)
+			require.NoError(t, err)
+			got := importableLedgerMigrations(test.history, "engine", now, migrationTestTimeout)
+			require.Empty(t, cmp.Diff(test.want, got))
+			after, err := json.Marshal(test.history)
+			require.NoError(t, err)
+			require.Equal(t, before, after, "import changed the audit history")
+		})
+	}
+}
+
+// An imported move keeps its own placement and uses the recorded start whenever it can.
+func TestImportedMigrationTimesAndPlacement(t *testing.T) {
+	now := metav1.NewTime(migrationTestNow)
+	start := metav1.NewTime(migrationTestNow.Add(-time.Hour + time.Nanosecond))
+	for _, test := range []struct {
+		name, timestamp string
+		surge           int32
+		start           metav1.Time
+		allocated       *metav1.Time
+		index           *int32
+	}{
+		{"zero is an allocated Instance", start.Format(time.RFC3339Nano), 0, start, &start, ptr.To(int32(0))},
+		{"malformed start takes the import time", "unreadable", 3, now, &now, ptr.To(int32(3))},
+		{"missing start takes the import time", "", 1, now, &now, ptr.To(int32(1))},
+		{"unallocated Instance keeps its recorded start", start.Format(time.RFC3339Nano), -1, start, nil, nil},
+		{"any negative index means unallocated", "", -2, now, nil, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row := startedRow("a", "engine", 2, test.surge, "", test.timestamp)
+			row.HintTargetNodes = []string{"node-c"}
+			history := &audit.Ledger{Entries: []audit.Entry{row}}
+			got := importableLedgerMigrations(history, "engine", now, 0)
+			want := v1beta1.MigrationStatus{
+				RequestUUID: "a", Trigger: v1beta1.MigrationTriggerManual, Phase: v1beta1.MigrationPhaseAccepted,
+				SourceInstance: 2, FromNode: "node-a", HintTargetNodes: []string{"node-c"}, StartedAt: test.start,
+				SurgeInstance: test.index, AllocatedAt: test.allocated, Deadline: now,
+			}
+			require.Empty(t, cmp.Diff([]v1beta1.MigrationStatus{want}, got))
+			history.Entries[0].HintTargetNodes[0] = "node-d"
+			history.Entries[0].SurgeInstance++
+			require.Empty(t, cmp.Diff(want, got[0]), "imported placement shares data with the audit row")
+			got[0].StartedAt = metav1.NewTime(now.Add(time.Hour))
+			require.Empty(t, cmp.Diff(test.allocated, got[0].AllocatedAt), "allocation time follows later edits to the start")
+		})
+	}
+}
+
+// The controller answers migration requests and records their outcomes.
+
+const (
+	firstRequestKey  = audit.MigrationRequestAnnotationPrefix + "a"
+	secondRequestKey = audit.MigrationRequestAnnotationPrefix + "b"
+	readHistory      = "get ConfigMap"
+	appendStatus     = "get InferenceReplica, status InferenceReplica"
+	saveNewHistory   = "create ConfigMap"
+	clearRequests    = "get InferenceService, update InferenceService"
+	acceptAndSave    = readHistory + ", " + appendStatus + ", " + saveNewHistory
+	acceptAndClear   = acceptAndSave + ", " + clearRequests
+)
+
+// requestCalls records calls to Kubernetes, including writes it refuses.
+type requestCalls struct {
+	order  []string
+	before func(string) error
+}
+
+// attempt records the call before applying the failure chosen by the test.
+func (calls *requestCalls) attempt(verb string, object client.Object) error {
+	operation := verb + " " + reflect.TypeOf(object).Elem().Name()
+	calls.order = append(calls.order, operation)
+	if calls.before != nil {
+		return calls.before(operation)
+	}
+	return nil
+}
+
+// observe wraps the replica controller's client. Tests read the stored result through the original client.
+func (calls *requestCalls) observe(store client.WithWatch) client.WithWatch {
+	return interceptor.NewClient(store, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if err := calls.attempt("get", object); err != nil {
+				return err
+			}
+			return c.Get(ctx, key, object, options...)
+		},
+		SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, options ...client.SubResourceUpdateOption) error {
+			if err := calls.attempt(name, object); err != nil {
+				return err
+			}
+			return c.SubResource(name).Update(ctx, object, options...)
+		},
+		Create: func(ctx context.Context, c client.WithWatch, object client.Object, options ...client.CreateOption) error {
+			if err := calls.attempt("create", object); err != nil {
+				return err
+			}
+			return c.Create(ctx, object, options...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, object client.Object, options ...client.UpdateOption) error {
+			if err := calls.attempt("update", object); err != nil {
+				return err
+			}
+			return c.Update(ctx, object, options...)
+		},
+	})
+}
+
+type migrationRequestCase struct {
+	name            string
+	annotations     map[string]string
+	liveAnnotations map[string]string
+	noParent        bool
+	initialStatus   []v1beta1.MigrationStatus
+	initialHistory  []audit.Entry
+	mode            workloadtypes.MigrationMode
+	failCall        string
+	failure         error
+
+	calls     string
+	status    []v1beta1.MigrationStatus
+	history   []audit.Entry
+	cleared   []string
+	warnings  []string
+	requeue   bool
+	errorText string
+}
+
+// check compares the stored objects, the caller's copies and every warning after one pass.
+func (row migrationRequestCase) check(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	parent := migrationParent(maps.Clone(row.annotations), true)
+	ir := baselineIR("engine", parent.Namespace, 1)
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{{Index: 0, RunningRevision: "current"}}
+	ir.Status.Migrations = row.initialStatus
+	var objects []client.Object
+	if row.initialHistory != nil {
+		objects = append(objects, ledgerCMForOwner(t, parent.Name, parent.Namespace, &audit.Ledger{Entries: row.initialHistory}))
+	}
+	r, store, _, ir, parent := newConsumeFixture(t, ir, parent, objects...)
+	input := parent
+	if row.noParent {
+		input = nil
+	}
+	calls := requestCalls{before: func(operation string) error {
+		if operation == row.failCall {
+			return row.failure
+		}
+		return nil
+	}}
+	r.Client = calls.observe(store.(client.WithWatch))
+	r.APIReader = r.Client
+	if row.liveAnnotations != nil {
+		cached := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(parent.DeepCopy(), ir.DeepCopy()).Build()
+		r.Client = &staleReadingClient{Client: r.Client, reader: calls.observe(cached)}
+		fresh := parent.DeepCopy()
+		fresh.Annotations = maps.Clone(row.liveAnnotations)
+		require.NoError(t, store.Update(ctx, fresh))
+	}
+	events := &capturingRecorder{}
+	r.Recorder = events
+
+	requeue, err := r.consumeMigrationRequests(ctx, r.Log, ir, input, row.mode, migrationTestTimeout)
+	if row.errorText == "" {
+		require.NoError(t, err)
+	} else {
+		require.EqualError(t, err, row.errorText)
+		require.ErrorIs(t, err, row.failure)
+	}
+	require.Equal(t, row.requeue, requeue)
+	require.Equal(t, row.calls, strings.Join(calls.order, ", "))
+	var warnings []string
+	for _, event := range events.events {
+		require.Same(t, parent, event.object)
+		warnings = append(warnings, event.kind+" "+event.reason+" "+event.message)
+	}
+	require.Equal(t, row.warnings, warnings)
+
+	fresh := &v1beta1.InferenceReplica{}
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(ir), fresh))
+	require.Empty(t, cmp.Diff(row.status, fresh.Status.Migrations), "stored status")
+	require.Empty(t, cmp.Diff(row.status, ir.Status.Migrations), "caller's status")
+	row.checkHistory(t, store, parent)
+	require.True(t, maps.Equal(remainingAnnotations(row.annotations, row.cleared), parent.Annotations), "caller's annotations: %v", parent.Annotations)
+	storedParent := &v1beta1.InferenceService{}
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(parent), storedParent))
+	live := row.annotations
+	if row.liveAnnotations != nil {
+		live = row.liveAnnotations
+	}
+	require.True(t, maps.Equal(remainingAnnotations(live, row.cleared), storedParent.Annotations), "stored annotations: %v", storedParent.Annotations)
+}
+
+// Kubernetes follows the service's controller reference when it cleans up new history.
+func (row migrationRequestCase) checkHistory(t *testing.T, store client.Client, parent *v1beta1.InferenceService) {
+	t.Helper()
+	require.Empty(t, cmp.Diff(row.history, loadTestLedger(t, store, parent).Entries))
+	if row.initialHistory != nil || len(row.history) == 0 {
+		return
+	}
+	history := &corev1.ConfigMap{}
+	key := client.ObjectKey{Namespace: parent.Namespace, Name: audit.ConfigMapNameForOwner(parent)}
+	require.NoError(t, store.Get(t.Context(), key, history))
+	require.Equal(t, metav1.NewControllerRef(parent, isvcGVK), metav1.GetControllerOf(history))
+}
+
+// remainingAnnotations keeps every key and value except those the case expects OME to remove.
+func remainingAnnotations(annotations map[string]string, cleared []string) map[string]string {
+	remaining := maps.Clone(annotations)
+	for _, key := range cleared {
+		delete(remaining, key)
+	}
+	return remaining
+}
+
+// datedRequest fixes the request time independently of the controller clock.
+func datedRequest(instance int32) string {
+	return fmt.Sprintf(`{"schemaVersion":"v1","component":"engine","instance":%d,"from_node":"node-a","reason":"maintenance","requested_at":%q}`,
+		instance, migrationTestNow.Add(-time.Minute).Format(time.RFC3339))
+}
+
+// Each answer covers both copies of the request and the replica history visible after the pass.
+func TestMigrationRequestAnswers(t *testing.T) {
+	valid := map[string]string{firstRequestKey: datedRequest(0)}
+	cleared := []string{firstRequestKey}
+	record := acceptedEntry("a")
+	started := startedRow("a", "engine", 0, -1, "maintenance", migrationTestNow.Add(-time.Minute).Format(time.RFC3339))
+	missing := record
+	missing.SourceInstance = 2
+	missingRow := started
+	missingRow.SourceInstance = 2
+	terminal := audit.Entry{RequestUUID: "a", Phase: audit.PhaseFailed, Component: "decoder"}
+	second := map[string]string{firstRequestKey: datedRequest(0), secondRequestKey: datedRequest(1)}
+	for _, row := range []migrationRequestCase{
+		{name: "no parent", noParent: true},
+		{name: "no annotations"},
+		{name: "only other annotations", annotations: map[string]string{"note": "keep"}},
+		{name: "one valid request", annotations: valid, calls: acceptAndClear,
+			status: []v1beta1.MigrationStatus{record}, history: []audit.Entry{started}, cleared: cleared},
+		{name: "missing Instance is accepted for the executor to check", annotations: map[string]string{firstRequestKey: datedRequest(2)},
+			calls: acceptAndClear, status: []v1beta1.MigrationStatus{missing}, history: []audit.Entry{missingRow}, cleared: cleared},
+		{name: "request for an earlier revision", annotations: map[string]string{firstRequestKey: strings.TrimSuffix(datedRequest(0), "}") + `,"revision":"earlier"}`},
+			calls: acceptAndClear, status: []v1beta1.MigrationStatus{record}, history: []audit.Entry{started}, cleared: cleared},
+		{name: "stale parent retains a later request", annotations: valid, liveAnnotations: second,
+			calls: acceptAndClear, status: []v1beta1.MigrationStatus{record}, history: []audit.Entry{started}, cleared: cleared},
+		{name: "a changed value under the same key is cleared", annotations: valid, liveAnnotations: map[string]string{firstRequestKey: datedRequest(1)},
+			calls: acceptAndClear, status: []v1beta1.MigrationStatus{record}, history: []audit.Entry{started}, cleared: cleared},
+		{name: "an accepted request takes precedence over its unreadable value", annotations: map[string]string{firstRequestKey: "{"},
+			initialStatus: []v1beta1.MigrationStatus{record}, calls: readHistory + ", " + clearRequests, status: []v1beta1.MigrationStatus{record}, cleared: cleared},
+		{name: "history records the request as failed", annotations: valid, initialHistory: []audit.Entry{terminal},
+			calls: readHistory + ", " + clearRequests, history: []audit.Entry{terminal}, cleared: cleared},
+		{name: "a sibling answers its own request", annotations: map[string]string{firstRequestKey: validMigrationRequestJSON("decoder", 0)}, calls: readHistory},
+		{name: "the second valid request waits", annotations: second, calls: acceptAndClear,
+			status: []v1beta1.MigrationStatus{record}, history: []audit.Entry{started}, cleared: cleared},
+		{name: "another writer already cleared the key", annotations: valid, liveAnnotations: map[string]string{"note": "keep"},
+			calls: acceptAndSave + ", get InferenceService", status: []v1beta1.MigrationStatus{record}, history: []audit.Entry{started}, cleared: cleared},
+	} {
+		t.Run(row.name, row.check)
+	}
+}
+
+// The reason a request is rejected determines the warning and where OME records the refusal.
+func TestMigrationRequestRejections(t *testing.T) {
+	const refused = "migrations disabled by MigrationPolicy Mode=Never"
+	const rejected = "Warning MigrationRequestRejected OMENative migration uuid="
+	now := metav1.NewTime(migrationTestNow)
+	recordedTime := migrationTestNow.Format(time.RFC3339)
+	record := acceptedEntry("a")
+	record.Phase, record.Message, record.CompletedAt, record.Deadline = v1beta1.MigrationPhaseFailed, refused, &now, now
+	failed := audit.Entry{RequestUUID: "a", Component: "engine", FromNode: "node-a", Phase: audit.PhaseFailed, StartedAt: recordedTime, CompletedAt: recordedTime, Outcome: refused}
+	secondRecord, secondRow := record, failed
+	secondRecord.RequestUUID, secondRow.RequestUUID = "b", "b"
+	secondRecord.SourceInstance, secondRow.SourceInstance = 1, 1
+	cleared := []string{firstRequestKey}
+	for _, row := range []migrationRequestCase{
+		{name: "disabled migrations answer both requests", annotations: map[string]string{firstRequestKey: datedRequest(0), secondRequestKey: datedRequest(1)},
+			mode: workloadtypes.MigrationModeNever, calls: readHistory + ", " + appendStatus + ", " + appendStatus + ", " + saveNewHistory + ", " + clearRequests,
+			status: []v1beta1.MigrationStatus{record, secondRecord}, history: []audit.Entry{failed, secondRow}, cleared: []string{firstRequestKey, secondRequestKey},
+			warnings: []string{rejected + "a rejected: " + refused, rejected + "b rejected: " + refused}},
+		{name: "disabled migrations record a refusal", annotations: map[string]string{firstRequestKey: datedRequest(0)}, mode: workloadtypes.MigrationModeNever,
+			calls: acceptAndClear, status: []v1beta1.MigrationStatus{record}, history: []audit.Entry{failed}, cleared: cleared,
+			warnings: []string{rejected + "a rejected: " + refused}},
+		{name: "a missing request identifier produces a warning without a history row", annotations: map[string]string{audit.MigrationRequestAnnotationPrefix: "{"},
+			calls: readHistory + ", " + clearRequests, cleared: []string{audit.MigrationRequestAnnotationPrefix},
+			warnings: []string{rejected + " rejected: annotation key carries no request UUID"}},
+	} {
+		t.Run(row.name, row.check)
+	}
+	for _, invalid := range []struct {
+		name, value, reason, component string
+		instance                       int32
+		fromNode, event                string
+	}{
+		{"malformed input", "{", "parse migration request: unexpected end of JSON input", "", 0, "", "MigrationRequestRejected"},
+		{"unsupported schema", `{"schemaVersion":"other"}`, `UnsupportedSchemaVersion: "other"`, "", 0, "", "UnsupportedSchemaVersion"},
+		{"component is absent", validMigrationRequestJSON("prefill", 0), `component "prefill" does not exist on this InferenceService`, "prefill", 0, "node-a", "MigrationRequestRejected"},
+		{"negative Instance", validMigrationRequestJSON("engine", -1), "instance must be >= 0, got -1", "engine", -1, "node-a", "MigrationRequestRejected"},
+	} {
+		row := migrationRequestCase{name: invalid.name, annotations: map[string]string{firstRequestKey: invalid.value},
+			calls: readHistory + ", " + saveNewHistory + ", " + clearRequests, cleared: cleared,
+			warnings: []string{"Warning " + invalid.event + " OMENative migration uuid=a rejected: " + invalid.reason},
+			history: []audit.Entry{{RequestUUID: "a", Component: invalid.component, SourceInstance: invalid.instance, FromNode: invalid.fromNode,
+				Phase: audit.PhaseFailed, StartedAt: recordedTime, CompletedAt: recordedTime, Outcome: invalid.reason}}}
+		t.Run(row.name, row.check)
+	}
+}
+
+// When Kubernetes refuses a call, earlier writes remain visible and later requests can be retried.
+func TestMigrationRequestWriteFailures(t *testing.T) {
+	requests := map[string]string{firstRequestKey: datedRequest(0)}
+	record := []v1beta1.MigrationStatus{acceptedEntry("a")}
+	started := []audit.Entry{startedRow("a", "engine", 0, -1, "maintenance", migrationTestNow.Add(-time.Minute).Format(time.RFC3339))}
+	refusal := errors.New("write refused")
+	conflict := apierrors.NewConflict(corev1.Resource("inferenceservices"), "service", refusal)
+	missing := apierrors.NewNotFound(corev1.Resource("inferenceservices"), "service")
+	historyDescription := "migration audit " + strings.ToLower(reflect.TypeFor[audit.Ledger]().Name())
+	historyName := audit.ConfigMapNameForOwner(migrationParent(nil, false))
+	for _, row := range []migrationRequestCase{
+		{name: "a later status error leaves the earlier warning and both requests", failCall: "status InferenceReplica", failure: refusal,
+			annotations: map[string]string{firstRequestKey: "{", secondRequestKey: datedRequest(1)},
+			calls:       readHistory + ", " + appendStatus, errorText: "append migration status entry (uuid=b): update IR status: write refused",
+			warnings: []string{"Warning MigrationRequestRejected OMENative migration uuid=a rejected: parse migration request: unexpected end of JSON input"}},
+		{name: "unreadable history leaves the request", failCall: readHistory, failure: refusal, calls: readHistory,
+			errorText: "load " + historyDescription + ": get audit configmap " + historyName + ": write refused"},
+		{name: "refused status write stops the pass", failCall: "status InferenceReplica", failure: refusal,
+			calls: readHistory + ", " + appendStatus, errorText: "append migration status entry (uuid=a): update IR status: write refused"},
+		{name: "refused history write leaves the status and the request", failCall: saveNewHistory, failure: refusal,
+			calls: acceptAndSave, status: record, errorText: "persist " + historyDescription + ": create audit configmap " + historyName + ": write refused"},
+		{name: "refused parent read leaves the recorded move", failCall: "get InferenceService", failure: refusal,
+			calls: acceptAndSave + ", get InferenceService", status: record, history: started, errorText: "delete consumed migration-request annotations: write refused"},
+		{name: "refused parent update leaves the request", failCall: "update InferenceService", failure: refusal,
+			calls: acceptAndClear, status: record, history: started, errorText: "delete consumed migration-request annotations: write refused"},
+		{name: "parent conflicts exhaust the retries", failCall: "update InferenceService", failure: conflict,
+			calls: acceptAndSave + strings.Repeat(", "+clearRequests, retry.DefaultRetry.Steps), status: record, history: started, requeue: true},
+		{name: "missing parent ends this pass", failCall: "get InferenceService", failure: missing,
+			calls: acceptAndSave + ", get InferenceService", status: record, history: started},
+	} {
+		if row.annotations == nil {
+			row.annotations = requests
+		}
+		t.Run(row.name, row.check)
+	}
+}
+
+// A pass saves all answered requests together and leaves requests for later passes on the parent.
+func TestMigrationRequestBatch(t *testing.T) {
+	const invalidKey = audit.MigrationRequestAnnotationPrefix + "c"
+	const siblingKey = audit.MigrationRequestAnnotationPrefix + "d"
+	const reason = "instance must be >= 0, got -2"
+	recordedTime := migrationTestNow.Format(time.RFC3339)
+	row := migrationRequestCase{
+		annotations: map[string]string{
+			siblingKey: validMigrationRequestJSON("decoder", 0), invalidKey: validMigrationRequestJSON("engine", -2),
+			secondRequestKey: datedRequest(1), firstRequestKey: datedRequest(0), "description": "keep",
+		},
+		calls: acceptAndClear, cleared: []string{firstRequestKey, invalidKey}, status: []v1beta1.MigrationStatus{acceptedEntry("a")},
+		history: []audit.Entry{
+			startedRow("a", "engine", 0, -1, "maintenance", migrationTestNow.Add(-time.Minute).Format(time.RFC3339)),
+			{RequestUUID: "c", Component: "engine", SourceInstance: -2, FromNode: "node-a", Phase: audit.PhaseFailed, StartedAt: recordedTime, CompletedAt: recordedTime, Outcome: reason},
+		},
+		warnings: []string{"Warning MigrationRequestRejected OMENative migration uuid=c rejected: " + reason},
+	}
+	row.check(t)
+}
+
+// A competing history write can leave a refused request recorded only on the replica.
+func TestMigrationRequestHistoryConflict(t *testing.T) {
+	ctx := t.Context()
+	parent := migrationParent(map[string]string{firstRequestKey: datedRequest(0)}, false)
+	ir := baselineIR("engine", parent.Namespace, 1)
+	history := ledgerCMForOwner(t, parent.Name, parent.Namespace, &audit.Ledger{})
+	r, store, events, ir, parent := newConsumeFixture(t, ir, parent, history)
+	sibling := audit.Entry{RequestUUID: "other", Component: "decoder", Phase: audit.PhaseStarted}
+	calls := requestCalls{before: func(operation string) error {
+		if operation == "update ConfigMap" {
+			current := loadTestLedger(t, store, parent)
+			current.UpsertEntry(sibling)
+			require.NoError(t, audit.PersistLedgerForOwner(ctx, store, parent, isvcGVK, current))
+		}
+		return nil
+	}}
+	r.Client = calls.observe(store.(client.WithWatch))
+	r.APIReader = r.Client
+	requeue, err := r.consumeMigrationRequests(ctx, r.Log, ir, parent, workloadtypes.MigrationModeNever, migrationTestTimeout)
+	require.True(t, apierrors.IsConflict(err), "got %v", err)
+	require.False(t, requeue)
+	require.Equal(t, []string{firstRequestKey}, migrationAnnotationsOf(t, store, parent))
+	require.Len(t, ir.Status.Migrations, 1)
+	require.Equal(t, v1beta1.MigrationPhaseFailed, ir.Status.Migrations[0].Phase)
+	require.Len(t, events.Events, 1)
+	require.Equal(t, "Warning MigrationRequestRejected OMENative migration uuid=a rejected: migrations disabled by MigrationPolicy Mode=Never", <-events.Events)
+
+	requeue, err = r.consumeMigrationRequests(ctx, r.Log, ir, parent, workloadtypes.MigrationModeNever, migrationTestTimeout)
+	require.NoError(t, err)
+	require.False(t, requeue)
+	require.Empty(t, migrationAnnotationsOf(t, store, parent))
+	require.Empty(t, parent.Annotations)
+	require.Empty(t, events.Events)
+	fresh := &v1beta1.InferenceReplica{}
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(ir), fresh))
+	require.Empty(t, cmp.Diff(ir.Status.Migrations, fresh.Status.Migrations))
+	require.Equal(t, []audit.Entry{sibling}, loadTestLedger(t, store, parent).Entries)
+	require.Equal(t, readHistory+", "+appendStatus+", get ConfigMap, update ConfigMap, "+readHistory+", "+clearRequests, strings.Join(calls.order, ", "))
 }

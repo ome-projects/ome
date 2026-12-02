@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-
 	"github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +32,7 @@ import (
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus/irstatustest"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/obsmetrics"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
@@ -2828,6 +2828,42 @@ func TestBuildMutateRetryBlock_PersistCreatesBlock(t *testing.T) {
 		"the committed RetryBlocks must be mirrored back onto the in-memory IR")
 }
 
+func TestRetryRecordWritesKeepInstanceRows(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		action     workloadtypes.RetryBlockDisposition
+		wantBlocks int
+	}{
+		{"save", workloadtypes.RetryBlockPersist, 1},
+		{"remove", workloadtypes.RetryBlockRemove, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			ir := decodeFixtureIR()
+			revision := ir.Status.UpdateRevision
+			ir.Status.RetryBlocks = []v1beta1.RetryBlock{{TargetRevision: revision, State: v1beta1.RetryBlockHeld, AttemptsStarted: 1}}
+			r, _ := newColumnarReconciler(t, columnarTwin(t, ir))
+			write := buildMutateRetryBlock(r.statusWriter(), r.liveReader(), ir.DeepCopy(), nil)
+			err := write(t.Context(), revision, func(block *workloadtypes.RetryBlock) workloadtypes.RetryBlockDisposition {
+				block.AttemptsStarted++
+				return tc.action
+			})
+			g.Expect(err).To(gomega.Succeed())
+
+			got := &v1beta1.InferenceReplica{}
+			_, err = irstatus.GetDecoded(t.Context(), r.liveReader(), client.ObjectKeyFromObject(ir), got)
+			g.Expect(err).To(gomega.Succeed())
+			g.Expect(got.Status.RetryBlocks).To(gomega.HaveLen(tc.wantBlocks))
+			if tc.wantBlocks == 1 {
+				g.Expect(got.Status.RetryBlocks[0].AttemptsStarted).To(gomega.Equal(int32(2)))
+			}
+			if diff := cmp.Diff(ir.Status.InstanceStatuses, got.Status.InstanceStatuses); diff != "" {
+				t.Errorf("instance rows differ after the retry record write (-want +got)\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestBuildMutateRetryBlock_RemoveDeletes pins the success-prune path:
 // Remove deletes the entry from the persisted status and the mirror.
 // Removing an absent block is a clean no-op with zero writes.
@@ -4083,4 +4119,377 @@ func budgetPassWithTwoGangSizes(t *testing.T, hasWorker bool) *replicaPass {
 	_, err = pass.readRevisionContracts(t.Context())
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	return pass
+}
+
+// Revision and aggregate conditions use the time of the pass.
+
+// TestCurrentRevisionWithdrawnConditionTakesThePassClock: the write that
+// empties the current revision while an Instance is on another revision
+// raises the CurrentRevisionWithdrawn condition at the pass's clock, never
+// at the wall clock, from the promotion at the end of a pass and from the
+// record of a rollback target ahead of it.
+func TestCurrentRevisionWithdrawnConditionTakesThePassClock(t *testing.T) {
+	readyOnPrior := v1beta1.OMENativeInstanceStatus{Index: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: promotePriorRev}
+
+	t.Run("the promotion that empties the current revision", func(t *testing.T) {
+		ir := baselineIR("llama-engine", "prod", 2)
+		ir.Status.CurrentRevision, ir.Status.UpdateRevision = promotePriorRev, promotePriorRev
+		ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+			{Index: 0, Phase: v1beta1.OMENativeInstanceUpdating, RunningRevision: promotePriorRev, Operation: &v1beta1.InstanceOperation{
+				Type: v1beta1.InstanceOperationUpdate, Step: workloadtypes.UpdateStepInPlace, TargetRevision: promoteTargetRev}},
+			readyOnPrior,
+		}
+		r, _ := clockedReconciler(t, ir)
+		if err := buildPromoteCurrentRevision(r.statusWriter(), r.Client, r.Client, ir)(context.Background(), promotePriorRev); err != nil {
+			t.Fatalf("promote the current revision: %v", err)
+		}
+		fresh := getFreshIR(t, r, ir)
+		if fresh.Status.CurrentRevision != "" {
+			t.Fatalf("current revision %q, want it empty while an Instance is held on another revision", fresh.Status.CurrentRevision)
+		}
+		expectTransitionAtThePassClock(t, fresh.Status.Conditions, InferenceReplicaConditionCurrentRevisionWithdrawn)
+	})
+
+	t.Run("the record of a rollback target that empties the current revision", func(t *testing.T) {
+		ir := baselineIR("llama-engine", "prod", 2)
+		ir.Status.CurrentRevision, ir.Status.UpdateRevision = promotePriorRev, promoteTargetRev
+		ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+			{Index: 0, Phase: v1beta1.OMENativeInstanceUpdating, RunningRevision: promotePriorRev, Operation: &v1beta1.InstanceOperation{
+				ID: "surge-0", Type: v1beta1.InstanceOperationUpdate, Step: workloadtypes.UpdateStepSurge, TargetRevision: promoteTargetRev}},
+			readyOnPrior,
+		}
+		r, _ := clockedReconciler(t, ir)
+		if err := buildRecordUpdateRevision(r.statusWriter(), r.Client, r.Client, ir, workloadtypes.ComponentPlan{}, nil)(context.Background(), promotePriorRev); err != nil {
+			t.Fatalf("record the rollback target: %v", err)
+		}
+		fresh := getFreshIR(t, r, ir)
+		if fresh.Status.CurrentRevision != "" || fresh.Status.UpdateRevision != promotePriorRev {
+			t.Fatalf("revision pair current %q update %q, want an empty current revision under the rollback target", fresh.Status.CurrentRevision, fresh.Status.UpdateRevision)
+		}
+		expectTransitionAtThePassClock(t, fresh.Status.Conditions, InferenceReplicaConditionCurrentRevisionWithdrawn)
+	})
+}
+
+// TestAggregateConditionWithNoTransitionTimeTakesThePassClock: a condition
+// handed to the Component condition writer with no transition time
+// transitions at the pass's clock, never at the wall clock; a time the
+// caller names is kept.
+func TestAggregateConditionWithNoTransitionTimeTakesThePassClock(t *testing.T) {
+	condition := func() metav1.Condition {
+		return metav1.Condition{
+			Type:    string(workloadtypes.ConditionGangSchedulingUnavailable),
+			Status:  metav1.ConditionTrue,
+			Reason:  string(workloadtypes.ReasonPodGroupCRDNotInstalled),
+			Message: "the PodGroup CRD is not installed",
+		}
+	}
+
+	t.Run("a condition with no transition time", func(t *testing.T) {
+		ir := baselineIR("llama-engine", "prod", 1)
+		r, _ := clockedReconciler(t, ir)
+		if err := buildWriteAggregateCondition(r.statusWriter(), r.Client, ir)(context.Background(), condition()); err != nil {
+			t.Fatalf("write the condition: %v", err)
+		}
+		expectTransitionAtThePassClock(t, getFreshIR(t, r, ir).Status.Conditions, string(workloadtypes.ConditionGangSchedulingUnavailable))
+	})
+
+	t.Run("a condition whose caller names a time", func(t *testing.T) {
+		ir := baselineIR("llama-engine", "prod", 1)
+		r, _ := clockedReconciler(t, ir)
+		named := condition()
+		named.LastTransitionTime = metav1.NewTime(publicationClock.Add(-time.Hour))
+		if err := buildWriteAggregateCondition(r.statusWriter(), r.Client, ir)(context.Background(), named); err != nil {
+			t.Fatalf("write the condition: %v", err)
+		}
+		conditions := getFreshIR(t, r, ir).Status.Conditions
+		cond := apimeta.FindStatusCondition(conditions, named.Type)
+		if cond == nil {
+			t.Fatalf("no %s condition was written: %+v", named.Type, conditions)
+		}
+		if !cond.LastTransitionTime.Time.Equal(named.LastTransitionTime.Time) {
+			t.Errorf("condition %s transitioned at %s, want the caller's time %s", cond.Type, cond.LastTransitionTime.Time, named.LastTransitionTime.Time)
+		}
+	})
+}
+
+// Failed extra instances still count against reserved capacity.
+
+func TestFailedSurgesRespectReservedCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		component int32
+		group     int32
+		paused    bool
+		want      int
+	}{
+		{name: "group allows one extra instance", component: 2, group: 1, want: 1},
+		{name: "component allows one extra instance", component: 1, group: 2, want: 1},
+		{name: "both slots are free", component: 2, group: 2, want: 2},
+		{name: "placement reserves all extra capacity", component: 2, group: 2, paused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const replicas = int32(2)
+			engine := peerIR(v1beta1.EngineComponent, replicas, 0)
+			componentLimit := intstr.FromInt32(tc.component)
+			engine.Spec.Lifecycle = &v1beta1.LifecycleSpec{UpdateStrategy: &v1beta1.UpdateStrategy{
+				Type: v1beta1.UpdateStrategySurgeThenDrain, RollingUpdate: &v1beta1.RollingUpdate{MaxSurge: &componentLimit},
+			}}
+			parent := mkRatioParent(25, 0, 0)
+			parent.Spec.Rollout.Groups[0].Components = []v1beta1.ComponentType{v1beta1.EngineComponent}
+			parent.Spec.Rollout.Groups[0].MaintainRatio = nil
+			groupLimit := intstr.FromInt32(tc.group)
+			parent.Spec.Rollout.Groups[0].RollingUpdate.MaxSurge = &groupLimit
+			withRecordedRun(parent)
+			setParentGenStamp(engine, parent.Generation)
+			if tc.paused {
+				engine.Spec.PlacementExecution = &v1beta1.PlacementExecutionPolicy{
+					PlanID: "plan-a", Revision: 1, SourceUID: "source-a", ClusterUID: "cluster-a", PauseSurge: true,
+				}
+				engine.Spec.PlacementReplicaLimit = ptr.To(replicas)
+			}
+			objects := []client.Object{engine}
+			prior := engine.Name + "-aaaaaaaa"
+			engine.Status.CurrentRevision = prior
+			for index := range replicas {
+				engine.Status.InstanceStatuses = append(engine.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+					Index: index, Incarnation: 1, Phase: v1beta1.OMENativeInstanceFailed,
+					RunningRevision: prior, PodCount: 1,
+				})
+				pod := podForIR(engine, index, string(v1beta1.RunnerNameDefault), 0, false, false)
+				pod.Labels[query.LabelRevisionHash] = query.RevisionFromName(prior).Hash()
+				pod.Status.Phase = corev1.PodRunning
+				objects = append(objects, pod)
+			}
+			r, c := newReconciler(t, objects...)
+			target := specTargetRevision(engine)
+			input := r.buildReconcileInput(t.Context(), engine, engine.Spec.Runners, parent, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{})
+			r.wireCoordinationGates(t.Context(), &input, engine, parent, coordination.GroupDefaults{}, target)
+			plan, err := workload.BuildPlan(workloadtypes.ComponentEngine, input.DesiredSpec, input.ObservedState)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := workloadtypes.Deps{Client: c, APIReader: c, Expectations: workloadtypes.NewExpectations()}
+			if _, err := workload.Reconcile(t.Context(), deps, input, plan, target); err != nil {
+				t.Fatal(err)
+			}
+			var opened int
+			fresh := &v1beta1.InferenceReplica{}
+			if _, err := irstatus.GetDecoded(t.Context(), r.liveReader(), client.ObjectKeyFromObject(engine), fresh); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range fresh.Status.InstanceStatuses {
+				if row.Operation != nil && row.Operation.Step == workloadtypes.UpdateStepSurge {
+					opened++
+				}
+			}
+			if opened != tc.want {
+				t.Errorf("OME opened %d replacements for %d Failed instances, want %d", opened, replicas, tc.want)
+			}
+		})
+	}
+}
+
+// The engine reads the grace period for a missing leader from the replica.
+
+// TestBuildReconcileInput_LeaderGoneGraceFromTheReplicasLifecycle: the grace
+// a replica sets in its own spec.lifecycle.leaderGoneGracePeriod reaches the
+// workload engine. A replica that sets none hands the engine none: the field
+// has no fallback in the operator's configuration.
+func TestBuildReconcileInput_LeaderGoneGraceFromTheReplicasLifecycle(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ir := baselineIR("llama-engine", "prod", 1)
+	c, _ := newWireNormalizingStatusClient(t, ir)
+	r := &Reconciler{
+		Client:               c,
+		APIReader:            c,
+		Clock:                clocktesting.NewFakeClock(time.Date(2026, time.August, 14, 12, 0, 0, 0, time.UTC)),
+		Expectations:         workloadtypes.NewExpectations(),
+		InstanceStatusTarget: irstatus.EncodingDenseV1,
+	}
+
+	input := r.buildReconcileInput(context.Background(), ir, ir.Spec.Runners, nil, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{})
+	_, set := input.DesiredSpec.Lifecycle.LeaderGoneGrace()
+	g.Expect(set).To(gomega.BeFalse(), "a replica that sets no grace hands the engine none")
+
+	setLeaderGoneGrace(ir, 30*time.Second)
+	input = r.buildReconcileInput(context.Background(), ir, ir.Spec.Runners, nil, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{})
+	grace, set := input.DesiredSpec.Lifecycle.LeaderGoneGrace()
+	g.Expect(set).To(gomega.BeTrue())
+	g.Expect(grace).To(gomega.Equal(30 * time.Second))
+}
+
+// A move checks its replacement protocol when the target revision changes.
+
+func TestMoveChecksItsReplacementProtocolWhenTheRollTargetChanges(t *testing.T) {
+	parent := mkRatioParent(20, 1, 1)
+	engine := mkIR(v1beta1.EngineComponent, 1)
+	engine.Spec.Component = v1beta1.EngineComponent
+	pod := func(name string, component v1beta1.ComponentType, index, protocol string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: parent.Namespace, Labels: map[string]string{
+				constants.InferenceServicePodLabelKey: parent.Name, constants.OMEComponentLabel: string(component),
+				query.LabelManagedBy: query.ManagedByOMENative, query.LabelRunner: workloadtypes.RunnerDefault,
+				query.LabelInstanceIdx: index, query.LabelRevisionHash: protocol, query.LabelPairingProtocol: protocol,
+			}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+				{Type: corev1.PodReady, Status: corev1.ConditionTrue}, {Type: query.ServingConditionType, Status: corev1.ConditionTrue},
+			}},
+		}
+	}
+	source := pod("source", v1beta1.EngineComponent, "0", "v1")
+	replacement := pod("replacement", v1beta1.EngineComponent, "1", "v3")
+	r, c := newReconciler(t, source, replacement, pod("decoder", v1beta1.DecoderComponent, "0", "v1"))
+	var input workloadtypes.ReconcileInput
+	r.wireCoordinationGates(t.Context(), &input, engine, parent, coordination.GroupDefaults{}, specTargetRevision(engine))
+	chosen := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "engine-v3", Annotations: map[string]string{query.LabelPairingProtocol: "v3"}}}
+	mayDrain := input.DrainGateForRevision(chosen)
+	names := []string{source.Name}
+	if allowed, gate, reason := mayDrain(names); allowed || gate != workloadtypes.RolloutHoldGatePairing {
+		t.Fatalf("the only version 1 pair still needs its source, got allowed=%t gate=%s reason=%s", allowed, gate, reason)
+	}
+	if err := c.Create(t.Context(), pod("new-decoder", v1beta1.DecoderComponent, "1", "v3")); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, _, reason := mayDrain(names); !allowed {
+		t.Fatalf("both versions now have a decoder, but the source still waits: %s", reason)
+	}
+}
+
+// Revision updates use the pods the engine lists.
+
+// listedPodsPicture is a Component with one Instance under repair, whose
+// pod carries the target or another revision, and what the two promotions
+// that list the pods themselves must leave behind.
+type listedPodsPicture struct {
+	name       string
+	podOnOther bool
+	writes     int
+	current    string
+}
+
+// listedPodsPictures: a live pod of another revision under an Instance
+// under repair clears the current revision; a pod on the target keeps it.
+func listedPodsPictures(target string) []listedPodsPicture {
+	return []listedPodsPicture{
+		{"a live pod of another revision under an Instance under repair clears the current revision", true, 1, ""},
+		{"every pod on the target keeps the current revision", false, 0, target},
+	}
+}
+
+// TestPromotionTheEngineAsksForReadsThePodsItLists: the promotion the
+// engine asks for lists the Component's pods itself and decides from them
+// as the end of the pass does from the pods it is handed.
+func TestPromotionTheEngineAsksForReadsThePodsItLists(t *testing.T) {
+	const target, other = irstatustest.Revision, irstatustest.OtherRevision
+	for _, pic := range listedPodsPictures(target) {
+		t.Run(pic.name, func(t *testing.T) {
+			shape := publicationShape{name: "readySince/8", instances: 8}
+			ir := publicationReplica(shape)
+			rowRepairing(3)(&ir.Status)
+			pods := publicationPods(ir, shape.instances)
+			if pic.podOnOther {
+				labelRevision(pods[3], other)
+			}
+			f := buildPublicationFixture(t, pic.name, ir, pods)
+			r := f.pass.reconciler
+			before := f.writes.Count()
+			if err := buildPromoteCurrentRevision(r.statusWriter(), r.liveReader(), r.Client, f.pass.ir)(context.Background(), target); err != nil {
+				t.Fatalf("promote the current revision: %v", err)
+			}
+			stored := f.storedStatus(t)
+			if writes := f.writes.Count() - before; writes != pic.writes || stored.CurrentRevision != pic.current {
+				t.Errorf("the promotion wrote %d times and left current=%q, want %d and %q", writes, stored.CurrentRevision, pic.writes, pic.current)
+			}
+		})
+	}
+}
+
+// TestRecordUpdateRevisionReadsThePodsItLists: the record of a new update
+// revision that the current revision already names lists the Component's
+// pods itself and decides the current revision from them: cleared while
+// a live pod of another revision runs under an Instance under repair, kept
+// when every pod carries it. The update revision moves either way.
+func TestRecordUpdateRevisionReadsThePodsItLists(t *testing.T) {
+	const target, other = irstatustest.Revision, irstatustest.OtherRevision
+	for _, pic := range listedPodsPictures(target) {
+		t.Run(pic.name, func(t *testing.T) {
+			shape := publicationShape{name: "readySince/8", instances: 8}
+			ir := publicationReplica(shape)
+			ir.Status.UpdateRevision = other
+			rowRepairing(3)(&ir.Status)
+			pods := publicationPods(ir, shape.instances)
+			if pic.podOnOther {
+				labelRevision(pods[3], other)
+			}
+			f := buildPublicationFixture(t, pic.name, ir, pods)
+			r := f.pass.reconciler
+			before := f.writes.Count()
+			record := buildRecordUpdateRevision(r.statusWriter(), r.liveReader(), r.Client, f.pass.ir, f.pass.plan, everyNodePresent{})
+			if err := record(context.Background(), target); err != nil {
+				t.Fatalf("record the update revision: %v", err)
+			}
+			stored := f.storedStatus(t)
+			if writes := f.writes.Count() - before; writes != 1 || stored.UpdateRevision != target || stored.CurrentRevision != pic.current {
+				t.Errorf("the record wrote %d times and left current=%q update=%q, want 1 write, current=%q and update=%q", writes, stored.CurrentRevision, stored.UpdateRevision, pic.current, target)
+			}
+		})
+	}
+}
+
+// An instance row owns the values in its snapshot.
+
+func TestInstanceRowSnapshotOwnsItsFields(t *testing.T) {
+	source := rowWithEveryFieldSet()
+	before := source.DeepCopy()
+	rows := indexInstanceRows([]v1beta1.OMENativeInstanceStatus{source}, 0)
+	owner := &v1beta1.InferenceReplica{}
+	first := rows.snapshot(owner).Instances[source.Index]
+	second := rows.snapshot(owner).Instances[source.Index]
+	first.NodesOccupied[0] = ""
+	first.Conditions[0].Reason = ""
+	first.Announced[0] = ""
+	*first.ReadySince = metav1.Time{}
+	first.Operation.Step = ""
+	first.Operation.HintTargetNodes[0] = ""
+	*first.Operation.SurgeIndex = -1
+	*first.Operation.CapacityRefusedAt = metav1.Time{}
+	*first.Operation.PlacementWaitSince = metav1.Time{}
+	first.LastFailure.Reason = ""
+	*first.LastFailure.ExitCode = -1
+	if !reflect.DeepEqual(source, *before) {
+		t.Fatal("changing a snapshot changed the stored row")
+	}
+	if !reflect.DeepEqual(second, v1beta1convert.InstanceStatusToWorkload(*before)) {
+		t.Fatal("changing one snapshot changed another snapshot")
+	}
+}
+
+// A replica waits while its spec trails the parent service.
+
+// TestWireCoordinationGates_PlanGateHoldsWhileTheSpecTrailsTheService shows
+// what a replica's pass answers when it runs between an operator's change
+// of the service and the service controller's write of the changed spec.
+// The service is at generation 2 and the replica still holds the spec
+// written for generation 1, so its roll target may be one the operator has
+// already replaced: the plan gate holds every start. Once the projector's
+// write carries generation 2 the same gate admits.
+func TestWireCoordinationGates_PlanGateHoldsWhileTheSpecTrailsTheService(t *testing.T) {
+	g := gomega.NewWithT(t)
+	engineIR := mkIR(v1beta1.EngineComponent, 1)
+	setParentGenStamp(engineIR, 1)
+	r, _ := newReconciler(t, engineIR)
+	parent := mkSequentialParent()
+
+	input := r.buildReconcileInput(context.Background(), engineIR, engineIR.Spec.Runners, parent, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{})
+	r.wireCoordinationGates(context.Background(), &input, engineIR, parent, coordination.GroupDefaults{}, specTargetRevision(engineIR))
+	g.Expect(input.PlanGate).NotTo(gomega.BeNil(), "the plan seam must be wired beside the update gate")
+
+	allowed, gate, reason := input.PlanGate()
+	g.Expect(allowed).To(gomega.BeFalse(), "the service changed and the changed spec has not arrived: no start is admitted")
+	g.Expect(gate).To(gomega.Equal(workloadtypes.RolloutHoldGate(v1beta1.RolloutHoldGatePlan)))
+	g.Expect(reason).To(gomega.And(gomega.ContainSubstring("generation 2"), gomega.ContainSubstring("generation 1")))
+
+	setParentGenStamp(engineIR, 2)
+	allowed, _, _ = input.PlanGate()
+	g.Expect(allowed).To(gomega.BeTrue(), "a spec written for the service's generation is the plan again")
 }

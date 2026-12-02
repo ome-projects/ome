@@ -3,6 +3,7 @@ package replay
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -39,7 +40,7 @@ func (d *driver) seedNodes(ctx context.Context, specs []NodeSpec) error {
 		}
 	}
 	for _, spec := range specs {
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: spec.Name}, Spec: corev1.NodeSpec{Taints: slices.Clone(spec.Taints)}}
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: spec.Name, Labels: maps.Clone(spec.Labels)}, Spec: corev1.NodeSpec{Taints: slices.Clone(spec.Taints)}}
 		if err := d.staging(func() error { return d.cli.Create(ctx, node) }); err != nil {
 			return fmt.Errorf("replay: seed node %s: %w", spec.Name, err)
 		}

@@ -18,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
-	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -26,25 +25,6 @@ import (
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-func gatewayTrafficMap(owner *v1beta1.InferenceService, entries ...v1beta1.TrafficMapEntry) *v1beta1.TrafficMap {
-	return &v1beta1.TrafficMap{
-		ObjectMeta: metav1.ObjectMeta{Name: owner.Name, Namespace: owner.Namespace},
-		Spec: v1beta1.TrafficMapSpec{
-			Service: owner.Name,
-			Entries: entries,
-		},
-		Status: v1beta1.TrafficMapStatus{SourceUID: owner.UID},
-	}
-}
-
-func gatewayTrafficMapEntry(cluster, host string, weight int32) v1beta1.TrafficMapEntry {
-	return v1beta1.TrafficMapEntry{
-		Cluster:  cluster,
-		Endpoint: &apis.URL{Scheme: "https", Host: host},
-		Weight:   weight,
-	}
-}
 
 func gatewayCollisionRoute(
 	namespace,
@@ -1694,4 +1674,313 @@ func TestGatewayAPIHTTPRoutePublishes_HostnameAndParent_Decides(t *testing.T) {
 			assert.Equal(t, tt.want, gatewayAPIHTTPRoutePublishes(tt.route, gatewayKey, hostname))
 		})
 	}
+}
+
+// Services remain available while a route is being deleted.
+
+func TestGatewayAPITrafficMapApply_HostRemovedWhileRouteHeld_WaitsKeepingServices(t *testing.T) {
+	c := gatewayClient(t)
+	cfg := baseConfig()
+	cfg.GlobalHostTemplate = ""
+	p := NewGatewayAPITrafficMapPublisher(c, c, cfg)
+	owner := testISVC()
+	owner.Annotations = map[string]string{GlobalHostAnnotation: "svc.global.example"}
+	trafficMap := gatewayTrafficMap(owner, gatewayTrafficMapEntry("cluster-a", "a.example", 5))
+
+	publishPlan, err := p.Plan(owner, trafficMap, nil)
+	require.NoError(t, err)
+	_, err = p.Apply(context.Background(), publishPlan)
+	require.NoError(t, err)
+	routeKey := types.NamespacedName{Namespace: "prod", Name: "svc-global"}
+	serviceKey := types.NamespacedName{Namespace: "prod", Name: p.publisher.serviceName(owner, "cluster-a")}
+	addGatewayRouteTestFinalizer(t, c, routeKey)
+
+	delete(owner.Annotations, GlobalHostAnnotation)
+	withdrawPlan, err := p.Plan(owner, trafficMap, nil)
+	require.NoError(t, err)
+	result, err := p.Apply(context.Background(), withdrawPlan)
+	require.ErrorContains(t, err, "deletion is pending")
+	assert.False(t, result.Withdrawn)
+	assertGatewayRouteDeletingAtZero(t, c, routeKey)
+	require.NoError(t, c.Get(context.Background(), serviceKey, &corev1.Service{}),
+		"subordinate resources remain journaled until the route is gone")
+
+	releaseGatewayRouteTestFinalizer(t, c, routeKey)
+	result, err = p.Apply(context.Background(), withdrawPlan)
+	require.NoError(t, err)
+	assert.True(t, result.Withdrawn)
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), routeKey, &gatewayapiv1.HTTPRoute{})))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), serviceKey, &corev1.Service{})))
+}
+
+func TestGatewayAPITrafficMapUnpublish_RouteHeldByFinalizer_WaitsKeepingServices(t *testing.T) {
+	c := gatewayClient(t)
+	p := NewGatewayAPITrafficMapPublisher(c, c, baseConfig())
+	owner := testISVC()
+	trafficMap := gatewayTrafficMap(owner, gatewayTrafficMapEntry("cluster-a", "a.example", 5))
+	plan, err := p.Plan(owner, trafficMap, nil)
+	require.NoError(t, err)
+	_, err = p.Apply(context.Background(), plan)
+	require.NoError(t, err)
+
+	routeKey := types.NamespacedName{Namespace: "prod", Name: p.publisher.routeName(owner)}
+	serviceKey := types.NamespacedName{Namespace: "prod", Name: p.publisher.serviceName(owner, "cluster-a")}
+	addGatewayRouteTestFinalizer(t, c, routeKey)
+	journal := v1beta1.TrafficMapPublisherStatus{
+		PublisherName:  p.Name(),
+		ClaimedTargets: plan.Claims(),
+	}
+	err = p.Unpublish(context.Background(), client.ObjectKeyFromObject(owner), journal)
+	require.ErrorContains(t, err, "deletion is pending")
+	assertGatewayRouteDeletingAtZero(t, c, routeKey)
+	require.NoError(t, c.Get(context.Background(), serviceKey, &corev1.Service{}),
+		"subordinate resources must remain until every claimed route is gone")
+
+	releaseGatewayRouteTestFinalizer(t, c, routeKey)
+	require.NoError(t, p.Unpublish(context.Background(), client.ObjectKeyFromObject(owner), journal))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), routeKey, &gatewayapiv1.HTTPRoute{})))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), serviceKey, &corev1.Service{})))
+}
+
+func addGatewayRouteTestFinalizer(
+	t *testing.T,
+	c client.Client,
+	key types.NamespacedName,
+) {
+	t.Helper()
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), key, route))
+	route.Finalizers = append(route.Finalizers, "example.com/hold")
+	require.NoError(t, c.Update(context.Background(), route))
+}
+
+func releaseGatewayRouteTestFinalizer(
+	t *testing.T,
+	c client.Client,
+	key types.NamespacedName,
+) {
+	t.Helper()
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), key, route))
+	route.Finalizers = nil
+	require.NoError(t, c.Update(context.Background(), route))
+}
+
+func assertGatewayRouteDeletingAtZero(
+	t *testing.T,
+	c client.Client,
+	key types.NamespacedName,
+) {
+	t.Helper()
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, c.Get(context.Background(), key, route))
+	require.NotNil(t, route.DeletionTimestamp)
+	for _, rule := range route.Spec.Rules {
+		for _, backend := range rule.BackendRefs {
+			require.NotNil(t, backend.Weight)
+			assert.Zero(t, *backend.Weight)
+		}
+	}
+	assert.Equal(t, []string{"example.com/hold"}, route.Finalizers)
+}
+
+// The gateway publisher checks ownership and resolves backends before publication.
+
+// A rejected map gives the caller the exact reason and no plan to apply.
+func requireRejectedTrafficMapPlan(t *testing.T, plan TrafficMapPublishPlan, err error, wantError string) {
+	t.Helper()
+	require.EqualError(t, err, wantError)
+	if plan != nil {
+		t.Fatalf("Plan returned %T alongside the error", plan)
+	}
+}
+
+// Planning reports the first invalid input before choosing a route.
+func TestGatewayAPITrafficMapPlanRequiresPublisherAndInputs(t *testing.T) {
+	owner := testISVC()
+	trafficMap := gatewayTrafficMap(owner)
+	invalidOwner := owner.DeepCopy()
+	invalidOwner.Name = strings.Repeat("a", 64)
+	invalidOwner.Finalizers = []string{EndpointFinalizer}
+	publisher := NewGatewayAPITrafficMapPublisher(nil, nil, Config{})
+	options := map[string]string{"second": "", "first": ""}
+	tests := []struct {
+		name       string
+		publisher  *GatewayAPITrafficMapPublisher
+		owner      *v1beta1.InferenceService
+		trafficMap *v1beta1.TrafficMap
+		options    map[string]string
+		wantError  string
+	}{
+		{"missing publisher before owner", nil, nil, nil, options, "Gateway API publisher is not configured"},
+		{"missing inner publisher before owner", &GatewayAPITrafficMapPublisher{}, nil, nil, options, "Gateway API publisher is not configured"},
+		{"missing owner before map", publisher, nil, nil, options, "InferenceService owner must not be nil"},
+		{"missing map before options", publisher, owner, nil, options, "TrafficMap must not be nil"},
+		{"options before owner name", publisher, &v1beta1.InferenceService{}, trafficMap, options, "Gateway API publisher does not accept effective options: first, second"},
+		{"invalid owner before cleanup", publisher, invalidOwner, trafficMap, nil,
+			fmt.Sprintf("source name %q cannot be used as a label value: must be no more than 63 bytes", invalidOwner.Name)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			plan, err := test.publisher.Plan(test.owner, test.trafficMap, test.options)
+			requireRejectedTrafficMapPlan(t, plan, err, test.wantError)
+		})
+	}
+}
+
+// Removal and publication both require the map to identify its service.
+func TestGatewayAPITrafficMapPlanChecksOwnerBeforeRoute(t *testing.T) {
+	owner := testISVC()
+	owner.Name, owner.Namespace = "model", "models"
+	publisher := NewGatewayAPITrafficMapPublisher(nil, nil, Config{RouteNamespace: "invalid namespace"})
+	tests := []struct {
+		name, namespace, mapName, service string
+		finalizers                        []string
+		wantError                         string
+	}{
+		{"legacy cleanup before map identity", "other", "model", "model", []string{EndpointFinalizer},
+			fmt.Sprintf("InferenceService models/model still has legacy endpoint finalizer %q; complete its cleanup before publishing its TrafficMap", EndpointFinalizer)},
+		{"different namespace", "other", "model", "model", nil, "TrafficMap other/model does not identify InferenceService models/model"},
+		{"different map name", "models", "other", "model", nil, "TrafficMap models/other does not identify InferenceService models/model"},
+		{"different service", "models", "model", "other", nil, "TrafficMap models/model does not identify InferenceService models/model"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			service := owner.DeepCopy()
+			service.Finalizers = test.finalizers
+			trafficMap := gatewayTrafficMap(service)
+			trafficMap.Namespace, trafficMap.Name, trafficMap.Spec.Service = test.namespace, test.mapName, test.service
+			plan, err := publisher.Plan(service, trafficMap, nil)
+			requireRejectedTrafficMapPlan(t, plan, err, test.wantError)
+		})
+	}
+}
+
+// The route, host template, host, settings and entry count each take precedence over later errors.
+func TestGatewayAPITrafficMapPlanReportsFirstPublishError(t *testing.T) {
+	owner := testISVC()
+	longNamespace := strings.Repeat("n", 64)
+	routeError := fmt.Sprintf("HTTPRoute namespace %q is invalid: must be no more than 63 characters", longNamespace)
+	entries := make([]v1beta1.TrafficMapEntry, 17)
+	tests := []struct {
+		name      string
+		config    Config
+		wantError string
+	}{
+		{"invalid route before removal", Config{RouteNamespace: longNamespace}, routeError},
+		{"invalid route before template", Config{RouteNamespace: longNamespace, GlobalGateway: "gateway", BackendPort: 443, GlobalHostTemplate: "{{"}, routeError},
+		{"malformed template", Config{GlobalGateway: " gateway ", BackendPort: 443, GlobalHostTemplate: "{{"},
+			"parse globalHostTemplate \"{{\": template: globalHost:1: unclosed action"},
+		{"unknown template field", Config{GlobalGateway: " gateway ", BackendPort: 443, GlobalHostTemplate: "{{.Unknown}}"},
+			"render globalHostTemplate \"{{.Unknown}}\": template: globalHost:1:2: executing \"globalHost\" at <.Unknown>: can't evaluate field Unknown in type endpoint.HostTemplateData"},
+		{"invalid hostname before gateway", Config{GlobalGateway: " gateway ", BackendPort: 443, GlobalHostTemplate: "192.0.2.1"},
+			"global hostname: hostname \"192.0.2.1\" must not be an IP address"},
+		{"invalid gateway before entry count", Config{GlobalGateway: " gateway ", BackendPort: 443, GlobalHostTemplate: "model.example.com"},
+			"Gateway API global gateway reference \" gateway \" is not canonical"},
+		{"invalid label before entry count", Config{GlobalGateway: "gateway", BackendPort: 443, GlobalHostTemplate: "model.example.com", Labels: map[string]string{"team": longNamespace}},
+			fmt.Sprintf("Gateway API resource label \"team\" value %q is invalid: must be no more than 63 bytes", longNamespace)},
+		{"entry count before entry contents", baseConfig(), "TrafficMap has 17 entries, Gateway API HTTPRoute rules support at most 16 backendRefs"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			publisher := NewGatewayAPITrafficMapPublisher(nil, nil, test.config)
+			plan, err := publisher.Plan(owner, gatewayTrafficMap(owner, entries...), nil)
+			requireRejectedTrafficMapPlan(t, plan, err, test.wantError)
+		})
+	}
+}
+
+// OME rejects the whole plan and reports the first invalid entry in the map's order.
+func TestGatewayAPITrafficMapPlanRejectsIncompleteBackends(t *testing.T) {
+	owner := testISVC()
+	publisher := NewGatewayAPITrafficMapPublisher(nil, nil, baseConfig())
+	valid := gatewayTrafficMapEntry("a", "first.example.com", 5)
+	ipEndpoint := gatewayTrafficMapEntry("z", "192.0.2.1:443", 1)
+	missingEndpoint := v1beta1.TrafficMapEntry{Cluster: "a"}
+	tests := []struct {
+		name          string
+		first, second v1beta1.TrafficMapEntry
+		wantError     string
+	}{
+		{"missing endpoint", valid, v1beta1.TrafficMapEntry{Cluster: "b"}, "TrafficMap entry \"b\" has no valid endpoint"},
+		{"repeated cluster before missing endpoint", valid, missingEndpoint, "TrafficMap contains more than one entry for cluster \"a\""},
+		{"IP address before missing endpoint", ipEndpoint, missingEndpoint, "TrafficMap entry \"z\" backend hostname: hostname \"192.0.2.1\" must not be an IP address"},
+		{"missing endpoint before IP address", missingEndpoint, ipEndpoint, "TrafficMap entry \"a\" has no valid endpoint"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			plan, err := publisher.Plan(owner, gatewayTrafficMap(owner, test.first, test.second), nil)
+			requireRejectedTrafficMapPlan(t, plan, err, test.wantError)
+		})
+	}
+}
+
+// A route with no host is removed. A host with no entries still publishes an empty list of backends.
+func TestGatewayAPITrafficMapPlanDistinguishesRemovalFromEmptyPublication(t *testing.T) {
+	invalidEntries := make([]v1beta1.TrafficMapEntry, 17)
+	tests := []struct {
+		name    string
+		config  Config
+		entries []v1beta1.TrafficMapEntry
+		publish bool
+		target  Target
+	}{
+		{"disabled gateway skips template and entries", Config{BackendPort: 443, GlobalHostTemplate: "{{"}, invalidEntries, false, Target{WeightsAuthoritative: true}},
+		{"disabled port skips template and entries", Config{GlobalGateway: "gateway", GlobalHostTemplate: "{{"}, invalidEntries, false, Target{WeightsAuthoritative: true}},
+		{"blank host skips gateway validation and entries", Config{GlobalGateway: " gateway ", BackendPort: 443, GlobalHostTemplate: "{{print \" \"}}"}, invalidEntries, false, Target{WeightsAuthoritative: true}},
+		{"host with no entries publishes", Config{GlobalGateway: "gateway", BackendPort: 443, GlobalHostTemplate: "{{.Name}}.example.com"}, nil, true,
+			Target{GlobalHost: "model.example.com", Clusters: []ServingCluster{}, WeightsAuthoritative: true}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			owner := testISVC()
+			owner.Name, owner.Namespace = "model", "models"
+			owner.Labels = map[string]string{"team": "serving"}
+			wantOwner := owner.DeepCopy()
+			publisher := NewGatewayAPITrafficMapPublisher(nil, nil, test.config)
+			plan, err := publisher.Plan(owner, gatewayTrafficMap(owner, test.entries...), nil)
+			require.NoError(t, err)
+			owner.Labels["team"] = "changed"
+			require.Equal(t, &gatewayAPITrafficMapPlan{
+				owner:    wantOwner,
+				routeKey: types.NamespacedName{Namespace: "models", Name: "model-global"},
+				publish:  test.publish,
+				target:   test.target,
+			}, plan)
+			require.Equal(t, []string{"v1:httproute:models/model-global"}, plan.Claims())
+		})
+	}
+}
+
+// A full rule keeps each weight and bare backend host in cluster name order.
+func TestGatewayAPITrafficMapPlanPublishesEveryAllowedBackend(t *testing.T) {
+	owner := testISVC()
+	owner.Name, owner.Namespace = "model", "models"
+	owner.Annotations = map[string]string{GlobalHostAnnotation: " *.example.com "}
+	config := Config{RouteNamespace: " routes ", GlobalGateway: "gateway", BackendPort: 443, GlobalHostTemplate: "{{"}
+	publisher := NewGatewayAPITrafficMapPublisher(nil, nil, config)
+	entries := make([]v1beta1.TrafficMapEntry, 16)
+	clusters := make([]ServingCluster, len(entries))
+	for i := range entries {
+		cluster := fmt.Sprintf("member-%02d", i)
+		host := cluster + ".example.com"
+		weight := int32(i) * 1_000_000 / int32(len(entries)-1)
+		entries[len(entries)-1-i] = gatewayTrafficMapEntry(cluster, host+":443", weight)
+		clusters[i] = ServingCluster{Cluster: cluster, BackendHost: host, Weight: weight}
+	}
+	trafficMap := gatewayTrafficMap(owner, entries...)
+	wantMap, wantOwner := trafficMap.DeepCopy(), owner.DeepCopy()
+	plan, err := publisher.Plan(owner, trafficMap, map[string]string{})
+	require.NoError(t, err)
+	require.Equal(t, wantMap, trafficMap)
+	owner.Annotations[GlobalHostAnnotation] = "changed.example.com"
+	trafficMap.Spec.Entries[0].Endpoint.Host = "changed.example.com"
+	trafficMap.Spec.Entries[0].Weight = 1
+	require.Equal(t, &gatewayAPITrafficMapPlan{
+		owner:    wantOwner,
+		routeKey: types.NamespacedName{Namespace: "routes", Name: "model-3961eacd-global"},
+		publish:  true,
+		target:   Target{GlobalHost: "*.example.com", WeightsAuthoritative: true, Clusters: clusters},
+	}, plan)
+	require.Equal(t, []string{"v1:httproute:routes/model-3961eacd-global"}, plan.Claims())
 }

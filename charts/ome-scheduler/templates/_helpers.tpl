@@ -14,6 +14,18 @@ Parameters: values, repository, tag.
 {{- end -}}
 {{- end -}}
 
+{{/* Select from the full semantic version; discovery's Minor field can end in '+'. */}}
+{{- define "ome-scheduler.binary" -}}
+{{- $version := .Values.scheduler.binaryVersion | default "" -}}
+{{- if eq $version "" -}}
+{{- $version = ternary "1.37" "1.35" (semverCompare ">=1.37.0-0" .Capabilities.KubeVersion.Version) -}}
+{{- end -}}
+{{- if eq $version "1.35" -}}/ome-scheduler
+{{- else if eq $version "1.37" -}}/ome-scheduler-kube137
+{{- else -}}{{ fail "scheduler.binaryVersion must be empty, 1.35 or 1.37" }}
+{{- end -}}
+{{- end -}}
+
 {{/*
 Chart name and version, suitable for use as a Kubernetes label value.
 */}}

@@ -603,6 +603,7 @@ const (
 	// decodedCopyAccessor reads once for a caller that writes the object it
 	// read: the object stays as read, the rows are decoded on a copy.
 	decodedCopyAccessor = "GetDecodedCopy"
+	validatedAccessor   = "GetValidated"
 	singleWriter        = "persistInferenceReplicaStatus"
 
 	projectorPackagePath               = "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
@@ -879,6 +880,7 @@ func TestInferenceReplicaFetchInventory(t *testing.T) {
 		approved[fetchSite{file: file, function: function, method: method}] = approvedFetch{count: count, reason: reason}
 	}
 
+	approve("pkg/controller/v1beta1/irstatus/reader.go", validatedAccessor, "Get", 1, "checks the fetched rows before the caller reads other status fields")
 	approve("pkg/controller/v1beta1/irstatus/reader.go", decodedAccessor, "Get", 1, decodedBoundary)
 	approve("pkg/controller/v1beta1/irstatus/reader.go", decodedCopyAccessor, "Get", 1, decodedBoundary+" (the object as read is kept for a write beside the decoded copy)")
 	approve("pkg/controller/v1beta1/irstatus/transitionpreflight/preflight.go", "checkReplicas", "List", 1, administrativeCensus)
@@ -917,6 +919,7 @@ func TestInferenceReplicaFetchInventory(t *testing.T) {
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/pdb/cutover.go", "OMENativeCutoverReady", "Get", 1, passThroughTopLevelStatus+" (ready and available counters)")
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler/dispatch.go", "controlledByVerifiedModeBridge", "Get", 1, passThroughSpecMetadata+" (ownership: UID, labels, parentRef)")
 	approve("pkg/controller/v1beta1/inferenceservice/replica_refs.go", "InferenceServiceReconciler.frontReferencedReplica", "Get", 1, passThroughTopLevelStatus+" (referenced replica: component, parentRef, runners, revision pointers)")
+	approve("pkg/controller/v1beta1/inferenceservice/watches.go", "InferenceServiceReconciler.endpointSliceToISVC", "Get", 1, passThroughSpecMetadata+" (check the Service owner's UID and whether the replica belongs to an InferenceService)")
 
 	// Admission pass-through reads.
 	approve("pkg/webhook/admission/isvc/inference_service_validation.go", "InferenceServiceValidator.validateNoStandaloneReplicaCollision", "Get", 1, passThroughSpecMetadata+" (standalone-name collision: parentRef)")
@@ -977,7 +980,7 @@ func TestInferenceReplicaFetchInventory(t *testing.T) {
 // client.Reader parameter that a caller filled under this same rule.
 func TestInferenceReplicaDecodedReadsCarryADecoder(t *testing.T) {
 	decodedAccessors := map[string]map[string]bool{
-		codecPackagePath:     {decodedAccessor: true, decodedCopyAccessor: true},
+		codecPackagePath:     {decodedAccessor: true, decodedCopyAccessor: true, validatedAccessor: true},
 		projectorPackagePath: {"DecodedComponentIRFor": true, "decodedComponentIRAt": true},
 	}
 	inv := loadStatusInventory(t)

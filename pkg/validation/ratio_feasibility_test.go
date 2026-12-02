@@ -578,3 +578,15 @@ func TestValidateRatioDrainFeasibility_ToleranceZero_WaysOutOmitAddingReplicas(t
 		t.Fatalf("at a tolerance of one, 51 decoders beside 12 engines would be admitted, so adding replicas is named, got %v", err)
 	}
 }
+
+// The deployment settings supply the minimum replica count for ratio checks.
+
+func TestComponentReplicaBasis_MinimumFromTheDeployBlock(t *testing.T) {
+	spec := &v1beta1.InferenceServiceSpec{Engine: &v1beta1.EngineSpec{}}
+	if got := componentReplicaBasis(spec, v1beta1.EngineComponent, ptr.To(2)); got != 2 {
+		t.Fatalf("configured minimum 2: got %d", got)
+	}
+	if got := componentReplicaBasis(spec, v1beta1.EngineComponent, nil); got != 1 {
+		t.Fatalf("replica API count: want 1, got %d", got)
+	}
+}

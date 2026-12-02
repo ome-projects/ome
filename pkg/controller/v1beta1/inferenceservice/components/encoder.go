@@ -39,6 +39,7 @@ func NewEncoder(deps *ComponentDeps, in ComponentInputs, encoderSpec *v1beta1.En
 			ScrapeConfig:              scrapeConfig(&base),
 			Log:                       base.Log,
 			PodOnlyAnnotationPrefixes: deps.Config.PodOnlyPrefixes(),
+			DeployConfig:              deps.DeployConfig,
 			AutoscalerDefaults:        deps.AutoscalerDefaults,
 		},
 	}

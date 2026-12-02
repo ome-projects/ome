@@ -72,7 +72,7 @@ All options below are under `ome.multicluster.config`. Each has a consumer in
 | `placement.memberReadRetry` (`maxAttempts`, `initialBackoff`, `maxBackoff`) | Keep. Re-reads a member within one reconcile after a timeout, a dropped connection, throttling, or a server error, and while the member's first connection since the controller started is still being made. Each read has its own `fanoutTimeout`, so a reconcile can spend up to `maxAttempts` times that per member, plus the backoff waits between reads. |
 | `placement.dispatcherMode`, `.dispatcherStepSize`, `.dispatcherRoundTimeout` | Candidate-dispatch tuning for single-active placement. The step/dwell knobs are unused by AllAtOnce; Split follows its apportionment path. |
 | `placement.localQueue` | Optional fallback only. A source's `ome.io/local-queue` annotation wins. Leave empty for a fleet with per-service quota leaves. |
-| `placement.memberOperatorNamespace` | Namespace of each member's `inferenceservice-config` and pinned runtime revisions. Required for SplitByCapacity, and for any mode that must resolve a pinned runtime or an operator-default floor. Empty holds that resolution. |
+| `placement.memberOperatorNamespace` | Namespace of each member's `inferenceservice-config` and pinned runtime revisions. Required on every control plane: the chart refuses to render and the manager refuses to start without it. |
 | `placement.capacity` (`rootName`, `maxAge`, `stabilityWindow`, `refreshInterval`) | Opt-in for SplitByCapacity; null keeps that mode pending. Every field is required when present, and setting it grants the control-plane manager read access to quota reports. |
 
 Empty/zero entries mostly delegate to consuming-package defaults; they need not

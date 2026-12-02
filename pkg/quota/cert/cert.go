@@ -77,6 +77,7 @@ type Options struct {
 	ClusterDomain string
 }
 
+// validate reports the first missing setting needed to issue the certificate.
 func (o Options) validate() error {
 	for _, f := range []struct{ name, value string }{
 		{"namespace", o.Namespace},
@@ -139,41 +140,18 @@ func extraDNSNames(opts Options) []string {
 	return []string{constants.ServiceHostname(opts.ServiceName, opts.Namespace, opts.ClusterDomain)}
 }
 
-// Bootstrap generates the serving cert and injects the caBundle, and blocks
-// until both have happened.
-//
-// It runs on a throwaway manager of its own, before the component's real manager
-// is built, and that ordering is the whole point. The rotator is a manager
-// Runnable, so hosting it on the manager that also runs the controllers starts
-// those controllers against a webhook that is not yet serving — and this
-// component's own writes go through that webhook under failurePolicy=Fail, so
-// the first seconds become a burst of refused writes and retry noise. One extra
-// apiserver connection at startup removes the window.
-//
-// healthProbeAddr is bound for the duration so the liveness probe answers while
-// the certificate is being generated; pass "" to leave it unbound. Either way
-// the listener is released before this returns, because the real manager binds
-// the same address and controller-runtime opens it at construction time.
+// Bootstrap waits for the webhook certificate and CA bundle before the quota controllers start.
+// It serves liveness on the configured probe address and releases the listener before returning success.
+// Cancellation or a registration error can leave the listener bound when Bootstrap returns.
 func Bootstrap(ctx context.Context, restConfig *rest.Config, opts Options, healthProbeAddr string) error {
 	if err := opts.validate(); err != nil {
 		return err
 	}
 	log := ctrl.Log.WithName("cert-bootstrap")
 
-	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
-		// No metrics: the real manager owns that endpoint, and binding it twice
-		// in one process fails on the second bind. No leader election either —
-		// every replica serves admission, so every replica needs its own cert.
-		Metrics:                metricsserver.Options{BindAddress: "0"},
-		HealthProbeBindAddress: healthProbeAddr,
-	})
+	mgr, err := newBootstrapManager(restConfig, healthProbeAddr)
 	if err != nil {
-		return fmt.Errorf("internal cert management: building the bootstrap manager: %w", err)
-	}
-	if healthProbeAddr != "" {
-		if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-			return fmt.Errorf("internal cert management: bootstrap health check: %w", err)
-		}
+		return err
 	}
 
 	certsReady := make(chan struct{})
@@ -183,35 +161,62 @@ func Bootstrap(ctx context.Context, restConfig *rest.Config, opts Options, healt
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	var runErr error
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		runErr = mgr.Start(runCtx)
-	}()
+	stopped := startBootstrapManager(runCtx, mgr)
 
 	log.Info("generating the webhook certificate and injecting the caBundle",
 		"secret", opts.SecretName, "webhookConfig", opts.WebhookConfigName)
-	select {
-	case <-certsReady:
-	case <-stopped:
-		// The rotator gave up: a Secret the chart never created, or a cert that
-		// never reached CertDir. Report it rather than waiting on a channel
-		// nothing will close now, so the pod crashloops instead of hanging
-		// unready with no explanation.
-		if runErr == nil {
-			runErr = errors.New("the bootstrap manager stopped before the certificate was ready")
-		}
-		return fmt.Errorf("internal cert management: %w", runErr)
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := waitForCertificate(ctx, certsReady, stopped); err != nil {
+		return err
 	}
-
-	cancel()
-	<-stopped
+	stopBootstrapManager(cancel, stopped)
 	log.Info("webhook certificate ready")
 	return nil
+}
+
+func newBootstrapManager(restConfig *rest.Config, probeAddress string) (ctrl.Manager, error) {
+	manager, err := ctrl.NewManager(restConfig, ctrl.Options{
+		// The main manager serves metrics. Every replica needs its own certificate.
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: probeAddress,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("internal cert management: building the bootstrap manager: %w", err)
+	}
+	if probeAddress == "" {
+		return manager, nil
+	}
+	if err := manager.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return nil, fmt.Errorf("internal cert management: bootstrap health check: %w", err)
+	}
+	return manager, nil
+}
+
+// startBootstrapManager lets the manager send its result even if cancellation makes the caller return first.
+func startBootstrapManager(managerContext context.Context, manager ctrl.Manager) <-chan error {
+	stopped := make(chan error, 1)
+	go func() { stopped <- manager.Start(managerContext) }()
+	return stopped
+}
+
+// waitForCertificate returns when the certificate is ready, the manager stops, or the caller's context ends.
+func waitForCertificate(caller context.Context, certificateReady <-chan struct{}, stopped <-chan error) error {
+	select {
+	case <-certificateReady:
+		return nil
+	case err := <-stopped:
+		if err == nil {
+			err = errors.New("the bootstrap manager stopped before the certificate was ready")
+		}
+		return fmt.Errorf("internal cert management: %w", err)
+	case <-caller.Done():
+		return caller.Err()
+	}
+}
+
+// Waiting for the manager to stop also releases any listener it owns.
+func stopBootstrapManager(cancel context.CancelFunc, stopped <-chan error) {
+	cancel()
+	<-stopped
 }
 
 // Manage registers the long-lived rotator with the component's real manager.

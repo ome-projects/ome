@@ -385,12 +385,44 @@ func (p *servicePass) run(ctx context.Context) (ctrl.Result, error) {
 		p.cleanupUndeclaredComponents,
 		p.flushSettledPass,
 	})
+	var portErr *isvcutils.ServicePortError
+	if errors.As(err, &portErr) {
+		if writeErr := p.saveStatusDuringPortWait(ctx); writeErr != nil {
+			return ctrl.Result{}, writeErr
+		}
+	}
 	if err == nil && p.componentWriteErr != nil {
 		// The refused write is the pass's result: the controller retries it
 		// with backoff, with the traffic and the status of this pass landed.
 		return ctrl.Result{}, p.componentWriteErr
 	}
 	return requeueBy(p.result, err, p.requeueNoLaterThan), err
+}
+
+// An unreadable backend ends the pass before the usual status write.
+// Save the reason so an operator can see what must appear before traffic moves.
+func (p *servicePass) saveStatusDuringPortWait(ctx context.Context) error {
+	if irprojector.ReferencesReplicas(p.isvc) {
+		// This pass also reports which standalone replicas the service could read.
+		return p.reconciler.updateStatus(p.isvc, p.deploymentMode, p.base, groupEntriesFromCache)
+	}
+	condition := p.isvc.Status.GetCondition(v1beta1.IngressReady)
+	if condition == nil || condition.Status != v1.ConditionFalse {
+		return nil
+	}
+	live := &v1beta1.InferenceService{}
+	if err := p.reconciler.APIReader.Get(ctx, client.ObjectKeyFromObject(p.isvc), live); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if live.UID != p.isvc.UID || live.Generation != p.isvc.Generation {
+		return nil
+	}
+	before := live.DeepCopy()
+	live.Status.SetCondition(v1beta1.IngressReady, condition)
+	if equality.Semantic.DeepEqual(before.Status.Conditions, live.Status.Conditions) {
+		return nil
+	}
+	return p.reconciler.Status().Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
 // unlessAComponentWriteFailed runs step only on a pass in which every
@@ -590,7 +622,7 @@ func (p *servicePass) frontReferencedReplicas(ctx context.Context) (bool, error)
 	if !irprojector.ReferencesReplicas(p.isvc) {
 		return true, nil
 	}
-	return p.end(p.reconciler.reconcileReferencedReplicas(ctx, p.isvc, p.deploymentMode, p.isvcConfig, p.base))
+	return p.end(p.reconciler.reconcileReferencedReplicas(ctx, p.isvc, p.deploymentMode, p.isvcConfig, p.deployConfig, p.base))
 }
 
 // reconcileModelConfig writes the mounted model configuration of a local
@@ -1719,6 +1751,11 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 		if err := r.APIReader.Get(context.TODO(), namespacedName, latest); err != nil {
 			return err
 		}
+		// A replica's readiness belongs to the service and spec that named it.
+		if irprojector.ReferencesReplicas(desiredService) && (latest.UID != desiredService.UID || latest.Generation != desiredService.Generation) {
+			keptLiveStatus = true
+			return nil
+		}
 		if base.RetryAfterRunRemoval(latest.Status.Rollout) {
 			desiredService.Status = *latest.Status.DeepCopy()
 			skippedRemovedRun = true
@@ -2014,6 +2051,9 @@ func (r *InferenceServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := RegisterRuntimeIndexes(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return err
 	}
+	if err := irprojector.EnsureReplicaRefIndex(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return err
+	}
 
 	// Initialize RuntimeSelector
 	runtimeSelectorConfig := runtimeselector.NewConfig(mgr.GetClient())
@@ -2115,18 +2155,12 @@ func (r *InferenceServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// lets the ISVC status aggregator pick up IR-side counter
 		// updates without polling.
 		Owns(&v1beta1.InferenceReplica{}).
-		// A standalone replica a service fronts through spec.replicaRefs
-		// carries no owner reference to it; its events reach the service
-		// through this mapping.
+		// The index finds the services that name a standalone replica.
 		Watches(
 			&v1beta1.InferenceReplica{},
-			handler.EnqueueRequestsFromMapFunc(r.servicesReferencingReplica),
+			handler.EnqueueRequestsFromMapFunc(r.referencedReplicaToISVC),
 		).
-		// EndpointSlice events for OMENative headless Services enqueue
-		// the ISVC the Service belongs to so drain checks (IsPodDrained /
-		// IsPodInRotation) react to kube-proxy convergence without waiting
-		// on the periodic requeue. The mapper rejects slices that don't
-		// target an OMENative-managed Service.
+		// Endpoint changes enqueue the services that check pod drain and traffic.
 		Watches(
 			&discoveryv1.EndpointSlice{},
 			handler.EnqueueRequestsFromMapFunc(r.endpointSliceToISVC),
@@ -2436,45 +2470,6 @@ func (r *InferenceServiceReconciler) isvcsWithAcceleratorPreference(ctx context.
 	return reqs
 }
 
-// setExternalServiceURL points the InferenceService's URL and Address at the
-// Service that fronts it when ingress creation is disabled.
-//
-// The caller separates a missing Service from a real failure by asking
-// apierrors.IsNotFound, so the lookup's error has to reach it as an API status
-// error. Adding context around it is safe; replacing it with a plain error is
-// not, and would make every absent Service fatal again.
-func (r *InferenceServiceReconciler) setExternalServiceURL(ctx context.Context, isvc *v1beta1.InferenceService, ingressConfig *controllerconfig.IngressConfig) error {
-	// Get the external service
-	externalService := &v1.Service{}
-	if err := r.Get(ctx, types.NamespacedName{Name: isvc.Name, Namespace: isvc.Namespace}, externalService); err != nil {
-		return err
-	}
-
-	// Get the port from the external service
-	var port int32 = constants.CommonISVCPort // default port
-	if len(externalService.Spec.Ports) > 0 {
-		port = externalService.Spec.Ports[0].Port
-	}
-
-	// Set the URL and Address of the external service with port
-	host := network.GetServiceHostname(externalService.Name, externalService.Namespace)
-	hostWithPort := fmt.Sprintf("%s:%d", host, port)
-
-	// Honor the configured urlScheme rather than hardcoding http.
-	isvc.Status.URL = &knapis.URL{
-		Host:   hostWithPort,
-		Scheme: ingressConfig.UrlScheme,
-	}
-	isvc.Status.Address = &duckv1.Addressable{
-		URL: &knapis.URL{
-			Host:   hostWithPort,
-			Scheme: ingressConfig.UrlScheme,
-		},
-	}
-
-	return nil
-}
-
 // setOverlaysReadyCondition flips OverlaysReady=True when every
 // declared overlay was attached; False with reasons in the Message
 // when one or more were skipped. Informational — the primary still
@@ -2515,11 +2510,13 @@ func (r *InferenceServiceReconciler) buildComponentDeps(cfg *controllerconfig.In
 			Scheme:                    r.Scheme,
 			QuotaAcceleratorResources: r.QuotaAcceleratorResources,
 			Config:                    cfg,
+			DeployConfig:              deploy,
 			AutoscalerDefaults:        autoscaler.DefaultsFromDeployConfig(deploy),
 		}
 	}
 	d := *r.componentDeps
 	d.Config = cfg
+	d.DeployConfig = deploy
 	d.AutoscalerDefaults = autoscaler.DefaultsFromDeployConfig(deploy)
 	return &d
 }

@@ -67,95 +67,96 @@ func downloadFromHF(input common.ReplicationInput, dependencies Dependencies, do
 }
 
 type uploadTask struct {
-	targetObj ociobjectstore.ObjectURI
-	filePath  string
+	target   ociobjectstore.ObjectURI
+	filePath string
 }
 
-// uploadDirectory uploads every file under localDirectoryPath to the target store, under the
-// object's prefix and with its checksum as metadata, on as many workers as there are
-// connections. numberOfObjects is the source's object count; nothing is uploaded when it is zero.
-func uploadDirectory(dependencies Dependencies, object ociobjectstore.ObjectURI, localDirectoryPath string, numberOfObjects int) error {
-	ociOSDataStore := dependencies.TargetStore
-	if ociOSDataStore == nil {
+// uploadDirectory waits for the configured workers. A nonpositive source count skips the walk.
+func uploadDirectory(dependencies Dependencies, target ociobjectstore.ObjectURI, root string, numberOfObjects int) error {
+	store := dependencies.TargetStore
+	if store == nil {
 		return fmt.Errorf("target ociOSDataStore is nil")
 	}
-
-	// Early return if no objects to upload
 	if numberOfObjects <= 0 {
-		ociOSDataStore.Config.AnotherLogger.Infof("No objects to upload (numberOfObjects: %d), skipping upload", numberOfObjects)
+		store.Config.AnotherLogger.Infof("No objects to upload (numberOfObjects: %d), skipping upload", numberOfObjects)
 		return nil
 	}
 
 	tasks := make(chan uploadTask, numberOfObjects)
-	errCh := make(chan error, numberOfObjects)
+	failures := make(chan error, numberOfObjects)
 	checksumLimiter := newChecksumLimiter(dependencies.Checksum)
 	runWorkers(tasks, dependencies.Connections, func(task uploadTask) {
-		task.targetObj.Metadata = getObjectMetadataWithChecksumLimit(
-			dependencies.Checksum,
-			task.filePath,
-			ociOSDataStore.Config.AnotherLogger,
-			checksumLimiter,
-		)
-
-		if err := dependencies.Transfer.Upload(ociOSDataStore, task.targetObj, task.filePath); err != nil {
-			errCh <- fmt.Errorf("upload failed for %s: %w", task.filePath, err)
+		task.target.Metadata = getObjectMetadataWithChecksumLimit(dependencies.Checksum, task.filePath, store.Config.AnotherLogger, checksumLimiter)
+		if err := task.upload(dependencies.Transfer, store); err != nil {
+			failures <- err
 		}
-	}, func() { close(errCh) })
+	}, func() { close(failures) })
 
-	err := filepath.WalkDir(localDirectoryPath, func(path string, d os.DirEntry, err error) error {
+	walkError := queueDirectoryFiles(target, root, tasks)
+	close(tasks)
+	return directoryUploadResult(store, walkError, failures)
+}
+
+// queueDirectoryFiles prepares each file in walk order; the worker that uploads it
+// adds its checksum. A symbolic link gets its own upload task even when it points to a directory.
+func queueDirectoryFiles(target ociobjectstore.ObjectURI, root string, tasks chan<- uploadTask) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-
-		// Skip directories
-		if d.IsDir() {
+		if entry.IsDir() {
 			return nil
 		}
 
-		// Get object name relative to the root dir
-		relPath, err := filepath.Rel(localDirectoryPath, path)
+		relativePath, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
-
-		// Normalize path to use "/" for OCI Object Storage
-		relPath = filepath.ToSlash(relPath)
-		filePath := filepath.Join(localDirectoryPath, relPath)
-
-		// Create the OCI ObjectURI with target prefix
-		objectName := strings.TrimSuffix(object.Prefix, "/") + "/" + relPath
-		// Handle the case when directly uploading to root directory in OCI bucket
-		if object.Prefix == "" {
-			objectName = relPath
+		relativePath = filepath.ToSlash(relativePath)
+		filePath := filepath.Join(root, relativePath)
+		tasks <- uploadTask{
+			filePath: filePath,
+			target: ociobjectstore.ObjectURI{
+				BucketName: target.BucketName,
+				Namespace:  target.Namespace,
+				ObjectName: uploadObjectName(target.Prefix, relativePath),
+			},
 		}
-
-		targetObj := ociobjectstore.ObjectURI{
-			BucketName: object.BucketName,
-			Namespace:  object.Namespace,
-			ObjectName: objectName,
-		}
-
-		tasks <- uploadTask{targetObj: targetObj, filePath: filePath}
 		return nil
 	})
-	close(tasks) // signal no more work
+}
 
-	// errCh closes once every worker has finished; draining it waits for them.
-	var uploadErrors []error
-	for uploadErr := range errCh {
-		uploadErrors = append(uploadErrors, uploadErr)
+// uploadObjectName keeps the relative path at the bucket root and strips one trailing slash from a supplied prefix.
+func uploadObjectName(prefix, relativePath string) string {
+	if prefix == "" {
+		return relativePath
 	}
+	return strings.TrimSuffix(prefix, "/") + "/" + relativePath
+}
 
-	if err != nil {
-		ociOSDataStore.Config.AnotherLogger.Errorf("Failed to upload files: %+v", err)
-		return err
-	}
-
-	if len(uploadErrors) > 0 {
-		for _, uploadErr := range uploadErrors {
-			ociOSDataStore.Config.AnotherLogger.Errorf("error when uploading a file: %+v", uploadErr)
-		}
-		return fmt.Errorf("some files failed to upload")
+// upload identifies a failed transfer by its local file path.
+func (task uploadTask) upload(transfer ObjectTransfer, store *ociobjectstore.OCIOSDataStore) error {
+	if err := transfer.Upload(store, task.target, task.filePath); err != nil {
+		return fmt.Errorf("upload failed for %s: %w", task.filePath, err)
 	}
 	return nil
+}
+
+// directoryUploadResult waits for the workers before logging. A walk error takes precedence over transfer errors.
+func directoryUploadResult(store *ociobjectstore.OCIOSDataStore, walkError error, failures <-chan error) error {
+	var uploadErrors []error
+	for err := range failures {
+		uploadErrors = append(uploadErrors, err)
+	}
+	if walkError != nil {
+		store.Config.AnotherLogger.Errorf("Failed to upload files: %+v", walkError)
+		return walkError
+	}
+	if len(uploadErrors) == 0 {
+		return nil
+	}
+	for _, err := range uploadErrors {
+		store.Config.AnotherLogger.Errorf("error when uploading a file: %+v", err)
+	}
+	return fmt.Errorf("some files failed to upload")
 }

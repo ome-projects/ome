@@ -41,6 +41,7 @@ func NewDecoder(deps *ComponentDeps, in ComponentInputs, decoderSpec *v1beta1.De
 			ScrapeConfig:              scrapeConfig(&base),
 			Log:                       base.Log,
 			PodOnlyAnnotationPrefixes: deps.Config.PodOnlyPrefixes(),
+			DeployConfig:              deps.DeployConfig,
 			AutoscalerDefaults:        deps.AutoscalerDefaults,
 		},
 	}

@@ -1,6 +1,11 @@
 package gangpack
 
-import "k8s.io/kube-scheduler/framework"
+import (
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/kube-scheduler/framework"
+
+	"sigs.k8s.io/ome/scheduler/pkg/placement"
+)
 
 // assignmentStateKey identifies the per-scheduling-cycle domain assignment that
 // PreFilter records and Filter enforces. It is internal CycleState plumbing — it
@@ -18,11 +23,17 @@ type assignmentState struct {
 	// soleFit marks a domain no other could stand in for: the only one that fit
 	// the gang when it was planned, or the one its bound members impose. A member
 	// following the assignment inherits it. A veto there is not re-planned.
-	soleFit bool
+	soleFit    bool
+	claims     placement.NodeClaims
+	candidates sets.Set[string]
+	// When the private nodes fail, a shared node may take this member or one of its siblings.
+	eviction *evictionPlacements
+	// Reserve uses the selected node to find a place for each sibling still to arrive.
+	room     *gangRoom
+	siblings int
 }
 
-// Clone satisfies framework.StateData. The struct is value-only, so a shallow
-// copy is a full copy.
+// Clones share the planning inputs. Only Reserve, on the chosen node, uses the matching.
 func (s *assignmentState) Clone() framework.StateData {
 	c := *s
 	return &c

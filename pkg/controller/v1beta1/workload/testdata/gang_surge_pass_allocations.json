@@ -1,0 +1,14 @@
+{
+  "recordedOn": {
+    "date": "2026-11-30",
+    "machine": "linux/amd64, 192 cores, go1.26.7"
+  },
+  "reason": "One pass opens replacements for 10 percent of the gangs. When the pass has no live outage-budget check to run, each replacement uses the input and plan without allocating copies for that check.",
+  "tolerancePercent": 10,
+  "budgets": {
+    "4000 gangs/allocations": 40343,
+    "4000 gangs/bytes": 4764136,
+    "500 gangs/allocations": 4229,
+    "500 gangs/bytes": 605064
+  }
+}

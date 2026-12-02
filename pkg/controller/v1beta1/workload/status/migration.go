@@ -107,15 +107,27 @@ func StartMigration(
 	}
 	sourceGuard, sourceState := Guard(input, source.Index, source)
 	surgeGuard, surgeState := Guard(input, surgeIdx, surge)
+	wantSource, wantSurge := revisionName, revisionName
+	if MigrationSourceOwnsRemoval(source, requestUUID, surgeIdx) {
+		wantSource = source.Operation.TargetRevision
+	}
+	if MigrationSurgeOwnsPromotion(surge, requestUUID, source.Index) {
+		wantSurge = surge.Operation.TargetRevision
+	}
 	batchGuard := write.guard(func(rows types.InstanceMutationSnapshot) bool {
 		currentSource, sourceFound := rows.Instances[source.Index]
 		currentSurge, surgeFound := rows.Instances[surgeIdx]
 		currentSourceOwned := sourceFound && MigrationSourceOwnsRemoval(&currentSource, requestUUID, surgeIdx)
 		currentSurgeOwned := surgeFound && MigrationSurgeOwnsPromotion(&currentSurge, requestUUID, source.Index)
-		if (currentSourceOwned && currentSurgeOwned) ||
-			(surge == nil && currentSourceOwned && !surgeFound) {
-			write.confirmed = true
-			return true
+		if currentSourceOwned && currentSurgeOwned {
+			// A pass that missed a retry must read the chosen version before it builds or drains pods.
+			write.confirmed = currentSource.Operation.TargetRevision == wantSource &&
+				currentSurge.Operation.TargetRevision == wantSurge
+			return write.confirmed
+		}
+		if surge == nil && currentSourceOwned && !surgeFound {
+			write.confirmed = currentSource.Operation.TargetRevision == wantSource
+			return write.confirmed
 		}
 		write.confirmed = sourceGuard(rows) && sourceState.Matched && surgeGuard(rows)
 		if surge == nil {
@@ -136,6 +148,33 @@ func StartMigration(
 		return MigrationSurgeOwnsPromotion(row, requestUUID, source.Index)
 	}
 	return write.commit(ctx, input, []types.InstanceMutation{sourceMutation, surgeMutation}, "", nil)
+}
+
+// SetMigrationRevision changes the version on one side of a move while both rows still
+// belong to the attempts that requested the write. Both keep their original clocks.
+func SetMigrationRevision(ctx context.Context, input types.ReconcileInput, row, peer *types.InstanceStatus, revisionName string) error {
+	write, err := newGuardedWrite(input)
+	if err != nil {
+		return err
+	}
+	before, sibling := Capture(row), Capture(peer)
+	after := before
+	after.operation.fields.targetRevision = revisionName
+	mutation := types.InstanceMutation{
+		Index: row.Index,
+		BatchPrecondition: write.guard(func(snapshot types.InstanceMutationSnapshot) bool {
+			return snapshot.OwnerGeneration == input.OwnerObject.GetGeneration() && before.holds(snapshot) && sibling.holds(snapshot)
+		}),
+		Mutate: func(current *types.InstanceStatus) bool {
+			op := *current.Operation
+			op.TargetRevision = revisionName
+			current.Operation = &op
+			return true
+		},
+		Postcondition: func(current *types.InstanceStatus) bool { return current != nil && after.Matches(*current) },
+	}
+	_, err = write.commit(ctx, input, []types.InstanceMutation{mutation}, "", nil)
+	return err
 }
 
 // StampMigrationSurgeReady is the migration's promote terminator: the

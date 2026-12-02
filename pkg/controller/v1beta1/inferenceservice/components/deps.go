@@ -15,10 +15,8 @@ import (
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 )
 
-// ComponentDeps are the dependencies shared by every component
-// constructor. All fields are process-lifetime (prototype built once in
-// the ISVC controller's SetupWithManager) except Config and AutoscalerDefaults,
-// which the controller reads from its ConfigMap cache on each pass.
+// ComponentDeps holds the dependencies shared by the component constructors.
+// Each pass takes its service, deployment and autoscaler settings from the ConfigMap cache.
 // Per-reconcile data goes in ComponentInputs instead.
 type ComponentDeps struct {
 	Client             client.Client
@@ -27,6 +25,7 @@ type ComponentDeps struct {
 	Recorder           record.EventRecorder
 	Scheme             *runtime.Scheme
 	Config             *controllerconfig.InferenceServicesConfig
+	DeployConfig       *controllerconfig.DeployConfig
 	AutoscalerDefaults autoscaler.Defaults
 	// QuotaAcceleratorResources are the resource names that put a Component
 	// under the quota backend; see InferenceServiceReconciler for the full

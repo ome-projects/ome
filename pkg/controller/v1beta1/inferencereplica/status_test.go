@@ -2,9 +2,15 @@ package inferencereplica
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"math/rand/v2"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -20,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -31,15 +39,20 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus/irstatustest"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/obsmetrics"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
+	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadstatus "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	fixture "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // writeStatus runs aggregateAndWriteStatus for tests that only care about the
@@ -3934,4 +3947,2303 @@ func TestReconcileHeldDeadlines_PauseClearsAMoveRecordsDeadlineAndTheUnpauseStar
 		"the unpause must start the record's clock again with a full window, got %s", deadline)
 	g.Expect(deadline.Before(time.Now().Add(31 * time.Minute))).To(gomega.BeTrue())
 	g.Expect(got.Status.InstanceStatuses[0].Operation.Deadline.IsZero()).To(gomega.BeFalse())
+}
+
+// Condition writes and revision promotion reflect changes to the replica.
+
+// storedCondition reads one condition of the stored replica.
+func (f *conditionPromotionFixture) storedCondition(t *testing.T, condType string) metav1.Condition {
+	t.Helper()
+	cond := apimeta.FindStatusCondition(f.stored(t).Status.Conditions, condType)
+	if cond == nil {
+		t.Fatalf("the stored replica carries no %s condition", condType)
+	}
+	return *cond
+}
+
+// expectWrites fails unless op made the writes given, and reports the live
+// reads beside them.
+func (f *conditionPromotionFixture) expectWrites(tb testing.TB, step string, op func(), want int) {
+	tb.Helper()
+	reads, writes := f.counting(op)
+	if writes != want {
+		tb.Errorf("%s: live reads=%d writes=%d, want %d writes", step, reads, writes, want)
+	}
+}
+
+func TestWriteAggregateCondition_AConditionRecordedAsAskedIsNotWrittenAgain(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	gang := string(workloadtypes.ConditionGangSchedulingUnavailable)
+	timeout := string(workloadtypes.ConditionInstanceReadyTimeoutUnconfigured)
+	before := map[string]metav1.Condition{gang: f.storedCondition(t, gang), timeout: f.storedCondition(t, timeout)}
+	for i := 0; i < 3; i++ {
+		f.expectWrites(t, "the gang scheduling condition recorded as asked", func() { f.writeGangSchedulingCondition(t) }, 0)
+		f.expectWrites(t, "the readiness deadline condition recorded as asked", func() { f.reportReadyTimeout(t) }, 0)
+	}
+	for condType, recorded := range before {
+		if after := f.storedCondition(t, condType); after != recorded {
+			t.Errorf("the stored %s condition moved with nothing to write: %+v, was %+v", condType, after, recorded)
+		}
+	}
+}
+
+func TestWriteAggregateCondition_ANewConditionIsWrittenAtThePassClock(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	ready := metav1.Condition{Type: InferenceReplicaConditionCurrentRevisionWithdrawn, Status: metav1.ConditionTrue, Reason: "ProbeReason", Message: "a condition no pass has written", ObservedGeneration: f.passCopy.Generation}
+	f.expectWrites(t, "a condition the store does not carry", func() {
+		if err := f.writeCondition(context.Background(), ready); err != nil {
+			t.Fatalf("write the condition: %v", err)
+		}
+	}, 1)
+	expectTransitionAtThePassClock(t, f.stored(t).Status.Conditions, ready.Type)
+	f.expectWrites(t, "the same condition again", func() {
+		if err := f.writeCondition(context.Background(), ready); err != nil {
+			t.Fatalf("write the condition again: %v", err)
+		}
+	}, 0)
+}
+
+// TestWriteAggregateCondition_AChangedReasonMessageOrGenerationIsWrittenAndTheTimeKept:
+// a condition whose status stands and whose reason, message or observed
+// generation differs is written, and the recorded transition time is kept.
+func TestWriteAggregateCondition_AChangedReasonMessageOrGenerationIsWrittenAndTheTimeKept(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*metav1.Condition)
+		field  func(metav1.Condition) string
+	}{
+		{name: "reason", change: func(c *metav1.Condition) { c.Reason = "ProbeReason" }, field: func(c metav1.Condition) string { return c.Reason }},
+		{name: "message", change: func(c *metav1.Condition) { c.Message = "another message" }, field: func(c metav1.Condition) string { return c.Message }},
+		{name: "observed generation", change: func(c *metav1.Condition) { c.ObservedGeneration++ }, field: func(c metav1.Condition) string { return strconv.FormatInt(c.ObservedGeneration, 10) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newConditionPromotionFixture(t, probeShape)
+			gang := string(workloadtypes.ConditionGangSchedulingUnavailable)
+			recorded := f.storedCondition(t, gang)
+			changed := gangSchedulingAvailableCondition(f.passCopy.Generation)
+			tc.change(&changed)
+			changed.LastTransitionTime = metav1.NewTime(publicationClock.Add(time.Hour))
+			f.expectWrites(t, "the condition with another "+tc.name, func() {
+				if err := f.writeCondition(context.Background(), changed); err != nil {
+					t.Fatalf("write the changed condition: %v", err)
+				}
+			}, 1)
+			after := f.storedCondition(t, gang)
+			if got, want := tc.field(after), tc.field(changed); got != want {
+				t.Errorf("the stored %s is %q, want %q", tc.name, got, want)
+			}
+			if !after.LastTransitionTime.Time.Equal(recorded.LastTransitionTime.Time) {
+				t.Errorf("the transition time moved to %s while the status stood; want %s", after.LastTransitionTime.Time, recorded.LastTransitionTime.Time)
+			}
+		})
+	}
+}
+
+func TestWriteAggregateCondition_AChangedStatusIsWrittenAtTheTimeItNames(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	gang := string(workloadtypes.ConditionGangSchedulingUnavailable)
+	changed := gangSchedulingAvailableCondition(f.passCopy.Generation)
+	changed.Status = metav1.ConditionTrue
+	changed.LastTransitionTime = metav1.NewTime(publicationClock.Add(time.Hour))
+	f.expectWrites(t, "the condition with another status", func() {
+		if err := f.writeCondition(context.Background(), changed); err != nil {
+			t.Fatalf("write the changed condition: %v", err)
+		}
+	}, 1)
+	after := f.storedCondition(t, gang)
+	if after.Status != changed.Status {
+		t.Errorf("the stored status is %q, want %q", after.Status, changed.Status)
+	}
+	if !after.LastTransitionTime.Time.Equal(changed.LastTransitionTime.Time) {
+		t.Errorf("the transition time is %s after the status changed, want the time the condition names, %s", after.LastTransitionTime.Time, changed.LastTransitionTime.Time)
+	}
+}
+
+func TestWriteAggregateCondition_AChangedMessageIsWrittenAndTheTimeKept(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	gang := string(workloadtypes.ConditionGangSchedulingUnavailable)
+	recorded := f.storedCondition(t, gang)
+	changed := gangSchedulingAvailableCondition(f.passCopy.Generation)
+	changed.Message = "another message"
+	changed.LastTransitionTime = metav1.NewTime(publicationClock.Add(time.Hour))
+	f.expectWrites(t, "the condition with another message", func() {
+		if err := f.writeCondition(context.Background(), changed); err != nil {
+			t.Fatalf("write the changed condition: %v", err)
+		}
+	}, 1)
+	after := f.storedCondition(t, gang)
+	if after.Message != changed.Message {
+		t.Errorf("the stored message is %q, want %q", after.Message, changed.Message)
+	}
+	if !after.LastTransitionTime.Time.Equal(recorded.LastTransitionTime.Time) {
+		t.Errorf("the transition time moved to %s while the status stood; want %s", after.LastTransitionTime.Time, recorded.LastTransitionTime.Time)
+	}
+}
+
+func TestWriteAggregateCondition_ACopyBehindTheStoresOwnConditionWritesNothing(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	gang := string(workloadtypes.ConditionGangSchedulingUnavailable)
+	recorded := f.storedCondition(t, gang)
+	// The copy predates the pass that wrote the condition.
+	apimeta.RemoveStatusCondition(&f.passCopy.Status.Conditions, gang)
+	f.expectWrites(t, "a copy behind the store's own condition", func() { f.writeGangSchedulingCondition(t) }, 0)
+	if after := f.storedCondition(t, gang); after != recorded {
+		t.Errorf("the stored condition moved: %+v, was %+v", after, recorded)
+	}
+}
+
+func TestPromoteCurrentRevision_AReplicaAtRestIsNotWritten(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	for i := 0; i < 3; i++ {
+		f.expectWrites(t, "the promotion at rest", func() { f.promote(t) }, 0)
+	}
+	if got := f.stored(t).Status.CurrentRevision; got != f.target.Name {
+		t.Errorf("the stored current revision is %q, want %q", got, f.target.Name)
+	}
+}
+
+func TestPromoteCurrentRevision_ACopyBehindTheStoresPromotionWritesNothing(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	// The copy predates the pass that promoted the revision.
+	f.passCopy.Status.CurrentRevision = irstatustest.OtherRevision
+	f.expectWrites(t, "a copy behind the store's promotion", func() { f.promote(t) }, 0)
+	if got := f.stored(t).Status.CurrentRevision; got != f.target.Name {
+		t.Errorf("the stored current revision is %q, want %q", got, f.target.Name)
+	}
+	if f.passCopy.Status.CurrentRevision != irstatustest.OtherRevision {
+		t.Errorf("the copy's current revision moved to %q with nothing written; the pass that shows the store's write brings the name", f.passCopy.Status.CurrentRevision)
+	}
+}
+
+func TestPromoteCurrentRevision_RowsRestingOnTheTargetPromoteTheStore(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	f.storeStatus(t, func(status *v1beta1.InferenceReplicaStatus) { status.CurrentRevision = irstatustest.OtherRevision })
+	f.decodePassCopy(t)
+	f.expectWrites(t, "rows resting on the target under another current revision", func() { f.promote(t) }, 1)
+	if got := f.stored(t).Status.CurrentRevision; got != f.target.Name {
+		t.Errorf("the stored current revision is %q, want %q", got, f.target.Name)
+	}
+	if f.passCopy.Status.CurrentRevision != f.target.Name {
+		t.Errorf("the copy's current revision is %q after the write, want %q", f.passCopy.Status.CurrentRevision, f.target.Name)
+	}
+}
+
+// Condition updates and revision promotion check the replica already read by the pass.
+
+// replaceOwner deletes the stored replica and creates it again under the
+// same name with another UID, as a delete and a create between two passes
+// leave it.
+func (f *conditionPromotionFixture) replaceOwner(tb testing.TB) {
+	tb.Helper()
+	replaced := f.stored(tb)
+	if err := f.apiserver.Delete(context.Background(), replaced); err != nil {
+		tb.Fatalf("delete the replica: %v", err)
+	}
+	replaced.ResourceVersion = ""
+	replaced.UID = types.UID("another-uid")
+	if err := f.apiserver.Create(context.Background(), replaced); err != nil {
+		tb.Fatalf("create the replica again: %v", err)
+	}
+}
+
+// conditionOnCopy reads one condition of the pass's copy.
+func (f *conditionPromotionFixture) conditionOnCopy(t *testing.T, condType string) metav1.Condition {
+	t.Helper()
+	cond := apimeta.FindStatusCondition(f.passCopy.Status.Conditions, condType)
+	if cond == nil {
+		t.Fatalf("the pass's copy carries no %s condition", condType)
+	}
+	return *cond
+}
+
+func TestWriteAggregateCondition_AConditionRecordedOnTheCopyIsAnsweredWithoutARead(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	for i := 0; i < 3; i++ {
+		reads, writes := f.counting(func() { f.writeGangSchedulingCondition(t) })
+		expectCounts(t, "the gang scheduling condition recorded on the copy", reads, 0, writes, 0)
+		reads, writes = f.counting(func() { f.reportReadyTimeout(t) })
+		expectCounts(t, "the readiness deadline condition recorded on the copy", reads, 0, writes, 0)
+	}
+}
+
+func TestWriteAggregateCondition_AWrittenConditionIsMirroredOntoTheCopy(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	cond := metav1.Condition{Type: InferenceReplicaConditionCurrentRevisionWithdrawn, Status: metav1.ConditionTrue, Reason: "ProbeReason", Message: "a condition no pass has written", ObservedGeneration: f.passCopy.Generation}
+	write := func() {
+		if err := f.writeCondition(context.Background(), cond); err != nil {
+			t.Fatalf("write the condition: %v", err)
+		}
+	}
+	reads, writes := f.counting(write)
+	expectCounts(t, "a condition the copy does not carry", reads, 1, writes, 1)
+	if stored, onCopy := f.storedCondition(t, cond.Type), f.conditionOnCopy(t, cond.Type); onCopy != stored {
+		t.Errorf("the copy carries %+v after the write, the store %+v", onCopy, stored)
+	}
+	reads, writes = f.counting(write)
+	expectCounts(t, "the same condition again", reads, 0, writes, 0)
+}
+
+func TestWriteAggregateCondition_ACopyBehindTheStoresOwnConditionTakesTheStoredOne(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	gang := string(workloadtypes.ConditionGangSchedulingUnavailable)
+	// The store's condition transitioned an hour before this pass's clock.
+	f.storeStatus(t, func(status *v1beta1.InferenceReplicaStatus) {
+		apimeta.FindStatusCondition(status.Conditions, gang).LastTransitionTime = metav1.NewTime(publicationClock.Add(-time.Hour))
+	})
+	recorded := f.storedCondition(t, gang)
+	apimeta.RemoveStatusCondition(&f.passCopy.Status.Conditions, gang)
+	reads, writes := f.counting(func() { f.writeGangSchedulingCondition(t) })
+	expectCounts(t, "a copy behind the store's own condition", reads, 1, writes, 0)
+	if onCopy := f.conditionOnCopy(t, gang); onCopy != recorded {
+		t.Errorf("the copy carries %+v after the read, the store %+v", onCopy, recorded)
+	}
+}
+
+func TestWriteAggregateCondition_AStoreChangedBehindARestingCopyIsWrittenByThePassThatShowsIt(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	gang := string(workloadtypes.ConditionGangSchedulingUnavailable)
+	f.storeStatus(t, func(status *v1beta1.InferenceReplicaStatus) {
+		apimeta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: gang, Status: metav1.ConditionTrue, Reason: "ProbeReason", Message: "changed behind the copy", ObservedGeneration: f.passCopy.Generation})
+	})
+	reads, writes := f.counting(func() { f.writeGangSchedulingCondition(t) })
+	expectCounts(t, "the pass whose copy records the condition as asked", reads, 0, writes, 0)
+	f.decodePassCopy(t)
+	f.bindConditionWriter()
+	reads, writes = f.counting(func() { f.writeGangSchedulingCondition(t) })
+	expectCounts(t, "the pass whose copy shows the change", reads, 1, writes, 1)
+	if got := f.storedCondition(t, gang); got.Status != metav1.ConditionFalse || got.Reason != string(workloadtypes.ReasonGangSchedulingAvailable) {
+		t.Errorf("the stored condition after the pass: %+v, want False and %s", got, workloadtypes.ReasonGangSchedulingAvailable)
+	}
+}
+
+func TestWriteAggregateCondition_ARestingCopyOverAReplacedOwnerReadsNothing(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	f.replaceOwner(t)
+	reads, writes := f.counting(func() { f.writeGangSchedulingCondition(t) })
+	expectCounts(t, "a condition recorded on the copy over a replaced owner", reads, 0, writes, 0)
+	cond := gangSchedulingAvailableCondition(f.passCopy.Generation)
+	cond.Reason = "ProbeReason"
+	reads, writes = f.counting(func() {
+		if err := f.writeCondition(context.Background(), cond); err == nil {
+			t.Error("a condition the copy does not record is written nowhere on a replaced owner, and the writer says so")
+		}
+	})
+	expectCounts(t, "a changed condition over a replaced owner", reads, 1, writes, 0)
+}
+
+func TestPromoteCurrentRevision_AReplicaAtRestIsAnsweredWithoutARead(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	for i := 0; i < 3; i++ {
+		reads, writes := f.counting(func() { f.promote(t) })
+		expectCounts(t, "the promotion at rest", reads, 0, writes, 0)
+	}
+}
+
+func TestPromoteCurrentRevision_AStoreChangedBehindARestingCopyIsWrittenByThePassThatShowsIt(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	f.storeStatus(t, func(status *v1beta1.InferenceReplicaStatus) { status.CurrentRevision = irstatustest.OtherRevision })
+	reads, writes := f.counting(func() { f.promote(t) })
+	expectCounts(t, "the pass whose copy names the promoted revision", reads, 0, writes, 0)
+	if got := f.stored(t).Status.CurrentRevision; got != irstatustest.OtherRevision {
+		t.Errorf("the store names %q after a pass that read nothing, want it left at %q", got, irstatustest.OtherRevision)
+	}
+	f.decodePassCopy(t)
+	reads, writes = f.counting(func() { f.promote(t) })
+	expectCounts(t, "the pass whose copy shows the change", reads, 1, writes, 1)
+	if got := f.stored(t).Status.CurrentRevision; got != f.target.Name {
+		t.Errorf("the stored current revision is %q after the pass, want %q", got, f.target.Name)
+	}
+	if f.passCopy.Status.CurrentRevision != f.target.Name {
+		t.Errorf("the copy names %q after the write, want %q", f.passCopy.Status.CurrentRevision, f.target.Name)
+	}
+}
+
+func TestPromoteCurrentRevision_ARestingCopyOverAReplacedOwnerReadsNothing(t *testing.T) {
+	f := newConditionPromotionFixture(t, probeShape)
+	f.replaceOwner(t)
+	reads, writes := f.counting(func() { f.promote(t) })
+	expectCounts(t, "a promotion with nothing to write over a replaced owner", reads, 0, writes, 0)
+}
+
+// Settled conditions and revisions stay within the measured write limits.
+
+var updateConditionPromotionGoldens = flag.Bool("update-condition-promotion", false, "re-record testdata/condition_promotion_allocations.json from this run")
+
+// conditionPromotionReadyTimeout is the readiness deadline the operator
+// configures in the fixtures: the condition the pass writes says it is set.
+const conditionPromotionReadyTimeout = 30 * time.Minute
+
+// conditionPromotionFixture is a replica at rest with the three writes a
+// pass makes beside its status write: the gang pass's scheduling
+// condition, the readiness deadline condition and the current revision's
+// promotion. The pass's copy carries both conditions and names the
+// promoted revision, as a copy decoded at the start of a pass at rest does.
+type conditionPromotionFixture struct {
+	*statusPublicationFixture
+	writeCondition func(context.Context, metav1.Condition) error
+}
+
+// newConditionPromotionFixture settles the two conditions on the stored
+// replica, decodes the pass's copy from the store and builds the condition
+// writer over that copy, as buildReconcileInput does once per pass.
+func newConditionPromotionFixture(tb testing.TB, shape statusPublicationShape) *conditionPromotionFixture {
+	tb.Helper()
+	f := &conditionPromotionFixture{statusPublicationFixture: newStatusPublicationFixture(tb, shape)}
+	f.reconciler.Clock = clocktesting.NewFakeClock(publicationClock)
+	f.bindConditionWriter()
+	f.writeGangSchedulingCondition(tb)
+	f.reportReadyTimeout(tb)
+	f.decodePassCopy(tb)
+	f.bindConditionWriter()
+	return f
+}
+
+// bindConditionWriter builds the condition writer over the pass's copy.
+func (f *conditionPromotionFixture) bindConditionWriter() {
+	f.writeCondition = buildWriteAggregateCondition(f.reconciler.statusWriter(), f.reconciler.liveReader(), f.passCopy)
+}
+
+// gangSchedulingAvailableCondition is the condition the gang pass writes on
+// every pass of a Component whose gangs the cluster can schedule, or that
+// has none.
+func gangSchedulingAvailableCondition(generation int64) metav1.Condition {
+	return metav1.Condition{
+		Type:               string(workloadtypes.ConditionGangSchedulingUnavailable),
+		Status:             metav1.ConditionFalse,
+		Reason:             string(workloadtypes.ReasonGangSchedulingAvailable),
+		Message:            "Gang scheduling is available or not required",
+		LastTransitionTime: metav1.NewTime(publicationClock),
+		ObservedGeneration: generation,
+	}
+}
+
+// writeGangSchedulingCondition writes the gang pass's condition through the
+// pass's condition writer.
+func (f *conditionPromotionFixture) writeGangSchedulingCondition(tb testing.TB) {
+	tb.Helper()
+	if err := f.writeCondition(context.Background(), gangSchedulingAvailableCondition(f.passCopy.Generation)); err != nil {
+		tb.Fatalf("write the gang scheduling condition: %v", err)
+	}
+}
+
+// reportReadyTimeout writes the readiness deadline condition as the pass
+// does, through the reconciler's own report.
+func (f *conditionPromotionFixture) reportReadyTimeout(tb testing.TB) {
+	tb.Helper()
+	input := workloadtypes.ReconcileInput{WriteAggregateCondition: f.writeCondition}
+	f.reconciler.reportInstanceReadyTimeout(context.Background(), f.reconciler.Log, f.passCopy, input, conditionPromotionReadyTimeout)
+}
+
+// promote runs the current revision's promotion over the pass's pods, as
+// the end of the pass does before the status write.
+func (f *conditionPromotionFixture) promote(tb testing.TB) {
+	tb.Helper()
+	if err := promoteCurrentRevisionOverPods(context.Background(), f.reconciler.statusWriter(), f.reconciler.liveReader(), f.passCopy, f.target.Name, query.BucketPodsByInstanceIdx(f.pods)); err != nil {
+		tb.Fatalf("promote the current revision: %v", err)
+	}
+}
+
+// counting runs op and returns the replica's live reads and the writes it
+// made.
+func (f *conditionPromotionFixture) counting(op func()) (replicaReads, writes int) {
+	readsBefore, writesBefore := f.replicaReads.Count(), f.writes.Count()
+	op()
+	return f.replicaReads.Count() - readsBefore, f.writes.Count() - writesBefore
+}
+
+// writesAtRest are the three writes, each named as the golden names it.
+func (f *conditionPromotionFixture) writesAtRest(tb testing.TB) map[string]func() {
+	return map[string]func(){
+		"gang-scheduling-condition": func() { f.writeGangSchedulingCondition(tb) },
+		"ready-timeout-condition":   func() { f.reportReadyTimeout(tb) },
+		"promotion":                 func() { f.promote(tb) },
+	}
+}
+
+// conditionPromotionSites is the order the golden's rows and the
+// benchmarks take.
+var conditionPromotionSites = []string{"gang-scheduling-condition", "ready-timeout-condition", "promotion"}
+
+// BenchmarkConditionWritesAndPromotionAtRest is the cost of each of the
+// three writes at the end of one pass over a replica at rest at fleet
+// size, with the replica's live reads it makes beside the time.
+func BenchmarkConditionWritesAndPromotionAtRest(b *testing.B) {
+	for _, shape := range statusPublicationShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newConditionPromotionFixture(b, shape)
+			ops := f.writesAtRest(b)
+			for _, site := range conditionPromotionSites {
+				op := ops[site]
+				b.Run(site, func(b *testing.B) {
+					b.ReportAllocs()
+					start := f.replicaReads.Count()
+					b.ResetTimer()
+					for b.Loop() {
+						op()
+					}
+					b.StopTimer()
+					b.ReportMetric(float64(f.replicaReads.Count()-start)/float64(b.N), "replica-reads/op")
+				})
+			}
+		})
+	}
+}
+
+// TestConditionWritesAndPromotionAtRestStayWithinBudget holds the three
+// writes beside the status write of one pass over a replica at rest, at
+// 1,000 and 4,000 single-pod Instances and at 160 gangs of eight, to the
+// recorded golden: the replica's live reads each makes exactly, and its
+// allocations and bytes within the tolerance. A condition the copy already
+// carries as asked, and a current revision the rows and the pods already
+// call for, write nothing.
+func TestConditionWritesAndPromotionAtRestStayWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "condition_promotion_allocations.json"), *updateConditionPromotionGoldens)
+	defer golden.Close()
+	for _, shape := range statusPublicationShapes() {
+		f := newConditionPromotionFixture(t, shape)
+		ops := f.writesAtRest(t)
+		for _, site := range conditionPromotionSites {
+			op := ops[site]
+			name := shape.name + "/" + site
+			replicaReads, writes := f.counting(op)
+			golden.CheckCount(name+"/replica-live-reads", int64(replicaReads))
+			if writes != 0 {
+				t.Errorf("%s: wrote %d times; a replica at rest is not written", name, writes)
+			}
+			golden.Check(name+"/allocations", op)
+			golden.CheckBytes(name+"/bytes", op)
+		}
+		if f.passCopy.Status.CurrentRevision != f.target.Name {
+			t.Errorf("%s: the copy names current revision %q after the promotion, want the target %q", shape.name, f.passCopy.Status.CurrentRevision, f.target.Name)
+		}
+	}
+}
+
+// Revision promotion uses the pods supplied to the pass.
+
+// promotionPicture is one end of a pass as the promotion finds it: the
+// stored status the pass's copy is decoded from, the Component's pods the
+// pass hands the promotion, and what the promotion must leave behind.
+type promotionPicture struct {
+	name   string
+	status func(*v1beta1.InferenceReplicaStatus)
+	pods   func(ir *v1beta1.InferenceReplica, pods []*corev1.Pod) []*corev1.Pod
+	// writes is how many status writes the promotion makes, current the
+	// revision it leaves stored, reopened whether the CurrentRevisionWithdrawn
+	// condition stands afterwards: the current revision cleared, the rollout
+	// open again.
+	writes   int
+	current  string
+	reopened bool
+}
+
+// promotionExtraPod is one more Running pod of the Component under index,
+// at ordinal, labelled with revision, with an address of its own.
+func promotionExtraPod(ir *v1beta1.InferenceReplica, index, ordinal int32, revision string) *corev1.Pod {
+	pod := podForIR(ir, index, string(v1beta1.RunnerNameDefault), ordinal, true, true)
+	labelRevision(pod, revision)
+	pod.Spec.NodeName = "node-0"
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.PodIP = fmt.Sprintf("10.9.%d.%d", index, ordinal)
+	return pod
+}
+
+// currentCleared is the status after the promotion cleared the current
+// revision: no current revision, the update revision still named and the
+// CurrentRevisionWithdrawn condition standing, recorded as a pass records it.
+func currentCleared(st *v1beta1.InferenceReplicaStatus) {
+	st.CurrentRevision = ""
+	recordCurrentRevisionWithdrawal(st, "", promotionTarget, publicationClock)
+}
+
+// rowFailed puts the row at index in Failed with no attempt open on it: a
+// spent attempt, which leaves the Instance's pods to decide its revision.
+func rowFailed(index int) func(*v1beta1.InferenceReplicaStatus) {
+	return func(st *v1beta1.InferenceReplicaStatus) {
+		st.InstanceStatuses[index].Phase = v1beta1.OMENativeInstanceFailed
+	}
+}
+
+// promotionTarget and promotionOther are the spec target of the pictures
+// and the other revision a pod may carry.
+const promotionTarget, promotionOther = irstatustest.Revision, irstatustest.OtherRevision
+
+// promotionPictures are the pictures of TestPromotionDecidesTheCurrentRevisionOverThePodsItIsHanded.
+func promotionPictures() []promotionPicture {
+	same := func(*v1beta1.InferenceReplicaStatus) {}
+	asTheyAre := func(_ *v1beta1.InferenceReplica, pods []*corev1.Pod) []*corev1.Pod { return pods }
+	podOnOther := func(index int) func(*v1beta1.InferenceReplica, []*corev1.Pod) []*corev1.Pod {
+		return func(_ *v1beta1.InferenceReplica, pods []*corev1.Pod) []*corev1.Pod {
+			labelRevision(pods[index], promotionOther)
+			return pods
+		}
+	}
+	failedThenCleared := func(st *v1beta1.InferenceReplicaStatus) {
+		rowFailed(3)(st)
+		currentCleared(st)
+	}
+	return []promotionPicture{
+		{"every Instance Ready on the target with every pod labelled with it: nothing is written",
+			same, asTheyAre, 0, promotionTarget, false},
+		{"a pod labelled with another revision under a Ready Instance changes nothing: complete rows decide alone",
+			same, podOnOther(2), 0, promotionTarget, false},
+		{"an Instance under repair whose live pod carries another revision clears the current revision",
+			rowRepairing(3), podOnOther(3), 1, "", true},
+		{"an Instance under repair whose live pod carries the target keeps the current revision",
+			rowRepairing(3), asTheyAre, 0, promotionTarget, false},
+		{"a pod of another revision that has finished decides nothing",
+			rowRepairing(3),
+			func(_ *v1beta1.InferenceReplica, pods []*corev1.Pod) []*corev1.Pod {
+				labelRevision(pods[3], promotionOther)
+				pods[3].Status.Phase = corev1.PodSucceeded
+				return pods
+			}, 0, promotionTarget, false},
+		{"a pod without a revision label leaves the row's recorded revision to decide",
+			rowRepairing(3),
+			func(_ *v1beta1.InferenceReplica, pods []*corev1.Pod) []*corev1.Pod {
+				delete(pods[3].Labels, query.LabelRevisionHash)
+				return pods
+			}, 0, promotionTarget, false},
+		{"one pod of an Instance on another revision is enough: the first of two",
+			rowRepairing(3),
+			func(ir *v1beta1.InferenceReplica, pods []*corev1.Pod) []*corev1.Pod {
+				labelRevision(pods[3], promotionOther)
+				return append(pods, promotionExtraPod(ir, 3, 1, promotionTarget))
+			}, 1, "", true},
+		{"one pod of an Instance on another revision is enough: the second of two",
+			rowRepairing(3),
+			func(ir *v1beta1.InferenceReplica, pods []*corev1.Pod) []*corev1.Pod {
+				return append(pods, promotionExtraPod(ir, 3, 1, promotionOther))
+			}, 1, "", true},
+		{"a live pod of another revision under an index with no row clears the current revision",
+			rowRepairing(3),
+			func(ir *v1beta1.InferenceReplica, pods []*corev1.Pod) []*corev1.Pod {
+				return append(pods, promotionExtraPod(ir, 9, 0, promotionOther))
+			}, 1, "", true},
+		{"a cleared current revision comes back once every Instance is Ready on it, whatever its pods carry",
+			currentCleared, podOnOther(2), 1, promotionTarget, false},
+		{"the restore waits while a Failed Instance's live pod still carries another revision",
+			failedThenCleared, podOnOther(3), 0, "", true},
+		{"the restore lands once that Instance's pod carries the cleared revision",
+			failedThenCleared, asTheyAre, 1, promotionTarget, false},
+	}
+}
+
+// checkPromotionPicture stores the picture's replica and builds its pods,
+// runs the pass's promotion over the pods bucketed by Instance and holds
+// what it leaves behind: the write count, the stored revision pair, the
+// CurrentRevisionWithdrawn condition and the mirror onto the pass's copy.
+func checkPromotionPicture(t *testing.T, pic promotionPicture) {
+	t.Helper()
+	shape := publicationShape{name: "readySince/8", instances: 8}
+	ir := publicationReplica(shape)
+	pic.status(&ir.Status)
+	pods := pic.pods(ir, publicationPods(ir, shape.instances))
+	f := buildPublicationFixture(t, pic.name, ir, pods)
+	before := f.writes.Count()
+	ended, _, err := f.pass.promoteCurrentRevision(context.Background(), nil, query.BucketPodsByInstanceIdx(pods))
+	if ended || err != nil {
+		t.Fatalf("promoteCurrentRevision: ended=%t err=%v", ended, err)
+	}
+	if writes := f.writes.Count() - before; writes != pic.writes {
+		t.Errorf("the promotion wrote %d times, want %d", writes, pic.writes)
+	}
+	stored := f.storedStatus(t)
+	if stored.CurrentRevision != pic.current || stored.UpdateRevision != promotionTarget {
+		t.Errorf("stored revision pair current=%q update=%q, want current=%q update=%q", stored.CurrentRevision, stored.UpdateRevision, pic.current, promotionTarget)
+	}
+	if reopened := apimeta.IsStatusConditionTrue(stored.Conditions, InferenceReplicaConditionCurrentRevisionWithdrawn); reopened != pic.reopened {
+		t.Errorf("the CurrentRevisionWithdrawn condition stands: %t, want %t", reopened, pic.reopened)
+	}
+	if f.pass.ir.Status.CurrentRevision != pic.current {
+		t.Errorf("the pass's copy names current=%q after the promotion, want %q: a committed write is mirrored onto the copy", f.pass.ir.Status.CurrentRevision, pic.current)
+	}
+}
+
+// TestPromotionDecidesTheCurrentRevisionOverThePodsItIsHanded holds what the
+// end of a pass writes as the current revision, from the rows and the pods
+// the pass hands it. Eight single-pod Instances, the stored current and
+// update revision both the spec target. Rows that read complete decide on
+// their own: every Instance Ready on the target promotes or keeps the
+// target whatever label a pod carries. Where the rows do not decide, the
+// pods do: a live pod carrying another revision under an Instance whose
+// repair is in flight, or under an index with no row, clears the current
+// revision; a finished pod and a pod without a revision label decide
+// nothing; one pod of an Instance on another revision is enough; a
+// cleared current revision waits for a Failed Instance's pod to carry it
+// again and comes back once it does.
+func TestPromotionDecidesTheCurrentRevisionOverThePodsItIsHanded(t *testing.T) {
+	for _, pic := range promotionPictures() {
+		t.Run(pic.name, func(t *testing.T) { checkPromotionPicture(t, pic) })
+	}
+}
+
+// A settled status can be published from the replica already read by the pass.
+
+var updateCopyPathGoldens = flag.Bool("update-copy-path", false, "re-record testdata/copy_path_allocations.json from this run")
+
+// copyPathFixture is the status write's decision on the pass's copy: the
+// resting replica's copy and the publication the write builds over its
+// pods.
+type copyPathFixture struct {
+	*statusPublicationFixture
+	publication statusPublication
+}
+
+// newCopyPathFixture builds the resting replica the status write is
+// measured over and the publication input of one write.
+func newCopyPathFixture(tb testing.TB, shape statusPublicationShape) copyPathFixture {
+	tb.Helper()
+	f := newStatusPublicationFixture(tb, shape)
+	return copyPathFixture{statusPublicationFixture: f, publication: f.publicationInput(tb)}
+}
+
+// decide is the copy-path decision of one status write over the fixture's
+// copy; at rest it settles, so the copy is left at rest for the next call.
+func (f copyPathFixture) decide(tb testing.TB) bool {
+	tb.Helper()
+	_, settled, err := f.reconciler.publicationSettledOnCopy(f.passCopy, f.publication)
+	if err != nil {
+		tb.Fatalf("publicationSettledOnCopy: %v", err)
+	}
+	return settled
+}
+
+// BenchmarkPublicationCopyPathAtRest is the cost of the status write's
+// decision on the pass's copy over a replica at rest, per shape.
+func BenchmarkPublicationCopyPathAtRest(b *testing.B) {
+	for _, shape := range heldDeadlineShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newCopyPathFixture(b, shape)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				f.decide(b)
+			}
+		})
+	}
+}
+
+// TestPublicationCopyPathAtRestStaysWithinBudget holds the allocations and
+// the bytes of the status write's decision on the pass's copy over a
+// replica at rest, at 1,000 and 4,000 single-pod Instances and at 160 and
+// 500 gangs of eight and 1,725 gangs of two, to the recorded golden. The
+// decision settles at every shape: the replica is at rest, so the copy
+// already carries the status the write would publish, and the live object
+// is neither read nor written.
+func TestPublicationCopyPathAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "copy_path_allocations.json"), *updateCopyPathGoldens)
+	defer golden.Close()
+	for _, shape := range heldDeadlineShapes() {
+		f := newCopyPathFixture(t, shape)
+		readsBefore, writesBefore := f.replicaReads.Count(), f.writes.Count()
+		if !f.decide(t) {
+			t.Errorf("%s: the decision on the copy did not settle; the replica is at rest", shape.name)
+		}
+		if reads := f.replicaReads.Count() - readsBefore; reads != 0 {
+			t.Errorf("%s: the decision on the copy read the replica live %d times", shape.name, reads)
+		}
+		if writes := f.writes.Count() - writesBefore; writes != 0 {
+			t.Errorf("%s: the decision on the copy wrote %d times", shape.name, writes)
+		}
+		golden.Check(shape.name+"/allocations", func() { f.decide(t) })
+		golden.CheckBytes(shape.name+"/bytes", func() { f.decide(t) })
+	}
+}
+
+// publishedOnACopy is the status a full publication writes over a deep copy
+// of the replica, with the pod-derived fields cleared as the store holds
+// them: what the live path would write.
+func (f copyPathFixture) publishedOnACopy(tb testing.TB) *v1beta1.InferenceReplicaStatus {
+	tb.Helper()
+	full := f.passCopy.DeepCopy()
+	if _, _, err := f.reconciler.publish(full, f.publication); err != nil {
+		tb.Fatalf("publish: %v", err)
+	}
+	irstatus.ClearPodDerivedObservations(full.Status.InstanceStatuses)
+	return &full.Status
+}
+
+// A replica at rest settles on the copy, and the copy then carries what a
+// full publication would write: the same rows, counters, revision pair,
+// conditions and hold, with the publication's pod counters mirrored onto
+// the rows for the rest of the pass.
+func TestPublicationSettledOnCopy_ARestingReplicaSettlesAndMirrorsThePublication(t *testing.T) {
+	f := newCopyPathFixture(t, probeShape)
+	want := f.publishedOnACopy(t)
+	if !f.decide(t) {
+		t.Fatalf("the decision on the copy did not settle; the replica is at rest")
+	}
+	for _, row := range f.passCopy.Status.InstanceStatuses {
+		if row.ReadyPodCount != 1 || row.ServingPodCount != 1 || len(row.NodesOccupied) != 1 {
+			t.Errorf("Instance %d on the copy: readyPods=%d servingPods=%d nodes=%v; the publication's pod counters are mirrored onto the copy", row.Index, row.ReadyPodCount, row.ServingPodCount, row.NodesOccupied)
+		}
+	}
+	got := f.passCopy.Status.DeepCopy()
+	irstatus.ClearPodDerivedObservations(got.InstanceStatuses)
+	if !publishedStatusEqual(got, want) {
+		t.Errorf("the settled copy differs from a full publication:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// A row the publication would change calls for the live object: a pod out
+// of serving, which the publication reads as a Restarting row, and each
+// field the write sets on a row, moved on the copy alone, leave the
+// decision unsettled and the copy as it was. A pod-derived field is the
+// pass's view of its pods, never stored: it is cleared before the compare
+// and decides nothing.
+func TestPublicationSettledOnCopy_AChangedRowFieldCallsForTheLiveObject(t *testing.T) {
+	row := func(f copyPathFixture) *v1beta1.OMENativeInstanceStatus {
+		return &f.passCopy.Status.InstanceStatuses[2]
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(copyPathFixture)
+		settles bool
+	}{
+		{name: "phase, a pod out of serving", change: func(f copyPathFixture) { setServing(f.pods[2], false) }},
+		{name: "pod count", change: func(f copyPathFixture) { row(f).PodCount = 2 }},
+		{name: "serving pods", change: func(f copyPathFixture) { row(f).ServingPodCount = 0 }},
+		{name: "available pods", change: func(f copyPathFixture) { row(f).AvailablePodCount = 0 }},
+		{name: "admitted", change: func(f copyPathFixture) { row(f).Admitted = false }},
+		{name: "ready pods, cleared before the compare", change: func(f copyPathFixture) { row(f).ReadyPodCount = 1 }, settles: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCopyPathFixture(t, probeShape)
+			tc.change(f)
+			before := f.passCopy.Status.DeepCopy()
+			irstatus.ClearPodDerivedObservations(before.InstanceStatuses)
+			settled := f.decide(t)
+			if settled != tc.settles {
+				t.Fatalf("settled = %v, want %v", settled, tc.settles)
+			}
+			if tc.settles {
+				return
+			}
+			if !publishedStatusEqual(&f.passCopy.Status, before) {
+				t.Errorf("the copy changed although the decision left it to the live object:\n got %+v\nwant %+v", f.passCopy.Status, *before)
+			}
+		})
+	}
+}
+
+// A field beside the rows the publication would change calls for the live
+// object as well, and the copy keeps what it had: a counter, the revision
+// pair and a condition.
+func TestPublicationSettledOnCopy_AChangedFieldBesideTheRowsCallsForTheLiveObject(t *testing.T) {
+	for name, change := range map[string]func(*v1beta1.InferenceReplicaStatus){
+		"a counter":           func(s *v1beta1.InferenceReplicaStatus) { s.ReadyReplicas = 0 },
+		"the update revision": func(s *v1beta1.InferenceReplicaStatus) { s.UpdateRevision = "another-revision" },
+		"a condition": func(s *v1beta1.InferenceReplicaStatus) {
+			for i := range s.Conditions {
+				if s.Conditions[i].Type == InferenceReplicaConditionReady {
+					s.Conditions[i].Status = metav1.ConditionFalse
+					s.Conditions[i].Reason = "Probe"
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCopyPathFixture(t, probeShape)
+			change(&f.passCopy.Status)
+			before := f.passCopy.Status.DeepCopy()
+			irstatus.ClearPodDerivedObservations(before.InstanceStatuses)
+			if f.decide(t) {
+				t.Errorf("the decision settled although the publication changes %s", name)
+			}
+			if !publishedStatusEqual(&f.passCopy.Status, before) {
+				t.Errorf("the copy changed although the decision left it to the live object:\n got %+v\nwant %+v", f.passCopy.Status, *before)
+			}
+		})
+	}
+}
+
+// A replica with no revision target recomputes its conditions on the copy
+// of the copy alone: a condition the publication would change calls for
+// the live object and the copy keeps what it had. With a target, the
+// rewrite of the current-revision condition copies the conditions on the
+// way; without one, only the trial's own copy keeps the write off the copy.
+func TestPublicationSettledOnCopy_AConditionChangeWithNoTargetLeavesTheCopyAsItWas(t *testing.T) {
+	f := newCopyPathFixture(t, probeShape)
+	f.publication.target = nil
+	for i := range f.passCopy.Status.Conditions {
+		if f.passCopy.Status.Conditions[i].Type == InferenceReplicaConditionReady {
+			f.passCopy.Status.Conditions[i].Status = metav1.ConditionFalse
+			f.passCopy.Status.Conditions[i].Reason = "Probe"
+		}
+	}
+	before := f.passCopy.Status.DeepCopy()
+	irstatus.ClearPodDerivedObservations(before.InstanceStatuses)
+	if f.decide(t) {
+		t.Errorf("the decision settled although the publication changes the Ready condition")
+	}
+	if !publishedStatusEqual(&f.passCopy.Status, before) {
+		t.Errorf("the copy changed although the decision left it to the live object:\n got %+v\nwant %+v", f.passCopy.Status.Conditions, before.Conditions)
+	}
+}
+
+// Settled rows agree with the status a write would publish.
+
+// writePublicationOverACopy is the status write's row write as a reading
+// of every row: each row's publication entry written onto a deep copy of
+// the row, the pod-derived fields among them, and the three pod-derived
+// fields cleared as the store never holds them. The copy is what the write
+// would store; compared with the row it came from, it says whether the row
+// moves.
+func writePublicationOverACopy(rows []v1beta1.OMENativeInstanceStatus, publication []workloadtypes.InstanceStatus) []v1beta1.OMENativeInstanceStatus {
+	copied := make([]v1beta1.OMENativeInstanceStatus, len(rows))
+	for i := range rows {
+		copied[i] = *rows[i].DeepCopy()
+		row := &copied[i]
+		row.Phase = v1beta1convert.InstancePhaseFromWorkload(publication[i].Phase)
+		row.PodCount = publication[i].PodCount
+		row.ReadyPodCount = publication[i].ReadyPodCount
+		row.ServingPodCount = publication[i].ServingPodCount
+		row.AvailablePodCount = publication[i].AvailablePodCount
+		row.ScheduledPodCount = publication[i].ScheduledPodCount
+		row.Admitted = publication[i].Admitted
+		row.NodesOccupied = publication[i].NodesOccupied
+	}
+	irstatus.ClearPodDerivedObservations(copied)
+	return copied
+}
+
+// randomPublishedRows draws up to six rows with every field random, each
+// with a publication entry: half the entries carry the row's five published
+// values, so the settled answer is reached as often as the unsettled one;
+// the three pod-derived fields are cleared on most rows and set on some,
+// and the entries carry pod-derived values of their own.
+func randomPublishedRows(r *rand.Rand, now time.Time) ([]v1beta1.OMENativeInstanceStatus, []workloadtypes.InstanceStatus) {
+	phases := []v1beta1.OMENativeInstancePhase{"", v1beta1.OMENativeInstancePending, v1beta1.OMENativeInstanceCreating,
+		v1beta1.OMENativeInstanceReady, v1beta1.OMENativeInstanceUpdating, v1beta1.OMENativeInstanceRestarting,
+		v1beta1.OMENativeInstanceMigrating, v1beta1.OMENativeInstanceFailed, v1beta1.OMENativeInstanceDeleting}
+	enginePhases := []workloadtypes.InstancePhase{workloadtypes.InstancePhaseEmpty, workloadtypes.InstancePhasePending,
+		workloadtypes.InstancePhaseCreating, workloadtypes.InstancePhaseReady, workloadtypes.InstancePhaseUpdating,
+		workloadtypes.InstancePhaseRestarting, workloadtypes.InstancePhaseMigrating, workloadtypes.InstancePhaseFailed,
+		workloadtypes.InstancePhaseDeleting}
+	revisions := []string{"", "rev-a", "rev-b"}
+	nodes := func() []string { return [][]string{nil, {}, {"node-1"}}[r.IntN(3)] }
+	at := metav1.NewTime(now)
+	count := r.IntN(7)
+	rows := make([]v1beta1.OMENativeInstanceStatus, count)
+	publication := make([]workloadtypes.InstanceStatus, count)
+	for i := range rows {
+		row := v1beta1.OMENativeInstanceStatus{
+			Index: int32(i), Incarnation: int64(r.IntN(3)), Phase: phases[r.IntN(len(phases))],
+			RunningRevision: revisions[r.IntN(3)], TargetRevision: revisions[r.IntN(3)],
+			PodCount: int32(r.IntN(4)), ServingPodCount: int32(r.IntN(4)), AvailablePodCount: int32(r.IntN(4)),
+			Admitted: r.IntN(2) == 0, ActiveOrdinal: int32(r.IntN(2)),
+		}
+		if r.IntN(5) == 0 {
+			row.ReadyPodCount, row.ScheduledPodCount, row.NodesOccupied = int32(r.IntN(3)), int32(r.IntN(3)), nodes()
+		}
+		if r.IntN(2) == 0 {
+			row.ReadySince = &at
+		}
+		if r.IntN(3) == 0 {
+			row.Operation = &v1beta1.InstanceOperation{Type: v1beta1.InstanceOperationUpdate, Step: "Surge", StartedAt: at}
+		}
+		if r.IntN(4) == 0 {
+			row.LastFailure = &v1beta1.InstanceTermination{Reason: "OOMKilled", Time: at}
+		}
+		if r.IntN(3) == 0 {
+			row.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, LastTransitionTime: at}}
+		}
+		if r.IntN(3) == 0 {
+			row.Announced = []string{"engine-0"}
+		}
+		rows[i] = row
+		entry := workloadtypes.InstanceStatus{
+			Index: row.Index, Phase: enginePhases[r.IntN(len(enginePhases))],
+			PodCount: int32(r.IntN(4)), ServingPodCount: int32(r.IntN(4)), AvailablePodCount: int32(r.IntN(4)),
+			ReadyPodCount: int32(r.IntN(3)), ScheduledPodCount: int32(r.IntN(3)), Admitted: r.IntN(2) == 0, NodesOccupied: nodes(),
+		}
+		if r.IntN(2) == 0 {
+			entry.Phase = v1beta1convert.InstancePhaseToWorkload(row.Phase)
+			entry.PodCount, entry.ServingPodCount, entry.AvailablePodCount, entry.Admitted = row.PodCount, row.ServingPodCount, row.AvailablePodCount, row.Admitted
+		}
+		publication[i] = entry
+	}
+	return rows, publication
+}
+
+// The in-place reading of the rows agrees with the write over a copy of
+// every row: over generated rows and publications, publishedRowsSettled
+// answers what comparing each row with its publication written onto a
+// deep copy answers, under the compare the status write uses. The cases
+// reach rows that settle, rows that move in a published field, and rows
+// that move only because a pod-derived field is set on the copy's side.
+func TestPublishedRowsSettled_AgreesWithTheWriteOverACopyOfEveryRow(t *testing.T) {
+	const cases = 300000
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	r := rand.New(rand.NewPCG(22, 18))
+	reached := map[string]int{}
+	for n := 0; n < cases; n++ {
+		rows, publication := randomPublishedRows(r, now)
+		written := writePublicationOverACopy(rows, publication)
+		want := instanceStatusesEqual(rows, written)
+		got := publishedRowsSettled(rows, publication)
+		if got != want {
+			t.Fatalf("case %d: publishedRowsSettled() = %v, the write over a copy says %v\nrows %+v\npublication %+v", n, got, want, rows, publication)
+		}
+		switch {
+		case want:
+			reached["settled"]++
+		case publishedFieldsMatch(rows, publication):
+			reached["moved by a pod-derived field alone"]++
+		default:
+			reached["moved in a published field"]++
+		}
+		if len(rows) == 0 {
+			reached["no rows"]++
+		}
+	}
+	for _, outcome := range []string{"settled", "moved in a published field", "moved by a pod-derived field alone", "no rows"} {
+		if reached[outcome] == 0 {
+			t.Errorf("no generated case reached %q; the generator is too narrow", outcome)
+		}
+	}
+	t.Logf("%d cases: %v", cases, reached)
+}
+
+// publishedFieldsMatch reports whether every row carries its entry's five
+// published values, whatever its pod-derived fields hold.
+func publishedFieldsMatch(rows []v1beta1.OMENativeInstanceStatus, publication []workloadtypes.InstanceStatus) bool {
+	for i := range rows {
+		row, published := &rows[i], &publication[i]
+		if row.Phase != v1beta1convert.InstancePhaseFromWorkload(published.Phase) || row.PodCount != published.PodCount ||
+			row.ServingPodCount != published.ServingPodCount || row.AvailablePodCount != published.AvailablePodCount || row.Admitted != published.Admitted {
+			return false
+		}
+	}
+	return true
+}
+
+// The row write and the in-place reading agree on the same rows after the
+// write: once a publication is written over rows, the rows are settled
+// against it, and a second write changes nothing.
+func TestPublishRows_LeavesTheRowsSettledAgainstThePublication(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	r := rand.New(rand.NewPCG(22, 19))
+	for n := 0; n < 20000; n++ {
+		rows, publication := randomPublishedRows(r, now)
+		publishRows(rows, publication)
+		if !publishedRowsSettled(rows, publication) {
+			t.Fatalf("case %d: rows just written are not settled against their publication\nrows %+v\npublication %+v", n, rows, publication)
+		}
+		again := writePublicationOverACopy(rows, publication)
+		if !instanceStatusesEqual(rows, again) {
+			t.Fatalf("case %d: a second write changes the rows: %s", n, fmt.Sprintf("%+v vs %+v", rows, again))
+		}
+	}
+}
+
+// Instance counters and node lists match their source rows.
+
+// mirrorRow is one stored row of a picture: an admitted row on a revision of
+// its own, so the fields the mirror leaves alone are visible, with its five
+// pod counters counting up from base and the node list it carries.
+func mirrorRow(index int32, phase v1beta1.OMENativeInstancePhase, base int32, nodes ...string) v1beta1.OMENativeInstanceStatus {
+	return v1beta1.OMENativeInstanceStatus{
+		Index: index, Incarnation: 2, Phase: phase, RunningRevision: fmt.Sprintf("rev-%d", index), Admitted: true,
+		PodCount: base, ReadyPodCount: base + 1, ServingPodCount: base + 2, ScheduledPodCount: base + 3, AvailablePodCount: base + 4,
+		NodesOccupied: nodes,
+	}
+}
+
+// mirrorEntry is one publication entry of a picture, its five pod counters
+// counting up from base.
+func mirrorEntry(index int32, phase workloadtypes.InstancePhase, base int32, nodes []string) workloadtypes.InstanceStatus {
+	return workloadtypes.InstanceStatus{
+		Index: index, Phase: phase,
+		PodCount: base, ReadyPodCount: base + 1, ServingPodCount: base + 2, ScheduledPodCount: base + 3, AvailablePodCount: base + 4,
+		NodesOccupied: nodes,
+	}
+}
+
+// mirrorPicture is one picture of the mirror: the rows the pass's copy
+// holds, the publication the status write computed, and the rows after the
+// mirror.
+type mirrorPicture struct {
+	name        string
+	rows        []v1beta1.OMENativeInstanceStatus
+	publication []workloadtypes.InstanceStatus
+	want        []v1beta1.OMENativeInstanceStatus
+}
+
+func mirrorPictures() []mirrorPicture {
+	ready, restarting := v1beta1.OMENativeInstanceReady, v1beta1.OMENativeInstanceRestarting
+	wReady, wRestarting, wPending := workloadtypes.InstancePhaseReady, workloadtypes.InstancePhaseRestarting, workloadtypes.InstancePhasePending
+	return []mirrorPicture{
+		{
+			name: "a publication built from the rows lists the same Instances in the same order; each row takes the entry at its position",
+			rows: []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10), mirrorRow(1, ready, 20), mirrorRow(2, ready, 30)},
+			publication: []workloadtypes.InstanceStatus{
+				mirrorEntry(0, wReady, 1, []string{"node-a"}), mirrorEntry(1, wRestarting, 2, []string{"node-b", "node-c"}), mirrorEntry(2, wPending, 3, nil)},
+			want: []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 1, "node-a"), mirrorRow(1, restarting, 2, "node-b", "node-c"), mirrorRow(2, v1beta1.OMENativeInstancePending, 3)},
+		},
+		{
+			name:        "a row the publication leaves out keeps its phase, counters and nodes",
+			rows:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10, "old"), mirrorRow(1, ready, 20, "old"), mirrorRow(2, ready, 30, "old")},
+			publication: []workloadtypes.InstanceStatus{mirrorEntry(0, wReady, 1, []string{"node-a"}), mirrorEntry(2, wReady, 3, []string{"node-c"})},
+			want:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 1, "node-a"), mirrorRow(1, ready, 20, "old"), mirrorRow(2, ready, 3, "node-c")},
+		},
+		{
+			name:        "an entry of an Instance with no row is ignored",
+			rows:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10), mirrorRow(1, ready, 20)},
+			publication: []workloadtypes.InstanceStatus{mirrorEntry(0, wReady, 1, nil), mirrorEntry(1, wReady, 2, nil), mirrorEntry(7, wReady, 3, []string{"node-x"})},
+			want:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 1), mirrorRow(1, ready, 2)},
+		},
+		{
+			name:        "rows in another order than an ascending publication each take the entry of their own Instance",
+			rows:        []v1beta1.OMENativeInstanceStatus{mirrorRow(2, ready, 30), mirrorRow(0, ready, 10), mirrorRow(1, ready, 20)},
+			publication: []workloadtypes.InstanceStatus{mirrorEntry(0, wReady, 1, []string{"node-a"}), mirrorEntry(1, wReady, 2, []string{"node-b"}), mirrorEntry(2, wReady, 3, []string{"node-c"})},
+			want:        []v1beta1.OMENativeInstanceStatus{mirrorRow(2, ready, 3, "node-c"), mirrorRow(0, ready, 1, "node-a"), mirrorRow(1, ready, 2, "node-b")},
+		},
+		{
+			name:        "a publication out of index order is read by Instance",
+			rows:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10), mirrorRow(1, ready, 20), mirrorRow(2, ready, 30)},
+			publication: []workloadtypes.InstanceStatus{mirrorEntry(2, wReady, 3, []string{"node-c"}), mirrorEntry(0, wReady, 1, []string{"node-a"}), mirrorEntry(1, wReady, 2, nil)},
+			want:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 1, "node-a"), mirrorRow(1, ready, 2), mirrorRow(2, ready, 3, "node-c")},
+		},
+		{
+			name:        "the last entry of a repeated Instance wins",
+			rows:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10), mirrorRow(1, ready, 20)},
+			publication: []workloadtypes.InstanceStatus{mirrorEntry(0, wReady, 1, nil), mirrorEntry(1, wReady, 2, []string{"first"}), mirrorEntry(1, wRestarting, 5, []string{"last"})},
+			want:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 1), mirrorRow(1, restarting, 5, "last")},
+		},
+		{
+			name:        "a repeated Instance among rows aligned with repeated entries: every row of it takes the last entry",
+			rows:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10), mirrorRow(1, ready, 20), mirrorRow(1, ready, 30)},
+			publication: []workloadtypes.InstanceStatus{mirrorEntry(0, wReady, 1, nil), mirrorEntry(1, wReady, 2, []string{"first"}), mirrorEntry(1, wPending, 5, []string{"last"})},
+			want:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 1), mirrorRow(1, v1beta1.OMENativeInstancePending, 5, "last"), mirrorRow(1, v1beta1.OMENativeInstancePending, 5, "last")},
+		},
+		{
+			name:        "an entry with no node list clears the row's, an empty list too",
+			rows:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10, "old-a"), mirrorRow(1, ready, 20, "old-b")},
+			publication: []workloadtypes.InstanceStatus{mirrorEntry(0, wReady, 1, nil), mirrorEntry(1, wReady, 2, []string{})},
+			want:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 1), mirrorRow(1, ready, 2)},
+		},
+		{
+			name:        "an empty publication mirrors nothing",
+			rows:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10, "old")},
+			publication: nil,
+			want:        []v1beta1.OMENativeInstanceStatus{mirrorRow(0, ready, 10, "old")},
+		},
+	}
+}
+
+// Each picture of the mirror reads as spelled: a row takes the phase and the
+// five pod counters of its Instance's entry, the last one when the Instance
+// repeats, and the entry's node list as a list of its own; a row with no
+// entry keeps what it had, and nothing else on a row moves.
+func TestMirrorInstanceCounters_OnEveryPicture(t *testing.T) {
+	for _, picture := range mirrorPictures() {
+		t.Run(picture.name, func(t *testing.T) {
+			status := &v1beta1.InferenceReplicaStatus{InstanceStatuses: slices.Clone(picture.rows)}
+			mirrorInstanceCounters(status, picture.publication)
+			if !reflect.DeepEqual(status.InstanceStatuses, picture.want) {
+				t.Errorf("rows after the mirror:\n got %+v\nwant %+v", status.InstanceStatuses, picture.want)
+			}
+		})
+	}
+}
+
+// A row's node list is the row's own: neither the publication's list nor a
+// neighbour row's. Writing through the publication after the mirror and
+// growing one row's list leave every other list as it was.
+func TestMirrorInstanceCounters_MirroredNodeListsAreTheRowsOwn(t *testing.T) {
+	status := &v1beta1.InferenceReplicaStatus{InstanceStatuses: []v1beta1.OMENativeInstanceStatus{
+		mirrorRow(0, v1beta1.OMENativeInstanceReady, 10), mirrorRow(1, v1beta1.OMENativeInstanceReady, 20), mirrorRow(2, v1beta1.OMENativeInstanceReady, 30)}}
+	publication := []workloadtypes.InstanceStatus{
+		mirrorEntry(0, workloadtypes.InstancePhaseReady, 1, []string{"node-a"}),
+		mirrorEntry(1, workloadtypes.InstancePhaseReady, 2, []string{"node-b", "node-c"}),
+		mirrorEntry(2, workloadtypes.InstancePhaseReady, 3, []string{"node-d"}),
+	}
+	mirrorInstanceCounters(status, publication)
+	rows := status.InstanceStatuses
+	for i := range publication {
+		if &rows[i].NodesOccupied[0] == &publication[i].NodesOccupied[0] {
+			t.Errorf("Instance %d: the row's node list is the publication's list", i)
+		}
+		publication[i].NodesOccupied[0] = "changed"
+	}
+	rows[0].NodesOccupied = append(rows[0].NodesOccupied, "grown")
+	rows[1].NodesOccupied = append(rows[1].NodesOccupied, "grown")
+	want := [][]string{{"node-a", "grown"}, {"node-b", "node-c", "grown"}, {"node-d"}}
+	for i := range rows {
+		if !slices.Equal(rows[i].NodesOccupied, want[i]) {
+			t.Errorf("Instance %d: nodes = %v, want %v", i, rows[i].NodesOccupied, want[i])
+		}
+	}
+}
+
+// A nil status mirrors nothing and does not fail.
+func TestMirrorInstanceCounters_NoStatusMirrorsNothing(t *testing.T) {
+	mirrorInstanceCounters(nil, []workloadtypes.InstanceStatus{mirrorEntry(0, workloadtypes.InstancePhaseReady, 1, []string{"node-a"})})
+}
+
+// lastEntryOf is the entry of an Instance in a publication, the last one
+// when the Instance repeats.
+func lastEntryOf(publication []workloadtypes.InstanceStatus, index int32) (workloadtypes.InstanceStatus, bool) {
+	for i := len(publication) - 1; i >= 0; i-- {
+		if publication[i].Index == index {
+			return publication[i], true
+		}
+	}
+	return workloadtypes.InstanceStatus{}, false
+}
+
+// mirroredRow is a row after the mirror, spelled field by field: the
+// entry's phase and five pod counters, and a copy of its node list, none
+// when it has none.
+func mirroredRow(row v1beta1.OMENativeInstanceStatus, entry workloadtypes.InstanceStatus) v1beta1.OMENativeInstanceStatus {
+	row.Phase = v1beta1convert.InstancePhaseFromWorkload(entry.Phase)
+	row.PodCount, row.ReadyPodCount, row.ServingPodCount = entry.PodCount, entry.ReadyPodCount, entry.ServingPodCount
+	row.ScheduledPodCount, row.AvailablePodCount = entry.ScheduledPodCount, entry.AvailablePodCount
+	row.NodesOccupied = nil
+	if len(entry.NodesOccupied) > 0 {
+		row.NodesOccupied = slices.Clone(entry.NodesOccupied)
+	}
+	return row
+}
+
+// mirrorDraw is one random picture of the mirror: rows in ascending,
+// shuffled or repeating index order, and a publication built from them with
+// entries dropped, added, repeated or shuffled.
+type mirrorDraw struct {
+	rows        []v1beta1.OMENativeInstanceStatus
+	publication []workloadtypes.InstanceStatus
+}
+
+func drawMirrorPicture(r *rand.Rand) mirrorDraw {
+	phases := []workloadtypes.InstancePhase{workloadtypes.InstancePhasePending, workloadtypes.InstancePhaseReady,
+		workloadtypes.InstancePhaseRestarting, workloadtypes.InstancePhaseUpdating, workloadtypes.InstancePhaseDeleting, workloadtypes.InstancePhaseFailed}
+	nodes := func() []string {
+		switch r.IntN(10) {
+		case 0, 1, 2:
+			return nil
+		case 3:
+			return []string{}
+		}
+		out := make([]string, 1+r.IntN(3))
+		for i := range out {
+			out[i] = fmt.Sprintf("node-%d", r.IntN(6))
+		}
+		return out
+	}
+	indexes := r.Perm(16)[:r.IntN(13)]
+	switch r.IntN(4) {
+	case 0, 1:
+		slices.Sort(indexes)
+	case 2:
+		if len(indexes) > 1 {
+			indexes = append(indexes, indexes[r.IntN(len(indexes))])
+		}
+	}
+	var draw mirrorDraw
+	for _, index := range indexes {
+		draw.rows = append(draw.rows, mirrorRow(int32(index), v1beta1.OMENativeInstancePhase(v1beta1convert.InstancePhaseFromWorkload(phases[r.IntN(len(phases))])), int32(r.IntN(9)), nodes()...))
+		draw.publication = append(draw.publication, mirrorEntry(int32(index), phases[r.IntN(len(phases))], int32(r.IntN(9)), nodes()))
+	}
+	switch r.IntN(5) {
+	case 0:
+		draw.publication = slices.DeleteFunc(draw.publication, func(workloadtypes.InstanceStatus) bool { return r.IntN(3) == 0 })
+	case 1:
+		draw.publication = append(draw.publication, mirrorEntry(int32(16+r.IntN(4)), phases[r.IntN(len(phases))], int32(r.IntN(9)), nodes()))
+	case 2:
+		if len(draw.publication) > 0 {
+			draw.publication = append(draw.publication, mirrorEntry(draw.publication[r.IntN(len(draw.publication))].Index, phases[r.IntN(len(phases))], int32(r.IntN(9)), nodes()))
+		}
+	case 3:
+		r.Shuffle(len(draw.publication), func(i, j int) { draw.publication[i], draw.publication[j] = draw.publication[j], draw.publication[i] })
+	}
+	return draw
+}
+
+// Over random pictures the mirror agrees, row by row, with the mirror
+// spelled field by field through the last entry of each Instance, and keeps
+// agreeing after the publication's node lists are written through.
+func TestMirrorInstanceCounters_AgreesWithTheSpelledMirrorOnRandomPictures(t *testing.T) {
+	r := rand.New(rand.NewPCG(33, 1108))
+	for draw := 0; draw < 20000; draw++ {
+		picture := drawMirrorPicture(r)
+		want := slices.Clone(picture.rows)
+		for i := range want {
+			if entry, found := lastEntryOf(picture.publication, want[i].Index); found {
+				want[i] = mirroredRow(want[i], entry)
+			}
+		}
+		status := &v1beta1.InferenceReplicaStatus{InstanceStatuses: slices.Clone(picture.rows)}
+		mirrorInstanceCounters(status, picture.publication)
+		if !reflect.DeepEqual(status.InstanceStatuses, want) {
+			t.Fatalf("draw %d: rows after the mirror:\n got %+v\nwant %+v\npublication %+v", draw, status.InstanceStatuses, want, picture.publication)
+		}
+		for i := range picture.publication {
+			for j := range picture.publication[i].NodesOccupied {
+				picture.publication[i].NodesOccupied[j] = "written-through"
+			}
+		}
+		if !reflect.DeepEqual(status.InstanceStatuses, want) {
+			t.Fatalf("draw %d: a row's node list changed when the publication's was written through:\n got %+v\nwant %+v", draw, status.InstanceStatuses, want)
+		}
+	}
+}
+
+// Copying counters for a settled replica stays within the measured limits.
+
+var updateCounterMirrorGoldens = flag.Bool("update-counter-mirror", false, "re-record testdata/counter_mirror_allocations.json from this run")
+
+// counterMirrorFixture is the mirror's input at the end of one status write
+// over a replica at rest: the pass's copy of the replica and the publication
+// the write computed over its pods.
+type counterMirrorFixture struct {
+	passCopy    *v1beta1.InferenceReplica
+	publication []workloadtypes.InstanceStatus
+}
+
+// newCounterMirrorFixture builds the resting replica the status write is
+// measured over and computes the publication of one write over it.
+func newCounterMirrorFixture(tb testing.TB, shape statusPublicationShape) counterMirrorFixture {
+	tb.Helper()
+	f := newCopyPathFixture(tb, shape)
+	publication, _, err := f.reconciler.computePublication(f.passCopy, f.publication)
+	if err != nil {
+		tb.Fatalf("computePublication: %v", err)
+	}
+	return counterMirrorFixture{passCopy: f.passCopy, publication: publication}
+}
+
+// run is the mirror of one status write over the fixture: the publication's
+// phase and pod counters onto the rows of the pass's copy.
+func (f counterMirrorFixture) run() {
+	mirrorInstanceCounters(&f.passCopy.Status, f.publication)
+}
+
+// BenchmarkCounterMirrorAtRest is the cost of mirroring the publication's
+// counters onto the pass's copy over a replica at rest, per shape.
+func BenchmarkCounterMirrorAtRest(b *testing.B) {
+	for _, shape := range heldDeadlineShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newCounterMirrorFixture(b, shape)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				f.run()
+			}
+		})
+	}
+}
+
+// TestCounterMirrorAtRestStaysWithinBudget holds the allocations and the
+// bytes of the mirror over a replica at rest, at 1,000 and 4,000 single-pod
+// Instances and at 160 and 500 gangs of eight and 1,725 gangs of two, to the
+// recorded golden. At rest the publication lists the copy's Instances in the
+// copy's order, and every row carries its entry's counters once mirrored.
+func TestCounterMirrorAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "counter_mirror_allocations.json"), *updateCounterMirrorGoldens)
+	defer golden.Close()
+	for _, shape := range heldDeadlineShapes() {
+		f := newCounterMirrorFixture(t, shape)
+		rows := f.passCopy.Status.InstanceStatuses
+		if len(rows) != len(f.publication) {
+			t.Fatalf("%s: %d rows and %d publication entries; a publication built from the rows has one entry per row", shape.name, len(rows), len(f.publication))
+		}
+		for i := range rows {
+			if rows[i].Index != f.publication[i].Index {
+				t.Fatalf("%s: row %d is Instance %d and its publication entry Instance %d; a publication built from the rows keeps their order", shape.name, i, rows[i].Index, f.publication[i].Index)
+			}
+		}
+		f.run()
+		for i := range rows {
+			if rows[i].PodCount != f.publication[i].PodCount || rows[i].ServingPodCount != f.publication[i].ServingPodCount || len(rows[i].NodesOccupied) != len(f.publication[i].NodesOccupied) {
+				t.Fatalf("%s: Instance %d after the mirror: pods=%d serving=%d nodes=%v; the entry says pods=%d serving=%d nodes=%v", shape.name, rows[i].Index,
+					rows[i].PodCount, rows[i].ServingPodCount, rows[i].NodesOccupied, f.publication[i].PodCount, f.publication[i].ServingPodCount, f.publication[i].NodesOccupied)
+			}
+		}
+		golden.Check(shape.name+"/allocations", f.run)
+		golden.CheckBytes(shape.name+"/bytes", f.run)
+	}
+}
+
+// Pausing stops the clock on a move and leaves a settled replica alone.
+
+var updateHeldDeadlinesGoldens = flag.Bool("update-held-deadlines", false, "re-record testdata/held_deadlines_allocations.json from this run")
+
+// heldDeadlineWindow is the readiness window the pass hands the deadline
+// step at the end of a pass: the one the chart configures.
+const heldDeadlineWindow = 30 * time.Minute
+
+// heldDeadlineShapes are the shapes the deadline step is measured at: the
+// shapes the status write is measured at, and the two largest reference gang services,
+// 500 gangs of eight and 1,725 gangs of a leader and one
+// worker.
+func heldDeadlineShapes() []statusPublicationShape {
+	return append(statusPublicationShapes(),
+		statusPublicationShape{name: "gang/500x8", instances: 500, pods: 8},
+		statusPublicationShape{name: "gang/1725x2", instances: 1725, pods: 2},
+	)
+}
+
+// heldDeadlineFixture is the deadline step's input at the end of one pass
+// over a replica at rest: the pass's copy of the replica, the Component's
+// pods by Instance as the status write buckets them, no pause and the
+// readiness window.
+type heldDeadlineFixture struct {
+	*statusPublicationFixture
+	byIndex map[int32][]*corev1.Pod
+}
+
+// newHeldDeadlineFixture builds the resting replica the status write is
+// measured over and buckets its pods by Instance.
+func newHeldDeadlineFixture(tb testing.TB, shape statusPublicationShape) heldDeadlineFixture {
+	tb.Helper()
+	f := newStatusPublicationFixture(tb, shape)
+	pods, _, err := query.SplitPodsOnMissingNodes(context.Background(), everyNodePresent{}, f.pods)
+	if err != nil {
+		tb.Fatalf("read the nodes under the pods: %v", err)
+	}
+	return heldDeadlineFixture{statusPublicationFixture: f, byIndex: query.BucketPodsByInstanceIdx(pods)}
+}
+
+// run is the deadline step of one pass over the fixture.
+func (f heldDeadlineFixture) run(tb testing.TB) {
+	tb.Helper()
+	if err := f.reconciler.reconcileHeldDeadlines(context.Background(), f.passCopy, f.byIndex, false, heldDeadlineWindow); err != nil {
+		tb.Fatalf("reconcileHeldDeadlines: %v", err)
+	}
+}
+
+// runCounting runs the deadline step once and returns the replica's live
+// reads and the writes it made.
+func (f heldDeadlineFixture) runCounting(tb testing.TB) (replicaReads, writes int) {
+	tb.Helper()
+	readsBefore, writesBefore := f.replicaReads.Count(), f.writes.Count()
+	f.run(tb)
+	return f.replicaReads.Count() - readsBefore, f.writes.Count() - writesBefore
+}
+
+// BenchmarkHeldDeadlinesAtRest is the cost of the deadline step of one pass
+// over a replica at rest, per shape.
+func BenchmarkHeldDeadlinesAtRest(b *testing.B) {
+	for _, shape := range heldDeadlineShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newHeldDeadlineFixture(b, shape)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				f.run(b)
+			}
+		})
+	}
+}
+
+// TestHeldDeadlinesAtRestStayWithinBudget holds the allocations and the
+// bytes of the deadline step of one pass over a replica at rest, at 1,000
+// and 4,000 single-pod Instances and at 160 and 500 gangs of eight and
+// 1,725 gangs of two, to the recorded golden, with the replica's live reads
+// it makes. At rest no Instance has an operation open and no move record is
+// open, so the step has no clock to stop or start: it reads the replica
+// live no times and writes nothing.
+func TestHeldDeadlinesAtRestStayWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "held_deadlines_allocations.json"), *updateHeldDeadlinesGoldens)
+	defer golden.Close()
+	for _, shape := range heldDeadlineShapes() {
+		f := newHeldDeadlineFixture(t, shape)
+		replicaReads, writes := f.runCounting(t)
+		golden.CheckCount(shape.name+"/replica-live-reads", int64(replicaReads))
+		if replicaReads != 0 {
+			t.Errorf("%s: the deadline step read the replica live %d times; a replica with no clock to move is not read", shape.name, replicaReads)
+		}
+		if writes != 0 {
+			t.Errorf("%s: the deadline step wrote %d times; a replica at rest is not written", shape.name, writes)
+		}
+		golden.Check(shape.name+"/allocations", func() { f.run(t) })
+		golden.CheckBytes(shape.name+"/bytes", func() { f.run(t) })
+	}
+}
+
+// The pause stops an open move record's clock and the first pass after the
+// pause starts it again, whether or not any Instance has an operation open:
+// a replica whose rows are all Ready still carries the record while the
+// move waits to start.
+func TestReconcileHeldDeadlines_PauseStopsAMoveRecordsClockWithNoOperationOpen(t *testing.T) {
+	g := gomega.NewWithT(t)
+
+	surgeIdx := int32(1)
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	future := metav1.NewTime(now.Add(20 * time.Minute))
+	ir := baselineIR("llama-engine", "prod", 1)
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: "rev-a"},
+	}
+	entry := acceptedEntry("u-paused-move-at-rest")
+	entry.Phase = v1beta1.MigrationPhaseSurgePending
+	entry.SurgeInstance = &surgeIdx
+	entry.Deadline = future
+	ir.Status.Migrations = []v1beta1.MigrationStatus{entry}
+	r, c := newReconciler(t, ir)
+	r.Clock = clocktesting.NewFakeClock(now)
+	key := types.NamespacedName{Name: ir.Name, Namespace: ir.Namespace}
+
+	g.Expect(r.reconcileHeldDeadlines(context.Background(), ir, nil, true, 0)).To(gomega.Succeed())
+	got := &v1beta1.InferenceReplica{}
+	g.Expect(c.Get(context.Background(), key, got)).To(gomega.Succeed())
+	g.Expect(got.Status.Migrations).To(gomega.HaveLen(1))
+	g.Expect(got.Status.Migrations[0].Deadline.IsZero()).To(gomega.BeTrue(),
+		"a pause must stop the move record's clock when no Instance has an operation open")
+	g.Expect(got.Status.InstanceStatuses[0].Operation).To(gomega.BeNil())
+
+	g.Expect(r.reconcileHeldDeadlines(context.Background(), got, nil, false, heldDeadlineWindow)).To(gomega.Succeed())
+	g.Expect(c.Get(context.Background(), key, got)).To(gomega.Succeed())
+	g.Expect(got.Status.Migrations[0].Deadline.Time).To(gomega.BeTemporally("==", now.Add(heldDeadlineWindow)),
+		"the first pass after the pause must start the record's clock again with a full window from the pass's clock")
+}
+
+// A replica at rest gives the deadline step nothing to do: no Instance has
+// an operation open and no move record is open, so it reads the replica
+// live no times and writes nothing, under a pause as at the end of a pass.
+func TestReconcileHeldDeadlines_ARestingReplicaIsNeitherReadNorWritten(t *testing.T) {
+	g := gomega.NewWithT(t)
+	for _, paused := range []bool{false, true} {
+		f := newHeldDeadlineFixture(t, statusPublicationShape{name: "readySince/8", instances: 8, pods: 1})
+		readsBefore, writesBefore := f.replicaReads.Count(), f.writes.Count()
+		g.Expect(f.reconciler.reconcileHeldDeadlines(context.Background(), f.passCopy, f.byIndex, paused, heldDeadlineWindow)).To(gomega.Succeed())
+		g.Expect(f.replicaReads.Count()-readsBefore).To(gomega.BeZero(), "paused=%v: the replica was read live", paused)
+		g.Expect(f.writes.Count()-writesBefore).To(gomega.BeZero(), "paused=%v: the replica was written", paused)
+	}
+}
+
+// Only rows with an open operation contribute to its deadline.
+
+// deadlineWrite is one deadline write the step made: the Instance and the
+// deadline it was given.
+type deadlineWrite struct {
+	index    int32
+	deadline metav1.Time
+}
+
+// deadlineWritesOf runs the deadline reading over rows with the held set
+// and records every write in order, applied to a copy of the rows as the
+// adapter's mirror applies them.
+func deadlineWritesOf(t *testing.T, rows []workloadtypes.InstanceStatus, held map[int32]bool, timeout time.Duration, now time.Time) []deadlineWrite {
+	t.Helper()
+	store := make([]workloadtypes.InstanceStatus, len(rows))
+	for i := range rows {
+		store[i] = rows[i]
+		if rows[i].Operation != nil {
+			op := *rows[i].Operation
+			store[i].Operation = &op
+		}
+	}
+	var writes []deadlineWrite
+	input := workloadtypes.ReconcileInput{
+		Clock: clocktesting.NewFakeClock(now),
+		MutateInstance: func(_ context.Context, idx int32, mutate func(*workloadtypes.InstanceStatus) bool) error {
+			for i := range store {
+				if store[i].Index != idx {
+					continue
+				}
+				if mutate(&store[i]) {
+					writes = append(writes, deadlineWrite{index: idx, deadline: store[i].Operation.Deadline})
+				}
+				return nil
+			}
+			return fmt.Errorf("instance %d is not among the rows", idx)
+		},
+	}
+	if err := escalation.ReconcileGatedDeadlines(context.Background(), input, rows, held, timeout); err != nil {
+		t.Fatalf("ReconcileGatedDeadlines: %v", err)
+	}
+	return writes
+}
+
+// everyRowHeldInstances is the held set read off every row of the status,
+// the reading rowsWithAnOperation and heldInstances together must agree
+// with: an Instance with a pod behind an admission gate is held, a
+// gang-surge source is held when the bucket its surge index names is held
+// at its turn in row order, and a pause holds every Instance.
+func everyRowHeldInstances(statuses []v1beta1.OMENativeInstanceStatus, byIndex map[int32][]*corev1.Pod, paused bool) map[int32]bool {
+	held := map[int32]bool{}
+	for idx, pods := range byIndex {
+		if slices.ContainsFunc(pods, workloadtypes.PodAdmissionGated) {
+			held[idx] = true
+		}
+	}
+	for _, row := range statuses {
+		op := row.Operation
+		surgeSource := op != nil && op.Type == v1beta1.InstanceOperationUpdate && op.SurgeIndex != nil
+		if paused || (surgeSource && held[*op.SurgeIndex]) {
+			held[row.Index] = true
+		}
+	}
+	return held
+}
+
+// deadlineCase is one generated input of the deadline step: the rows of a
+// status, the Component's pods by Instance, the pause and the window.
+type deadlineCase struct {
+	statuses []v1beta1.OMENativeInstanceStatus
+	byIndex  map[int32][]*corev1.Pod
+	paused   bool
+	timeout  time.Duration
+}
+
+// deadlineCaseIndexes is the index space a generated case draws its rows,
+// surge indexes and pods from, wider than its row count so a surge index
+// points at a row that exists, at one that does not, or at itself.
+const deadlineCaseIndexes = 10
+
+// randomDeadlineCase draws one case: up to seven rows with distinct
+// indexes, each with any phase, any revisions and, on most, an operation of
+// any type, step, deadline, surge index, waiting token and refusal record;
+// pods on some indexes, some behind an admission gate; a pause on some; a
+// window, none, or a negative one.
+func randomDeadlineCase(r *rand.Rand, now time.Time) deadlineCase {
+	phases := []v1beta1.OMENativeInstancePhase{"", v1beta1.OMENativeInstancePending, v1beta1.OMENativeInstanceCreating,
+		v1beta1.OMENativeInstanceReady, v1beta1.OMENativeInstanceUpdating, v1beta1.OMENativeInstanceRestarting,
+		v1beta1.OMENativeInstanceMigrating, v1beta1.OMENativeInstanceFailed, v1beta1.OMENativeInstanceDeleting}
+	operationTypes := []v1beta1.InstanceOperationType{v1beta1.InstanceOperationCreate, v1beta1.InstanceOperationUpdate,
+		v1beta1.InstanceOperationRestart, v1beta1.InstanceOperationMigrate, v1beta1.InstanceOperationDelete}
+	steps := []string{"", workloadtypes.UpdateStepSurge, workloadtypes.UpdateStepSurgeDrain, workloadtypes.UpdateStepSurgeDrainSettle,
+		workloadtypes.UpdateStepGangSurgeTarget, workloadtypes.UpdateStepGangSurgeTargetCleanup, workloadtypes.UpdateStepInPlace,
+		workloadtypes.UpdateStepDrain, workloadtypes.UpdateStepParked, "CreateSurge"}
+	deadlines := []metav1.Time{{}, metav1.NewTime(now.Add(-time.Hour)), metav1.NewTime(now.Add(time.Hour))}
+	waits := append([]string{"", "", "other"}, workloadtypes.ExternalHoldTokens()...)
+	revisions := []string{"", "rev-a", "rev-b"}
+
+	indexes := r.Perm(deadlineCaseIndexes)[:r.IntN(8)]
+	c := deadlineCase{paused: r.IntN(10) < 3, timeout: []time.Duration{0, -time.Minute, 30 * time.Minute}[r.IntN(3)]}
+	for _, idx := range indexes {
+		row := v1beta1.OMENativeInstanceStatus{
+			Index: int32(idx), Incarnation: 1, Phase: phases[r.IntN(len(phases))],
+			RunningRevision: revisions[r.IntN(len(revisions))], TargetRevision: revisions[r.IntN(len(revisions))],
+		}
+		if r.IntN(10) < 7 {
+			row.Operation = &v1beta1.InstanceOperation{
+				Type: operationTypes[r.IntN(len(operationTypes))], Step: steps[r.IntN(len(steps))],
+				Deadline: deadlines[r.IntN(len(deadlines))], Waiting: waits[r.IntN(len(waits))],
+				TargetRevision: revisions[r.IntN(len(revisions))],
+			}
+			if r.IntN(2) == 0 {
+				surge := int32(r.IntN(deadlineCaseIndexes))
+				row.Operation.SurgeIndex = &surge
+			}
+			if r.IntN(5) == 0 {
+				at := metav1.NewTime(now)
+				row.Operation.CapacityRefusedAt = &at
+			}
+		}
+		c.statuses = append(c.statuses, row)
+	}
+	c.byIndex = map[int32][]*corev1.Pod{}
+	for idx := 0; idx < deadlineCaseIndexes; idx++ {
+		if r.IntN(10) >= 6 {
+			continue
+		}
+		for n := 1 + r.IntN(3); n > 0; n-- {
+			pod := &corev1.Pod{}
+			if r.IntN(10) < 3 {
+				pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "example.com/admission"}}
+			}
+			c.byIndex[int32(idx)] = append(c.byIndex[int32(idx)], pod)
+		}
+	}
+	return c
+}
+
+// The deadline step reads only the rows with an operation open, and
+// decides the same writes as a reading of every row: over generated cases,
+// the writes made over rowsWithAnOperation with heldInstances, in order,
+// equal the writes made over every row converted with the held set read
+// off every row. The cases reach every outcome: writes that stop a clock
+// and writes that start one, sources held through their surge bucket,
+// rows held by a waiting token or a refusal, cases with no write, cases
+// with no operation at all.
+func TestRowsWithAnOperation_DecideTheSameDeadlinesAsEveryRow(t *testing.T) {
+	const cases = 300000
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	r := rand.New(rand.NewPCG(20, 15))
+	reached := map[string]int{}
+	for n := 0; n < cases; n++ {
+		c := randomDeadlineCase(r, now)
+		every := v1beta1convert.InstanceStatusSliceToWorkload(c.statuses)
+		want := deadlineWritesOf(t, every, everyRowHeldInstances(c.statuses, c.byIndex, c.paused), c.timeout, now)
+
+		rows := rowsWithAnOperation(c.statuses)
+		var got []deadlineWrite
+		if len(rows) > 0 {
+			got = deadlineWritesOf(t, rows, heldInstances(rows, c.byIndex, c.paused), c.timeout, now)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("case %d: the rows with an operation decide %v, every row decides %v\nrows %s\npods by index %v paused %v timeout %s",
+				n, got, want, describeDeadlineRows(c.statuses), gatedByIndex(c.byIndex), c.paused, c.timeout)
+		}
+		noteDeadlineOutcomes(reached, c, rows, got)
+	}
+	for _, outcome := range []string{"a clock stopped", "a clock started", "a source held through its surge bucket", "a row held by its token", "no write", "no operation open", "a pause"} {
+		if reached[outcome] == 0 {
+			t.Errorf("no generated case reached %q; the generator is too narrow", outcome)
+		}
+	}
+	t.Logf("%d cases: %v", cases, reached)
+}
+
+// noteDeadlineOutcomes counts the outcomes a case reached, so the test can
+// hold the generator to reaching each of them.
+func noteDeadlineOutcomes(reached map[string]int, c deadlineCase, rows []workloadtypes.InstanceStatus, writes []deadlineWrite) {
+	for _, s := range writes {
+		if s.deadline.IsZero() {
+			reached["a clock stopped"]++
+		} else {
+			reached["a clock started"]++
+		}
+	}
+	if len(writes) == 0 {
+		reached["no write"]++
+	}
+	if len(rows) == 0 {
+		reached["no operation open"]++
+	}
+	if c.paused {
+		reached["a pause"]++
+	}
+	held := heldInstances(rows, c.byIndex, c.paused)
+	for i := range rows {
+		op := rows[i].Operation
+		if workloadtypes.OperationExternallyHeld(op) {
+			reached["a row held by its token"]++
+		}
+		if op.Type == workloadtypes.InstanceOperationUpdate && op.SurgeIndex != nil && held[*op.SurgeIndex] && !c.paused {
+			reached["a source held through its surge bucket"]++
+		}
+	}
+}
+
+// describeDeadlineRows prints the rows of a failing case.
+func describeDeadlineRows(statuses []v1beta1.OMENativeInstanceStatus) string {
+	out := ""
+	for _, s := range statuses {
+		out += fmt.Sprintf("\n  %d %s running=%q target=%q", s.Index, s.Phase, s.RunningRevision, s.TargetRevision)
+		if op := s.Operation; op != nil {
+			out += fmt.Sprintf(" op{%s %q deadline=%v waiting=%q refused=%v", op.Type, op.Step, op.Deadline.Time, op.Waiting, op.CapacityRefusedAt != nil)
+			if op.SurgeIndex != nil {
+				out += fmt.Sprintf(" surge=%d", *op.SurgeIndex)
+			}
+			out += "}"
+		}
+	}
+	return out
+}
+
+// gatedByIndex prints, per Instance with pods, how many of its pods wait
+// behind an admission gate.
+func gatedByIndex(byIndex map[int32][]*corev1.Pod) map[int32]string {
+	out := map[int32]string{}
+	for idx, pods := range byIndex {
+		gated := 0
+		for _, p := range pods {
+			if workloadtypes.PodAdmissionGated(p) {
+				gated++
+			}
+		}
+		out[idx] = fmt.Sprintf("%d of %d gated", gated, len(pods))
+	}
+	return out
+}
+
+// The rows with an operation open are the rows the step reads, converted
+// as every row is: the same rows in the same order, each equal to its
+// conversion among every row, and none when no row has an operation.
+func TestRowsWithAnOperation_AreTheConvertedRowsThatCarryOne(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	r := rand.New(rand.NewPCG(20, 16))
+	for n := 0; n < 20000; n++ {
+		c := randomDeadlineCase(r, now)
+		every := v1beta1convert.InstanceStatusSliceToWorkload(c.statuses)
+		var want []workloadtypes.InstanceStatus
+		for i := range every {
+			if every[i].Operation != nil {
+				want = append(want, every[i])
+			}
+		}
+		got := rowsWithAnOperation(c.statuses)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("case %d: rowsWithAnOperation() = %+v, want %+v", n, got, want)
+		}
+	}
+}
+
+// Status publication groups the pods that the pass observed.
+
+// nodesAbsent reads every Node as present but the ones it names.
+type nodesAbsent map[string]struct{}
+
+func (n nodesAbsent) NodeExists(_ context.Context, name string) (bool, error) {
+	_, absent := n[name]
+	return !absent, nil
+}
+
+// twoReadyInstances is a replica of two single-pod Instances, each Ready
+// on rev-a, its plan, and the serving pod of each Instance on its own Node.
+func twoReadyInstances(t *testing.T) (*v1beta1.InferenceReplica, workloadtypes.ComponentPlan, []*corev1.Pod) {
+	t.Helper()
+	ir := baselineIR("model-engine", "default", 2)
+	readySince := metav1.NewTime(time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC))
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: "rev-a", ReadySince: &readySince},
+		{Index: 1, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: "rev-a", ReadySince: &readySince},
+	}
+	plan := workloadtypes.ComponentPlan{
+		Component: v1beta1convert.ComponentTypeToWorkload(ir.Spec.Component),
+		Replicas:  2,
+		Instances: []workloadtypes.InstancePlan{
+			{Index: 0, Incarnation: 1, Runners: []workloadtypes.RunnerPlan{{Name: "default", Size: 1}}},
+			{Index: 1, Incarnation: 1, Runners: []workloadtypes.RunnerPlan{{Name: "default", Size: 1}}},
+		},
+	}
+	pods := []*corev1.Pod{podForIR(ir, 0, "default", 0, true, true), podForIR(ir, 1, "default", 0, true, true)}
+	pods[0].Spec.NodeName, pods[1].Spec.NodeName = "node-a", "node-b"
+	return ir, plan, pods
+}
+
+// TestAggregateAndWriteStatusReadsTheBucketsThePassListHolds: the status
+// write reads each Instance's pods from the buckets the pass's list holds,
+// built once per list by the first reader of the pass, and does not bucket
+// the pods again. With the list's buckets leaving the second Instance's pod
+// out, the write publishes that Instance with no pod.
+func TestAggregateAndWriteStatusReadsTheBucketsThePassListHolds(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ir, plan, pods := twoReadyInstances(t)
+	r, stored := newReconciler(t, ir)
+	list, taken := passListOf(t, r.Client, pods)
+	list.ByInstance(taken, func([]*corev1.Pod) map[int32][]*corev1.Pod { return map[int32][]*corev1.Pod{0: taken[:1]} })
+
+	_, err := r.aggregateAndWriteStatus(context.Background(), ir, taken, list, plan, nil, everyNodePresent{}, false, nil, instanceIndices(ir.Status.InstanceStatuses))
+	g.Expect(err).To(gomega.Succeed())
+	got := &v1beta1.InferenceReplica{}
+	g.Expect(stored.Get(context.Background(), client.ObjectKeyFromObject(ir), got)).To(gomega.Succeed())
+	g.Expect(got.Status.InstanceStatuses[0].PodCount).To(gomega.Equal(int32(1)))
+	g.Expect(got.Status.InstanceStatuses[1].PodCount).To(gomega.BeZero(), "the list's buckets hold no pod of Instance 1")
+	g.Expect(got.Status.InstanceStatuses[1].Phase).To(gomega.Equal(v1beta1.OMENativeInstancePending))
+}
+
+// TestAggregateAndWriteStatusBucketsAListCutOnAMissingNodeOnItsOwn: a pod
+// bound to a Node the cluster no longer holds is cut from the list before
+// the write, and the cut list is bucketed on its own: the write publishes
+// that Instance without the pod, while the pass's list and its buckets
+// still hold it for the readers that take the list as the cache gave it.
+func TestAggregateAndWriteStatusBucketsAListCutOnAMissingNodeOnItsOwn(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ir, plan, pods := twoReadyInstances(t)
+	r, stored := newReconciler(t, ir)
+	list, taken := passListOf(t, r.Client, pods)
+	list.ByInstance(taken, query.BucketPodsByInstanceIdx)
+
+	_, err := r.aggregateAndWriteStatus(context.Background(), ir, taken, list, plan, nil, nodesAbsent{"node-b": {}}, false, nil, instanceIndices(ir.Status.InstanceStatuses))
+	g.Expect(err).To(gomega.Succeed())
+	got := &v1beta1.InferenceReplica{}
+	g.Expect(stored.Get(context.Background(), client.ObjectKeyFromObject(ir), got)).To(gomega.Succeed())
+	g.Expect(got.Status.InstanceStatuses[0].PodCount).To(gomega.Equal(int32(1)))
+	g.Expect(got.Status.InstanceStatuses[1].PodCount).To(gomega.BeZero(), "the pod on the missing Node is cut from the list the write reads")
+	g.Expect(got.Status.InstanceStatuses[1].Phase).To(gomega.Equal(v1beta1.OMENativeInstancePending))
+	g.Expect(list.ByInstance(taken, query.BucketPodsByInstanceIdx)[1]).To(gomega.HaveLen(1), "the list's own buckets still hold the pod")
+}
+
+// Promoting a revision leaves the stored status settled.
+
+// promotionInstances is how many Instances one pass promotes to Ready: a
+// quarter of the largest reference replica, every Instance's pod serving
+// before the pass.
+const promotionInstances = 1000
+
+// statusWrite is one status write of the replica as the manager sent it:
+// the status as the apiserver stores it, and its bytes on the wire.
+type statusWrite struct {
+	status v1beta1.InferenceReplicaStatus
+	bytes  int
+}
+
+// statusWriteLog keeps every status write of the replica in order, each
+// through the JSON the apiserver receives, so a time is read at the second
+// precision it is stored with.
+type statusWriteLog struct {
+	t      *testing.T
+	writes []statusWrite
+}
+
+func (l *statusWriteLog) hooks() interceptor.Funcs {
+	return interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, next client.Client, name string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if ir, ok := obj.(*v1beta1.InferenceReplica); ok && name == "status" {
+				l.record(ir)
+			}
+			return next.SubResource(name).Update(ctx, obj, opts...)
+		},
+	}
+}
+
+func (l *statusWriteLog) record(ir *v1beta1.InferenceReplica) {
+	l.t.Helper()
+	raw, err := json.Marshal(ir.Status)
+	if err != nil {
+		l.t.Fatalf("marshal the written status: %v", err)
+	}
+	var stored v1beta1.InferenceReplicaStatus
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		l.t.Fatalf("unmarshal the written status: %v", err)
+	}
+	l.writes = append(l.writes, statusWrite{status: stored, bytes: len(raw)})
+}
+
+// promotionFixture is one replica behind the fake apiserver whose Instances
+// are all Creating with their pods serving, and the reconciler that
+// promotes them, wired to the real clock as the manager wires it and to the
+// form the served schema stores each readySince in.
+type promotionFixture struct {
+	reconciler *Reconciler
+	apiserver  client.Client
+	key        client.ObjectKey
+	component  workloadtypes.ComponentType
+	target     *appsv1.ControllerRevision
+	writes     *statusWriteLog
+}
+
+func newPromotionFixture(t *testing.T, form irstatus.ReadySinceForm) *promotionFixture {
+	t.Helper()
+	shape := statusPublicationShape{name: "promotion", instances: promotionInstances, pods: 1}
+	ir := baselineIR("llama-engine", "default", int32(promotionInstances))
+	rows := irstatustest.UniformRows(promotionInstances)
+	for i := range rows {
+		rows[i].Phase = v1beta1.OMENativeInstanceCreating
+	}
+	ir.Status = *irstatustest.LogicalStatus(rows)
+	ir.Status.ObservedGeneration = ir.Generation
+	ir.Status.CurrentRevision, ir.Status.UpdateRevision = irstatustest.Revision, irstatustest.Revision
+	selection, err := irstatus.SelectCandidate(ir.Status.DeepCopy(), publicationColumnBound)
+	if err != nil {
+		t.Fatalf("SelectCandidate: %v", err)
+	}
+	stored := ir.DeepCopy()
+	stored.Status = *selection.SelectedCandidate().Status
+
+	component := v1beta1convert.ComponentTypeToWorkload(ir.Spec.Component)
+	pods := statusPublicationPods(ir, shape)
+	objects := []client.Object{stored}
+	nodes := map[string]bool{}
+	for _, pod := range pods {
+		objects = append(objects, pod)
+		if name := pod.Spec.NodeName; name != "" && !nodes[name] {
+			nodes[name] = true
+			objects = append(objects, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		}
+	}
+	objects = append(objects, publicationEndpointSlices(ir, component, pods)...)
+	writes := &statusWriteLog{t: t}
+	apiserver := fakeclient.New(t,
+		fakeclient.WithObjects(objects...),
+		fakeclient.WithStatusSubresource(&v1beta1.InferenceReplica{}),
+		fakeclient.WithIndex(&corev1.Pod{}, query.OMENativePodIndexField, query.OMENativePodIndexExtractor),
+		fakeclient.WithInterceptors(writes.hooks()))
+	reconciler := &Reconciler{
+		Client:                apiserver,
+		APIReader:             apiserver,
+		Log:                   logf.Log.WithName("promotion"),
+		Recorder:              &record.FakeRecorder{},
+		Expectations:          workloadtypes.NewExpectations(),
+		InstanceStatusDecoder: irstatus.NewDecoder(publicationColumnBound),
+		InstanceStatusTarget:  irstatus.EncodingColumnarV2,
+		ReadySinceForm:        form,
+		Clock:                 clock.RealClock{},
+	}
+	return &promotionFixture{
+		reconciler: reconciler,
+		apiserver:  apiserver,
+		key:        client.ObjectKeyFromObject(stored),
+		component:  component,
+		target:     &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: irstatustest.Revision, Namespace: ir.Namespace}},
+		writes:     writes,
+	}
+}
+
+// pass runs one pass over the replica as the manager runs it, the create
+// pass and then the status publication, and returns the status writes the
+// pass made. The create pass promotes every Creating Instance whose pod
+// serves and commits the promotions in one write.
+func (f *promotionFixture) pass(t *testing.T) []statusWrite {
+	t.Helper()
+	ctx := context.Background()
+	before := len(f.writes.writes)
+	passCopy := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(ctx, irstatus.NewReader(f.apiserver, f.reconciler.InstanceStatusDecoder), f.key, passCopy); err != nil {
+		t.Fatalf("decode the pass's copy: %v", err)
+	}
+	input := f.reconciler.buildReconcileInput(ctx, passCopy, passCopy.Spec.Runners, nil, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{})
+	plan, err := workload.BuildPlan(f.component, input.DesiredSpec, input.ObservedState)
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	input.ObservedState.IndexRows()
+	input.Pacing = &workloadtypes.APIPacing{}
+	input.PromoteWindow = &workloadtypes.PromoteWindow{}
+	input.PassWake = &workloadtypes.PassWake{}
+	input.Swept = &workloadtypes.SweptPods{}
+	input.Held = &workloadtypes.HeldInstances{}
+	deps := workloadtypes.Deps{Client: f.apiserver, APIReader: f.apiserver, Recorder: f.reconciler.Recorder, Expectations: f.reconciler.Expectations, Clock: f.reconciler.Clock}
+	if _, err := workloadops.Create(ctx, deps, input, plan, f.target); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	pass := &replicaPass{
+		reconciler:           f.reconciler,
+		ir:                   passCopy,
+		log:                  f.reconciler.Log,
+		priorCurrentRevision: passCopy.Status.CurrentRevision,
+		specTarget:           f.target,
+		plan:                 publicationPlan(f.component, promotionInstances),
+		instancesAtStart:     instanceIndices(passCopy.Status.InstanceStatuses),
+	}
+	if _, err := pass.publishStatus(ctx, ctrl.Result{}, nil); err != nil {
+		t.Fatalf("publishStatus: %v", err)
+	}
+	return f.writes.writes[before:]
+}
+
+// atRest is the bytes of the status the writer selects for the rows of a
+// written status once they are read back from the store: the form the
+// status takes at rest.
+func (f *promotionFixture) atRest(t *testing.T, written v1beta1.InferenceReplicaStatus) int {
+	t.Helper()
+	ir := &v1beta1.InferenceReplica{Status: written}
+	if _, err := f.reconciler.InstanceStatusDecoder.Decode(ir); err != nil {
+		t.Fatalf("decode the written status: %v", err)
+	}
+	selection, err := irstatus.SelectCandidateStoring(&ir.Status, publicationColumnBound, f.reconciler.ReadySinceForm)
+	if err != nil {
+		t.Fatalf("SelectCandidate: %v", err)
+	}
+	raw, err := json.Marshal(selection.SelectedCandidate().Status)
+	if err != nil {
+		t.Fatalf("marshal the selected status: %v", err)
+	}
+	return len(raw)
+}
+
+// describeStatusWrite names the form of a written status: the encoding, the
+// rows of the plain list, and the entries of the column form with how many
+// carry the time an Instance became Ready.
+func describeStatusWrite(status *v1beta1.InferenceReplicaStatus) string {
+	if status.InstanceStatusColumns == nil {
+		return fmt.Sprintf("plain list of %d rows", len(status.InstanceStatuses))
+	}
+	timed := 0
+	for _, entry := range status.InstanceStatusColumns.Entries {
+		if entry.ReadySince != nil {
+			timed++
+		}
+	}
+	return fmt.Sprintf("column form with %d entries, %d of them carrying a readySince", len(status.InstanceStatusColumns.Entries), timed)
+}
+
+// TestPromotingWriteIsTheStatusAtRest: a pass that promotes 1,000 Instances
+// to Ready under the real clock writes their rows in the form the writer
+// selects for the same rows at rest, so the write that records the
+// promotion costs what the status costs afterwards, and a second pass over
+// the promoted replica writes nothing.
+func TestPromotingWriteIsTheStatusAtRest(t *testing.T) {
+	f := newPromotionFixture(t, irstatus.ReadySinceInColumns)
+	writes := f.pass(t)
+	if len(writes) == 0 {
+		t.Fatal("the pass that promotes the Instances wrote no status")
+	}
+	for i, write := range writes {
+		atRest := f.atRest(t, write.status)
+		t.Logf("status write %d of the promoting pass: %d B on the wire, %s; the same rows at rest select %d B", i+1, write.bytes, describeStatusWrite(&write.status), atRest)
+		if write.bytes != atRest {
+			t.Errorf("status write %d of the promoting pass is %d B where the same rows at rest select %d B: the promotion is written in a form its next write replaces", i+1, write.bytes, atRest)
+		}
+	}
+	if again := f.pass(t); len(again) != 0 {
+		t.Errorf("a second pass over the promoted replica wrote the status %d times; it is at rest", len(again))
+	}
+}
+
+// TestPromotingWriteWithoutTheReadySinceColumns: under a served schema that
+// lacks the readySince columns the same promoting pass writes the time each
+// Instance became Ready in its own entry and no readySince column, still in
+// the form the writer selects at rest, every time reads back, and a second
+// pass writes nothing. A manager that stores the columns then leaves the
+// replica alone until it has something else to write: the form of the
+// stored times never causes a write by itself.
+func TestPromotingWriteWithoutTheReadySinceColumns(t *testing.T) {
+	f := newPromotionFixture(t, irstatus.ReadySinceInEntries)
+	writes := f.pass(t)
+	if len(writes) == 0 {
+		t.Fatal("the pass that promotes the Instances wrote no status")
+	}
+	for i, write := range writes {
+		columns := write.status.InstanceStatusColumns
+		if columns == nil || columns.ReadySinceBase != nil || columns.ReadySinceIndexes != nil || columns.ReadySinceOffsets != nil {
+			t.Fatalf("status write %d stores a readySince column under a schema that lacks them: %s", i+1, describeStatusWrite(&write.status))
+		}
+		timed := 0
+		for _, entry := range columns.Entries {
+			if entry.ReadySince != nil {
+				timed++
+			}
+		}
+		atRest := f.atRest(t, write.status)
+		t.Logf("status write %d of the promoting pass without the columns: %d B on the wire, %s; the same rows at rest select %d B", i+1, write.bytes, describeStatusWrite(&write.status), atRest)
+		if timed != promotionInstances {
+			t.Errorf("status write %d carries %d entries with a readySince, want one per promoted Instance (%d)", i+1, timed, promotionInstances)
+		}
+		if write.bytes != atRest {
+			t.Errorf("status write %d is %d B where the same rows at rest select %d B", i+1, write.bytes, atRest)
+		}
+	}
+	readBack := &v1beta1.InferenceReplica{Status: writes[len(writes)-1].status}
+	if _, err := f.reconciler.InstanceStatusDecoder.Decode(readBack); err != nil {
+		t.Fatalf("decode the written status: %v", err)
+	}
+	for _, row := range readBack.Status.InstanceStatuses {
+		if row.ReadySince == nil {
+			t.Fatalf("Instance %d reads back without the time it became Ready", row.Index)
+		}
+	}
+	if again := f.pass(t); len(again) != 0 {
+		t.Errorf("a second pass over the promoted replica wrote the status %d times; it is at rest", len(again))
+	}
+	f.reconciler.ReadySinceForm = irstatus.ReadySinceInColumns
+	if again := f.pass(t); len(again) != 0 {
+		t.Errorf("a manager that stores the columns rewrote a replica at rest %d times for the form of its times alone", len(again))
+	}
+}
+
+// A status change requires a write against the current replica.
+
+// setServing turns the serving condition of pod on or off.
+func setServing(pod *corev1.Pod, serving bool) {
+	for i := range pod.Status.Conditions {
+		if pod.Status.Conditions[i].Type != query.ServingConditionType {
+			continue
+		}
+		pod.Status.Conditions[i].Status = corev1.ConditionFalse
+		if serving {
+			pod.Status.Conditions[i].Status = corev1.ConditionTrue
+		}
+	}
+}
+
+func TestAggregateAndWriteStatus_ReplicaAtRestIsDecidedOnTheCopy(t *testing.T) {
+	f := newStatusPublicationFixture(t, probeShape)
+	reads, writes := f.runCounting(t)
+	expectCounts(t, "at rest", reads, 0, writes, 0)
+	if f.passCopy.Status.ReadyReplicas != 4 || f.passCopy.Status.ServingReplicas != 4 {
+		t.Errorf("the copy's counters after the publication: ready=%d serving=%d, want 4 and 4", f.passCopy.Status.ReadyReplicas, f.passCopy.Status.ServingReplicas)
+	}
+	for _, row := range f.passCopy.Status.InstanceStatuses {
+		if row.ReadyPodCount != 1 || row.ServingPodCount != 1 {
+			t.Errorf("Instance %d on the copy: readyPods=%d servingPods=%d, want 1 and 1: the publication is mirrored onto the copy for the rest of the pass", row.Index, row.ReadyPodCount, row.ServingPodCount)
+		}
+	}
+}
+
+func TestAggregateAndWriteStatus_TheCopysPodCountersAreComparedAsStored(t *testing.T) {
+	f := newStatusPublicationFixture(t, probeShape)
+	reads, writes := f.runCounting(t)
+	expectCounts(t, "first publication", reads, 0, writes, 0)
+	if f.passCopy.Status.InstanceStatuses[0].ReadyPodCount != 1 {
+		t.Fatalf("the first publication left no pod counters on the copy")
+	}
+	reads, writes = f.runCounting(t)
+	expectCounts(t, "second publication over the same copy", reads, 0, writes, 0)
+}
+
+func TestAggregateAndWriteStatus_ACopyThatCallsForAWriteIsWrittenFromTheLiveObject(t *testing.T) {
+	f := newStatusPublicationFixture(t, probeShape)
+	// The live object carries a record the copy has not seen: a retry
+	// record for another revision, which the publication keeps as it is.
+	f.storeStatus(t, func(status *v1beta1.InferenceReplicaStatus) {
+		status.RetryBlocks = append(status.RetryBlocks, v1beta1.RetryBlock{TargetRevision: "another-revision", State: v1beta1.RetryBlockHeld, AttemptsStarted: 2, Reason: "kept"})
+	})
+	setServing(f.pods[2], false)
+
+	reads, writes := f.runCounting(t)
+	expectCounts(t, "a pod out of serving", reads, 1, writes, 1)
+	stored := f.stored(t)
+	if stored.Status.ServingReplicas != 3 {
+		t.Errorf("stored servingReplicas=%d, want 3", stored.Status.ServingReplicas)
+	}
+	if len(stored.Status.RetryBlocks) != 1 || stored.Status.RetryBlocks[0].TargetRevision != "another-revision" {
+		t.Errorf("stored retry records=%+v, want the live object's record kept: the write is decided on the live object, not on the copy", stored.Status.RetryBlocks)
+	}
+	if f.passCopy.Status.ServingReplicas != 3 {
+		t.Errorf("the copy's servingReplicas=%d after the write, want 3 mirrored", f.passCopy.Status.ServingReplicas)
+	}
+}
+
+func TestAggregateAndWriteStatus_ACopyBehindItsOwnWriteWaitsForThePassThatShowsIt(t *testing.T) {
+	f := newStatusPublicationFixture(t, probeShape)
+	// The pass before this one saw a pod out of serving and wrote
+	// servingReplicas 3. The cache has not shown that write yet.
+	before := f.passCopy.DeepCopy()
+	setServing(f.pods[2], false)
+	reads, writes := f.runCounting(t)
+	expectCounts(t, "the previous pass", reads, 1, writes, 1)
+	setServing(f.pods[2], true)
+	f.passCopy = before
+
+	// This pass's copy predates that write and its pods call for the
+	// counters the copy already carries, so nothing is read or written: the
+	// live object stays one write behind until the write's own event brings
+	// the next pass.
+	reads, writes = f.runCounting(t)
+	expectCounts(t, "the pass over the copy behind the write", reads, 0, writes, 0)
+	if stored := f.stored(t); stored.Status.ServingReplicas != 3 {
+		t.Fatalf("stored servingReplicas=%d after the pass over the stale copy, want 3 still", stored.Status.ServingReplicas)
+	}
+
+	// The next pass decodes a copy that shows the write; its pods call for
+	// servingReplicas 4, so it reads the live object and writes it.
+	f.decodePassCopy(t)
+	reads, writes = f.runCounting(t)
+	expectCounts(t, "the pass that shows the write", reads, 1, writes, 1)
+	if stored := f.stored(t); stored.Status.ServingReplicas != 4 {
+		t.Errorf("stored servingReplicas=%d after the repairing pass, want 4", stored.Status.ServingReplicas)
+	}
+}
+
+func TestDecidePublication_APublicationThatCannotBeBuiltCountsAsAFailedWrite(t *testing.T) {
+	f := newStatusPublicationFixture(t, probeShape)
+	errorsBefore := irStatusUpdateMetric(t, obsmetrics.ResultError)
+	readsBefore, writesBefore := f.replicaReads.Count(), f.writes.Count()
+	// A publication is built over the pods the cache listed; a reading of
+	// another provenance cannot be published and fails the write.
+	publication := statusPublication{
+		plan:             f.plan,
+		target:           f.target,
+		pods:             workload.NewAPIReaderSelectorPodObservation(f.pods, query.BucketPodsByInstanceIdx(f.pods)),
+		availableByPod:   map[string]struct{}{},
+		templateHash:     templateHashOf(f.passCopy),
+		instancesAtStart: f.instancesAtStart,
+	}
+	if _, _, err := f.reconciler.decidePublication(context.Background(), f.passCopy, publication); err == nil {
+		t.Fatalf("decidePublication over a reading that cannot be published returned no error")
+	}
+	if got := irStatusUpdateMetric(t, obsmetrics.ResultError); got != errorsBefore+1 {
+		t.Errorf("status-update errors counted: %v, want %v: a publication that cannot be built is a failed status write", got, errorsBefore+1)
+	}
+	expectCounts(t, "the failed publication", f.replicaReads.Count()-readsBefore, 0, f.writes.Count()-writesBefore, 0)
+}
+
+func TestAggregateAndWriteStatus_AReplacedOwnerIsNotWritten(t *testing.T) {
+	f := newStatusPublicationFixture(t, probeShape)
+	setServing(f.pods[2], false)
+	// The replica was deleted and created again under the same name.
+	f.storeStatus(t, func(*v1beta1.InferenceReplicaStatus) {})
+	replaced := f.stored(t)
+	if err := f.apiserver.Delete(context.Background(), replaced); err != nil {
+		t.Fatalf("delete the replica: %v", err)
+	}
+	replaced.ResourceVersion = ""
+	replaced.UID = types.UID("another-uid")
+	if err := f.apiserver.Create(context.Background(), replaced); err != nil {
+		t.Fatalf("create the replica again: %v", err)
+	}
+
+	reads, writes := f.runCounting(t)
+	expectCounts(t, "the owner replaced", reads, 1, writes, 0)
+}
+
+// Publishing status for a settled replica stays within the measured limits.
+
+var updateStatusPublicationGoldens = flag.Bool("update-status-publication", false, "re-record testdata/status_publication_allocations.json from this run")
+
+// BenchmarkStatusPublicationAtRest is the cost of the status write of one
+// pass over a replica at rest at fleet size, with the replica's live reads
+// it makes beside the time.
+func BenchmarkStatusPublicationAtRest(b *testing.B) {
+	for _, shape := range statusPublicationShapes() {
+		b.Run(shape.name, func(b *testing.B) {
+			f := newStatusPublicationFixture(b, shape)
+			b.ReportAllocs()
+			start := f.replicaReads.Count()
+			b.ResetTimer()
+			for b.Loop() {
+				f.run(b)
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(f.replicaReads.Count()-start)/float64(b.N), "replica-reads/op")
+		})
+	}
+}
+
+// TestStatusPublicationAtRestStaysWithinBudget holds the allocations and
+// the bytes of the status write of one pass over a replica at rest, at
+// 1,000 and 4,000 single-pod Instances and at 160 gangs of eight, to the
+// recorded golden, with the live reads of the replica it makes. A status
+// write over a replica at rest reads the replica live no times, since the
+// pass's copy already carries the status it would write, and writes
+// nothing.
+func TestStatusPublicationAtRestStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "status_publication_allocations.json"), *updateStatusPublicationGoldens)
+	defer golden.Close()
+	for _, shape := range statusPublicationShapes() {
+		newStatusPublicationFixture(t, shape).holdAtRest(t, golden, shape.name)
+	}
+}
+
+// The replica reports that it is unready below its serving minimum.
+
+func TestScaleDownKeepsTheReadyConditionFalseBelowTheServingMinimum(t *testing.T) {
+	t.Run("evicted pod lost its ready condition", func(t *testing.T) {
+		checkScaleDownServingMinimum(t, false)
+	})
+	t.Run("evicted pod kept its ready condition", func(t *testing.T) {
+		checkScaleDownServingMinimum(t, true)
+	})
+}
+
+func checkScaleDownServingMinimum(t *testing.T, evictedReady bool) {
+	t.Helper()
+	ir := baselineIR("example-engine", "team-a", 1)
+	ir.Spec.Lifecycle = &v1beta1.LifecycleSpec{UpdateStrategy: &v1beta1.UpdateStrategy{
+		RollingUpdate: &v1beta1.RollingUpdate{MaxUnavailable: ptr.To(intstr.FromInt32(0))},
+	}}
+	const revision = "rev-a"
+	ir.Status.CurrentRevision = revision
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: revision},
+		{Index: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: revision},
+	}
+	runner := string(v1beta1.RunnerNameDefault)
+	extra := podForIR(ir, 1, runner, 0, true, false)
+	evicted := podForIR(ir, 1, runner, 1, evictedReady, false)
+	evicted.Status.Phase = corev1.PodFailed
+	pods := []*corev1.Pod{podForIR(ir, 0, runner, 0, true, false), extra, evicted}
+	r, _ := newReconciler(t)
+	publication := statusPublication{
+		plan:   fixture.PlanWithDesiredPods(map[int32]int32{0: 1}),
+		pods:   workload.NewCachedSelectorPodObservation(pods, nil),
+		target: &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: revision}},
+	}
+	_, counts, err := r.publish(ir, publication)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.ReadyReplicas != 2 || counts.UpdatedReadyReplicas != 2 || counts.ServingReplicas != 0 {
+		t.Fatalf("got %d Ready, %d Ready on target and %d serving, want 2, 2 and 0", counts.ReadyReplicas, counts.UpdatedReadyReplicas, counts.ServingReplicas)
+	}
+	condition := apimeta.FindStatusCondition(ir.Status.Conditions, InferenceReplicaConditionReady)
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != ReasonReplicaCountMismatch {
+		t.Fatalf("the service requires one serving instance, got Ready condition %+v", condition)
+	}
+	pods[0] = podForIR(ir, 0, runner, 0, true, true)
+	publication.pods = workload.NewCachedSelectorPodObservation(pods, nil)
+	if _, _, err := r.publish(ir, publication); err != nil {
+		t.Fatal(err)
+	}
+	condition = apimeta.FindStatusCondition(ir.Status.Conditions, InferenceReplicaConditionReady)
+	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != ReasonMinimumAvailable {
+		t.Fatalf("one instance now serves the minimum, got Ready condition %+v", condition)
+	}
 }

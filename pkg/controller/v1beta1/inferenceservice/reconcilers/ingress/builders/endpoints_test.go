@@ -168,6 +168,7 @@ func TestHTTPRouteBuilder_Endpoints_MatchRoutes(t *testing.T) {
 			tc.mutate(cfg)
 			b := builderWithConfig(cfg)
 			isvc := createTestInferenceServiceHTTPRoute("svc", "ns")
+			b.client = fakeClientWithServices(t, newServicePort("svc-engine", "ns", 8000))
 			setEngineReady(isvc)
 
 			// The route the builder emits for the top-level "<isvc>" route.

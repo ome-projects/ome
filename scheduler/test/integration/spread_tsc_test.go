@@ -6,8 +6,6 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // OME renders topologySpread as a standard DoNotSchedule constraint on each
@@ -30,7 +28,7 @@ func makeCubeNode(name, partition, cube string) *v1.Node {
 
 func makePlainPG(t *testing.T, tc *testContext, ns, name string) {
 	t.Helper()
-	pg := schedutil.MakePG(name, ns, 2, nil, nil)
+	pg := testPodGroup(name, ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup %s: %v", name, err)

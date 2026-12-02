@@ -24,10 +24,10 @@ func TestWiderBudgetAndEpochAt(t *testing.T) {
 		t.Fatalf("no limit is the loosest budget, got %d", got)
 	}
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	d := &driver{budgetEpochs: []budgetEpoch{
+	history := BudgetHistory{
 		{since: start, maxUnavailable: 4, maxSurge: 0},
 		{since: start.Add(10 * time.Second), maxUnavailable: 1, maxSurge: 0},
-	}}
+	}
 	for _, tc := range []struct {
 		at   time.Time
 		want int32
@@ -38,7 +38,7 @@ func TestWiderBudgetAndEpochAt(t *testing.T) {
 		{start.Add(10 * time.Second), 1},
 		{start.Add(time.Hour), 1},
 	} {
-		if got := d.epochAt(tc.at).maxUnavailable; got != tc.want {
+		if got := history.epochAt(tc.at).maxUnavailable; got != tc.want {
 			t.Fatalf("epochAt(%s).maxUnavailable = %d, want %d", tc.at.Sub(start), got, tc.want)
 		}
 	}
@@ -51,10 +51,10 @@ func TestWiderBudgetAndEpochAt(t *testing.T) {
 // widens nothing.
 func TestBudgetsHeldToKeepTheSurgeSlotOfAStandingReplacement(t *testing.T) {
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	d := &driver{budgetEpochs: []budgetEpoch{
+	history := BudgetHistory{
 		{since: start, maxUnavailable: 0, maxSurge: 4},
 		{since: start.Add(10 * time.Second), maxUnavailable: 0, maxSurge: 1},
-	}}
+	}
 	podAt := func(created time.Time, terminating bool) *corev1.Pod {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(created)}}
 		if terminating {
@@ -65,13 +65,13 @@ func TestBudgetsHeldToKeepTheSurgeSlotOfAStandingReplacement(t *testing.T) {
 	}
 	rows := []types.InstanceStatus{{Index: 0, Phase: types.InstancePhaseFailed}, {Index: 1, Phase: types.InstancePhaseReady}}
 	source := podAt(time.Time{}, false)
-	if got := d.budgetsHeldTo(rows, map[int32][]*corev1.Pod{0: {source, podAt(start.Add(5*time.Second), false)}, 1: {source}}, 1); got.MaxSurge != 4 {
+	if got := history.HeldTo(rows, map[int32][]*corev1.Pod{0: {source, podAt(start.Add(5*time.Second), false)}, 1: {source}}, 1); got.MaxSurge != 4 {
 		t.Fatalf("a standing replacement of the first epoch keeps its slot: MaxSurge = %d, want 4", got.MaxSurge)
 	}
-	if got := d.budgetsHeldTo(rows, map[int32][]*corev1.Pod{0: {source, podAt(start.Add(5*time.Second), true)}, 1: {source}}, 1); got.MaxSurge != 1 {
+	if got := history.HeldTo(rows, map[int32][]*corev1.Pod{0: {source, podAt(start.Add(5*time.Second), true)}, 1: {source}}, 1); got.MaxSurge != 1 {
 		t.Fatalf("a replacement on its way out keeps nothing: MaxSurge = %d, want 1", got.MaxSurge)
 	}
-	if got := d.budgetsHeldTo(rows, map[int32][]*corev1.Pod{0: {source}, 1: {source}}, 1); got.MaxSurge != 1 {
+	if got := history.HeldTo(rows, map[int32][]*corev1.Pod{0: {source}, 1: {source}}, 1); got.MaxSurge != 1 {
 		t.Fatalf("a row within its set widens nothing: MaxSurge = %d, want 1", got.MaxSurge)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -19,37 +20,6 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workloadcluster"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-type backendFixture struct {
-	t           testing.TB
-	source      *v1beta1.InferenceService
-	clusters    []v1beta1.WorkloadCluster
-	connections fakeClusters
-	workers     map[string]client.WithWatch
-	reconciler  *Reconciler
-}
-
-func newBackendFixture(t *testing.T, mode v1beta1.PlacementMode) *backendFixture {
-	t.Helper()
-	source := srcISVC("")
-	source.Name, source.Namespace = "service", "team-a"
-	source.Spec.Placement.Mode = mode
-	if mode == v1beta1.PlacementModeSplit || mode == v1beta1.PlacementModeSplitByCapacity {
-		source.Spec.Placement.Split = &v1beta1.SplitSpec{Replicas: ptr.To[int32](2)}
-	}
-	f := &backendFixture{t: t, source: source, connections: fakeClusters{m: map[string]workloadcluster.SelectivelyCachingClient{}}, workers: map[string]client.WithWatch{}}
-	objects := []client.Object{source}
-	scheme := testScheme(t)
-	for _, name := range []string{"member-a", "member-b"} {
-		cluster := readyWC(name, nil)
-		f.clusters = append(f.clusters, *cluster)
-		objects = append(objects, cluster)
-		f.workers[name] = emptyWorker(scheme)
-		f.connections.m[name] = workloadcluster.NewNeverCachingClient(f.workers[name])
-	}
-	f.reconciler, _ = newPlacer(scheme, f.connections, objects...)
-	return f
-}
 
 func TestBackendPreflight(t *testing.T) {
 	for _, mode := range []v1beta1.PlacementMode{v1beta1.PlacementModeSingle, v1beta1.PlacementModeAll, v1beta1.PlacementModeSplit, v1beta1.PlacementModeSplitByCapacity} {
@@ -498,4 +468,142 @@ func TestBackendTargetReadsUseTheConfiguredTimeout(t *testing.T) {
 			t.Fatal("the final member read is still active")
 		}
 	})
+}
+
+func TestBackendEligibilityControlsMemberWrites(t *testing.T) {
+	for _, mode := range []v1beta1.PlacementMode{v1beta1.PlacementModeSingle, v1beta1.PlacementModeAll, v1beta1.PlacementModeSplit} {
+		t.Run(string(mode), func(t *testing.T) {
+			f := newBackendFixture(t, mode)
+			f.runtimeMode(t, "member-b", constants.RawDeployment)
+			got := f.reconcile(t)
+			condition := got.Status.GetCondition(v1beta1.PlacementBackendReady)
+			if condition == nil || condition.Status != corev1.ConditionFalse {
+				t.Fatalf("unsupported backend condition = %+v", condition)
+			}
+			for _, name := range []string{"member-a", "member-b"} {
+				member := &v1beta1.InferenceService{}
+				err := f.workers[name].Get(t.Context(), client.ObjectKeyFromObject(f.source), member)
+				if name == "member-b" {
+					if !apierrors.IsNotFound(err) {
+						t.Fatalf("unsupported member created: %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				} else if mode == v1beta1.PlacementModeSplit {
+					if diff := cmp.Diff(ptr.To(1), member.Spec.Engine.MinReplicas); diff != "" {
+						t.Fatalf("eligible floor (-want +got):\n%s", diff)
+					}
+				}
+			}
+			if mode == v1beta1.PlacementModeSplit {
+				desired, current := map[string]int32{}, map[string]int32{}
+				for _, candidate := range got.Status.Placement.Candidates {
+					desired[candidate.Cluster], current[candidate.Cluster] = candidate.Allocation.DesiredReplicas, candidate.Allocation.CurrentReplicas
+				}
+				if diff := cmp.Diff(map[string]int32{"member-a": 1, "member-b": 1}, desired); diff != "" {
+					t.Fatalf("assigned shares (-want +got):\n%s", diff)
+				}
+				if diff := cmp.Diff(map[string]int32{"member-a": 1, "member-b": 0}, current); diff != "" {
+					t.Fatalf("applied shares (-want +got):\n%s", diff)
+				}
+			}
+			f.runtimeMode(t, "member-b", constants.OMENative)
+			got = f.reconcile(t)
+			condition = got.Status.GetCondition(v1beta1.PlacementBackendReady)
+			if condition == nil || condition.Status != corev1.ConditionTrue {
+				t.Fatalf("recovered backend condition = %+v", condition)
+			}
+		})
+	}
+}
+
+func TestBackendWriteRevalidatesInputs(t *testing.T) {
+	for _, planned := range []bool{false, true} {
+		name := "unplanned"
+		if planned {
+			name = "planned"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, tt := range []struct {
+				name string
+				edit func(*testing.T, *backendFixture)
+				race bool
+			}{
+				{name: "runtime becomes unsupported", edit: func(t *testing.T, f *backendFixture) { f.runtimeMode(t, "member-a", constants.RawDeployment) }},
+				{name: "runtime changes during resolution", race: true, edit: func(t *testing.T, f *backendFixture) { f.runtimeMode(t, "member-a", constants.RawDeployment) }},
+				{name: "connection changes during resolution", race: true, edit: func(t *testing.T, f *backendFixture) {
+					f.connections.m["member-a"] = workloadcluster.NewNeverCachingClient(emptyWorker(testScheme(t)))
+				}},
+				{name: "source changes during resolution", race: true, edit: func(t *testing.T, f *backendFixture) {
+					t.Helper()
+					current := &v1beta1.InferenceService{}
+					if err := f.reconciler.Get(t.Context(), client.ObjectKeyFromObject(f.source), current); err != nil {
+						t.Fatal(err)
+					}
+					current.Spec.Engine.Runner.Image = "updated-image"
+					current.Generation++
+					if err := f.reconciler.Update(t.Context(), current); err != nil {
+						t.Fatal(err)
+					}
+				}},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					f := newBackendFixture(t, v1beta1.PlacementModeSingle)
+					if planned {
+						f.source.Spec.Placement.Mode = v1beta1.PlacementModeSplit
+						f.source.Spec.Placement.Split = &v1beta1.SplitSpec{Replicas: ptr.To[int32](2)}
+						if err := f.reconciler.Update(t.Context(), f.source); err != nil {
+							t.Fatal(err)
+						}
+						f.source.Status.Placement = plannedTestSource().Status.Placement
+						if err := f.reconciler.Status().Update(t.Context(), f.source); err != nil {
+							t.Fatal(err)
+						}
+					}
+					member := DeriveISVC(f.source, "", "")
+					member.Spec.Engine.Runner.Image = "standing-image"
+					worker := f.workers["member-a"]
+					if err := worker.Create(t.Context(), member); err != nil {
+						t.Fatal(err)
+					}
+					before := member.DeepCopy()
+					ctx, err := f.reconciler.preflightBackends(t.Context(), f.source, f.clusters, []string{"member-a", "member-b"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tt.race {
+						changed := false
+						cl := fakeclient.Wrap(t, worker, fakeclient.WithInterceptors(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+							if err := c.Get(ctx, key, obj, opts...); err != nil {
+								return err
+							}
+							if _, runtimeRead := obj.(*v1beta1.ClusterServingRuntime); runtimeRead && !changed {
+								changed = true
+								tt.edit(t, f)
+							}
+							return nil
+						}}))
+						f.connections.m["member-a"] = workloadcluster.NewNeverCachingClient(cl)
+					} else {
+						tt.edit(t, f)
+					}
+					if planned {
+						err = f.reconciler.placePlannedMember(ctx, f.source, f.source.Status.Placement.Candidates[0], false, nil)
+					} else {
+						err = f.reconciler.placeOn(ctx, "member-a", f.source, false)
+					}
+					if err == nil {
+						t.Fatal("changed inputs authorized a member mutation")
+					}
+					got := &v1beta1.InferenceService{}
+					if err := worker.Get(t.Context(), client.ObjectKeyFromObject(member), got); err != nil {
+						t.Fatal(err)
+					}
+					if diff := cmp.Diff(before, got); diff != "" {
+						t.Fatalf("held member (-want +got):\n%s", diff)
+					}
+				})
+			}
+		})
+	}
 }

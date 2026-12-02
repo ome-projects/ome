@@ -97,22 +97,22 @@ func TestResourceAdmissionReportsSchemasAndQuotaDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, err := loadEnvironment(root, os.Getenv("KUBEBUILDER_ASSETS"), "127.0.0.1", time.Minute, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	env := admissionTestEnvironment(t, root)
 	if err := checkAdditionalProbeCoverage(env, plan, root, "WorkloadCluster,AcceleratorQuota"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = env.Stop() })
 	cfg, hooks, err := startControlPlane(env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
 	api, err := apiClient(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("baseline rejects an unknown ServingRuntime field", func(t *testing.T) {
+		checkBaselineRefusesUnknownField(t, api)
+	})
 	ctx := context.Background()
 	kubeconfig, err := managerIdentity(ctx, api, cfg, t.TempDir(), "quota-checks", "readonly-checks", time.Hour)
 	if err != nil {

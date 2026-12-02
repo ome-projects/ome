@@ -1,15 +1,5 @@
-// Package runtimerevision implements an immutability validator on
-// apps/v1.ControllerRevisions. For revisions that OME wrote
-// (identified by the ome.io/created-by=ome-controller annotation),
-// updates may only mutate annotations and other non-identity metadata:
-// .data, .labels, and .revision keep their creation-time values.
-// Revisions OME didn't create (StatefulSet/DaemonSet-owned) pass
-// through unchanged.
-//
-// Allowing annotation changes is load-bearing: the GC controller marks
-// eligible-since via an annotation update, and built-in K8s controllers
-// add finalizers, ownerRefs, deletionTimestamp, etc. as part of normal
-// lifecycle. Locking those down would freeze GC and break deletion.
+// Package runtimerevision protects the runtime history that OME stores in ControllerRevisions.
+// Cleanup can edit annotations, and Kubernetes can update owner references and finalizers.
 package runtimerevision
 
 import (
@@ -35,52 +25,44 @@ type ImmutabilityValidator struct {
 	Decoder admission.Decoder
 }
 
-func (v *ImmutabilityValidator) Handle(_ context.Context, req admission.Request) admission.Response {
-	if req.Operation != admissionv1.Update {
+// Handle checks who created the stored revision before reading the proposed update.
+func (v *ImmutabilityValidator) Handle(_ context.Context, request admission.Request) admission.Response {
+	if request.Operation != admissionv1.Update {
 		return admission.Allowed("")
 	}
-	oldObj := &appsv1.ControllerRevision{}
-	if err := v.Decoder.DecodeRaw(req.OldObject, oldObj); err != nil {
+	var stored appsv1.ControllerRevision
+	if err := v.Decoder.DecodeRaw(request.OldObject, &stored); err != nil {
 		log.Error(err, "decode old ControllerRevision")
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	// Not an OME-written revision → pass through (StatefulSet /
-	// DaemonSet manage their own).
-	if oldObj.Annotations[constants.RuntimeRevisionCreatedByKey] != constants.RuntimeRevisionCreatedByOMEValue {
+	if !isRuntimeRevision(&stored) {
 		return admission.Allowed("")
 	}
-	newObj := &appsv1.ControllerRevision{}
-	if err := v.Decoder.Decode(req, newObj); err != nil {
+	var proposed appsv1.ControllerRevision
+	if err := v.Decoder.Decode(request, &proposed); err != nil {
 		log.Error(err, "decode new ControllerRevision")
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	// Data is the serialized ServingRuntimeSpec; tampering with it would
-	// silently change what every InferenceService on this revision
-	// reconciles against.
-	// K8s' built-in ControllerRevision strategy already enforces this;
-	// the check is defense-in-depth.
-	if !bytes.Equal(oldObj.Data.Raw, newObj.Data.Raw) {
-		return admission.Denied(fmt.Sprintf(
-			"ControllerRevision %s/%s is owned by OME; .data is immutable",
-			oldObj.Namespace, oldObj.Name))
+	return validateRevisionUpdate(&stored, &proposed)
+}
+
+// isRuntimeRevision identifies runtime history by the creator annotation OME writes.
+func isRuntimeRevision(stored *appsv1.ControllerRevision) bool {
+	return stored.Annotations[constants.RuntimeRevisionCreatedByKey] == constants.RuntimeRevisionCreatedByOMEValue
+}
+
+// validateRevisionUpdate reports the first change to the runtime data, its identifying labels or the revision number.
+func validateRevisionUpdate(stored, proposed *appsv1.ControllerRevision) admission.Response {
+	var reason string
+	switch {
+	case !bytes.Equal(stored.Data.Raw, proposed.Data.Raw):
+		reason = ".data is immutable"
+	case !reflect.DeepEqual(stored.Labels, proposed.Labels):
+		reason = ".labels are immutable"
+	case stored.Revision != proposed.Revision:
+		reason = ".revision is immutable"
+	default:
+		return admission.Allowed("")
 	}
-	// Labels carry the cross-check inputs (ome.io/runtime-of,
-	// /revision-hash, /runtime-of-kind, /runtime-of-namespace). The GC
-	// groups by runtime-of, and the controller refuses a fixed revision
-	// whose label doesn't match the requested runtime; relabeling would
-	// let a revision masquerade as another runtime's.
-	if !reflect.DeepEqual(oldObj.Labels, newObj.Labels) {
-		return admission.Denied(fmt.Sprintf(
-			"ControllerRevision %s/%s is owned by OME; .labels are immutable",
-			oldObj.Namespace, oldObj.Name))
-	}
-	// Revision int64 is the ControllerRevision API's monotonic id.
-	// Also K8s-enforced; checked here so an end-to-end test against the
-	// webhook covers the contract regardless of upstream changes.
-	if oldObj.Revision != newObj.Revision {
-		return admission.Denied(fmt.Sprintf(
-			"ControllerRevision %s/%s is owned by OME; .revision is immutable",
-			oldObj.Namespace, oldObj.Name))
-	}
-	return admission.Allowed("")
+	return admission.Denied(fmt.Sprintf("ControllerRevision %s/%s is owned by OME; %s", stored.Namespace, stored.Name, reason))
 }

@@ -274,10 +274,13 @@ func (r *Reconciler) wireCoordinationGates(ctx context.Context, input *workloadt
 		}
 		// The drain-time half of the pair floor: a surge update asks it with
 		// the replacement already serving, over live pod state.
-		input.DrainGate = func(sourcePods []string) (bool, workloadtypes.RolloutHoldGate, string) {
-			allowed, gate, reason := coordination.EvaluatePairingDrain(ctx, r.liveReader(), parent, ir.Spec.Component, target, coordDefaults, sourcePods)
-			return allowed, workloadtypes.RolloutHoldGate(gate), reason
+		input.DrainGateForRevision = func(replacement *appsv1.ControllerRevision) workloadtypes.DrainGate {
+			return func(sourcePods []string) (bool, workloadtypes.RolloutHoldGate, string) {
+				allowed, gate, reason := coordination.EvaluatePairingDrain(ctx, r.liveReader(), parent, ir.Spec.Component, replacement, coordDefaults, sourcePods)
+				return allowed, workloadtypes.RolloutHoldGate(gate), reason
+			}
 		}
+		input.DrainGate = input.DrainGateForRevision(target)
 		// A held drain is reported through the same RolloutHold as a held
 		// start; without a collector the gate would hold silently.
 		input.DrainHolds = &workloadtypes.DrainHolds{}
@@ -1590,7 +1593,7 @@ func buildMutateRetryBlock(writer statusWriter, reads client.Reader, ir *v1beta1
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			wrote = false
 			fresh := &v1beta1.InferenceReplica{}
-			source, err := irstatus.GetDecoded(ctx, reads, key, fresh)
+			expandRows, err := irstatus.GetValidated(ctx, reads, key, fresh)
 			if err != nil {
 				if apierrors.IsNotFound(err) {
 					return workloadtypes.ErrStatusOwnerGone
@@ -1632,6 +1635,7 @@ func buildMutateRetryBlock(writer statusWriter, reads client.Reader, ir *v1beta1
 			default: // RetryBlockUnchanged
 				return nil
 			}
+			source := expandRows()
 			fresh.Status.RetryBlocks = pruneRetryBlocks(blocks, fresh.Status.UpdateRevision, historyLimit)
 			if err := updateInferenceReplicaStatus(ctx, writer, fresh, source); err != nil {
 				if apierrors.IsNotFound(err) {

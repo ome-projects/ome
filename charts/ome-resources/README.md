@@ -27,8 +27,12 @@ OME Resources and Controller
 | modelAgent.tolerations | list | `[{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoSchedule"}]` |  |
 | ome.controller.affinity | object | `{}` |  |
 | ome.controller.defaultCPUUtilizationPercent | int | `80` | CPU utilization target when an HPA has no explicit metric. |
+| ome.controller.defaultContainerPort | int | `8080` | Service port for a component whose container declares none. Routes wait for the Service to declare its port. |
+| ome.controller.defaultReadinessProbe | object | `{"failureThreshold":3,"periodSeconds":10,"successThreshold":1,"timeoutSeconds":1}` | TCP readiness probe for a RawDeployment container that omits one. |
 | ome.controller.deploymentMode | string | `"RawDeployment"` |  |
+| ome.controller.healthProbePort | int | `8081` | The manager's health and readiness probes both use this port. |
 | ome.controller.image | string | `"ome-manager"` |  |
+| ome.controller.inferenceReplicaController.enabled | bool | `true` | Enable the controller that creates pods for InferenceReplicas. Managers serving replicas require an explicit true or false. |
 | ome.controller.ingressGateway.additionalIngressDomains | string | `nil` |  |
 | ome.controller.ingressGateway.clusterDomain | string | `"cluster.local"` |  |
 | ome.controller.ingressGateway.disableIngressCreation | bool | `true` |  |
@@ -48,6 +52,7 @@ OME Resources and Controller
 | ome.controller.managerPodDisruptionBudget.maxUnavailable | int | `1` | How many manager pods a node drain may take down at a time. Must be at least 1, because 0 blocks the drain of any node running a manager pod. |
 | ome.controller.managerPodDisruptionBudget.unhealthyPodEvictionPolicy | string | `"AlwaysAllow"` | Eviction policy for manager pods that are not Ready. `AlwaysAllow` lets a drain evict them; empty leaves the Kubernetes default (`IfHealthyBudget`), which can hold a drain behind a pod that serves nothing. |
 | ome.controller.managerTerminationGracePeriodSeconds | int | `40` | Termination grace period of the controller manager pod. The manager releases the leader lease only after its stop, which controller-runtime bounds at 30s, so keep this above 30. `ome.controller.terminationGracePeriodSeconds` is a different setting: it is the default for the serving pods the controller creates. |
+| ome.controller.metricsPort | int | `8080` | The manager's metrics listener, scrape annotation, container port and Service target use this port. |
 | ome.controller.nodeSelector | object | `{}` |  |
 | ome.controller.podOnlyAnnotationPrefixes | list | `["k8s.grafana.com/","loki.grafana.com/","prometheus.io/","networking.gke.io/"]` | OME copies matching service annotations onto pod templates and omits them from new Services. Each entry matches the start of a key. An empty list selects no external prefixes. Editing the list can roll Deployment or LeaderWorkerSet pods. |
 | ome.controller.pprofBindAddress | string | `""` | Address the manager serves net/http/pprof on. Empty disables it. Bind to loopback, for example `127.0.0.1:6060`, so profiles are reachable only through `kubectl port-forward`. |
@@ -57,10 +62,14 @@ OME Resources and Controller
 | ome.controller.resources.limits.memory | string | `"4Gi"` |  |
 | ome.controller.resources.requests.cpu | int | `2` |  |
 | ome.controller.resources.requests.memory | string | `"4Gi"` |  |
+| ome.controller.runtimeRevision.gracePeriod | string | `"24h"` | Time to wait after finding an unused revision beyond the retention limit. Omit it or set it to zero to keep every revision. |
+| ome.controller.runtimeRevision.resync | string | `"5m"` | Longest gap between two garbage collection passes. Unset, the collector runs only on revision and service events. |
+| ome.controller.runtimeRevision.retention | int | `10` | Number of recent revisions to keep per ServingRuntime. OME also keeps revisions in use. Omit this value or set it to zero to keep every revision. |
 | ome.controller.servingRuntime.inheritMaxDepth | int | `5` | Maximum number of runtimes in an inheritance chain, including the child. Zero allows any length. |
 | ome.controller.tag | string | `"v0.1.2"` |  |
 | ome.controller.tolerations | list | `[]` |  |
 | ome.controller.topologySpreadConstraints | list | `[]` |  |
+| ome.controller.webhookPort | int | `9443` | Port of the admission webhook server behind ome-webhook-server-service. The binary has no default and stops at start without it. |
 | ome.kedaConfig.customPromQuery | string | `""` |  |
 | ome.kedaConfig.enableKeda | bool | `true` |  |
 | ome.kedaConfig.promServerAddress | string | `"http://prometheus-operated.monitoring.svc.cluster.local:9090"` |  |

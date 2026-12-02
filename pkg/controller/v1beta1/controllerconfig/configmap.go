@@ -395,9 +395,59 @@ type DeployConfig struct {
 	// an absent block, an absent component entry, or an absent field means
 	// unconfigured and the component keeps whatever it authored.
 	UpdateStrategy *UpdateStrategyDefaultsConfig `json:"updateStrategy,omitempty"`
+	// DefaultContainerPort supplies the port of a component Service when its
+	// container declares none. Routes read the port from that Service.
+	DefaultContainerPort *int32 `json:"defaultContainerPort,omitempty"`
+	// DefaultReadinessProbe is the TCP readiness probe added to a RawDeployment
+	// main container that declares none. nil adds no probe.
+	DefaultReadinessProbe *ReadinessProbeDefaultsConfig `json:"defaultReadinessProbe,omitempty"`
 	// DefaultCPUUtilizationPercent supplies the HPA target when no metric is specified.
 	// A nil target leaves metric selection to Kubernetes.
 	DefaultCPUUtilizationPercent *int32 `json:"defaultCPUUtilizationPercent,omitempty"`
+}
+
+// ContainerPort returns the configured serving port, or nil when the operator
+// omitted it.
+func (c *DeployConfig) ContainerPort() *int32 {
+	if c == nil {
+		return nil
+	}
+	return c.DefaultContainerPort
+}
+
+// ReadinessProbeDefaultsConfig sets the timing of the TCP probe on a
+// RawDeployment main container. The probe uses the first container port or
+// deploy.defaultContainerPort.
+//
+// +kubebuilder:object:generate=false
+type ReadinessProbeDefaultsConfig struct {
+	TimeoutSeconds   int32 `json:"timeoutSeconds"`
+	PeriodSeconds    int32 `json:"periodSeconds"`
+	SuccessThreshold int32 `json:"successThreshold"`
+	FailureThreshold int32 `json:"failureThreshold"`
+}
+
+// validate requires positive timings and thresholds for a configured readiness
+// probe.
+func (c *ReadinessProbeDefaultsConfig) validate() error {
+	if c == nil {
+		return nil
+	}
+	fields := []struct {
+		name  string
+		value int32
+	}{
+		{"timeoutSeconds", c.TimeoutSeconds},
+		{"periodSeconds", c.PeriodSeconds},
+		{"successThreshold", c.SuccessThreshold},
+		{"failureThreshold", c.FailureThreshold},
+	}
+	for _, f := range fields {
+		if f.value <= 0 {
+			return fmt.Errorf("invalid deploy config, defaultReadinessProbe.%s must be > 0, got %d", f.name, f.value)
+		}
+	}
+	return nil
 }
 
 // UpdateStrategyDefaultsConfig is the per-pod-swap defaulting policy loaded
@@ -2092,6 +2142,14 @@ func ParseDeployConfig(configMap *v1.ConfigMap) (*DeployConfig, error) {
 
 		if v := deployConfig.DefaultCPUUtilizationPercent; v != nil && (*v < 1 || *v > 100) {
 			return nil, fmt.Errorf("invalid deploy config, defaultCPUUtilizationPercent must be 1 to 100, got %d", *v)
+		}
+
+		if v := deployConfig.DefaultContainerPort; v != nil && (*v < 1 || *v > 65535) {
+			return nil, fmt.Errorf("invalid deploy config, defaultContainerPort must be 1 to 65535, got %d", *v)
+		}
+
+		if err := deployConfig.DefaultReadinessProbe.validate(); err != nil {
+			return nil, err
 		}
 
 		if err := deployConfig.UpdateStrategy.validate(); err != nil {

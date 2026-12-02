@@ -1,6 +1,8 @@
 package irprojector
 
 import (
+	"slices"
+
 	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -30,6 +32,18 @@ func ReferencedRoles(isvc *v1beta1.InferenceService) []v1beta1.ComponentType {
 		}
 	}
 	return roles
+}
+
+// ReferencedReplicaNames returns the names of the standalone replicas the
+// service references, engine first, each name once.
+func ReferencedReplicaNames(isvc *v1beta1.InferenceService) []string {
+	var names []string
+	for _, c := range v1beta1.RoleTypes() {
+		if name := RoleReplicaRef(isvc, c); name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // RoleDeclared reports whether the service serves a role, through its own

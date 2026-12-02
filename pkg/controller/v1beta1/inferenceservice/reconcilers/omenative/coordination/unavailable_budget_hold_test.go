@@ -9,21 +9,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
-
-// unavailableHold asks the group's unavailable budget gate alone, off the
-// engine's replica as given, about one more drain-first start with inFlight
-// Instances already taken this pass.
-func unavailableHold(t *testing.T, isvc *v1beta1.InferenceService, ir *v1beta1.InferenceReplica, inFlight int32) (bool, string) {
-	t.Helper()
-	c := fake.NewClientBuilder().WithScheme(pairingScheme(t)).WithObjects(ir).Build()
-	return ResolveGateContext(t.Context(), c, isvc, v1beta1.EngineComponent).CheckUnavailability(inFlight)
-}
 
 // scaledUpPrefill is the prefill side of the reference roll scaled from 12
 // to 24 between two batches: 4 Instances on version 2, 8 still on version 1,

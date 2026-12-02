@@ -50,51 +50,6 @@ func (f *migFixture) expire(t *testing.T) int {
 	return n
 }
 
-// deleteExtraBatch runs one dispatcher-equivalent scale-down pass and reports
-// whether the extra's authoritative status slot has been removed.
-func (f *migFixture) deleteExtraBatch(t *testing.T, idx int32) bool {
-	t.Helper()
-	legacyResetExpectations(t)
-	for _, pod := range f.listPods(t) {
-		if pod.UID != "" {
-			continue
-		}
-		pod.UID = types.UID(pod.Name + "-uid")
-		if err := f.c.Update(context.Background(), pod); err != nil {
-			t.Fatalf("assign fake Pod UID: %v", err)
-		}
-	}
-	input := f.input(t)
-	input.ApplyInstanceMutationsWithRetryBlock = f.applyInstanceMutationsWithRetryBlock
-	_, err := DeleteBatch(
-		context.Background(),
-		f.deps(),
-		input,
-		f.plan,
-		[]int32{idx},
-		query.BucketPodsByInstanceIdx(f.listPods(t)),
-	)
-	if err != nil {
-		t.Fatalf("DeleteBatch extra %d: %v", idx, err)
-	}
-	return findInstanceStatusOnIRForFixture(t, f, idx) == nil
-}
-
-// withFakeClock wires a fake clock into the fixture and returns it.
-func (f *migFixture) withFakeClock() *clocktesting.FakeClock {
-	clk := clocktesting.NewFakeClock(time.Now())
-	f.clk = clk
-	return clk
-}
-
-// mkMigRecordWithDeadline is mkMigRecord with the Deadline pinned to
-// the fake clock (mkMigRecord uses wall time).
-func mkMigRecordWithDeadline(uuid string, sourceIdx int32, fromNode string, deadline time.Time) workload.MigrationRecord {
-	rec := mkMigRecord(uuid, sourceIdx, fromNode)
-	rec.Deadline = metav1.NewTime(deadline)
-	return rec
-}
-
 // TestMigrateExpiry_GangWedgeRegression verifies that an unschedulable
 // three-Pod surge expires at its deadline. Expiry marks the record Failed,
 // clears both operations, restores the source from live observation, leaves
@@ -499,25 +454,6 @@ func TestMigrateExpiry_MirrorPersistFails_RetriesUntilTerminal(t *testing.T) {
 	if !ledger.HasCompletedOrFailedRequest(uuid) {
 		t.Fatalf("terminal ledger row must exist once the expiry closes")
 	}
-}
-
-// driveToDrainingDrainIncomplete walks the fixture's migration to the
-// Draining phase and stops BEFORE the environment reacts to the drain
-// start — the source's routed endpoint still shows Ready, so the drain
-// is genuinely incomplete.
-func driveToDrainingDrainIncomplete(t *testing.T, f *migFixture, uuid string) {
-	t.Helper()
-	for i := 0; i < 8; i++ {
-		done, accepted := f.pass(t, uuid)
-		if done || !accepted {
-			t.Fatalf("pass %d: got done=%v accepted=%v, want in-flight", i+1, done, accepted)
-		}
-		if f.record(t, uuid).Phase == workload.MigrationPhaseDraining {
-			return
-		}
-		f.react(t)
-	}
-	t.Fatalf("fixture never reached Draining; record=%+v", *f.record(t, uuid))
 }
 
 // TestMigrateExpiry_DrainingIncomplete_Expired pins the Draining
@@ -1745,18 +1681,6 @@ func (test migrationExpiryErrorCase) check(t *testing.T) {
 	}
 }
 
-// migrationEventRecipients keeps the object that each event is sent to.
-type migrationEventRecipients struct {
-	*record.FakeRecorder
-	recipients []runtime.Object
-}
-
-// Eventf notes the receiving object before the recorder formats the event.
-func (r *migrationEventRecipients) Eventf(object runtime.Object, eventType, reason, format string, arguments ...any) {
-	r.recipients = append(r.recipients, object)
-	r.FakeRecorder.Eventf(object, eventType, reason, format, arguments...)
-}
-
 type migrationEventRecipientCase struct {
 	name        string
 	replacement *int32
@@ -2258,5 +2182,39 @@ func requireMigrationCompletionDecision(t *testing.T, fixture *migFixture, wantR
 	ready, err := migrationTailReady(t.Context(), fixture.deps(), fixture.input(t), fixture.plan, 0, 1)
 	if err != nil || ready != wantReady {
 		t.Fatalf("migration ready to finish = %t, want %t (error %v)", ready, wantReady, err)
+	}
+}
+
+// Migration expiry allows time for a worker's kubelet to finish shutting it down.
+
+func TestSourcePodPastSlack_AShortenedWorkerIsReadOnItsKubeletsCount(t *testing.T) {
+	policy := &workload.ForceDeletePolicy{OverdueSlack: 10 * time.Second, NodeUnreachableThreshold: time.Minute}
+	worker := func(past time.Duration) *corev1.Pod {
+		return endingIn(memberPod("svc-engine-0-worker-0", workload.RunnerWorker, 1), 30, -past)
+	}
+	cases := []struct {
+		name   string
+		policy *workload.ForceDeletePolicy
+		field  time.Duration
+		pod    *corev1.Pod
+		want   bool
+	}{
+		{name: "no policy", field: 30 * time.Second, pod: worker(10 * time.Minute)},
+		{name: "the field unset, 20 s past the deletion time", policy: policy, pod: worker(20 * time.Second), want: true},
+		{name: "the field at 30 s, 20 s past the deletion time", policy: policy, field: 30 * time.Second, pod: worker(20 * time.Second)},
+		{name: "the field at 30 s, 40 s past the deletion time", policy: policy, field: 30 * time.Second, pod: worker(40 * time.Second)},
+		{name: "the field at 30 s, 41 s past the deletion time", policy: policy, field: 30 * time.Second, pod: worker(41 * time.Second), want: true},
+		{name: "a pod nobody deleted", policy: policy, pod: memberPod("svc-engine-0-worker-0", workload.RunnerWorker, 1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fdInput(fdISVC("svc"), tc.policy)
+			if tc.field > 0 {
+				input.DesiredSpec.Lifecycle.LeaderGoneGracePeriod = &metav1.Duration{Duration: tc.field}
+			}
+			if got := sourcePodPastSlack(input, tc.pod); got != tc.want {
+				t.Fatalf("sourcePodPastSlack = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

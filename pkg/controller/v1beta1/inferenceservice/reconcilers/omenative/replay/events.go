@@ -112,6 +112,8 @@ var staleReadEvents = map[string]struct{}{
 
 func init() {
 	eventAppliers = map[string]eventApplier{
+		inPlaceImageRoll:           applyInPlaceImageRoll,
+		imageRestarted:             applyImageRestarted,
 		podimage.Event:             applyPodImage,
 		podScheduledEvent:          applyPodScheduled,
 		containersReadyEvent:       applyPodReadiness,
@@ -200,6 +202,8 @@ func init() {
 // eventArgKeys is the argument each event reads. An event absent from the
 // map takes no arguments.
 var eventArgKeys = map[string][]string{
+	inPlaceImageRoll:           {"component"},
+	imageRestarted:             {"component", "index", "ordinal", "uid", "image"},
 	podimage.Event:             {"component", "index", "ordinal", "image", "uid"},
 	podScheduledEvent:          {"component", "index", "runner", "ordinal", "containerWaiting"},
 	containersReadyEvent:       {"component", "index", "ordinal"},
@@ -214,8 +218,8 @@ var eventArgKeys = map[string][]string{
 	PairingProtocolEdit:        {"protocol", "annotations"},
 	TemplateAnnotations:        {"annotations", "readinessProbes", "groups"},
 	"member.targetChanged":     {"component", "image", "protocol"},
-	"replica.targetBumped":     {"component", "image", "protocol", "env", "args"},
-	"runtime.drifted":          {"component", "image"},
+	"replica.targetBumped":     {"component", "components", "image", "protocol", "env", "args"},
+	"runtime.drifted":          {"component", "components", "image"},
 	"runtime.synced":           {"value"},
 	"runtime.editRefused":      {"component", "image", "reason"},
 	"member.rollback":          {"component"},
@@ -463,7 +467,7 @@ func (d *driver) writeMemberTarget(ctx context.Context, m *member, cs ComponentS
 	// A gang needs both pod templates, and a resize needs the projected replica count.
 	// A pending runtime change delays projection until the service accepts it.
 	drifted := d.runtime != nil && d.runtime.drifted()
-	wait := waitForProjection || m.workloadResize
+	wait := waitForProjection || m.workloadResize || m.waitForImageProjection
 	probe := waitForProbe && !m.workloadResize
 	if drifted || waitForProbe || m.workers > 0 || wait {
 		m.pendingTarget = m.desired

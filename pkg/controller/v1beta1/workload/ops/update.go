@@ -1585,9 +1585,10 @@ func InstanceServingUnproven(row *workload.InstanceStatus, pods []*corev1.Pod, w
 	return true, wait, reason
 }
 
-// ServingInstancesDown counts published serving instances whose attempt or missing gang member takes them out of service.
+// ServingInstancesDown counts published serving instances whose attempt or unhealthy gang takes them out of service.
 // A recovering pod must also stay ready for the configured window. On the target revision, only its own failures count.
 func ServingInstancesDown(rows []workload.InstanceStatus, pods map[int32][]*corev1.Pod, desiredPods func(row *workload.InstanceStatus) int32, target string, targetBorn time.Time, window int32, now time.Time) (indices []int32, reasons []string, wait time.Duration) {
+	peers := gangBudgetPeers(rows)
 	for i := range rows {
 		row := &rows[i]
 		desired := desiredPods(row)
@@ -1599,12 +1600,12 @@ func ServingInstancesDown(rows []workload.InstanceStatus, pods map[int32][]*core
 			reasons = append(reasons, fmt.Sprintf("Instance %d not serving (%s)", row.Index, why))
 			continue
 		}
-		if row.Phase != workload.InstancePhaseReady {
+		if why := servingGangLoss(row, peers[row.Index], pods, desired, desiredPods); why != "" {
+			indices = append(indices, row.Index)
+			reasons = append(reasons, fmt.Sprintf("Instance %d %s", row.Index, why))
 			continue
 		}
-		if evidence.PodSetShortOfMemberOnRevision(pods[row.Index], desired, row.RunningRevision) {
-			indices = append(indices, row.Index)
-			reasons = append(reasons, fmt.Sprintf("Instance %d is missing a gang member. Wait for its replacement to serve.", row.Index))
+		if row.Phase != workload.InstancePhaseReady {
 			continue
 		}
 		born := time.Time{}
@@ -1620,6 +1621,73 @@ func ServingInstancesDown(rows []workload.InstanceStatus, pods map[int32][]*core
 		wait = max(wait, remaining)
 	}
 	return indices, reasons, wait
+}
+
+// A gang and the copy built for its update or move supply one instance.
+func gangBudgetPeers(rows []workload.InstanceStatus) map[int32]*workload.InstanceStatus {
+	var copies map[int32]*workload.InstanceStatus
+	for i := range rows {
+		row := &rows[i]
+		if workload.ReplacementRow(row) {
+			if copies == nil {
+				copies = make(map[int32]*workload.InstanceStatus)
+			}
+			copies[row.Index] = row
+		}
+	}
+	if len(copies) == 0 {
+		return nil
+	}
+	peers := make(map[int32]*workload.InstanceStatus)
+	for i := range rows {
+		row := &rows[i]
+		if row.Operation == nil || row.Operation.SurgeIndex == nil || workload.ReplacementRow(row) {
+			continue
+		}
+		if copy := copies[*row.Operation.SurgeIndex]; copy != nil {
+			peers[row.Index], peers[copy.Index] = copy, row
+		}
+	}
+	return peers
+}
+
+// When both gangs last reported serving, a healthy member set on either side
+// still serves the instance. Losing both sets spends one outage at the source.
+func servingGangLoss(row, peer *workload.InstanceStatus, pods map[int32][]*corev1.Pod, width int32, desiredPods func(*workload.InstanceStatus) int32) string {
+	if peer == nil {
+		if row.Phase == workload.InstancePhaseReady {
+			return gangUnavailableReason(pods[row.Index], width, row.RunningRevision)
+		}
+		return ""
+	}
+
+	peerWidth := desiredPods(peer)
+	if status.InstanceMeetsThreshold(peer.PodCount, peer.ServingPodCount, peerWidth) {
+		if workload.ReplacementRow(row) || pairedGangUnavailableReason(pods[peer.Index], peerWidth, peer.RunningRevision) == "" {
+			return ""
+		}
+	}
+	return pairedGangUnavailableReason(pods[row.Index], width, row.RunningRevision)
+}
+
+func pairedGangUnavailableReason(pods []*corev1.Pod, width int32, running string) string {
+	if evidence.PodSetLost(pods) {
+		return "has no live member. Check the pods of the old gang and its replacement."
+	}
+	if width == 1 && status.CountServingPods(pods) == 0 {
+		return "has no ready pod serving traffic. Check the readiness and serving gate of its pod."
+	}
+	return gangUnavailableReason(pods, width, running)
+}
+
+func gangUnavailableReason(pods []*corev1.Pod, desired int32, running string) string {
+	if evidence.PodSetShortOfMemberOnRevision(pods, desired, running) {
+		return "is missing a gang member. Wait for its replacement to serve."
+	}
+	if evidence.GangShortOfServingMembers(pods, desired, running) {
+		return "needs a full gang serving on one version. Check its pods' readiness and version labels."
+	}
+	return ""
 }
 
 // A stopped attempt with no pods spends a place only while the group still needs that engine.

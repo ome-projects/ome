@@ -29,48 +29,46 @@ type BudgetsHeldTo struct {
 	MaxSurge       int32
 }
 
-// recordBudgetEpoch notes the budgets the desired spec carries at this
-// pass, as a new epoch when they differ from the last one recorded.
-func (d *driver) recordBudgetEpoch(desired types.WorkloadDesiredSpec) {
-	var rolling *types.RollingUpdate
-	if strategy := desired.Lifecycle.UpdateStrategy; strategy != nil {
-		rolling = strategy.RollingUpdate
-	}
+// BudgetHistory records the budgets in force when each rolling update began.
+type BudgetHistory []budgetEpoch
+
+// Observe records the start of a change to the resolved Instance budgets.
+func (history *BudgetHistory) Observe(now time.Time, rolling *types.RollingUpdate, replicas int32) {
 	epoch := budgetEpoch{
-		since:          d.clock.Now(),
-		maxUnavailable: escalation.PerComponentMaxUnavailableBudget(rolling, desired.Replicas),
-		maxSurge:       escalation.PerComponentMaxSurgeBudget(rolling, desired.Replicas),
+		since:          now,
+		maxUnavailable: escalation.PerComponentMaxUnavailableBudget(rolling, replicas),
+		maxSurge:       escalation.PerComponentMaxSurgeBudget(rolling, replicas),
 	}
-	if n := len(d.budgetEpochs); n > 0 {
-		last := d.budgetEpochs[n-1]
+	if n := len(*history); n > 0 {
+		last := (*history)[n-1]
 		if last.maxUnavailable == epoch.maxUnavailable && last.maxSurge == epoch.maxSurge {
 			return
 		}
 	}
-	d.budgetEpochs = append(d.budgetEpochs, epoch)
+	*history = append(*history, epoch)
 }
 
-// budgetsHeldTo reads the budgets the tick is held to: the current
+// HeldTo reads the budgets the tick is held to: the current
 // epoch's, widened by the epoch each update attempt still on a row opened
 // under and, for a row carrying no attempt, by the epoch a replacement
 // still standing beyond its pod set was created in. Nil before the first
 // epoch is recorded.
-func (d *driver) budgetsHeldTo(rows []types.InstanceStatus, pods map[int32][]*corev1.Pod, podsPerInstance int32) *BudgetsHeldTo {
-	n := len(d.budgetEpochs)
+func (history BudgetHistory) HeldTo(rows []types.InstanceStatus, pods map[int32][]*corev1.Pod, podsPerInstance int32) *BudgetsHeldTo {
+	n := len(history)
 	if n == 0 {
 		return nil
 	}
-	current := d.budgetEpochs[n-1]
+	current := history[n-1]
 	out := &BudgetsHeldTo{MaxUnavailable: current.maxUnavailable, MaxSurge: current.maxSurge}
 	for i := range rows {
 		if op := rows[i].Operation; op != nil && op.Type == types.InstanceOperationUpdate {
-			epoch := d.epochAt(op.StartedAt.Time)
+			epoch := history.epochAt(op.StartedAt.Time)
 			out.MaxUnavailable = widerBudget(out.MaxUnavailable, epoch.maxUnavailable)
 			out.MaxSurge = widerBudget(out.MaxSurge, epoch.maxSurge)
 			continue
 		}
 		if created, ok := standingReplacement(pods[rows[i].Index], podsPerInstance); ok {
-			out.MaxSurge = widerBudget(out.MaxSurge, d.epochAt(created).maxSurge)
+			out.MaxSurge = widerBudget(out.MaxSurge, history.epochAt(created).maxSurge)
 		}
 	}
 	return out
@@ -96,9 +94,9 @@ func standingReplacement(pods []*corev1.Pod, podsPerInstance int32) (time.Time, 
 // epochAt is the epoch that applied at an instant: the last one begun at or
 // before it, or the first when the instant predates every epoch, as a
 // seeded attempt's start does.
-func (d *driver) epochAt(at time.Time) budgetEpoch {
-	found := d.budgetEpochs[0]
-	for _, epoch := range d.budgetEpochs {
+func (history BudgetHistory) epochAt(at time.Time) budgetEpoch {
+	found := history[0]
+	for _, epoch := range history {
 		if !epoch.since.After(at) {
 			found = epoch
 		}

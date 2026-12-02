@@ -5,8 +5,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	schedutil "sigs.k8s.io/scheduler-plugins/test/util"
 )
 
 // TestGangSharesTheOnlyNodeWithRoom: a two-member gang whose only room is two
@@ -33,7 +31,7 @@ func TestGangSharesTheOnlyNodeWithRoom(t *testing.T) {
 		t.Fatalf("create occupant of sn-a2: %v", err)
 	}
 
-	pg := schedutil.MakePG("shared", ns, 2, nil, nil)
+	pg := testPodGroup("shared", ns, 2)
 	pg.Annotations = map[string]string{topologyKeyAnnotation: domainLabelKey}
 	if _, err := tc.SchedClient.SchedulingV1alpha1().PodGroups(ns).Create(tc.Ctx, pg, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create podgroup: %v", err)

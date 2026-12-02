@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -482,20 +481,8 @@ func TestSeedBaselineReportsFailedWrites(t *testing.T) {
 	}
 }
 
-func TestSeedBaselineRefusesObjectsTheSchemaCannotRead(t *testing.T) {
-	env, err := loadEnvironment(testRepository(t), os.Getenv("KUBEBUILDER_ASSETS"), "127.0.0.1", time.Minute, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, _, err := startControlPlane(env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
-	api, err := apiClient(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+func checkBaselineRefusesUnknownField(t *testing.T, api client.Client) {
+	t.Helper()
 	bad := lockServingRuntime("default", "bad")
 	if err := unstructured.SetNestedField(bad.Object, true, "spec", "unknownField"); err != nil {
 		t.Fatal(err)
@@ -504,7 +491,7 @@ func TestSeedBaselineRefusesObjectsTheSchemaCannotRead(t *testing.T) {
 		[]*unstructured.Unstructured{bad},
 		[]*unstructured.Unstructured{lockServingRuntime("default", "bad")},
 		nil)
-	err = seedBaseline(context.Background(), api, root)
+	err := seedBaseline(context.Background(), api, root)
 	if err == nil || !strings.Contains(err.Error(), "ServingRuntime/default/bad is incompatible with selected CRD schema") {
 		t.Fatalf("a baseline the schema cannot read: %v, want the seed named", err)
 	}

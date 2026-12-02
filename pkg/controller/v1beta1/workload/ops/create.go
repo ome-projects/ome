@@ -2369,6 +2369,11 @@ func (s *podSetCreate) renderAll(ctx context.Context, targets []podTarget, selec
 		}
 		pods[i] = pod
 	}
+	if s.tmpl.returnToDomain > 0 {
+		if err := s.requirePreviousDomain(ctx, pods); err != nil {
+			return nil, err
+		}
+	}
 	return pods, nil
 }
 

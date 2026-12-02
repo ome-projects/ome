@@ -14,7 +14,6 @@ import (
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ingress/interfaces"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ingress/services"
@@ -223,11 +222,7 @@ func TestIngressBuilder_BuildEngineOnlyRules(t *testing.T) {
 	}
 }
 
-// TestIngressBuilder_BackendUsesComponentServicePort verifies the raw
-// Ingress backend port follows each component Service's real port rather
-// than the hardcoded CommonISVCPort. A runtime on a non-default port
-// otherwise produced a backend pointing at a port the Service doesn't
-// expose.
+// Each Ingress backend uses the port declared by its own component Service.
 func TestIngressBuilder_BackendUsesComponentServicePort(t *testing.T) {
 	const customPort int32 = 8000
 
@@ -257,27 +252,14 @@ func TestIngressBuilder_BackendUsesComponentServicePort(t *testing.T) {
 	}
 }
 
-// TestIngressBuilder_BackendFallsBackToDefaultPort verifies the backend
-// port falls back to constants.CommonISVCPort when the Service can't be
-// resolved (nil client).
-func TestIngressBuilder_BackendFallsBackToDefaultPort(t *testing.T) {
+func TestIngressBuilder_BackendWaitsForItsService(t *testing.T) {
 	isvc := createTestInferenceServiceIngress("test-isvc", "default")
 	setEngineReadyIngress(isvc)
-
-	// createIngressBuilder leaves client nil -> fallback path.
 	builder := createIngressBuilder()
-
-	result, err := builder.BuildIngress(context.Background(), isvc)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	ingress := result.(*netv1.Ingress)
-
-	require.NotEmpty(t, ingress.Spec.Rules)
-	for _, rule := range ingress.Spec.Rules {
-		for _, p := range rule.HTTP.Paths {
-			assert.Equal(t, int32(constants.CommonISVCPort), p.Backend.Service.Port.Number)
-		}
-	}
+	builder.client = fakeClientWithServices(t)
+	route, err := builder.BuildIngress(context.Background(), isvc)
+	require.ErrorContains(t, err, "test-isvc-engine")
+	require.Nil(t, route)
 }
 
 func TestIngressBuilder_GenerateRule(t *testing.T) {
@@ -448,6 +430,7 @@ func TestIngressBuilder_IngressClassName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			builder := &IngressBuilder{
+				client: routeServices(),
 				scheme: func() *runtime.Scheme {
 					scheme := runtime.NewScheme()
 					_ = v1beta1.AddToScheme(scheme)
@@ -477,25 +460,6 @@ func TestIngressBuilder_IngressClassName(t *testing.T) {
 
 			assert.Equal(t, tt.expectedName, ingress.Spec.IngressClassName)
 		})
-	}
-}
-
-// Helper functions
-func createIngressBuilder() *IngressBuilder {
-	scheme := runtime.NewScheme()
-	_ = v1beta1.AddToScheme(scheme)
-	_ = netv1.AddToScheme(scheme)
-
-	return &IngressBuilder{
-		scheme: scheme,
-		ingressConfig: &controllerconfig.IngressConfig{
-			IngressDomain:    "example.com",
-			DomainTemplate:   "{{.Name}}.{{.Namespace}}.{{.IngressDomain}}",
-			IngressClassName: stringPtrIngress("nginx"),
-		},
-		isvcConfig:    &controllerconfig.InferenceServicesConfig{},
-		domainService: services.NewDomainService(),
-		pathService:   services.NewPathService(),
 	}
 }
 
@@ -554,8 +518,4 @@ func setDecoderReadyIngress(isvc *v1beta1.InferenceService) {
 		Type:   v1beta1.DecoderReady,
 		Status: corev1.ConditionTrue,
 	})
-}
-
-func stringPtrIngress(s string) *string {
-	return &s
 }

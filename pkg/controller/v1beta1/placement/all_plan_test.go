@@ -10,6 +10,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -430,42 +431,6 @@ func TestAllUnknownRuntimeRetainsDesiredAuthority(t *testing.T) {
 	if diff := cmp.Diff(before.OriginalReplicas, got.OriginalReplicas); diff != "" {
 		t.Fatalf("migration baseline changed: %s", diff)
 	}
-}
-
-// settleAllServingMembers converges two serving members on an All source and
-// returns the fixture with its settled status.
-func settleAllServingMembers(t *testing.T, replicas int32) (*backendFixture, *v1beta1.InferenceService) {
-	t.Helper()
-	names := []string{"member-a", "member-b"}
-	f := newBackendFixture(t, v1beta1.PlacementModeAll)
-	if err := f.reconciler.Get(t.Context(), client.ObjectKeyFromObject(f.source), f.source); err != nil {
-		t.Fatal(err)
-	}
-	f.source.Spec.Engine.MinReplicas = ptr.To(int(replicas))
-	if err := f.reconciler.Update(t.Context(), f.source); err != nil {
-		t.Fatal(err)
-	}
-	f.reconcile(t)
-	for _, name := range names {
-		projectAllModeMember(t, f, name, replicas)
-		serveAllModeMember(t, f, name, replicas)
-	}
-	weights := map[string]int32{"member-a": replicas, "member-b": replicas}
-	var settled *v1beta1.InferenceService
-	for range 8 {
-		for _, name := range names {
-			projectAllModeMember(t, f, name, replicas)
-		}
-		publishAllRouting(t, f, weights)
-		settled = f.reconcile(t)
-		if condition := settled.Status.GetCondition(v1beta1.PlacementConverged); condition != nil && condition.Status == corev1.ConditionTrue {
-			break
-		}
-	}
-	if condition := settled.Status.GetCondition(v1beta1.PlacementConverged); condition == nil || condition.Status != corev1.ConditionTrue {
-		t.Fatalf("serving members did not settle: %+v", condition)
-	}
-	return f, settled
 }
 
 // TestAllUnreadableObservationKeepsAcknowledgedCandidate settles two serving
@@ -1446,5 +1411,465 @@ func TestAcceptAdditiveProvisioningCopiesTheAdoptedPolicy(t *testing.T) {
 	a.DesiredHome.ReplicaFloors[0].Replicas = 9
 	if diff := cmp.Diff(additivePolicy(3, 2), a.CurrentHome); diff != "" {
 		t.Fatalf("the accepted policy follows the resolved one (-want +got):\n%s", diff)
+	}
+}
+
+// minimumsAt is a complete member policy at the plan's inputs: an engine
+// minimum and a decoder minimum.
+func minimumsAt(engine, decoder int32) *v1beta1.PlacementHomePolicy {
+	return &v1beta1.PlacementHomePolicy{InputDigest: "intent", ReplicaFloors: []v1beta1.PlacementComponentFloor{
+		{Component: v1beta1.EngineComponent, Replicas: engine},
+		{Component: v1beta1.DecoderComponent, Replicas: decoder},
+	}}
+}
+
+// loweringMember is a matched member that holds an engine minimum of 6 and a
+// decoder minimum of 4 and is asked for 3 and 2: the shape local scaling
+// takes.
+func loweringMember() v1beta1.CandidateAllocationStatus {
+	return v1beta1.CandidateAllocationStatus{
+		ClusterUID: "member-uid", Matched: true,
+		CurrentHome: minimumsAt(6, 4), CurrentReplicas: 6, OriginalReplicas: 6,
+		DesiredHome: minimumsAt(3, 2), DesiredReplicas: 3,
+	}
+}
+
+// loweredMember is loweringMember once the plan takes its new minimums: the
+// new policy, and the new count as what it runs and where its change began.
+func loweredMember() v1beta1.CandidateAllocationStatus {
+	a := loweringMember()
+	a.CurrentHome = minimumsAt(3, 2)
+	a.CurrentReplicas, a.OriginalReplicas = 3, 3
+	return a
+}
+
+// twoLoweringMembers is an accepted All plan whose members a and b both
+// lower their minimums; edit changes one thing about it.
+func twoLoweringMembers(edit func(*plan.Proposal)) plan.Proposal {
+	proposal := plan.Proposal{Mode: v1beta1.PlacementModeAll, InputDigest: "intent", Assignments: map[string]v1beta1.CandidateAllocationStatus{
+		"a": loweringMember(), "b": loweringMember(),
+	}}
+	if edit != nil {
+		edit(&proposal)
+	}
+	return proposal
+}
+
+// memberB edits member b of a proposal.
+func memberB(change func(*v1beta1.CandidateAllocationStatus)) func(*plan.Proposal) {
+	return func(proposal *plan.Proposal) {
+		b := proposal.Assignments["b"]
+		change(&b)
+		proposal.Assignments["b"] = b
+	}
+}
+
+// TestAcceptAllLocalMinimumsLeavesThePlanWhenAnyMemberMoves holds that one
+// member that leaves, joins, drains, waits or grows keeps every member's
+// current minimums, so growth keeps the surge pause.
+func TestAcceptAllLocalMinimumsLeavesThePlanWhenAnyMemberMoves(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*plan.Proposal)
+	}{
+		{name: "growth is paused", edit: func(p *plan.Proposal) { p.PauseSurge = true }},
+		{name: "a first plan is still adopting its members", edit: func(p *plan.Proposal) { p.AdoptionDigest = "intent" }},
+		{name: "a single move is in flight", edit: func(p *plan.Proposal) { p.SingleMove = &v1beta1.PlacementSingleMoveStatus{} }},
+		{name: "a member is still being inventoried", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) { a.InventoryPending = true })},
+		{name: "a member waits for its inputs", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) { a.HomeInputsPending = true })},
+		{name: "a member is asked to drain", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) { a.DrainRequested = true })},
+		{name: "an unmatched member still holds a policy", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.Matched, a.CurrentReplicas, a.DesiredHome, a.DesiredReplicas = false, 0, nil, 0
+		})},
+		{name: "an unmatched member still runs replicas", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.Matched, a.CurrentHome, a.CurrentReplicas, a.DesiredHome, a.DesiredReplicas = false, nil, 2, nil, 0
+		})},
+		{name: "a member has no accepted policy", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) { a.CurrentHome = nil })},
+		{name: "a member has no resolved policy", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) { a.DesiredHome = nil })},
+		{name: "a member's policy is behind the plan's inputs", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.DesiredHome.InputDigest = "older"
+		})},
+		{name: "a member's engine minimum rises", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.DesiredHome, a.DesiredReplicas = minimumsAt(7, 2), 7
+		})},
+		{name: "a member's engine minimum rises by one", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.CurrentHome, a.CurrentReplicas, a.OriginalReplicas = minimumsAt(2, 4), 2, 2
+		})},
+		{name: "a member's decoder minimum rises while its engine minimum falls", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.DesiredHome = minimumsAt(3, 5)
+		})},
+		{name: "a member's decoder minimum rises by one", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.CurrentHome = minimumsAt(6, 1)
+		})},
+		{name: "a member's policy adds a component", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.DesiredHome.ReplicaFloors = append(a.DesiredHome.ReplicaFloors, v1beta1.PlacementComponentFloor{Component: v1beta1.RouterComponent, Replicas: 1})
+		})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proposal := twoLoweringMembers(tt.edit)
+			before := twoLoweringMembers(tt.edit)
+			acceptAllLocalMinimums(&proposal)
+			if diff := cmp.Diff(before, proposal); diff != "" {
+				t.Fatalf("the plan changed (-before +after):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestAcceptAllLocalMinimumsTakesLoweredMinimumsAtOnce holds that when every
+// member stays and none grows, each member whose count falls takes its new
+// policy and count at once, and the members that need nothing keep theirs.
+func TestAcceptAllLocalMinimumsTakesLoweredMinimumsAtOnce(t *testing.T) {
+	atItsMinimums := func(a *v1beta1.CandidateAllocationStatus) {
+		a.CurrentHome, a.CurrentReplicas, a.OriginalReplicas = minimumsAt(3, 2), 3, 3
+	}
+	for _, tt := range []struct {
+		name  string
+		edit  func(*plan.Proposal)
+		wantB v1beta1.CandidateAllocationStatus
+	}{
+		{name: "two members lower their minimums", wantB: loweredMember()},
+		{name: "a member already at its minimums keeps them", edit: memberB(atItsMinimums), wantB: func() v1beta1.CandidateAllocationStatus {
+			a := loweringMember()
+			atItsMinimums(&a)
+			return a
+		}()},
+		{name: "a member whose engine minimum is unchanged keeps its current policy", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.CurrentHome, a.CurrentReplicas, a.OriginalReplicas = minimumsAt(3, 4), 3, 3
+		}), wantB: func() v1beta1.CandidateAllocationStatus {
+			a := loweringMember()
+			a.CurrentHome, a.CurrentReplicas, a.OriginalReplicas = minimumsAt(3, 4), 3, 3
+			return a
+		}()},
+		{name: "a member whose policy drops a component", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			a.DesiredHome.ReplicaFloors = a.DesiredHome.ReplicaFloors[:1]
+		}), wantB: func() v1beta1.CandidateAllocationStatus {
+			a := loweredMember()
+			a.CurrentHome.ReplicaFloors = a.CurrentHome.ReplicaFloors[:1]
+			a.DesiredHome.ReplicaFloors = a.DesiredHome.ReplicaFloors[:1]
+			return a
+		}()},
+		{name: "an unmatched member that left is passed over", edit: memberB(func(a *v1beta1.CandidateAllocationStatus) {
+			*a = v1beta1.CandidateAllocationStatus{ClusterUID: a.ClusterUID}
+		}), wantB: v1beta1.CandidateAllocationStatus{ClusterUID: "member-uid"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proposal := twoLoweringMembers(tt.edit)
+			acceptAllLocalMinimums(&proposal)
+			if diff := cmp.Diff(loweredMember(), proposal.Assignments["a"]); diff != "" {
+				t.Fatalf("member a (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tt.wantB, proposal.Assignments["b"]); diff != "" {
+				t.Fatalf("member b (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(twoLoweringMembers(tt.edit).InputDigest, proposal.InputDigest); diff != "" || proposal.PauseSurge || proposal.AdoptionDigest != "" {
+				t.Fatalf("the plan's own fields changed: %+v", proposal)
+			}
+		})
+	}
+}
+
+// TestAcceptAllLocalMinimumsCopiesTheTakenPolicy holds that the policy a
+// member takes is its own copy: a later change to the resolved policy does
+// not reach the accepted one.
+func TestAcceptAllLocalMinimumsCopiesTheTakenPolicy(t *testing.T) {
+	proposal := twoLoweringMembers(nil)
+	acceptAllLocalMinimums(&proposal)
+	a := proposal.Assignments["a"]
+	a.DesiredHome.ReplicaFloors[0].Replicas = 9
+	if diff := cmp.Diff(minimumsAt(3, 2), a.CurrentHome); diff != "" {
+		t.Fatalf("the accepted policy follows the resolved one (-want +got):\n%s", diff)
+	}
+}
+
+// TestAllResumedRetargetKeepsServingMemberUntilReplacementServes drives a full
+// member that was provisioned on its own while a peer's initial inventory was
+// unknown, retargets the service to that peer while the inventory is still
+// pending, and then lets the inventory arrive. The resumed move must keep the
+// serving member, even across an observation it cannot read, until the
+// replacement serves its whole floor within the shared allowance. Each stage
+// is one pass: what the fleet does before it, and what must hold after it.
+func TestAllResumedRetargetKeepsServingMemberUntilReplacementServes(t *testing.T) {
+	const replicas = 3
+	f := newBackendFixture(t, v1beta1.PlacementModeAll)
+	key := client.ObjectKeyFromObject(f.source)
+	if err := f.reconciler.Get(t.Context(), key, f.source); err != nil {
+		t.Fatal(err)
+	}
+	f.source.Spec.Engine.MinReplicas = ptr.To(replicas)
+	if err := f.reconciler.Update(t.Context(), f.source); err != nil {
+		t.Fatal(err)
+	}
+	live := func() *v1beta1.InferenceService {
+		t.Helper()
+		out := &v1beta1.InferenceService{}
+		if err := f.reconciler.Get(t.Context(), key, out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	allocationOf := func(source *v1beta1.InferenceService, name string) *v1beta1.CandidateAllocationStatus {
+		t.Helper()
+		for _, candidate := range source.Status.Placement.Candidates {
+			if candidate.Cluster == name {
+				return candidate.Allocation
+			}
+		}
+		t.Fatalf("%s has no allocation", name)
+		return nil
+	}
+	setReady := func(name string, ready bool) {
+		t.Helper()
+		cluster := &v1beta1.WorkloadCluster{}
+		if err := f.reconciler.Get(t.Context(), client.ObjectKey{Name: name}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		status := metav1.ConditionFalse
+		if ready {
+			status = metav1.ConditionTrue
+		}
+		cluster.Status.Conditions[0].Status = status
+		if err := f.reconciler.Update(t.Context(), cluster); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var peak int32
+	// reconcile runs one pass and records the largest floor the fleet carried.
+	reconcile := func() *v1beta1.InferenceService {
+		t.Helper()
+		current := f.reconcile(t)
+		var total int32
+		for _, candidate := range current.Status.Placement.Candidates {
+			total += candidate.Allocation.CurrentReplicas
+		}
+		peak = max(peak, total)
+		return current
+	}
+	retained := func(stage string, current *v1beta1.InferenceService) {
+		t.Helper()
+		a := allocationOf(current, "member-a")
+		_, present := allMemberOn(t, f, "member-a")
+		if a.CurrentReplicas != replicas || a.DrainRequested || !present {
+			t.Fatalf("%s: the serving member was trimmed before its replacement served (current=%d drain=%t member=%t)", stage, a.CurrentReplicas, a.DrainRequested, present)
+		}
+	}
+	publish := func(weights map[string]int32) func() {
+		return func() { publishAllRouting(t, f, weights) }
+	}
+
+	connected := f.connections.m["member-b"]
+	var (
+		adoption  string
+		projected v1beta1.CandidatePlacement
+	)
+	stages := []struct {
+		name     string
+		arrange  func()                                  // what the fleet and the operator do before the pass
+		retained bool                                    // the serving member keeps every replica through the pass
+		check    func(current *v1beta1.InferenceService) // what else must hold after the pass
+	}{
+		{
+			name: "independent member",
+			arrange: func() {
+				// The peer is unreachable, so the first member is provisioned on its own.
+				delete(f.connections.m, "member-b")
+				setReady("member-b", false)
+			},
+			check: func(initial *v1beta1.InferenceService) {
+				adoption = initial.Status.Placement.Plan.AdoptionDigest
+				if adoption == "" {
+					t.Fatal("unknown member inventory was treated as complete")
+				}
+				if diff := cmp.Diff(int32(replicas), allocationOf(initial, "member-a").CurrentReplicas); diff != "" {
+					t.Fatalf("independent member floor (-want +got):\n%s", diff)
+				}
+			},
+		},
+		{
+			name: "serving independent member",
+			arrange: func() {
+				projectAllModeMember(t, f, "member-a", replicas)
+				serveAllModeMember(t, f, "member-a", replicas)
+				publishAllRouting(t, f, map[string]int32{"member-a": replicas})
+			},
+			retained: true,
+		},
+		{
+			name: "inventory hold",
+			arrange: func() {
+				// A retarget to the unknown peer, with room for a whole member, holds.
+				source := live()
+				source.Spec.Placement.ClusterAffinity = testAffinity("metadata.name=member-b")
+				source.Generation++
+				if err := f.reconciler.Update(t.Context(), source); err != nil {
+					t.Fatal(err)
+				}
+			},
+			retained: true,
+			check: func(held *v1beta1.InferenceService) {
+				if diff := cmp.Diff(adoption, held.Status.Placement.Plan.AdoptionDigest); diff != "" {
+					t.Fatalf("retarget did not wait for the initial inventory (-want +got):\n%s", diff)
+				}
+				if condition := held.Status.GetCondition(v1beta1.PlacementConverged); condition == nil || condition.Reason != "AwaitingHomeInputs" {
+					t.Fatalf("hold condition = %+v", condition)
+				}
+				a := allocationOf(held, "member-a")
+				if diff := cmp.Diff([]int32{replicas, 0}, []int32{a.CurrentReplicas, a.DesiredReplicas}); diff != "" {
+					t.Fatalf("held floors (-want +got):\n%s", diff)
+				}
+			},
+		},
+		{
+			name: "acknowledged hold",
+			arrange: func() {
+				projectAllModeMember(t, f, "member-a", replicas)
+				publishAllRouting(t, f, map[string]int32{"member-a": replicas})
+			},
+			retained: true,
+		},
+		{
+			name: "resume",
+			arrange: func() {
+				// The peer's inventory arrives: the move resumes and places the replacement.
+				f.connections.m["member-b"] = connected
+				setReady("member-b", true)
+			},
+			retained: true,
+			check: func(resumed *v1beta1.InferenceService) {
+				if diff := cmp.Diff("", resumed.Status.Placement.Plan.AdoptionDigest); diff != "" {
+					t.Fatalf("inventory hold survived recovery (-want +got):\n%s", diff)
+				}
+			},
+		},
+		{
+			name: "replacement placement",
+			arrange: func() {
+				projectAllModeMember(t, f, "member-a", replicas)
+				publishAllRouting(t, f, map[string]int32{"member-a": replicas})
+			},
+			retained: true,
+			check: func(placed *v1beta1.InferenceService) {
+				if diff := cmp.Diff(int32(replicas), allocationOf(placed, "member-b").CurrentReplicas); diff != "" {
+					t.Fatalf("replacement floor (-want +got):\n%s", diff)
+				}
+				if _, ok := allMemberOn(t, f, "member-b"); !ok {
+					t.Fatal("replacement member was not created")
+				}
+			},
+		},
+		{
+			name: "replacement projected",
+			arrange: func() {
+				projectAllModeMember(t, f, "member-a", replicas)
+				projectAllModeMember(t, f, "member-b", replicas)
+				publishAllRouting(t, f, map[string]int32{"member-a": replicas})
+			},
+			retained: true,
+		},
+		{
+			name: "unreadable observation",
+			arrange: func() {
+				// One unreadable observation reports the serving member at zero readiness
+				// while it stays addressable, so the publisher withdraws its weight. The
+				// member keeps its acknowledged plan behind an unknown observation, and that
+				// kept acknowledgement is not a fresh reading: an unknown member cannot
+				// acknowledge the surge pause, so the move still holds.
+				projected = candidateOf(t, live(), "member-a")
+				if !projected.ObservationKnown || projected.AppliedPlanID == "" {
+					t.Fatalf("serving member has no acknowledged plan before the unreadable pass: %+v", projected)
+				}
+				f.connections.m["member-a"] = unreadableAllMember(f, "member-a")
+			},
+			retained: true,
+			check: func(unknown *v1beta1.InferenceService) {
+				candidate := candidateOf(t, unknown, "member-a")
+				if candidate.ObservationKnown || candidate.ReadyReplicas != 0 || candidate.Phase != v1beta1.CandidatePhaseAdmitted || candidate.Endpoint == nil {
+					t.Fatalf("unreadable member reported as %+v", candidate)
+				}
+				if diff := cmp.Diff(projected.AppliedPlanID, candidate.AppliedPlanID); diff != "" {
+					t.Fatalf("unreadable observation changed the acknowledged plan (-want +got):\n%s", diff)
+				}
+				if condition := unknown.Status.GetCondition(v1beta1.PlacementConverged); condition == nil || condition.Status != corev1.ConditionFalse || condition.Reason != "AwaitingSurgePause" {
+					t.Fatalf("kept acknowledgement advanced the move: %+v", condition)
+				}
+				if condition := unknown.Status.GetCondition(v1beta1.PlacementSatisfied); condition != nil && condition.Status == corev1.ConditionTrue {
+					t.Fatalf("kept acknowledgement satisfied the plan: %+v", condition)
+				}
+			},
+		},
+		{
+			name: "unrouted serving member",
+			arrange: func() {
+				f.connections.m["member-a"] = workloadcluster.NewNeverCachingClient(f.workers["member-a"])
+				publishAllRouting(t, f, map[string]int32{"member-a": 0})
+			},
+			retained: true,
+		},
+		{
+			name:     "routing restored",
+			arrange:  publish(map[string]int32{"member-a": replicas}),
+			retained: true,
+		},
+		{
+			name: "replacement serving before publication",
+			arrange: func() {
+				// Only a replacement serving its whole floor releases the original member.
+				serveAllModeMember(t, f, "member-b", replicas)
+				projectAllModeMember(t, f, "member-b", replicas)
+			},
+			retained: true,
+		},
+		{
+			name:    "serving replacement requests the drain",
+			arrange: publish(map[string]int32{"member-a": replicas, "member-b": replicas}),
+			check: func(draining *v1beta1.InferenceService) {
+				if a := allocationOf(draining, "member-a"); !a.DrainRequested || a.CurrentReplicas != replicas {
+					t.Fatalf("serving replacement did not request the original drain: %+v", a)
+				}
+			},
+		},
+		{
+			name: "drained member",
+			arrange: func() {
+				projectAllModeMember(t, f, "member-a", replicas)
+				projectAllModeMember(t, f, "member-b", replicas)
+				publishAllRouting(t, f, map[string]int32{"member-a": 0, "member-b": replicas})
+			},
+			check: func(released *v1beta1.InferenceService) {
+				if diff := cmp.Diff(int32(0), allocationOf(released, "member-a").CurrentReplicas); diff != "" {
+					t.Fatalf("drained floor (-want +got):\n%s", diff)
+				}
+			},
+		},
+		{
+			name: "original member removed",
+			arrange: func() {
+				projectAllModeMember(t, f, "member-b", replicas)
+				publishAllRouting(t, f, map[string]int32{"member-a": 0, "member-b": replicas})
+			},
+			check: func(*v1beta1.InferenceService) {
+				if _, ok := allMemberOn(t, f, "member-a"); ok {
+					t.Fatal("drained original member remains")
+				}
+				if diff := cmp.Diff(int32(replicas), allocationOf(live(), "member-b").CurrentReplicas); diff != "" {
+					t.Fatalf("replacement floor after the move (-want +got):\n%s", diff)
+				}
+			},
+		},
+	}
+	for _, stage := range stages {
+		if stage.arrange != nil {
+			stage.arrange()
+		}
+		current := reconcile()
+		if stage.retained {
+			retained(stage.name, current)
+		}
+		if stage.check != nil {
+			stage.check(current)
+		}
+	}
+	if peak > 2*replicas {
+		t.Fatalf("the move carried %d replicas, more than one whole member above the floor", peak)
 	}
 }

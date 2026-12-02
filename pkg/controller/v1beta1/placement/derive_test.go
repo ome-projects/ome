@@ -10,10 +10,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 )
 
 func TestDeriveISVC(t *testing.T) {
@@ -342,6 +342,23 @@ func TestDeriveISVC_QueueLabelReachesEveryRole(t *testing.T) {
 				require.NotNil(t, d.Spec.Encoder)
 				assert.Equal(t, queue, d.Spec.Encoder.Labels[constants.KueueQueueLabelKey], "encoder")
 			}
+		})
+	}
+}
+
+func TestDeriveISVCPlacementIntentStaysOnSource(t *testing.T) {
+	for _, mode := range []v1beta1.PlacementMode{
+		v1beta1.PlacementModeSingle, v1beta1.PlacementModeAll, v1beta1.PlacementModeSplit,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			src := srcISVCMode(mode, "accelerator=test")
+			src.Spec.Placement.ClusterAffinity = testAffinity("accelerator=test,metadata.name=cluster-a")
+			src.Spec.Placement.Split = &v1beta1.SplitSpec{Replicas: ptr.To(int32(4)), MaxPerCluster: engineCap(3)}
+			before := src.DeepCopy()
+			derived := DeriveISVC(src, "control-plane", "serving")
+			require.Nil(t, derived.Spec.Placement)
+			require.False(t, IsPlacementEligible(derived), "a member copy cannot become a placement source")
+			require.Equal(t, before, src)
 		})
 	}
 }

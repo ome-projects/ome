@@ -2,8 +2,13 @@ package irstatus
 
 import (
 	"encoding/json"
+	"flag"
 	"math"
+	"os"
+	"path/filepath"
+	"reflect"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -443,5 +448,272 @@ func TestDecodeColumnsFromJSONFailsClosed(t *testing.T) {
 			t.Fatalf("%s: returned rows", raw)
 		}
 		assertCodecReason(t, err, want)
+	}
+}
+
+// Decoded rows carry their defaults and own their nested data.
+
+func TestDecodedRowsShareNothingWithThePayload(t *testing.T) {
+	t.Parallel()
+	rows := fullFeatureRows()
+	columns := mustEncode(t, rows, testLimit)
+	decoded := mustDecode(t, columns, testLimit)
+	for i := range columns.Entries {
+		entry := &columns.Entries[i]
+		if entry.Operation != nil {
+			entry.Operation.ID = "mutated"
+		}
+		if entry.LastFailure != nil {
+			entry.LastFailure.PodName = "mutated"
+		}
+		if len(entry.Conditions) > 0 {
+			entry.Conditions[0].Type = "mutated"
+		}
+		if entry.ReadySince != nil {
+			*entry.ReadySince = fixtureTimePlus(48 * time.Hour)
+		}
+	}
+	if columns.ReadySinceBase == nil || len(columns.ReadySinceOffsets) == 0 {
+		t.Fatal("the fixture's readySince is not in the readySince columns")
+	}
+	*columns.ReadySinceBase = fixtureTimePlus(48 * time.Hour)
+	columns.ReadySinceOffsets[0] = 7
+	assertRowsEqual(t, rows, decoded)
+}
+
+func TestDecodeDefaultsMatchDenseV1(t *testing.T) {
+	t.Parallel()
+	columns := &v1beta1.InstanceStatusColumns{
+		Members: "0-2,9",
+		Phases:  []v1beta1.InstanceStatusPhaseGroup{{Value: v1beta1.OMENativeInstancePending, Indexes: "0-2,9"}},
+	}
+	rows := mustDecode(t, columns, testLimit)
+	want := []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, Phase: v1beta1.OMENativeInstancePending},
+		{Index: 1, Phase: v1beta1.OMENativeInstancePending},
+		{Index: 2, Phase: v1beta1.OMENativeInstancePending},
+		{Index: 9, Phase: v1beta1.OMENativeInstancePending},
+	}
+	if !reflect.DeepEqual(rows, want) {
+		t.Fatalf("defaults differ:\n want %+v\n got  %+v", want, rows)
+	}
+	assertColumnsEqual(t, columns, mustEncode(t, rows, testLimit))
+}
+
+// Fuzz inputs exercise validation of column payloads.
+
+// FuzzDecodeColumns feeds typed wire payloads to the decoder: every outcome
+// is a catalogued error or a bounded, canonical, re-encodable row set.
+func FuzzDecodeColumns(f *testing.F) {
+	seeds := [][]v1beta1.OMENativeInstanceStatus{
+		uniformRows(1), uniformRows(64), fullFeatureRows(), wireExampleRows(), representativeRows(300),
+	}
+	for _, rows := range seeds {
+		columns, err := EncodeColumns(rows, fuzzLimit)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(mustJSON(f, columns))
+	}
+	for _, raw := range []string{
+		`{}`,
+		`{"members":""}`,
+		`{"members":"0"}`,
+		`{"members":"0","phases":[]}`,
+		`{"members":"0","phases":[{"value":"Ready","indexes":"0-2147483647"}]}`,
+		`{"members":"0-2147483647","phases":[{"value":"Ready","indexes":"0-2147483647"}]}`,
+		`{"members":"0-3","phases":[{"value":"Ready","indexes":"0-3"}],"rowOrder":[3,2,1,0]}`,
+		`{"members":"0-3","phases":[{"value":"Ready","indexes":"0-3"}],"rowOrder":[0,1,2,3]}`,
+		`{"members":"0-3","phases":[{"value":"Ready","indexes":"0-3"}],"entries":[{"index":2}]}`,
+		`{"members":"0-3","phases":[{"value":"Ready","indexes":"0-3"}],"entries":[{"index":2,"conditions":[]}]}`,
+		`{"members":"0-3","phases":[{"value":"Ready","indexes":"0-3"}],"incarnations":[{"value":-9223372036854775808,"indexes":"1"}]}`,
+		`{"members":"0-3","phases":[{"value":"Ready","indexes":"0-3"}],"podCounts":[{"value":2147483647,"indexes":"0-3"}]}`,
+		`{"members":"0-3","phases":[{"value":"Ready","indexes":"0-3"}],"admitted":"","activeOrdinalOne":"0-3"}`,
+	} {
+		f.Add([]byte(raw))
+	}
+
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		var columns v1beta1.InstanceStatusColumns
+		if err := json.Unmarshal(raw, &columns); err != nil {
+			return
+		}
+		rows, err := DecodeColumns(&columns, fuzzLimit)
+		if err != nil {
+			if rows != nil {
+				t.Fatalf("failed decode returned %d rows", len(rows))
+			}
+			if _, ok := ErrorReasonOf(err); !ok {
+				t.Fatalf("uncatalogued error: %v", err)
+			}
+			return
+		}
+		if len(rows) == 0 || len(rows) > fuzzLimit {
+			t.Fatalf("accepted payload decoded to %d rows", len(rows))
+		}
+		encoded, err := EncodeColumns(rows, fuzzLimit)
+		if err != nil {
+			t.Fatalf("decoded rows are not encodable: %v", err)
+		}
+		decodedAgain, err := DecodeColumns(encoded, fuzzLimit)
+		if err != nil {
+			t.Fatalf("re-encoded payload does not decode: %v", err)
+		}
+		assertRowsEqual(t, rows, decodedAgain)
+		encodedAgain, err := EncodeColumns(decodedAgain, fuzzLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertColumnsEqual(t, encoded, encodedAgain)
+	})
+}
+
+// Stored statuses exercise each supported form of the payload.
+
+// storedStatusesPath is the file of complete ColumnarV2 statuses as writers
+// stored them, one per form of the payload and row fixture, kept verbatim:
+// the decoder is checked against bytes an API server already holds, not
+// against what the current encoder would write for the same rows.
+const storedStatusesPath = "testdata/stored_statuses.json"
+
+// storedStatusForms are the payload forms the file must hold for every row
+// fixture. "entries" is the form whose entries carry every row's readySince;
+// "columns" the form whose readySince columns carry them, the one the writer
+// selects today.
+var storedStatusForms = []string{"entries", "columns"}
+
+// currentStoredStatusForm is the form the current writer selects.
+const currentStoredStatusForm = "columns"
+
+var updateStoredStatuses = flag.Bool("update-stored-statuses", false, "re-record the current writer's form in testdata/stored_statuses.json; every other form is kept verbatim")
+
+// storedStatusRows maps the row fixture a stored status was written for to
+// its rows, the ones the decode must return.
+var storedStatusRows = map[string]func() []v1beta1.OMENativeInstanceStatus{
+	"readySince/50": func() []v1beta1.OMENativeInstanceStatus { return readySinceRows(50) },
+	"fullFeature":   fullFeatureRows,
+}
+
+// loadStoredStatuses reads the file: form/fixture name to the stored status
+// JSON.
+func loadStoredStatuses(t *testing.T) map[string]json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(filepath.FromSlash(storedStatusesPath))
+	if err != nil {
+		t.Fatalf("read %s: %v", storedStatusesPath, err)
+	}
+	stored := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatalf("parse %s: %v", storedStatusesPath, err)
+	}
+	return stored
+}
+
+// TestDecoderReadsEveryStoredStatusForm decodes each stored status, through
+// DecodeStatus and through the Decoder a controller reads a fetched object
+// with, and requires the row fixture it was written for, readySince
+// included; the file must hold every form for every fixture.
+func TestDecoderReadsEveryStoredStatusForm(t *testing.T) {
+	t.Parallel()
+	stored := loadStoredStatuses(t)
+	for _, form := range storedStatusForms {
+		for fixture := range storedStatusRows {
+			if _, ok := stored[form+"/"+fixture]; !ok {
+				t.Errorf("%s holds no %q status for %s", storedStatusesPath, form, fixture)
+			}
+		}
+	}
+	names := make([]string, 0, len(stored))
+	for name := range stored {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		form, fixture, _ := strings.Cut(name, "/")
+		rowsOf, ok := storedStatusRows[fixture]
+		if !ok {
+			t.Fatalf("%s names the unknown row fixture %q (form %s)", name, fixture, form)
+		}
+		raw := stored[name]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			want := rowsOf()
+			ClearPodDerivedObservations(want)
+
+			var status v1beta1.InferenceReplicaStatus
+			if err := json.Unmarshal(raw, &status); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			rows, encoding, err := DecodeStatus(&status, testLimit)
+			if err != nil || encoding != EncodingColumnarV2 {
+				t.Fatalf("DecodeStatus() = (%q, %v), want ColumnarV2", encoding, err)
+			}
+			assertRowsEqual(t, want, rows)
+
+			var ir v1beta1.InferenceReplica
+			if err := json.Unmarshal(raw, &ir.Status); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if _, err := NewDecoder(testLimit).Decode(&ir); err != nil {
+				t.Fatalf("Decode() error = %v", err)
+			}
+			if ir.Status.InstanceStatusColumns != nil || ir.Status.InstanceStatusEncoding != nil {
+				t.Fatal("the decoded object still carries the columns")
+			}
+			assertRowsEqual(t, want, ir.Status.InstanceStatuses)
+		})
+	}
+}
+
+// TestStoredStatusesHoldTheCurrentWriterForm requires the file's entry for
+// the current form of every row fixture to be the status the writer selects
+// today, so the file follows the encoder; the other forms are never
+// regenerated, which is what makes them worth decoding.
+func TestStoredStatusesHoldTheCurrentWriterForm(t *testing.T) {
+	stored := loadStoredStatuses(t)
+	stale := false
+	for fixture, rowsOf := range storedStatusRows {
+		selection, err := SelectCandidate(logicalStatus(rowsOf()), testLimit)
+		if err != nil || selection.ColumnarV2 == nil {
+			t.Fatalf("%s: SelectCandidate() = %+v, %v", fixture, selection, err)
+		}
+		want := mustJSON(t, selection.ColumnarV2.Status)
+		name := currentStoredStatusForm + "/" + fixture
+		var got []byte
+		if raw, ok := stored[name]; ok {
+			got = mustJSON(t, json.RawMessage(raw))
+		}
+		if string(got) != string(want) {
+			stale = true
+			t.Errorf("%s: %q is not what the writer selects today", storedStatusesPath, name)
+			stored[name] = want
+		}
+	}
+	if !stale || !*updateStoredStatuses {
+		return
+	}
+	data, err := json.MarshalIndent(stored, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.FromSlash(storedStatusesPath), append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("re-recorded the %q entries of %s", currentStoredStatusForm, storedStatusesPath)
+}
+
+// The benchmarks measure expanding columns into rows.
+
+func BenchmarkDecodeColumns(b *testing.B) {
+	for _, bc := range benchmarkCases() {
+		columns := mustEncode(b, bc.rows, testLimit)
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if _, err := DecodeColumns(columns, testLimit); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

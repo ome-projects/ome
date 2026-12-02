@@ -1,8 +1,6 @@
 package replay
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -11,35 +9,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
-
-const singlePodUpdateWalk = `scenario: three-engines-on-two-versions
-cells: ["run/example-cell"]
-initial:
-  replicas:
-    engine: {nodeName: node-a, terminationGracePeriodSeconds: 5}
-  config:
-    podFailureGrace: 60s
-    instanceReadyTimeout: 2m
-    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
-  service:
-    components:
-      engine:
-        replicas: 3
-        image: example.com/runner:v1
-        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 2, maxUnavailable: 0}}
-timeline:
-  - tick: 1
-  - tick: 2
-    events:
-      - spec.revision[new]: {component: engine, image: example.com/runner:v2}
-`
 
 const twoFailedReplacements = singlePodUpdateWalk + `  - tick: 3
     events:
@@ -51,32 +25,6 @@ const twoFailedReplacements = singlePodUpdateWalk + `  - tick: 3
       - member.surgeFailed: {component: engine, index: 0, reason: ImagePullBackOff}
       - member.surgeFailed: {component: engine, index: 1, reason: ImagePullBackOff, recordedAttempt: 1}
 `
-
-// The next event sees the objects and rows published by the walk's last tick.
-func driverAfterWalk(t *testing.T, walk string) *driver {
-	t.Helper()
-	var last *driver
-	runGangTicks(t, walk, func(d *driver, _ int) { last = d })
-	return last
-}
-
-// The event must return the complete detail on success or the first refusal on failure.
-func checkEventResult(t *testing.T, d *driver, event TimelineEvent, wantDetail, wantError string) {
-	t.Helper()
-	detail, err := eventAppliers[event.ID](t.Context(), d, event)
-	message := ""
-	if err != nil {
-		message = err.Error()
-	}
-	if detail != wantDetail || message != wantError || (err != nil) != (wantError != "") {
-		t.Fatalf("%s returned (%q, %v), want detail %q and error %q", event.Key(), detail, err, wantDetail, wantError)
-	}
-}
-
-// Refusing a particular API read lets each event report the error at that step.
-func refuseEventRead(d *driver, object runtime.Object, read int) {
-	d.cluster.cli = &observerReadClient{Client: d.cluster.cli, resource: reflect.TypeOf(object), remaining: read, cause: errors.New("read refused")}
-}
 
 // A retry becomes due when the replay clock reaches the time recorded for the two failures.
 func dueSurgeRetry(t *testing.T) (*driver, *member) {
@@ -206,34 +154,6 @@ func checkRetriedRows(t *testing.T, d *driver, m *member, started []int32) {
 			t.Errorf("Instance %d still has replacement %+v with grace %v", row.index, pod, m.terminationGrace)
 		}
 	}
-}
-
-type publishedReplicaClient struct {
-	client.Client
-	replica *v1beta1.InferenceReplica
-}
-
-// A replica waiting for another finalizer keeps its last published operations during the consultation.
-func (c publishedReplicaClient) List(ctx context.Context, list client.ObjectList, options ...client.ListOption) error {
-	if replicas, ok := list.(*v1beta1.InferenceReplicaList); ok {
-		replicas.Items = []v1beta1.InferenceReplica{*c.replica.DeepCopy()}
-		return nil
-	}
-	return c.Client.List(ctx, list, options...)
-}
-
-// Give the consultation its own replica read so an earlier update revision can still be observed.
-func lastPublishedReplica(t *testing.T, d *driver, m *member) *v1beta1.InferenceReplica {
-	t.Helper()
-	replica, err := d.replica(t.Context(), m.component)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := metav1.NewTime(d.clock.Now())
-	replica.DeletionTimestamp = &at
-	replica.Finalizers = []string{"example.com/cleanup"}
-	d.cluster.cli = publishedReplicaClient{Client: d.cluster.cli, replica: replica}
-	return replica
 }
 
 // The retry record and operation must identify this attempt, even if the replay still sees a failed pod.

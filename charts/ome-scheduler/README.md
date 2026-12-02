@@ -5,11 +5,22 @@ library with the OME placement plugin (`OMEGangPack`) — as a **second
 scheduler**. It does not replace the cluster's default scheduler; workloads opt
 in per-pod via `spec.schedulerName`.
 
-> **Alpha version pin:** the scheduler module and image are built against
-> Kubernetes **1.35.4**, and the chart accepts only Kubernetes 1.35. The matching
-> scheduler-plugins dependency is currently published only as the
-> `v0.35.4-devel` tag. Keep this chart opt-in until a stable v0.35 tag replaces
-> that development dependency.
+> **Kubernetes compatibility:** one chart and image support API servers 1.35,
+> 1.36 and 1.37. Helm selects the 1.35 scheduler on 1.35/1.36 and the 1.37
+> scheduler on 1.37. Both use the scheduler-plugins PodGroup API at
+> `v0.35.4-devel`, a pre-release tag. Keep this chart opt-in until a stable
+> scheduler-plugins release replaces that development dependency.
+>
+> The choice is made at render time, not when the Pod starts. After upgrading
+> a control plane from 1.36 to 1.37, re-render the chart with the new server
+> version and sync it. Until then the Deployment still runs the 1.35 binary.
+> For offline rendering, pass `--kube-version` for the destination. Without it,
+> Helm uses its built-in Kubernetes version, not the target cluster's. A built-in
+> 1.35 or 1.36 silently selects the 1.35 binary even for an intended 1.37 target.
+> If a renderer supplies a supported placeholder minor, set `scheduler.binaryVersion`
+> to `"1.35"` or `"1.37"` for the actual destination. The value selects a binary;
+> it does not override Helm's chart compatibility range. Never select a scheduler
+> newer than the actual API server. Clear the value to resume automatic selection.
 
 ## Why a separate chart
 
@@ -137,6 +148,7 @@ suite still uses the default scheduler and does not duplicate that coverage.
 |---|---|---|
 | `scheduler.name` | `ome-scheduler` | Profile / opt-in name (also the leader-election lock). |
 | `scheduler.image.repository` / `.tag` | `ome-scheduler` / `latest` | Image (prefixed by `global.hub` if set). |
+| `scheduler.binaryVersion` | `""` | Empty selects by API server minor at render time; offline renderers can set `"1.35"` or `"1.37"`. |
 | `scheduler.replicaCount` | `2` | Leader plus warm standby for HA. |
 | `scheduler.leaderElect` | `true` | Only the leader schedules. |
 | `scheduler.leaderElection` | `60s` / `30s` / `6s` | Lease duration, renew deadline and retry period; rendered only when all three are set. |

@@ -53,6 +53,8 @@ type TickView struct {
 	// Pods lists each Component's pods in name order.
 	Pods            map[v1beta1.ComponentType][]*corev1.Pod
 	StablePodLosses []StablePodLoss
+	// OperatorDeletedPodUIDs lists every pod the scenario asked to delete during this tick.
+	OperatorDeletedPodUIDs []k8stypes.UID
 	// Services and EndpointSlices are the workload's labeled routing objects at this observation.
 	Services       []corev1.Service
 	EndpointSlices []discoveryv1.EndpointSlice
@@ -60,6 +62,8 @@ type TickView struct {
 	// order, each carrying the pairing protocol its template was minted
 	// under.
 	Revisions []*appsv1.ControllerRevision
+	// RunOpenings retains the published openings when several service passes occur in one sample.
+	RunOpenings []RunObservation
 	// Run is what the run layer did in the pass.
 	Run RunView
 	// Policies are the RolloutPolicy objects the pass composed its plan
@@ -79,6 +83,12 @@ type RunView struct {
 	Adopted bool
 	// Targets are the revisions the opened run pinned, per Component.
 	Targets []v1beta1.RolloutRunTarget
+}
+
+// RunObservation pairs a run with the replica status visible in the service pass that published it.
+type RunObservation struct {
+	Run      RunView
+	Replicas map[v1beta1.ComponentType]*v1beta1.InferenceReplica
 }
 
 // TickObserver receives the view of every tick a pass ran in.

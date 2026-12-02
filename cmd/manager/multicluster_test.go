@@ -532,4 +532,6 @@ func TestSetupMultiCluster_AMalformedBlockStopsItBeforeTheManagerIsTouched(t *te
 		require.ErrorContains(t, err, "invalid multi-cluster configuration: ", "a negative publisher resync, control plane %v", role)
 		assert.ErrorContains(t, err, "resyncInterval")
 	}
+	err := setupMultiCluster(nil, fake.NewSimpleClientset(configMap(`{}`)), Options{}, true, irstatus.Decoder{})
+	require.ErrorContains(t, err, "placement.memberOperatorNamespace is required on the control plane", "a control plane without the member namespace")
 }

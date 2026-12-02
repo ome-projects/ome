@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -24,40 +25,6 @@ import (
 	"sigs.k8s.io/ome/pkg/placement/protocol"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-func singleFixture(t *testing.T, pd bool) *backendFixture {
-	t.Helper()
-	f := newBackendFixture(t, v1beta1.PlacementModeSingle)
-	if err := f.reconciler.Get(t.Context(), client.ObjectKeyFromObject(f.source), f.source); err != nil {
-		t.Fatal(err)
-	}
-	f.source.Spec.Engine.MinReplicas, f.source.Spec.Engine.MaxReplicas = ptr.To(3), 9
-	if pd {
-		f.source.Spec.Decoder = &v1beta1.DecoderSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(3), MaxReplicas: 9}, Runner: f.source.Spec.Engine.Runner.DeepCopy()}
-	}
-	if err := f.reconciler.Update(t.Context(), f.source); err != nil {
-		t.Fatal(err)
-	}
-	return f
-}
-
-func seedSingleAdmission(t *testing.T, f *backendFixture, name string, components ...v1beta1.ComponentType) {
-	t.Helper()
-	member := &v1beta1.InferenceService{}
-	if err := f.workers[name].Get(t.Context(), client.ObjectKeyFromObject(f.source), member); err != nil {
-		t.Fatal(err)
-	}
-	for _, component := range components {
-		ir := irWithInstances(component, true, false, false)
-		ir.Name, ir.Namespace = member.Name+"-"+string(component), member.Namespace
-		objects := observedWorkerObjects(member.DeepCopy(), ir)
-		for _, obj := range objects[2:] {
-			if err := f.workers[name].Create(t.Context(), obj); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-}
 
 func TestSingleRacePersistsBeforeMemberWrites(t *testing.T) {
 	for _, tt := range []struct {
@@ -864,4 +831,382 @@ func TestChosenClusterRecoveryDeadline(t *testing.T) {
 			t.Fatalf("second cluster's first loss returned %+v, want %+v", got, held)
 		}
 	})
+}
+
+func TestStickyBackendRefreshRespectsMemberAbsence(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		present bool
+		phase   v1beta1.PlacementPhase
+	}{
+		{name: "present winner refreshes", present: true, phase: v1beta1.PlacementPhasePlaced},
+		{name: "absent winner enters grace", phase: v1beta1.PlacementPhasePending},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newBackendFixture(t, v1beta1.PlacementModeSingle)
+			candidate := v1beta1.CandidatePlacement{Cluster: "member-a", Phase: v1beta1.CandidatePhaseAdmitted}
+			f.source.Status.Placement = &v1beta1.PlacementStatus{Cluster: "member-a", Phase: v1beta1.PlacementPhasePlaced, Candidates: []v1beta1.CandidatePlacement{candidate}}
+			if err := f.reconciler.Status().Update(t.Context(), f.source); err != nil {
+				t.Fatal(err)
+			}
+			if tt.present {
+				if err := f.workers["member-a"].Create(t.Context(), DeriveISVC(f.source, "", "")); err != nil {
+					t.Fatal(err)
+				}
+				ir := irWithInstances(v1beta1.EngineComponent, true)
+				ir.Namespace, ir.Name = f.source.Namespace, f.source.Name+"-engine"
+				if err := f.workers["member-a"].Create(t.Context(), ir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, err := f.reconciler.preflightBackends(t.Context(), f.source, f.clusters, []string{"member-a", "member-b"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			observations := newPlacementObservations(f.source, f.clusters)
+			observations.members["member-a"] = memberObservation{state: memberPresent, candidate: candidate}
+			if _, err := f.reconciler.reconcileSinglePlanned(ctx, f.source, f.clusters, []string{"member-a", "member-b"}, observations); err != nil {
+				t.Fatal(err)
+			}
+			got := &v1beta1.InferenceService{}
+			key := client.ObjectKeyFromObject(f.source)
+			if err := f.reconciler.Get(t.Context(), key, got); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.phase, got.Status.Placement.Phase); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := cmp.Diff("member-a", got.Status.Placement.Cluster); diff != "" {
+				t.Fatal(diff)
+			}
+			err = f.workers["member-a"].Get(t.Context(), key, &v1beta1.InferenceService{})
+			if diff := cmp.Diff(!tt.present, apierrors.IsNotFound(err)); diff != "" {
+				t.Fatalf("winner absence (-want +got):\n%s: %v", diff, err)
+			}
+			if !tt.present {
+				for _, candidate := range got.Status.Placement.Candidates {
+					if candidate.ReadyReplicas != 0 || candidate.AdmittedReplicas != 0 || candidate.Endpoint != nil {
+						t.Fatal("absent winner retained admission evidence")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSingleRaceCleanupAuthority(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		edit                 func(*v1beta1.InferenceService, *v1beta1.CandidatePlacement, *v1beta1.InferenceService)
+		stale, race, wantErr bool
+	}{
+		{name: "committed race loser can be removed"},
+		{name: "pending race cannot delete", wantErr: true, edit: func(s *v1beta1.InferenceService, _ *v1beta1.CandidatePlacement, _ *v1beta1.InferenceService) {
+			s.Status.Placement.Plan.Winner = ""
+		}},
+		{name: "winner cannot be removed", wantErr: true, edit: func(s *v1beta1.InferenceService, _ *v1beta1.CandidatePlacement, _ *v1beta1.InferenceService) {
+			s.Status.Placement.Plan.Winner = "member-a"
+		}},
+		{name: "retained member has no race exception", wantErr: true, edit: func(s *v1beta1.InferenceService, c *v1beta1.CandidatePlacement, _ *v1beta1.InferenceService) {
+			c.Allocation.RaceCandidate = false
+			s.Status.Placement.Candidates[0] = *c.DeepCopy()
+		}},
+		{name: "detached race permission cannot delete", wantErr: true, edit: func(s *v1beta1.InferenceService, _ *v1beta1.CandidatePlacement, _ *v1beta1.InferenceService) {
+			s.Status.Placement.Candidates[0].Allocation.RaceCandidate = false
+		}},
+		{name: "desired member is retained", wantErr: true, edit: func(s *v1beta1.InferenceService, c *v1beta1.CandidatePlacement, _ *v1beta1.InferenceService) {
+			c.Allocation.DesiredReplicas = 1
+			s.Status.Placement.Candidates[0] = *c.DeepCopy()
+		}},
+		{name: "other mode cannot use race cleanup", wantErr: true, edit: func(s *v1beta1.InferenceService, _ *v1beta1.CandidatePlacement, _ *v1beta1.InferenceService) {
+			s.Status.Placement.Plan.Mode = v1beta1.PlacementModeAll
+		}},
+		{name: "ordinary local collision is retained", wantErr: true, edit: func(_ *v1beta1.InferenceService, _ *v1beta1.CandidatePlacement, m *v1beta1.InferenceService) {
+			m.Labels, m.Annotations = nil, nil
+		}},
+		{name: "new source authority fences old cleanup", stale: true, wantErr: true},
+		{name: "concurrent member edit fences deletion", race: true, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := plannedTestSource()
+			s.Spec.Placement.Mode = v1beta1.PlacementModeSingle
+			s.Status.Placement.Plan.Mode = v1beta1.PlacementModeSingle
+			s.Status.Placement.Plan.Winner = "member-b"
+			a := s.Status.Placement.Candidates[0].Allocation
+			a.CurrentReplicas, a.DesiredReplicas = 0, 0
+			a.RaceCandidate, a.DrainRequested = true, true
+			candidate := s.Status.Placement.Candidates[0].DeepCopy()
+			member := DeriveISVC(s, "", "")
+			member.UID = "member-service-uid"
+			if tt.edit != nil {
+				tt.edit(s, candidate, member)
+			}
+			worker := emptyWorker(testScheme(t))
+			if err := worker.Create(t.Context(), member); err != nil {
+				t.Fatal(err)
+			}
+			watched := fakeclient.Wrap(t, worker, fakeclient.WithInterceptors(interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if tt.race {
+					changed := &v1beta1.InferenceService{}
+					if err := cl.Get(ctx, client.ObjectKeyFromObject(obj), changed); err != nil {
+						return err
+					}
+					changed.Annotations["example.com/member-edit"] = "changed"
+					if err := cl.Update(ctx, changed); err != nil {
+						return err
+					}
+				}
+				return cl.Delete(ctx, obj, opts...)
+			}}))
+			live := s.DeepCopy()
+			if tt.stale {
+				live.Status.Placement.Plan.Revision++
+			}
+			connections := fakeClusters{m: map[string]workloadcluster.SelectivelyCachingClient{"member-a": workloadcluster.NewNeverCachingClient(watched)}}
+			r, _ := newPlacer(testScheme(t), connections, live, plannedTestRegistration())
+			err := r.deletePlannedRaceLoser(t.Context(), s, *candidate)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("error %v: %s", err, diff)
+			}
+			err = worker.Get(t.Context(), client.ObjectKeyFromObject(member), &v1beta1.InferenceService{})
+			if diff := cmp.Diff(!tt.wantErr, apierrors.IsNotFound(err)); diff != "" {
+				t.Fatalf("member presence %v: %s", err, diff)
+			}
+		})
+	}
+}
+
+// deleteMemberCopy removes the derived InferenceService on one member together
+// with the InferenceReplicas and Pods it owned, as a delete on the member and
+// the member's own garbage collection would.
+func deleteMemberCopy(t *testing.T, f *backendFixture, name string) {
+	t.Helper()
+	worker := f.workers[name]
+	member := &v1beta1.InferenceService{}
+	if err := worker.Get(t.Context(), client.ObjectKeyFromObject(f.source), member); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.Delete(t.Context(), member); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.DeleteAllOf(t.Context(), &v1beta1.InferenceReplica{}, client.InNamespace(member.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.DeleteAllOf(t.Context(), &corev1.Pod{}, client.InNamespace(member.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Single source converged on member-a loses its derived copy to a delete on
+// that member. The next pass stops reporting a converged placement, and once
+// the loss grace has run out a pass places the service again.
+func TestSinglePlacementDeletedOnMemberIsRecreated(t *testing.T) {
+	f := singleFixture(t, false)
+	f.reconcile(t)
+	seedSingleAdmission(t, f, "member-a", v1beta1.EngineComponent)
+	f.reconcile(t)
+	f.reconcile(t)
+	acknowledgeSingleFloor(t, f, "member-a", 3)
+	f.reconcile(t)
+	// The converged pass still asks for a re-read, so a copy that disappears
+	// without any member event is noticed by the poll at the latest.
+	result, err := f.reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.source)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter <= 0 {
+		t.Fatalf("converged pass does not re-read the member: %+v", result)
+	}
+	settled := &v1beta1.InferenceService{}
+	if err := f.reconciler.Get(t.Context(), client.ObjectKeyFromObject(f.source), settled); err != nil {
+		t.Fatal(err)
+	}
+	if condition := settled.Status.GetCondition(v1beta1.PlacementConverged); condition == nil || condition.Status != corev1.ConditionTrue {
+		t.Fatalf("placement did not converge: %+v", condition)
+	}
+	if diff := cmp.Diff(v1beta1.PlacementPhasePlaced, settled.Status.Placement.Phase); diff != "" {
+		t.Fatalf("settled phase (-want +got):\n%s", diff)
+	}
+	f.reconciler.WinnerLostGracePeriod = time.Minute
+
+	deleteMemberCopy(t, f, "member-a")
+
+	lost := f.reconcile(t)
+	condition := lost.Status.GetCondition(v1beta1.PlacementConverged)
+	if condition == nil || condition.Status == corev1.ConditionTrue {
+		t.Fatalf("source still reports a converged placement after its member copy was deleted: %+v", condition)
+	}
+	if diff := cmp.Diff("AwaitingWinnerRecovery", condition.Reason); diff != "" {
+		t.Fatalf("hold reason (-want +got):\n%s", diff)
+	}
+	if lost.Status.Placement.Phase == v1beta1.PlacementPhasePlaced {
+		t.Fatalf("source still reports phase Placed against a deleted member copy: %+v", lost.Status.Placement)
+	}
+	_, graceRunning := f.reconciler.winnerLostSince.Load(f.source.UID)
+	if !graceRunning {
+		t.Fatal("the loss grace did not start")
+	}
+	for _, name := range []string{"member-a", "member-b"} {
+		if err := f.workers[name].Get(t.Context(), client.ObjectKeyFromObject(f.source), &v1beta1.InferenceService{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("member %s holds a copy before the grace ran out: %v", name, err)
+		}
+	}
+
+	f.reconciler.winnerLostSince.Store(f.source.UID, time.Now().Add(-2*f.reconciler.WinnerLostGracePeriod))
+	var placedOn []string
+	for pass := 0; pass < 6 && len(placedOn) == 0; pass++ {
+		f.reconcile(t)
+		for _, name := range []string{"member-a", "member-b"} {
+			err := f.workers[name].Get(t.Context(), client.ObjectKeyFromObject(f.source), &v1beta1.InferenceService{})
+			if err == nil {
+				placedOn = append(placedOn, name)
+			} else if !apierrors.IsNotFound(err) {
+				t.Fatal(err)
+			}
+		}
+	}
+	// The fresh race offers the service to every eligible member, as the first
+	// placement did; the first member to admit it wins and the other copy goes.
+	if diff := cmp.Diff([]string{"member-a", "member-b"}, placedOn); diff != "" {
+		got := &v1beta1.InferenceService{}
+		if err := f.reconciler.Get(t.Context(), client.ObjectKeyFromObject(f.source), got); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("members offered the service after the grace (-want +got):\n%s\nplacement status: %+v", diff, got.Status.Placement)
+	}
+	seedSingleAdmission(t, f, "member-a", v1beta1.EngineComponent)
+	f.reconcile(t)
+	f.reconcile(t)
+	acknowledgeSingleFloor(t, f, "member-a", 3)
+	var recovered *v1beta1.InferenceService
+	for pass := 0; pass < 6; pass++ {
+		recovered = f.reconcile(t)
+		if condition := recovered.Status.GetCondition(v1beta1.PlacementConverged); condition != nil && condition.Status == corev1.ConditionTrue {
+			break
+		}
+	}
+	if condition := recovered.Status.GetCondition(v1beta1.PlacementConverged); condition == nil || condition.Status != corev1.ConditionTrue {
+		t.Fatalf("placement did not converge again after the member admitted the new copy: %+v", condition)
+	}
+	if diff := cmp.Diff("member-a", recovered.Status.Placement.Plan.Winner); diff != "" {
+		t.Fatalf("placed member after recovery (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(v1beta1.PlacementPhasePlaced, recovered.Status.Placement.Phase); diff != "" {
+		t.Fatalf("phase after recovery (-want +got):\n%s", diff)
+	}
+	if err := f.workers["member-b"].Get(t.Context(), client.ObjectKeyFromObject(f.source), &v1beta1.InferenceService{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the losing member kept its copy after recovery: %v", err)
+	}
+}
+
+func TestSingleAdmissionWaitHonorsStatusBackstop(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		safety          time.Duration
+		round           time.Duration
+		failCreate      bool
+		failObservation bool
+		staleStatus     bool
+		want            time.Duration
+	}{
+		{name: "all nominees created", safety: 30 * time.Second, want: 30 * time.Second},
+		{name: "injected legacy cadence", want: 500 * time.Millisecond},
+		{name: "incremental round sooner than backstop", safety: 30 * time.Second, round: 2 * time.Second, want: 2 * time.Second},
+		{name: "backstop sooner than incremental round", safety: time.Second, round: 2 * time.Second, want: time.Second},
+		{name: "partial creation retries promptly", safety: 30 * time.Second, failCreate: true, want: 500 * time.Millisecond},
+		{name: "unreadable member retries promptly", safety: 30 * time.Second, failObservation: true, want: 500 * time.Millisecond},
+		{name: "concurrent source update retries promptly", safety: 30 * time.Second, staleStatus: true, want: 500 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := singleFixture(t, false)
+			f.reconciler.Requeue = 500 * time.Millisecond
+			if tt.safety > 0 {
+				f.reconciler.converge = &convergeConfig{safetyRequeue: tt.safety}
+			}
+			if tt.round > 0 {
+				f.reconciler.DispatcherMode = DispatcherModeIncremental
+				f.reconciler.DispatcherStepSize = 1
+				f.reconciler.DispatcherRoundTimeout = tt.round
+			}
+			var refusals []fakeclient.Option
+			if tt.failObservation {
+				refusals = append(refusals, fakeclient.FailingVerb(fakeclient.Get, fakeclient.EveryCall, errors.New("member observation unavailable")).OnKind(&v1beta1.InferenceReplica{}))
+			}
+			if tt.failCreate {
+				refusals = append(refusals, fakeclient.FailingVerb(fakeclient.Create, fakeclient.EveryCall, errors.New("member write unavailable")).OnKind(&v1beta1.InferenceService{}))
+			}
+			if len(refusals) > 0 {
+				f.connections.m["member-b"] = workloadcluster.NewNeverCachingClient(fakeclient.Wrap(t, f.workers["member-b"], refusals...))
+			}
+			if tt.staleStatus {
+				f.reconciler.Client = fakeclient.Wrap(t, f.reconciler.Client.(client.WithWatch), fakeclient.WithInterceptors(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, subresource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					service, ok := obj.(*v1beta1.InferenceService)
+					if ok && subresource == "status" && service.Status.ObservedGeneration == service.Generation {
+						live := &v1beta1.InferenceService{}
+						if err := c.Get(ctx, client.ObjectKeyFromObject(service), live); err != nil {
+							return err
+						}
+						live.Generation++
+						if err := c.Update(ctx, live); err != nil {
+							return err
+						}
+						return apierrors.NewConflict(schema.GroupResource{Group: v1beta1.SchemeGroupVersion.Group, Resource: "inferenceservices"}, service.Name, errors.New("source changed"))
+					}
+					return c.SubResource(subresource).Update(ctx, obj, opts...)
+				}}))
+			}
+			got, err := f.reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.source)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(ctrl.Result{RequeueAfter: tt.want, Priority: ptr.To(retryPriority)}, got); diff != "" {
+				t.Errorf("next reconcile (-want +got):\n%s", diff)
+			}
+			source := &v1beta1.InferenceService{}
+			if err := f.reconciler.Get(t.Context(), client.ObjectKeyFromObject(f.source), source); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff("", source.Status.Placement.Plan.Winner); diff != "" {
+				t.Errorf("winner before admission: %s", diff)
+			}
+		})
+	}
+}
+
+func TestSingleAdmissionStatusStableAcrossReconciles(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		pd   bool
+	}{
+		{name: "engine"},
+		{name: "engine and decoder", pd: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := singleFixture(t, tt.pd)
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.source)}
+			if _, err := f.reconciler.Reconcile(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			before := &v1beta1.InferenceService{}
+			if err := f.reconciler.Get(t.Context(), request.NamespacedName, before); err != nil {
+				t.Fatal(err)
+			}
+			for i := range before.Status.Conditions {
+				before.Status.Conditions[i].LastTransitionTime = apis.VolatileTime{Inner: metav1.NewTime(time.Unix(10, 0))}
+			}
+			if err := f.reconciler.Status().Update(t.Context(), before); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.reconciler.Reconcile(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			after := &v1beta1.InferenceService{}
+			if err := f.reconciler.Get(t.Context(), request.NamespacedName, after); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(before.Status, after.Status); diff != "" {
+				t.Errorf("stable admission wait status (-want +got):\n%s", diff)
+			}
+		})
+	}
 }

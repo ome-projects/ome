@@ -63,6 +63,9 @@ type Options struct {
 	Observer TickObserver
 	// ObserveEventTime receives the clock after each timeline event, in input order.
 	ObserveEventTime func(time.Time)
+	// PodEventObservers read the stored pod and clock immediately after a selected event.
+	// Each selected event must address a pod that still exists.
+	PodEventObservers map[string]func(*corev1.Pod, time.Time)
 	// ReadAudit includes the workload owner's audit ConfigMap in each observed tick.
 	ReadAudit bool
 	// ReadServices includes the namespace's stored Services in each observed tick.
@@ -148,6 +151,17 @@ func (d *driver) applyTickEvents(ctx context.Context, tick Tick, events []Timeli
 		if err := d.apply(ctx, ev); err != nil {
 			return err
 		}
+		if observe := d.opts.PodEventObservers[ev.ID]; observe != nil {
+			ref, err := requirePod(ev)
+			if err != nil {
+				return err
+			}
+			pod, err := d.getPod(ctx, d.podName(ref))
+			if err != nil {
+				return err
+			}
+			observe(pod, d.clock.Now())
+		}
 		if d.opts.ObserveEventTime != nil {
 			d.opts.ObserveEventTime(d.clock.Now())
 		}
@@ -172,15 +186,19 @@ func Run(ctx context.Context, s *Scenario, opts Options) (string, error) {
 		return "", err
 	}
 	for _, tick := range s.Timeline {
-		d.startConsults = orderedStartConsults{remaining: tick.StartConsults}
-		if err := d.runTick(ctx, tick); err != nil {
-			return d.trace.String(), err
-		}
-		if err := d.startConsults.finish(tick.Tick); err != nil {
+		if err := d.runScenarioTick(ctx, tick); err != nil {
 			return d.trace.String(), err
 		}
 	}
 	return d.trace.String(), nil
+}
+
+func (d *driver) runScenarioTick(ctx context.Context, tick Tick) error {
+	d.startConsults = orderedStartConsults{remaining: tick.StartConsults}
+	if err := d.runTick(ctx, tick); err != nil {
+		return err
+	}
+	return d.startConsults.finish(tick.Tick)
 }
 
 type driver struct {
@@ -212,6 +230,8 @@ type driver struct {
 	quota *QuotaSpec
 	// nodesSeeded enables placement checks for walks that supply the cluster's nodes.
 	nodesSeeded bool
+	// placementPeer supplies the pods of a second component occupying the same whole nodes.
+	placementPeer client.Reader
 	// collisionCount salts the revision hash; the driver never bumps it,
 	// but the engine's hash inputs include it.
 	collisionCount *int32
@@ -301,6 +321,9 @@ type driver struct {
 	// order, each with the pod as stored once the write landed.
 	tickPodWrites []PodWrite
 	imageWrites   map[k8stypes.UID]podImageWrite
+	// Each UID holds the runner image OME patched. An empty entry keeps the reported
+	// image across probes after the kubelet has acted on the patch.
+	imagePatches map[k8stypes.UID]string
 	// A restart may supply the previous exit when the wait left it unreported.
 	waitingExits map[string]waitingRunnerExit
 	// passClocks is the clock reading of every pass that ran, in order:
@@ -311,7 +334,7 @@ type driver struct {
 	// budgetEpochs are the rolling-update budgets the spec has carried, in
 	// Instances, one entry per change, for the budgets-held-to reading the
 	// observer's view carries.
-	budgetEpochs []budgetEpoch
+	budgetEpochs BudgetHistory
 	ttl          time.Duration
 }
 
@@ -461,6 +484,9 @@ func newDriver(ctx context.Context, s *Scenario, opts Options) (*driver, error) 
 		for _, ev := range tick.Events {
 			if ev.ID == "ctrl.staleRead" {
 				d.usesStaleReads = true
+			}
+			if ev.ID == imageRestarted && d.imagePatches == nil {
+				d.imagePatches = make(map[k8stypes.UID]string)
 			}
 		}
 	}
@@ -712,15 +738,16 @@ func (d *driver) specTemplate(image string) revision.Template {
 	return t
 }
 
-// Each version keeps its image. The replica supplies the scheduler for each runner.
+// Each version keeps its image. The rendered runners supply the pod metadata and scheduler.
 func (d *driver) template(image string) revision.Template {
 	t := d.specTemplate(image)
+	runners := d.owner.Spec.Runners
+	if d.runtimeRunners != nil {
+		runners = d.runtimeRunners
+	}
+	stored := v1beta1convert.PodTemplatesOf(runners)
+	t.Meta = stored.Meta.DeepCopy()
 	if d.runtimeScheduler != "" {
-		runners := d.owner.Spec.Runners
-		if d.runtimeRunners != nil {
-			runners = d.runtimeRunners
-		}
-		stored := v1beta1convert.PodTemplatesOf(runners)
 		t.PodSpec.SchedulerName = stored.Primary.SchedulerName
 		if t.WorkerPodSpec != nil {
 			t.WorkerPodSpec.SchedulerName = stored.Worker.SchedulerName
@@ -1247,7 +1274,7 @@ func (d *driver) applyPodStatus(ctx context.Context, name string, spec PodSpec) 
 		}
 		if spec.Ready {
 			setPodCondition(pod, corev1.PodReady, corev1.ConditionTrue, readyAt)
-			setContainerStatusesReady(pod, readyAt)
+			d.setContainerStatusesReady(pod, readyAt)
 		}
 	})
 }
@@ -1464,19 +1491,23 @@ func (d *driver) observe(ctx context.Context, tick int, desired types.WorkloadDe
 		return err
 	}
 	rows := d.overlayPublished(d.store.Rows())
-	d.recordBudgetEpoch(desired)
+	var rolling *types.RollingUpdate
+	if strategy := desired.Lifecycle.UpdateStrategy; strategy != nil {
+		rolling = strategy.RollingUpdate
+	}
+	d.budgetEpochs.Observe(d.clock.Now(), rolling, desired.Replicas)
 	spec := TickSpec{
 		Replicas:        desired.Replicas,
 		PodsPerInstance: podsPerInstance(desired),
 		MinReadySeconds: desired.MinReadySeconds,
 		Paused:          desired.Paused,
 		Teardown:        d.teardown,
-		HeldTo:          d.budgetsHeldTo(rows, pods, podsPerInstance(desired)),
+		HeldTo:          d.budgetEpochs.HeldTo(rows, pods, podsPerInstance(desired)),
 	}
-	if strategy := desired.Lifecycle.UpdateStrategy; strategy != nil && strategy.RollingUpdate != nil {
-		spec.MaxUnavailable = strategy.RollingUpdate.MaxUnavailable
-		spec.MaxSurge = strategy.RollingUpdate.MaxSurge
-		spec.Partition = strategy.RollingUpdate.Partition
+	if rolling != nil {
+		spec.MaxUnavailable = rolling.MaxUnavailable
+		spec.MaxSurge = rolling.MaxSurge
+		spec.Partition = rolling.Partition
 	}
 	if desired.Pacing != nil {
 		spec.StepPartition = desired.Pacing.Partition

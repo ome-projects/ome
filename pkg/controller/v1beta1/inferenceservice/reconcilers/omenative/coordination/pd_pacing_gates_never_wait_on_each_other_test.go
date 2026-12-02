@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/rollout"
 	"sigs.k8s.io/ome/pkg/utils"
@@ -1661,8 +1662,14 @@ func (w *huntWorld) labelledPod(i int, name, runner string, idx, ordinal int, pr
 			query.LabelPairingProtocol:            proto,
 		},
 	}}
+	pod.Spec.ReadinessGates = []corev1.PodReadinessGate{{ConditionType: query.ServingConditionType}}
 	if ready {
-		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{
+			{Type: corev1.ContainersReady, Status: corev1.ConditionTrue},
+			{Type: query.ServingConditionType, Status: corev1.ConditionTrue},
+			{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+		}
 	}
 	return pod
 }
@@ -3912,6 +3919,32 @@ func TestPDPacing_PlainRollsNeverWedge(t *testing.T) {
 func TestPDPacing_ProtocolChangesNeverWedge(t *testing.T) {
 	t.Parallel()
 	huntExplore(t, func(c huntConfig) bool { return c.protocolChange })
+}
+
+func TestPDPacing_AWorkerWithoutItsServingGateSpendsOneOutage(t *testing.T) {
+	t.Parallel()
+	cfg := pair([2]int32{2, 1}, v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain, "1", GroupDefaults{}, true)
+	cfg.groupUnavail = "1"
+	w := newHuntWorld(t, gangs(cfg, 2, 2))
+	c := w.client(w.initial())
+	gate := ResolveGateContext(t.Context(), c, w.isvc, v1beta1.EngineComponent)
+	if allowed, reason := gate.CheckUnavailability(0); !allowed {
+		t.Fatalf("both two-pod prefill gangs serve, but the drain was held: %s", reason)
+	}
+
+	worker := &corev1.Pod{}
+	key := client.ObjectKey{Namespace: w.isvc.Namespace, Name: w.gangPodNames(0, 1)[1]}
+	if err := c.Get(t.Context(), key, worker); err != nil {
+		t.Fatal(err)
+	}
+	testfixture.GateAbsent(worker)
+	if err := c.Status().Update(t.Context(), worker); err != nil {
+		t.Fatal(err)
+	}
+	allowed, reason := gate.CheckUnavailability(0)
+	if allowed || !strings.Contains(reason, "current 1, in-flight 0, would become 2") || !strings.Contains(reason, "Instance 1") {
+		t.Fatalf("prefill gang 1 lost its worker's serving gate: drain allowed=%t, reason=%q", allowed, reason)
+	}
 }
 
 // picture builds a settled state from the rows and ladders given per side;
