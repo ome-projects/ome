@@ -24,15 +24,15 @@ const ReasonAutoRecover = "AutoRecover"
 // distinct from the copier (surge-migration) machinery.
 const OutcomeRelocateRecreate = "relocate-recreate"
 
-// HasInFlightMigrationForInstance reports whether the Ledger holds an
+// HasInFlightMigrationForInstance reports whether the record holds an
 // in-flight (Started) row for this (component, instance). Used to
 // suppress fresh auto-recovery requests while a migration of the same
 // Instance is still being driven by the migration detector.
-func HasInFlightMigrationForInstance(ledger *Ledger, component string, idx int32) bool {
-	if ledger == nil {
+func HasInFlightMigrationForInstance(record *Ledger, component string, idx int32) bool {
+	if record == nil {
 		return false
 	}
-	return slices.ContainsFunc(ledger.Entries, func(e Entry) bool {
+	return slices.ContainsFunc(record.Entries, func(e Entry) bool {
 		return e.InFlight() && e.Component == component && e.SourceInstance == idx
 	})
 }
@@ -46,17 +46,17 @@ func HasInFlightMigrationForInstance(ledger *Ledger, component string, idx int32
 // alone keeps an Instance whose pod fails for a cause no node fixes from
 // earning the budget over again.
 //
-// Bound: the shared owner Ledger keeps at most maxTerminalEntries
+// Bound: the shared owner record keeps at most maxTerminalEntries
 // terminal entries (audit.go), so an owner with very many migrations can
 // evict old AutoRecover entries, and with them this count and the
 // node-exclusion memory. That is the accepted bound on how long the
 // memory lasts.
-func CountAutoRecoverAttempts(ledger *Ledger, component string, idx int32) int32 {
-	if ledger == nil {
+func CountAutoRecoverAttempts(record *Ledger, component string, idx int32) int32 {
+	if record == nil {
 		return 0
 	}
 	count := int32(0)
-	for _, e := range ledger.Entries {
+	for _, e := range record.Entries {
 		if isAutoRecoverFor(e, component, idx) {
 			count++
 		}
@@ -72,18 +72,18 @@ func CountAutoRecoverAttempts(ledger *Ledger, component string, idx int32) int32
 // growing without bound. An entry with no revision excludes nothing: it
 // predates revision scoping and stays only for the budget and the audit
 // trail. Neither does a released one (ReleaseAutoRecoverExclusions).
-func RecentAutoRecoverExclusions(ledger *Ledger, component string, idx int32, limit int32) []types.NodeExclusion {
-	if ledger == nil || limit <= 0 {
+func RecentAutoRecoverExclusions(record *Ledger, component string, idx int32, limit int32) []types.NodeExclusion {
+	if record == nil || limit <= 0 {
 		return nil
 	}
-	return newestDistinctNodes(heldExclusions(ledger, component, idx), limit)
+	return newestDistinctNodes(heldExclusions(record, component, idx), limit)
 }
 
 // heldExclusions are the node exclusions the AutoRecover entries of one
 // (component, instance) still hold, in append order.
-func heldExclusions(ledger *Ledger, component string, idx int32) []types.NodeExclusion {
+func heldExclusions(record *Ledger, component string, idx int32) []types.NodeExclusion {
 	var held []types.NodeExclusion
-	for _, e := range ledger.Entries {
+	for _, e := range record.Entries {
 		if isAutoRecoverFor(e, component, idx) && e.holdsExclusion() {
 			held = append(held, types.NodeExclusion{Node: e.FromNode, Revision: e.Revision})
 		}
@@ -120,14 +120,14 @@ func newestDistinctNodes(exclusions []types.NodeExclusion, limit int32) []types.
 // record still counts on the relocation budget, so a node that keeps
 // failing a revision that serves elsewhere is retried a bounded number
 // of times, not forever.
-func ReleaseAutoRecoverExclusions(ledger *Ledger, component string, idx int32, revision string) []string {
-	if ledger == nil || revision == "" {
+func ReleaseAutoRecoverExclusions(record *Ledger, component string, idx int32, revision string) []string {
+	if record == nil || revision == "" {
 		return nil
 	}
 	seen := map[string]struct{}{}
 	var released []string
-	for i := range ledger.Entries {
-		e := &ledger.Entries[i]
+	for i := range record.Entries {
+		e := &record.Entries[i]
 		if !isAutoRecoverFor(*e, component, idx) || !e.holdsExclusion() || e.Revision != revision {
 			continue
 		}
@@ -161,13 +161,13 @@ func NodesExcludedForRevision(exclusions []types.NodeExclusion, revision string)
 // nil when none exists. The deadline decision's replay guard anchors
 // on it: an entry completed AFTER the current attempt began is that
 // attempt's own record, persisted on a pass that didn't finish.
-func NewestAutoRecoverEntry(ledger *Ledger, component string, idx int32) *Entry {
-	if ledger == nil {
+func NewestAutoRecoverEntry(record *Ledger, component string, idx int32) *Entry {
+	if record == nil {
 		return nil
 	}
-	for i := len(ledger.Entries) - 1; i >= 0; i-- {
-		if isAutoRecoverFor(ledger.Entries[i], component, idx) {
-			e := ledger.Entries[i]
+	for i := len(record.Entries) - 1; i >= 0; i-- {
+		if isAutoRecoverFor(record.Entries[i], component, idx) {
+			e := record.Entries[i]
 			return &e
 		}
 	}
@@ -179,15 +179,15 @@ func NewestAutoRecoverEntry(ledger *Ledger, component string, idx int32) *Entry 
 // success-prune mirror of the RetryBlock prune: an instance that
 // reached Ready has proven its placement, so its exclusion memory and
 // budget accounting reset.
-func RemoveAutoRecoverEntries(ledger *Ledger, component string, idx int32) bool {
-	if ledger == nil {
+func RemoveAutoRecoverEntries(record *Ledger, component string, idx int32) bool {
+	if record == nil {
 		return false
 	}
-	before := len(ledger.Entries)
-	ledger.Entries = slices.DeleteFunc(ledger.Entries, func(e Entry) bool {
+	before := len(record.Entries)
+	record.Entries = slices.DeleteFunc(record.Entries, func(e Entry) bool {
 		return isAutoRecoverFor(e, component, idx)
 	})
-	return len(ledger.Entries) < before
+	return len(record.Entries) < before
 }
 
 // isAutoRecoverFor reports whether e is an AutoRecover record for the

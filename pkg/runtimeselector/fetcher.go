@@ -17,12 +17,19 @@ import (
 // reader: the manager's cached client in a controller, the uncached API
 // reader in a webhook.
 type DefaultRuntimeFetcher struct {
-	client client.Reader
+	client          client.Reader
+	inheritMaxDepth int
 }
 
 func NewDefaultRuntimeFetcher(client client.Reader) RuntimeFetcher {
+	return NewDefaultRuntimeFetcherWithInheritDepth(client, 0)
+}
+
+// NewDefaultRuntimeFetcherWithInheritDepth counts the runtime itself toward the configured depth.
+func NewDefaultRuntimeFetcherWithInheritDepth(client client.Reader, inheritMaxDepth int) RuntimeFetcher {
 	return &DefaultRuntimeFetcher{
-		client: client,
+		client:          client,
+		inheritMaxDepth: inheritMaxDepth,
 	}
 }
 
@@ -108,9 +115,9 @@ func (f *DefaultRuntimeFetcher) resolveScope(ctx context.Context, name string, n
 	var spec *v1beta1.ServingRuntimeSpec
 	var err error
 	if s == clusterScope {
-		spec, _, err = runtimeinheritance.ResolveClusterRuntime(ctx, f.client, name)
+		spec, _, err = runtimeinheritance.ResolveClusterRuntime(ctx, f.client, name, f.inheritMaxDepth)
 	} else {
-		spec, _, err = runtimeinheritance.ResolveNamespacedRuntime(ctx, f.client, namespace, name)
+		spec, _, err = runtimeinheritance.ResolveNamespacedRuntime(ctx, f.client, namespace, name, f.inheritMaxDepth)
 	}
 	if errors.Is(err, runtimeinheritance.ErrParentNotFound) {
 		return nil, false, nil

@@ -18,11 +18,10 @@ import (
 	"sigs.k8s.io/ome/pkg/placement/protocol"
 )
 
-// reconcileSinglePlanned commits race nominations and the observed chosen
-// cluster before member writes. Race cleanup is distinct from moving a
-// retained member.
+// reconcileSinglePlanned continues a move, reports why the chosen cluster must wait,
+// or runs the admission race.
 func (r *Reconciler) reconcileSinglePlanned(ctx context.Context, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, eligible []string, observations *placementObservations) (ctrl.Result, error) {
-	if source.Status.Placement != nil && source.Status.Placement.Plan != nil && source.Status.Placement.Plan.SingleMove != nil {
+	if singlePlanHasMove(source) {
 		return r.reconcileSingleMove(ctx, source, clusters, eligible, observations)
 	}
 	standing := r.readChosenCluster(ctx, source, eligible, observations)
@@ -32,7 +31,17 @@ func (r *Reconciler) reconcileSinglePlanned(ctx context.Context, source *v1beta1
 	if standing.held {
 		return r.writeSinglePlanStatus(ctx, source, observations, standing.reason, "")
 	}
-	chosen := standing.chosen
+	return r.runSinglePlacementRace(ctx, source, clusters, eligible, standing.chosen, observations)
+}
+
+// singlePlanHasMove reports whether the stored plan includes a move between clusters.
+func singlePlanHasMove(source *v1beta1.InferenceService) bool {
+	return source.Status.Placement != nil && source.Status.Placement.Plan != nil && source.Status.Placement.Plan.SingleMove != nil
+}
+
+// runSinglePlacementRace saves the nominees before writing any member copies.
+// It reports the accepted cluster or the reason placement must wait.
+func (r *Reconciler) runSinglePlacementRace(ctx context.Context, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, eligible []string, chosen string, observations *placementObservations) (ctrl.Result, error) {
 	nominated, roundWait := r.singleNominations(source, eligible, chosen)
 	proposal, err := r.singleProposal(ctx, source, clusters, chosen, nominated)
 	if err != nil {
@@ -46,20 +55,35 @@ func (r *Reconciler) reconcileSinglePlanned(ctx context.Context, source *v1beta1
 		return r.writeSinglePlanStatus(ctx, source, observations, "PlanNotPersisted", "")
 	}
 	applied := r.applySingleNominees(ctx, accepted, nominated, chosen, observations)
+	accepted, chosen, err = r.selectClusterAndCleanUpRace(ctx, store, accepted, proposal, applied, observations, chosen)
+	if err != nil {
+		r.Log.Error(err, "Single winner persistence held")
+		return r.writeSinglePlanStatus(ctx, accepted, observations, "WinnerNotPersisted", "")
+	}
+	return r.writeSingleRaceStatus(ctx, accepted, chosen, nominated, applied, observations, roundWait)
+}
+
+// selectClusterAndCleanUpRace saves the first admitted member among the successful writes, in name order.
+// A saved choice permits cleanup of copies that the plan marked for removal.
+func (r *Reconciler) selectClusterAndCleanUpRace(ctx context.Context, store plan.Store, accepted *v1beta1.InferenceService, proposal plan.Proposal, applied map[string]bool, observations *placementObservations, chosen string) (*v1beta1.InferenceService, string, error) {
 	if chosen == "" {
+		var err error
 		accepted, chosen, err = r.commitElectedMember(ctx, store, accepted, proposal, applied, observations)
 		if err != nil {
-			r.Log.Error(err, "Single winner persistence held")
-			return r.writeSinglePlanStatus(ctx, accepted, observations, "WinnerNotPersisted", "")
+			return accepted, chosen, err
 		}
 	}
 	if chosen != "" {
 		r.sweepPlannedRace(ctx, accepted)
 	}
+	return accepted, chosen, nil
+}
+
+// writeSingleRaceStatus waits for member events when every nominee in an open race has received its copy.
+// The next nomination round can shorten that wait.
+func (r *Reconciler) writeSingleRaceStatus(ctx context.Context, accepted *v1beta1.InferenceService, chosen string, nominated []string, applied map[string]bool, observations *placementObservations, roundWait time.Duration) (ctrl.Result, error) {
 	waiting := singleRaceWaiting(chosen, nominated, applied, observations)
 	result, err := r.writePlacement(ctx, accepted, r.singlePlanStatus(ctx, accepted, observations, "", ""))
-	// A materialized race waits for member events or the configured backstop.
-	// Failed writes, unknown observations and stale snapshots retry promptly.
 	if !waiting && result.RequeueAfter > 0 {
 		result.RequeueAfter = r.requeue()
 	}
@@ -79,11 +103,8 @@ type singleStanding struct {
 	moves  bool
 }
 
-// readChosenCluster observes the plan's chosen cluster. One that cannot be
-// read or is terminal holds the pass without a reason. One whose member is
-// gone or no longer admitted holds until the loss grace ends and some cluster
-// is eligible, then the race reopens. A retained one that stopped matching
-// moves; one that is not eligible holds for its inputs.
+// readChosenCluster decides whether to keep the chosen cluster, wait for it,
+// move the service, or let other clusters compete.
 func (r *Reconciler) readChosenCluster(ctx context.Context, source *v1beta1.InferenceService, eligible []string, observations *placementObservations) singleStanding {
 	chosen := winnerCluster(source)
 	if chosen == "" {
@@ -101,12 +122,8 @@ func (r *Reconciler) readChosenCluster(ctx context.Context, source *v1beta1.Infe
 		r.Log.Error(err, "planned member observation failed", "cluster", chosen)
 		return singleStanding{held: true, reason: "AwaitingMemberConvergence"}
 	}
-	if member.state == memberAbsent || (member.candidate.Phase != v1beta1.CandidatePhaseAdmitted && !retainZero) {
-		if r.graceRemaining(source.UID, time.Now()) > 0 || len(eligible) == 0 {
-			return singleStanding{held: true, reason: "AwaitingWinnerRecovery"}
-		}
-		r.clearGrace(source.UID)
-		return singleStanding{}
+	if chosenClusterNeedsRecovery(member, retainZero) {
+		return r.waitForRecoveryOrReopenRace(source.UID, eligible)
 	}
 	r.clearGrace(source.UID)
 	if !observations.matches[chosen] {
@@ -116,6 +133,22 @@ func (r *Reconciler) readChosenCluster(ctx context.Context, source *v1beta1.Infe
 		return singleStanding{held: true, reason: "AwaitingHomeInputs"}
 	}
 	return singleStanding{chosen: chosen}
+}
+
+// chosenClusterNeedsRecovery reports a missing copy or an unadmitted copy
+// without a zero-replica policy that lets it stay.
+func chosenClusterNeedsRecovery(member memberObservation, retainZero bool) bool {
+	return member.state == memberAbsent || (member.candidate.Phase != v1beta1.CandidatePhaseAdmitted && !retainZero)
+}
+
+// waitForRecoveryOrReopenRace allows another race when the recovery period ends
+// and at least one cluster is eligible.
+func (r *Reconciler) waitForRecoveryOrReopenRace(sourceIdentity types.UID, eligible []string) singleStanding {
+	if r.graceRemaining(sourceIdentity, time.Now()) > 0 || len(eligible) == 0 {
+		return singleStanding{held: true, reason: "AwaitingWinnerRecovery"}
+	}
+	r.clearGrace(sourceIdentity)
+	return singleStanding{}
 }
 
 // singleNominations names the members this pass writes: the chosen cluster
@@ -501,40 +534,54 @@ func (r *Reconciler) observeSingleAllocation(ctx context.Context, source *v1beta
 	}
 }
 
-// recordSingleMember adds the member's row to the result and lets the chosen
-// cluster set the phase: terminal fails the placement, absent loses it,
-// unreadable keeps the stored phase, and admitted or idle is Placed with its
-// endpoint. Without a chosen cluster any present member keeps the race in
-// Admitting.
+// recordSingleMember publishes the member's status when needed. Once a cluster
+// is chosen, only that cluster can set the placement phase.
 func recordSingleMember(res *placementResult, source *v1beta1.InferenceService, name, chosen string, candidate v1beta1.CandidatePlacement, member memberObservation, flags *singleStatusFlags) {
-	if candidate.Allocation != nil || (member.state != memberAbsent && !sourceHasPendingWinnerIdentity(source)) {
+	if shouldPublishSingleMember(source, candidate, member) {
 		res.candidates = append(res.candidates, candidate)
 	}
 	if chosen == "" {
-		if member.state != memberAbsent {
-			res.phase = v1beta1.PlacementPhaseAdmitting
-		}
-		res.readinessUnknown = res.readinessUnknown || member.state == memberUnknown
+		recordSingleRaceMember(res, member)
 		return
 	}
 	if name != chosen {
 		return
 	}
+	recordSingleChosenMember(res, source, candidate, member, flags)
+}
+
+// shouldPublishSingleMember includes every allocated member. Without an allocation,
+// a missing copy or a pending cluster identity suppresses the row.
+func shouldPublishSingleMember(source *v1beta1.InferenceService, candidate v1beta1.CandidatePlacement, member memberObservation) bool {
+	return candidate.Allocation != nil || (member.state != memberAbsent && !sourceHasPendingWinnerIdentity(source))
+}
+
+// recordSingleRaceMember marks the race Admitting for a present or unreadable copy.
+func recordSingleRaceMember(result *placementResult, member memberObservation) {
+	if member.state != memberAbsent {
+		result.phase = v1beta1.PlacementPhaseAdmitting
+	}
+	result.readinessUnknown = result.readinessUnknown || member.state == memberUnknown
+}
+
+// recordSingleChosenMember keeps the last phase for an unreadable copy and
+// publishes the endpoint when the chosen cluster can keep its placement.
+func recordSingleChosenMember(result *placementResult, source *v1beta1.InferenceService, candidate v1beta1.CandidatePlacement, member memberObservation, flags *singleStatusFlags) {
 	switch {
 	case member.terminal:
-		res.phase = v1beta1.PlacementPhaseFailed
+		result.phase = v1beta1.PlacementPhaseFailed
 	case member.state == memberAbsent:
-		res.placementLost = true
+		result.placementLost = true
 	case member.state == memberUnknown:
-		res.phase = source.Status.Placement.Phase
-		res.readinessUnknown = true
-		res.url = candidate.Endpoint
+		result.phase = source.Status.Placement.Phase
+		result.readinessUnknown = true
+		result.url = candidate.Endpoint
 	case candidate.Phase == v1beta1.CandidatePhaseAdmitted || flags.chosenIdle || flags.chosenKeptPlaced:
-		res.phase = v1beta1.PlacementPhasePlaced
-		res.ready = member.serving
-		res.url = candidate.Endpoint
+		result.phase = v1beta1.PlacementPhasePlaced
+		result.ready = member.serving
+		result.url = candidate.Endpoint
 	default:
-		res.phase = v1beta1.PlacementPhaseAdmitting
+		result.phase = v1beta1.PlacementPhaseAdmitting
 	}
 }
 

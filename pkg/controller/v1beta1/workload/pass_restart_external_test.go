@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -342,7 +343,7 @@ type repairSnapshot struct {
 // snapshot copies each map and slice by hand, so a field added to the
 // harness must be added there too; this count is what makes the test
 // say so instead of sharing state between branches.
-const recoveryHarnessFields = 98
+const recoveryHarnessFields = 99
 
 func copyHarnessCollections(dst, src *recoveryHarness) {
 	dst.mutateErr = cloneMap(src.mutateErr)
@@ -378,6 +379,69 @@ func copyHarnessCollections(dst, src *recoveryHarness) {
 	dst.migrations = append([]workloadtypes.MigrationRecord(nil), src.migrations...)
 	dst.priorOpening = nil
 	dst.verdict = nil
+	dst.lastPlan = cloneComponentPlan(src.lastPlan)
+}
+
+// cloneComponentPlan copies the plan the last pass kept, so a restored
+// branch reads its own instances and maps.
+func cloneComponentPlan(p *workloadtypes.ComponentPlan) *workloadtypes.ComponentPlan {
+	if p == nil {
+		return nil
+	}
+	out := *p
+	out.Instances = cloneInstancePlans(p.Instances)
+	out.Runners = slices.Clone(p.Runners)
+	out.InstanceTopologyKeys = cloneMap(p.InstanceTopologyKeys)
+	out.WorkerSizeByRevision = cloneMap(p.WorkerSizeByRevision)
+	out.GangScheduleTimeout = clonePlanValue(p.GangScheduleTimeout)
+	out.UpdateStrategy = clonePlanStrategy(p.UpdateStrategy)
+	return &out
+}
+
+func clonePlanStrategy(in workloadtypes.UpdateStrategy) workloadtypes.UpdateStrategy {
+	out := in
+	if rolling := in.RollingUpdate; rolling != nil {
+		settings := *rolling
+		settings.Partition = clonePlanValue(rolling.Partition)
+		settings.MaxSurge = clonePlanValue(rolling.MaxSurge)
+		settings.MaxUnavailable = clonePlanValue(rolling.MaxUnavailable)
+		out.RollingUpdate = &settings
+	}
+	if inPlace := in.InPlaceUpdateStrategy; inPlace != nil {
+		settings := *inPlace
+		settings.MarkNotReadyDuringLifecycle = clonePlanValue(inPlace.MarkNotReadyDuringLifecycle)
+		out.InPlaceUpdateStrategy = &settings
+	}
+	return out
+}
+
+func clonePlanValue[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	out := *value
+	return &out
+}
+
+// cloneInstancePlans copies each planned instance with its runners and
+// overlays, so two branches never share one.
+func cloneInstancePlans(in []workloadtypes.InstancePlan) []workloadtypes.InstancePlan {
+	if in == nil {
+		return nil
+	}
+	out := make([]workloadtypes.InstancePlan, len(in))
+	for i := range in {
+		out[i] = in[i]
+		out[i].Runners = slices.Clone(in[i].Runners)
+		out[i].ExcludedNodes = slices.Clone(in[i].ExcludedNodes)
+		out[i].PeerHostnames = slices.Clone(in[i].PeerHostnames)
+		if in[i].MigrationOverlay != nil {
+			overlay := *in[i].MigrationOverlay
+			overlay.HintTargetNodes = slices.Clone(in[i].MigrationOverlay.HintTargetNodes)
+			out[i].MigrationOverlay = &overlay
+		}
+	}
+	return out
 }
 
 func snapshotHarness(h *recoveryHarness) *repairSnapshot {
@@ -2072,6 +2136,109 @@ func TestRepair_HarnessSnapshotCopiesEveryField(t *testing.T) {
 	}
 }
 
+// TestRepair_SnapshotCopiesLastPlan keeps each explored branch on its
+// own plan: the snapshot shares no list, map or overlay with the copy.
+func TestRepair_SnapshotCopiesLastPlan(t *testing.T) {
+	src := &recoveryHarness{lastPlan: &workloadtypes.ComponentPlan{
+		Component: workloadtypes.ComponentEngine,
+		Replicas:  2,
+		Instances: []workloadtypes.InstancePlan{{
+			Index:         2,
+			Runners:       []workloadtypes.RunnerPlan{{Name: workloadtypes.RunnerLeader, Size: 1}, {Name: workloadtypes.RunnerWorker, Size: 7}},
+			ExcludedNodes: []workloadtypes.NodeExclusion{{Node: "node-c", Revision: "v1"}},
+			PeerHostnames: []string{"pod-0", "pod-1"},
+			MigrationOverlay: &workloadtypes.MigrationOverlay{
+				FromNode: "node-a", HintTargetNodes: []string{"node-b"},
+			},
+		}},
+		Runners:              []workloadtypes.RunnerPlan{{Name: workloadtypes.RunnerWorker, Size: 7}},
+		InstanceTopologyKeys: map[int32]string{2: "rack-a"},
+		WorkerSizeByRevision: map[string]int32{"v2": 7},
+		GangScheduleTimeout:  &workloadtypes.GangScheduleTimeoutClamp{Min: time.Second, Max: time.Minute},
+	}}
+	dst := &recoveryHarness{}
+	copyHarnessCollections(dst, src)
+	if dst.lastPlan == nil || dst.lastPlan == src.lastPlan {
+		t.Fatal("the snapshot must carry its own copy of the plan")
+	}
+	if !reflect.DeepEqual(dst.lastPlan, src.lastPlan) {
+		t.Fatal("the copied plan differs from the stored one")
+	}
+	src.lastPlan.Instances[0].Runners[1].Size = 1
+	src.lastPlan.Instances[0].ExcludedNodes[0].Node = "node-z"
+	src.lastPlan.Instances[0].PeerHostnames[0] = "pod-z"
+	src.lastPlan.Instances[0].MigrationOverlay.HintTargetNodes[0] = "node-z"
+	src.lastPlan.Runners[0].Size = 1
+	src.lastPlan.InstanceTopologyKeys[2] = "rack-z"
+	src.lastPlan.WorkerSizeByRevision["v2"] = 1
+	src.lastPlan.GangScheduleTimeout.Min = time.Hour
+	kept := dst.lastPlan
+	if kept.Instances[0].Runners[1].Size != 7 || kept.Instances[0].ExcludedNodes[0].Node != "node-c" ||
+		kept.Instances[0].PeerHostnames[0] != "pod-0" || kept.Instances[0].MigrationOverlay.HintTargetNodes[0] != "node-b" ||
+		kept.Runners[0].Size != 7 || kept.InstanceTopologyKeys[2] != "rack-a" ||
+		kept.WorkerSizeByRevision["v2"] != 7 || kept.GangScheduleTimeout.Min != time.Second {
+		t.Fatalf("the snapshot shares plan state with the harness: %+v", kept)
+	}
+	empty, emptyDst := &recoveryHarness{}, &recoveryHarness{}
+	copyHarnessCollections(emptyDst, empty)
+	if emptyDst.lastPlan != nil {
+		t.Fatal("a missing plan must stay missing in the snapshot")
+	}
+}
+
+func TestRepair_RestoredPlansKeepTheirRolloutSettings(t *testing.T) {
+	h := newRecoveryHarness(t, false)
+	h.useRollingBudget(workloadtypes.UpdateStrategySurgeThenDrain)
+	partition := int32(1)
+	h.lifecycle.UpdateStrategy.RollingUpdate.Partition = &partition
+	h.step()
+	snap := snapshotHarness(h)
+	world := &repairWorld{t: t, scheme: makeScheme(t)}
+
+	for _, branch := range []*recoveryHarness{h, world.restore(snap)} {
+		settings := branch.lastPlan.UpdateStrategy
+		*settings.RollingUpdate.Partition = 2
+		*settings.RollingUpdate.MaxSurge = intstr.FromInt(3)
+		*settings.RollingUpdate.MaxUnavailable = intstr.FromInt(2)
+		*settings.InPlaceUpdateStrategy.MarkNotReadyDuringLifecycle = false
+	}
+
+	kept := world.restore(snap).lastPlan.UpdateStrategy
+	if got := *kept.RollingUpdate.Partition; got != 1 {
+		t.Errorf("the saved partition is %d, want 1", got)
+	}
+	if got := kept.RollingUpdate.MaxSurge.IntValue(); got != 1 {
+		t.Errorf("the saved limit on extra copies is %d, want 1", got)
+	}
+	if got := kept.RollingUpdate.MaxUnavailable.IntValue(); got != 0 {
+		t.Errorf("the saved limit on unavailable copies is %d, want 0", got)
+	}
+	if !*kept.InPlaceUpdateStrategy.MarkNotReadyDuringLifecycle {
+		t.Error("the saved plan must still mark a pod unready during its update")
+	}
+}
+
+func TestRepair_SnapshotPreservesEmptyPlanLists(t *testing.T) {
+	plan := &workloadtypes.ComponentPlan{
+		UpdateStrategy: workloadtypes.UpdateStrategy{
+			RollingUpdate:         &workloadtypes.RollingUpdate{},
+			InPlaceUpdateStrategy: &workloadtypes.InPlaceUpdateStrategy{},
+		},
+		Runners: []workloadtypes.RunnerPlan{},
+		Instances: []workloadtypes.InstancePlan{{
+			Runners:          []workloadtypes.RunnerPlan{},
+			ExcludedNodes:    []workloadtypes.NodeExclusion{},
+			PeerHostnames:    []string{},
+			MigrationOverlay: &workloadtypes.MigrationOverlay{HintTargetNodes: []string{}},
+		}, {Index: 1}},
+	}
+	dst := &recoveryHarness{}
+	copyHarnessCollections(dst, &recoveryHarness{lastPlan: plan})
+	if diff := cmp.Diff(plan, dst.lastPlan); diff != "" {
+		t.Fatalf("the saved plan differs from the original (-original +saved):\n%s", diff)
+	}
+}
+
 // TestRepair_PodFaultsEndServingOrNamed explores the faults that hit a pod
 // where it runs: a runner that exits, a pod the kubelet cannot start, a
 // pod deleted or evicted.
@@ -2153,7 +2320,7 @@ func newPodlessFleetRoll(t *testing.T, instances int) podlessFleetRoll {
 	input := fleetInput(instances, instances, pods, running)
 	oneGang := intstr.FromInt32(1)
 	input.DesiredSpec.Lifecycle.UpdateStrategy.RollingUpdate.MaxUnavailable = &oneGang
-	input.UpdateGate = func(string, workloadtypes.UpdateStrategyType, int32, int32) (bool, workloadtypes.RolloutHoldGate, string) {
+	input.UpdateGate = func(int32, string, workloadtypes.UpdateStrategyType, workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
 		return false, workloadtypes.RolloutHoldGateRatio, "the other member of the group is mid-step"
 	}
 	rows := installTestAtomicMutationStore(&input)

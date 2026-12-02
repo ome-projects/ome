@@ -55,6 +55,36 @@ func CreatingMutation(idx int32, incarnation int64, timeout time.Duration, targe
 	}}
 }
 
+// CreateRetryFromStarts records which gangs still belong to the requested version as their live rows are read.
+// Those gangs can build pods and can claim a retry that was due when they started.
+func CreateRetryFromStarts(mutations []types.InstanceMutation, revision string) (func(*types.RetryBlock) types.RetryBlockDisposition, []bool) {
+	if revision == "" {
+		return nil, nil
+	}
+	matching := make([]bool, len(mutations))
+	starts := make([]time.Time, len(mutations))
+	for i := range mutations {
+		apply := mutations[i].Mutate
+		mutations[i].Mutate = func(row *types.InstanceStatus) bool {
+			changed := apply(row)
+			matching[i] = row.Operation.TargetRevision == revision
+			starts[i] = row.Operation.StartedAt.Time
+			return changed
+		}
+	}
+	return func(block *types.RetryBlock) types.RetryBlockDisposition {
+		for i, at := range starts {
+			if !matching[i] {
+				continue
+			}
+			if result := RetryBlockStartAttemptAt(at)(block); result != types.RetryBlockUnchanged {
+				return result
+			}
+		}
+		return types.RetryBlockUnchanged
+	}, matching
+}
+
 // CreateReplacementMutation replaces a Create attempt with a fresh one:
 // replacement is the new operation, pinned to the current target with
 // its deadline re-armed, written in the attempt's place. The row never

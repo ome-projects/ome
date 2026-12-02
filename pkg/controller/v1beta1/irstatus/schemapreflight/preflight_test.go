@@ -344,6 +344,129 @@ func TestVerifyDocumentRejectsStaleOrMissingFields(t *testing.T) {
 	}
 }
 
+const recreationProperty = "incarnations"
+
+// generatedColumns reads the column schema that the full replica definition serves.
+func generatedColumns(t *testing.T) schema {
+	t.Helper()
+	raw, err := json.Marshal(statusProperties(loadCRDSchema(t, "full"))[columnsField])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var columns schema
+	if err := json.Unmarshal(raw, &columns); err != nil {
+		t.Fatal(err)
+	}
+	return columns
+}
+
+// TestVerifyColumnsReportsFirstError adds faults from the bottom of the table up.
+// Each row must report its own error before any of the faults below it.
+func TestVerifyColumnsReportsFirstError(t *testing.T) {
+	removeProperty := func(name string) func(*schema) {
+		return func(columns *schema) { delete(columns.Properties, name) }
+	}
+	removeItemProperty := func(name, property string) func(*schema) {
+		return func(columns *schema) { delete(columns.Properties[name].Items.Properties, property) }
+	}
+	faults := []struct {
+		want   string
+		change func(*schema)
+	}{
+		{`type is "array", want object`, func(columns *schema) { columns.Type = "array" }},
+		{"members is not required", func(columns *schema) { columns.Required = nil }},
+		{"phases is not required", func(columns *schema) { columns.Required = []string{"members"} }},
+		{"index-set property members is missing", removeProperty("members")},
+		{`admitted: type is "integer", want string`, func(columns *schema) { columns.Properties["admitted"] = schema{Type: "integer"} }},
+		{"index-set property activeOrdinalOne is missing", removeProperty("activeOrdinalOne")},
+		{"list property phases is missing", removeProperty("phases")},
+		{"list property runningRevisions is missing", removeProperty("runningRevisions")},
+		{"list property targetRevisions is missing", removeProperty("targetRevisions")},
+		{"list property " + recreationProperty + " is missing", removeProperty(recreationProperty)},
+		{"list property podCounts is missing", removeProperty("podCounts")},
+		{"list property servingPodCounts is missing", removeProperty("servingPodCounts")},
+		{"list property availablePodCounts is missing", removeProperty("availablePodCounts")},
+		{"list property rowOrder is missing", removeProperty("rowOrder")},
+		{"list property entries is missing", removeProperty("entries")},
+		{"phases items lack the indexes index set", removeItemProperty("phases", "indexes")},
+		{"runningRevisions items lack value", removeItemProperty("runningRevisions", "value")},
+		{"targetRevisions items lack value", removeItemProperty("targetRevisions", "value")},
+		{recreationProperty + " items lack value", removeItemProperty(recreationProperty, "value")},
+		{"podCounts items lack value", removeItemProperty("podCounts", "value")},
+		{"servingPodCounts items lack value", removeItemProperty("servingPodCounts", "value")},
+		{"availablePodCounts items lack value", removeItemProperty("availablePodCounts", "value")},
+		{"podCounts items value lacks minimum 1", func(columns *schema) { columns.Properties["podCounts"].Items.Properties["value"] = schema{} }},
+		{"servingPodCounts items value lacks minimum 1", func(columns *schema) { *columns.Properties["servingPodCounts"].Items.Properties["value"].Minimum = 0 }},
+		{"availablePodCounts items value lacks minimum 1", func(columns *schema) { *columns.Properties["availablePodCounts"].Items.Properties["value"].Minimum = 2 }},
+		{recreationProperty + " items lack the nonzero value rule", func(columns *schema) { columns.Properties[recreationProperty].Items.Validations = nil }},
+		{`readySinceBase is ("string", ""), want a date-time string`, func(columns *schema) { columns.Properties["readySinceBase"] = schema{Type: "string"} }},
+		{"entries items lack index", removeItemProperty("entries", "index")},
+		{"entries items lack the non-empty entry rule", func(columns *schema) { columns.Properties["entries"].Items.Validations = nil }},
+	}
+	columns := generatedColumns(t)
+	for _, fault := range slices.Backward(faults) {
+		fault.change(&columns)
+		t.Run(fault.want, func(t *testing.T) {
+			got, err := verifyColumns(columns)
+			if err == nil || err.Error() != fault.want || got.MissingReadySinceColumns != nil {
+				t.Fatalf("verifyColumns returned (%+v, %v), want empty capabilities and %q", got, err, fault.want)
+			}
+		})
+	}
+}
+
+// TestVerifyColumnsReportsMissingFieldsOnSuccess checks what the writer learns
+// when only some readySince fields exist and the remaining entries must hold the times.
+func TestVerifyColumnsReportsMissingFieldsOnSuccess(t *testing.T) {
+	tests := []struct {
+		name         string
+		partial      bool
+		invalidEntry bool
+		wantMissing  []string
+		wantError    string
+	}{
+		{name: "all fields present"},
+		{name: "two missing fields allow entries", partial: true, wantMissing: []string{"readySinceBase", "readySinceOffsets"}},
+		{name: "invalid entries prevent fallback", partial: true, invalidEntry: true, wantError: "entries items lack index"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			columns := generatedColumns(t)
+			columns.Required = []string{"phases", "extra", "members"}
+			columns.Properties[recreationProperty].Items.Validations = []validationRule{{Rule: "true"}}
+			if test.partial {
+				delete(columns.Properties, "readySinceBase")
+				delete(columns.Properties, "readySinceOffsets")
+				columns.Properties["readySinceIndexes"] = schema{}
+			}
+			if test.invalidEntry {
+				delete(columns.Properties["entries"].Items.Properties, "index")
+			}
+			got, err := verifyColumns(columns)
+			if (err != nil) != (test.wantError != "") || (err != nil && err.Error() != test.wantError) {
+				t.Fatalf("error = %v, want %q", err, test.wantError)
+			}
+			if (got.MissingReadySinceColumns == nil) != (test.wantMissing == nil) || !slices.Equal(got.MissingReadySinceColumns, test.wantMissing) {
+				t.Fatalf("missing fields = %#v, want %#v", got.MissingReadySinceColumns, test.wantMissing)
+			}
+		})
+	}
+}
+
+// The served schema may add a rule to the one that requires a nonzero recreation count.
+func TestVerifyDocumentAcceptsAdditionalRecreationRule(t *testing.T) {
+	document := documentWith(t, true, func(root map[string]any) {
+		items := columnProperties(root)[recreationProperty].(map[string]any)["items"].(map[string]any)
+		const validations = "x-kubernetes-validations"
+		rules := items[validations].([]any)
+		items[validations] = append(rules, map[string]any{"rule": "self.value >= 0"})
+	})
+	got, err := VerifyDocument(document)
+	if err != nil || got.MissingReadySinceColumns != nil {
+		t.Fatalf("VerifyDocument returned (%+v, %v), want all columns available", got, err)
+	}
+}
+
 func TestVerifyDocumentRejectsMalformedJSON(t *testing.T) {
 	_, err := VerifyDocument([]byte("{"))
 	if !errors.Is(err, ErrSchemaIncompatible) || !strings.Contains(err.Error(), "parse OpenAPI v3 document") {

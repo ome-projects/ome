@@ -17,6 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -43,6 +44,11 @@ func TestTTLRemaining(t *testing.T) {
 	}{
 		{name: "no TTL", ttl: nil, created: created, wantOK: false},
 		{name: "no creation timestamp", ttl: ptr.To[int64](3600), wantOK: false},
+		{name: "zero seconds gives no deadline", ttl: ptr.To[int64](0), created: fresh},
+		{name: "a negative second gives no deadline", ttl: ptr.To[int64](-1), created: fresh},
+		{name: "a negative TTL whose nanoseconds would wrap gives no deadline", ttl: ptr.To[int64](math.MinInt64 + 1), created: fresh},
+		{name: "a fresh service with a one-second TTL", ttl: ptr.To[int64](1), created: fresh, wantOK: true, wantRemaining: time.Second},
+		{name: "a one-second TTL expires at one second", ttl: ptr.To[int64](1), created: metav1.NewTime(ttlTestNow.Add(-time.Second)), wantOK: true},
 		{name: "not yet expired", ttl: ptr.To[int64](3600), created: created, wantOK: true, wantRemaining: 30 * time.Minute},
 		{name: "expires now", ttl: ptr.To[int64](1800), created: created, wantOK: true, wantRemaining: 0},
 		{name: "expired", ttl: ptr.To[int64](60), created: created, wantOK: true, wantRemaining: -29 * time.Minute},
@@ -118,7 +124,7 @@ type ttlPass struct {
 // reconcileTTLService runs one pass over a service of the given age, while
 // the clock reads ttlTestNow. A nil ttl leaves the TTL unset, and member
 // makes the service a placement member copy.
-func reconcileTTLService(t *testing.T, age time.Duration, ttl *int64, member bool) ttlPass {
+func reconcileTTLService(t *testing.T, age time.Duration, ttl *int64, member bool, opts ...fakeclient.Option) ttlPass {
 	t.Helper()
 	ctx := context.Background()
 	isvc := &v1beta1.InferenceService{
@@ -136,7 +142,8 @@ func reconcileTTLService(t *testing.T, age time.Duration, ttl *int64, member boo
 	if member {
 		isvc.Labels = map[string]string{constants.PlacementOrigin: "source-cluster"}
 	}
-	live := fakeclient.New(t, fakeclient.WithObjects(isvc), fakeclient.WithStatusSubresource(isvc))
+	opts = append(opts, fakeclient.WithObjects(isvc), fakeclient.WithStatusSubresource(isvc))
+	live := fakeclient.New(t, opts...)
 	recorder := record.NewFakeRecorder(10)
 	reconciler := &InferenceServiceReconciler{
 		Client:    live,
@@ -178,6 +185,8 @@ func TestReconcileTTLAfterCreation(t *testing.T) {
 		wantDeleted bool
 		wantEvent   bool
 	}{
+		{name: "a fresh service with a one-second lifetime stays", ttlSeconds: 1},
+		{name: "a service is deleted at its one-second deadline", age: time.Second, ttlSeconds: 1, wantDeleted: true, wantEvent: true},
 		{name: "expired InferenceService is deleted", age: 2 * time.Hour, ttlSeconds: 3600, wantDeleted: true, wantEvent: true},
 		{name: "live InferenceService is requeued by its deadline", age: 10 * time.Minute, ttlSeconds: 3600},
 		{name: "placement member copy ignores the TTL", age: 2 * time.Hour, ttlSeconds: 3600, member: true},
@@ -209,16 +218,17 @@ func TestReconcileTTLAfterCreation(t *testing.T) {
 	}
 }
 
-// A TTL longer than a Duration holds never passes, so a fresh service that
-// carries one is treated as a service with no TTL: it stays, no TTLExpired
-// event is recorded, and the pass asks for the same next pass.
-func TestReconcileKeepsAServiceWhoseTTLNoDurationHolds(t *testing.T) {
+func TestReconcileKeepsAServiceWithAnOutOfRangeTTL(t *testing.T) {
 	noTTL := reconcileTTLService(t, 0, nil, false)
 	gomega.NewWithT(t).Expect(noTTL.err).NotTo(gomega.HaveOccurred())
 	tests := []struct {
 		name       string
 		ttlSeconds int64
 	}{
+		{name: "zero seconds", ttlSeconds: 0},
+		{name: "minus one second", ttlSeconds: -1},
+		{name: "the smallest int64", ttlSeconds: math.MinInt64},
+		{name: "one second above the smallest int64", ttlSeconds: math.MinInt64 + 1},
 		{name: "2 to the power 40 seconds", ttlSeconds: 1 << 40},
 		{name: "the largest int64", ttlSeconds: math.MaxInt64},
 		{name: "one second past the longest TTL a Duration holds", ttlSeconds: longestTTLSeconds + 1},
@@ -232,6 +242,36 @@ func TestReconcileKeepsAServiceWhoseTTLNoDurationHolds(t *testing.T) {
 			g.Expect(pass.getErr).NotTo(gomega.HaveOccurred())
 			g.Expect(pass.events).NotTo(gomega.ContainElement(gomega.ContainSubstring(ttlExpiredReason)))
 			g.Expect(pass.result).To(gomega.Equal(noTTL.result))
+		})
+	}
+}
+
+func TestReconcileKeepsAServiceEditedBeforeTTLDeletion(t *testing.T) {
+	tests := []struct {
+		name string
+		ttl  *int64
+	}{
+		{"zero seconds", ptr.To[int64](0)},
+		{"minus one second", ptr.To[int64](-1)},
+		{"lifetime cleared", nil},
+		{"lifetime extended", ptr.To[int64](2)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			edit := fakeclient.WithInterceptors(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					current := &v1beta1.InferenceService{}
+					g.Expect(c.Get(ctx, client.ObjectKeyFromObject(obj), current)).To(gomega.Succeed())
+					current.Spec.TTLSecondsAfterCreation = test.ttl
+					g.Expect(c.Update(ctx, current)).To(gomega.Succeed())
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			pass := reconcileTTLService(t, time.Second, ptr.To[int64](1), false, edit)
+			g.Expect(pass.getErr).To(gomega.Succeed())
+			g.Expect(apierrors.IsConflict(pass.err)).To(gomega.BeTrue())
+			g.Expect(pass.events).NotTo(gomega.ContainElement(gomega.ContainSubstring(ttlExpiredReason)))
 		})
 	}
 }

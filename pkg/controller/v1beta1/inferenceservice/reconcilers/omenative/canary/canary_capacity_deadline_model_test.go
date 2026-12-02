@@ -52,16 +52,9 @@ import (
 // operator pauses, resumes, rolls back, promotes, or pushes a corrected
 // revision at a stopped step.
 //
-// At every settled state the model reads: a step stopped for capacity
-// (CapacityTimeout) with no fault in the world while a start was coming up,
-// the deadline run against starts the pacing itself puts one after
-// another; a step stopped for capacity with nothing coming up; a side that
-// can get no capacity whose step is not stopped one ready timeout after its
-// last progress; a quiet state no verb moves; a member with more starts in
-// flight than its budget; and the new version on one side only past one
-// batch of that side. OME_CANARY_DEADLINE_HUNT=full widens the
-// configurations and the bounds; OME_CANARY_DEADLINE_HUNT_ONLY keeps the
-// configurations whose name contains one of its comma-separated parts.
+// The model checks each stop against the wait start and the first time each
+// instance served its target. It also checks stalled steps, member budgets
+// and how far one side of a batch can advance before the other.
 
 const (
 	deadlineNamespace  = "ns"
@@ -97,13 +90,14 @@ var deadlineRowKindNames = [...]string{"", "lost", "recreate", "surge", "create"
 // when they come up (zero while the start can get no capacity), and when
 // the Instance last came up (the row's readySince).
 type deadlineRow struct {
-	kind       deadlineRowKind
-	rev        string
-	target     string
-	openedAt   time.Time
-	createdAt  time.Time
-	readyAt    time.Time
-	readySince time.Time
+	kind        deadlineRowKind
+	rev         string
+	target      string
+	openedAt    time.Time
+	createdAt   time.Time
+	readyAt     time.Time
+	readySince  time.Time
+	firstServed time.Time
 	// rebuilt marks an attempt that rebuilds a lost Instance at the roll's
 	// target: the world's doing, not a start the roll's budget admitted.
 	rebuilt bool
@@ -261,13 +255,12 @@ func (m deadlineMember) waitsForCapacity() bool {
 	return false
 }
 
-// newestReadySince is the newest moment one of the member's Instances
-// serving hash came up; zero when none serves it.
-func (m deadlineMember) newestReadySince(hash string) time.Time {
+// latestFirstService includes instances whose serving pods have since been lost.
+func (m deadlineMember) latestFirstService(hash string) time.Time {
 	var newest time.Time
-	for _, r := range m.rows {
-		if r.kind == deadlineRowServing && r.rev == hash && r.readySince.After(newest) {
-			newest = r.readySince
+	for _, row := range m.rows {
+		if row.rev == hash {
+			newest = laterOf(newest, row.firstServed)
 		}
 	}
 	return newest
@@ -378,18 +371,13 @@ type deadlineStop struct {
 	lastProgress time.Time
 	admitted     time.Time
 	coming       int
-	youngest     time.Time
-	soonest      time.Time
 	fault        bool
 	event        string
 }
 
-// anchor is the moment one ready timeout must have passed from before a
-// stop for capacity is the deadline's job: the latest of the wait's start,
-// the last Instance of the unit that came up on the new revision and the
-// last start admitted toward it.
+// A wait lasts until one timeout after it began or another instance first served.
 func (s deadlineStop) anchor() time.Time {
-	return laterOf(laterOf(s.since, s.lastProgress), s.admitted)
+	return laterOf(s.since, s.lastProgress)
 }
 
 // deadlineState is the model at one moment: the service as the controller
@@ -502,7 +490,7 @@ func (w *deadlineWorld) initial() *deadlineState {
 	add := func(comp v1beta1.ComponentType, desired, gang int32) {
 		rows := make([]deadlineRow, desired)
 		for idx := range rows {
-			rows[idx] = deadlineRow{kind: deadlineRowServing, rev: deadlineRevisions[0], readySince: st.now}
+			rows[idx] = deadlineRow{kind: deadlineRowServing, rev: deadlineRevisions[0], readySince: st.now, firstServed: st.now}
 		}
 		st.members = append(st.members, deadlineMember{
 			comp: comp, rows: rows, desired: desired, gang: gang, budget: "10%",
@@ -783,8 +771,9 @@ func (w *deadlineWorld) serveDue(st *deadlineState) {
 			if !r.coming() || r.readyAt.Add(w.cfg.timing.lag).After(st.now) {
 				continue
 			}
-			if r.inFlight() {
+			if r.inFlight() && r.rev != r.target {
 				r.rev = r.target
+				r.firstServed = r.readyAt
 			}
 			r.kind, r.target, r.readySince, r.rebuilt = deadlineRowServing, "", r.readyAt, false
 			r.openedAt, r.createdAt, r.readyAt = time.Time{}, time.Time{}, time.Time{}
@@ -827,7 +816,7 @@ func (w *deadlineWorld) pass(st *deadlineState) {
 	policies := out.Policies
 	if out.Opened {
 		for _, g := range rollout.CanaryGroups(isvc, policies) {
-			if err := BindRun(w.ctx, c, isvc, g, RunOpen{Adopted: out.Adopted, Closed: out.Closed}); err != nil {
+			if err := BindRun(w.ctx, c, isvc, g, RunOpen{Adopted: out.AdoptedGroup(g), Closed: out.Closed}); err != nil {
 				w.fail("bind run: %v", err)
 			}
 		}
@@ -877,10 +866,9 @@ func (w *deadlineWorld) pass(st *deadlineState) {
 	}
 }
 
-// noteStop records a stop the dispatch just wrote with the picture at
-// that moment: when the wait began, when an Instance of the unit last came
-// up on the new revision, the starts coming up and the soonest of them,
-// whether a side could get no capacity, and the event that named the stop.
+// noteStop records when the wait began, when another instance first served,
+// how many starts are pending and when the latest start was admitted.
+// It also records whether capacity was missing and which event reported the stop.
 func (w *deadlineWorld) noteStop(st *deadlineState, reason v1beta1.CanaryFailureReason, events *gateEvents) {
 	u := w.unit(st)
 	cs := u.record
@@ -889,7 +877,7 @@ func (w *deadlineWorld) noteStop(st *deadlineState, reason v1beta1.CanaryFailure
 		stop.since = cs.CapacityWaitSince.Time
 	}
 	for _, m := range st.members {
-		stop.lastProgress = laterOf(stop.lastProgress, m.newestReadySince(cs.CanaryRevisionHash))
+		stop.lastProgress = laterOf(stop.lastProgress, m.latestFirstService(cs.CanaryRevisionHash))
 		stop.admitted = laterOf(stop.admitted, m.newestAdmission(cs.CanaryRevisionHash))
 		if m.noCapacity {
 			stop.fault = true
@@ -899,10 +887,6 @@ func (w *deadlineWorld) noteStop(st *deadlineState, reason v1beta1.CanaryFailure
 				continue
 			}
 			stop.coming++
-			stop.youngest = laterOf(stop.youngest, r.createdAt)
-			if stop.soonest.IsZero() || r.readyAt.Before(stop.soonest) {
-				stop.soonest = r.readyAt
-			}
 		}
 	}
 	if st.capacityBackAt.After(stop.anchor()) {
@@ -928,11 +912,8 @@ func (w *deadlineWorld) settle(st *deadlineState) {
 	st.unsettled = true
 }
 
-// deadlines are the moments the record waits for: the ready timeout of a
-// capacity wait, measured from the wait's start, from the last Instance of
-// the unit that came up on the new revision and from the last start
-// admitted toward it (the clock visits each, so a stop at any is read),
-// the end of a timed pause, and the end of the drain window.
+// The model visits both the progress deadline and pod creation times plus the
+// timeout. A deadline check can catch a wait extended by creation alone.
 func (w *deadlineWorld) deadlines(st *deadlineState) []time.Time {
 	u := w.unit(st)
 	if u == nil || u.record == nil {
@@ -943,7 +924,7 @@ func (w *deadlineWorld) deadlines(st *deadlineState) []time.Time {
 	if cs.CapacityWaitSince != nil {
 		out = append(out, cs.CapacityWaitSince.Add(w.timeout()))
 		for _, m := range st.members {
-			for _, at := range []time.Time{m.newestReadySince(cs.CanaryRevisionHash), m.newestAdmission(cs.CanaryRevisionHash)} {
+			for _, at := range []time.Time{m.latestFirstService(cs.CanaryRevisionHash), m.newestAdmission(cs.CanaryRevisionHash)} {
 				if at.After(cs.CapacityWaitSince.Time) {
 					out = append(out, at.Add(w.timeout()))
 				}
@@ -1003,7 +984,7 @@ func (st *deadlineState) key() string {
 	var b strings.Builder
 	for _, m := range st.members {
 		for _, r := range m.rows {
-			fmt.Fprintf(&b, "%d%s>%s@%d/%d,", r.kind, r.rev, r.target, r.readyAt.Unix(), r.createdAt.Unix())
+			fmt.Fprintf(&b, "%d%s>%s@%d/%d/%d,", r.kind, r.rev, r.target, r.readyAt.Unix(), r.createdAt.Unix(), r.firstServed.Unix())
 		}
 		p := "-"
 		if m.partition != nil {
@@ -1045,6 +1026,9 @@ func (st *deadlineState) key() string {
 			since := int64(0)
 			if rec.CapacityWaitSince != nil {
 				since = rec.CapacityWaitSince.Unix()
+			}
+			if p := rec.CapacityProgress; p != nil {
+				fmt.Fprintf(&b, ",%d,%v", p.LastReadyTime.Unix(), p.ServedInstances)
 			}
 			fmt.Fprintf(&b, ",%d,%t)", since, rec.StepEnteredTime != nil)
 		}
@@ -1320,16 +1304,8 @@ func (w *deadlineWorld) check(st *deadlineState, full bool) []deadlineFinding {
 	return out
 }
 
-// readStop classifies a recorded stop. A stop for capacity with no fault
-// in the world while a start toward the new revision was coming up that
-// had been admitted less than a ready timeout earlier is the deadline run
-// against starts the pacing puts one after another, or against progress a
-// pod loss took off the record; one while every start coming up had been
-// admitted a whole timeout or more earlier is a start slower than the
-// timeout, the deadline's job; one with nothing coming up is a hold the
-// deadline punished; a stop under a side that can get no capacity is the
-// deadline's job, late when it lands more than one ready timeout after the
-// wait began, the unit last made progress or a start was last admitted.
+// The model dates progress from the first time each instance served its target.
+// Pod creation and repair can continue throughout an expired wait.
 func (w *deadlineWorld) readStop(stop deadlineStop) (string, string) {
 	if stop.reason != v1beta1.CanaryFailureCapacityTimeout {
 		return "stop-" + strings.ToLower(string(stop.reason)), fmt.Sprintf("the unit stopped at step %d with reason %s", stop.step, stop.reason)
@@ -1337,15 +1313,15 @@ func (w *deadlineWorld) readStop(stop deadlineStop) (string, string) {
 	picture := fmt.Sprintf("step %d stopped for capacity %s after the wait began; an Instance of the unit last came up on the new revision %s; a start was last admitted toward it %s (ready timeout %s)",
 		stop.step, stop.at.Sub(stop.since), deadlineAgo(stop.at, stop.lastProgress), deadlineAgo(stop.at, stop.admitted), w.timeout())
 	switch {
+	case stop.at.Before(stop.anchor().Add(w.timeout())):
+		return "capacity-stopped-before-the-deadline", picture
 	case stop.fault:
 		if stop.at.After(stop.anchor().Add(w.timeout() + w.cfg.timing.lag + 2*time.Second)) {
 			return "no-capacity-stopped-late", picture + "; a side could get no capacity since the wait's anchor, and the stop came late"
 		}
 		return "no-capacity-stopped", picture + "; a side could get no capacity since the wait's anchor"
-	case stop.coming > 0 && stop.at.Before(stop.youngest.Add(w.timeout())):
-		return "healthy-step-stopped-while-a-start-was-coming-up", fmt.Sprintf("%s, while %d start(s) were coming up, the youngest admitted %s before the stop, the soonest Ready %s after the stop and read %s after that; %s", picture, stop.coming, stop.at.Sub(stop.youngest), stop.soonest.Sub(stop.at), w.cfg.timing.lag, stop.event)
 	case stop.coming > 0:
-		return "start-slower-than-the-ready-timeout-stopped", fmt.Sprintf("%s, while %d start(s) were coming up, each admitted a whole ready timeout or more before the stop, the soonest Ready %s after the stop; %s", picture, stop.coming, stop.soonest.Sub(stop.at), stop.event)
+		return "no-progress-inside-the-ready-timeout", fmt.Sprintf("%s, with %d starts still coming up", picture, stop.coming)
 	}
 	return "healthy-step-stopped-with-nothing-coming-up", picture + ", with nothing coming up and no fault in the world; " + stop.event
 }
@@ -1359,10 +1335,7 @@ func deadlineAgo(at, t time.Time) string {
 	return at.Sub(t).String() + " before the stop"
 }
 
-// checkCapacityWait reads a live unit's capacity wait under a side that can
-// get no capacity: more than one ready timeout after the latest of the
-// wait's start, the unit's last progress and its last start admitted, the
-// step must stand stopped.
+// A blocked member must stop one timeout after the last distinct instance first served.
 func (w *deadlineWorld) checkCapacityWait(st *deadlineState, add func(class, format string, args ...any)) {
 	u := w.unit(st)
 	if u == nil || u.record == nil || u.record.CapacityWaitSince == nil {
@@ -1377,14 +1350,13 @@ func (w *deadlineWorld) checkCapacityWait(st *deadlineState, add func(class, for
 	anchor := u.record.CapacityWaitSince.Time
 	for _, m := range st.members {
 		fault = fault || m.noCapacity
-		anchor = laterOf(anchor, m.newestReadySince(u.record.CanaryRevisionHash))
-		anchor = laterOf(anchor, m.newestAdmission(u.record.CanaryRevisionHash))
+		anchor = laterOf(anchor, m.latestFirstService(u.record.CanaryRevisionHash))
 	}
 	if paused, _ := constants.RolloutPauseState(st.isvc.Annotations); paused || !fault {
 		return
 	}
 	if st.now.After(anchor.Add(w.timeout() + w.cfg.timing.lag + 2*time.Second)) {
-		add("no-capacity-not-stopped", "a side can get no capacity and the unit still waits at step %d, %s after the wait began, the unit last made progress or a start was last admitted (ready timeout %s): %s",
+		add("no-capacity-not-stopped", "step %d still waits for a blocked member after %s with no new serving instance (timeout %s): %s",
 			u.record.CurrentStep, st.now.Sub(anchor), w.timeout(), w.describe(st))
 	}
 }
@@ -1719,6 +1691,8 @@ var deadlineGangs = [][2]int32{{1, 1}, {2, 2}, {4, 4}, {8, 8}, {8, 4}, {2, 8}}
 // deadlineCaseTimeout is a short ready timeout.
 const deadlineCaseTimeout = 90 * time.Second
 
+// OME_CANARY_DEADLINE_HUNT=full explores more configurations and states.
+// OME_CANARY_DEADLINE_HUNT_ONLY selects configurations by name.
 func deadlineFullMode() bool { return os.Getenv(deadlineHuntEnv) == "full" }
 
 // deadlineWorkers is how many configurations explore at once; the machine
@@ -1794,27 +1768,15 @@ func deadlineConfigs(full bool) []deadlineConfig {
 	return out
 }
 
-// deadlineKnownClasses are the readings the explorer reports without
-// failing, each in words: a finding kept visible until the behaviour changes,
-// and pictures that are not holds.
+// These observations describe a missed start or a delay between components.
 var deadlineKnownClasses = map[string]string{
-	"healthy-step-stopped-while-a-start-was-coming-up": "the step's ready timeout is measured from the pass that first read the step's capacity short, across the starts the batch step and each member's budget admit one after another (the decoder's Instance of a batch, then the engines once it serves); a step that needs more serial starts than fit in one ready timeout is stopped with CapacityTimeout while its last start is coming up, every pod healthy",
-	"no-capacity-stopped":                              "a side whose starts toward the new revision could get no capacity since the wait began or the unit last made progress stops the step one ready timeout after that moment: the deadline's job, the capacity back late in the window included, since the engine cannot tell a start that waited on a fault from one that never comes",
-	"one-sided-version-beyond-a-batch-after-an-event":  "the new version serves on one side only past one batch of that side after a pod loss, a push or a side that can get no capacity moved one side; the staging itself leaves no such picture",
-	"start-slower-than-the-ready-timeout-stopped":      "a stop for capacity while every start coming up toward the new revision had been admitted a whole ready timeout or more before it: a start slower than the ready timeout (the slow node's gang of eight takes 95 seconds against 90), the deadline's job",
+	"no-capacity-stopped":                             "a member had no capacity for the ready timeout",
+	"one-sided-version-beyond-a-batch-after-an-event": "a loss, a push or a blocked member interrupted a batch",
+	"no-progress-inside-the-ready-timeout":            "starts are still coming up but no other instance first served inside the ready timeout",
 }
 
-// deadlineFailingClasses are the readings that fail the test: a step
-// stopped for capacity while a start admitted less than a ready timeout
-// earlier was coming up (unless known) or with nothing coming up and no
-// fault; a side that can get no capacity
-// whose step is not stopped inside the deadline, or stopped late; a quiet
-// state with no way out; a member past its budget; the new version on one
-// side only past a batch on a straight run; a play that reaches no end; a
-// controller that does not settle; an error inside the production code. A
-// class in neither list is one nobody tracks yet and fails too.
 var deadlineFailingClasses = map[string]bool{
-	"healthy-step-stopped-while-a-start-was-coming-up": true, "healthy-step-stopped-with-nothing-coming-up": true,
+	"capacity-stopped-before-the-deadline": true, "healthy-step-stopped-with-nothing-coming-up": true,
 	"no-capacity-not-stopped": true, "no-capacity-stopped-late": true, "no-way-out": true, "budget-exceeded": true,
 	"one-sided-version-beyond-a-batch": true, "unsettled": true, "depth": true, "model-error": true,
 }
@@ -1953,18 +1915,8 @@ func deadlineExplore(t *testing.T, configs []deadlineConfig) {
 	}
 }
 
-// TestCanaryCapacityDeadline_StepsOnAClockHoldOnlyForWantOfCapacity drives
-// a prefill/decode canary behind two routers over the reference shapes and
-// the 8:8 shape, single pods and gangs of two to eight, under both
-// strategies at 10 percent, the step lists that add one to four Instances
-// per side, a ready timeout of 90 seconds and the chart's 15
-// minutes, under the default scheduler, the gang scheduler's placement
-// wait and a slow node, with a pod lost mid-step, a side that can get no
-// capacity, a corrected push at a stopped step, and the operator's pause,
-// rollback, resume and promote. A step is stopped for capacity only when a
-// side can get none or a start has had a whole ready timeout and not come
-// up, and then inside one ready timeout of the wait's start, its last
-// progress or its last start admitted.
+// The model probes serial starts, blocked capacity, pod loss and operator actions
+// under both rollout strategies, using each instance's first service to date progress.
 func TestCanaryCapacityDeadline_StepsOnAClockHoldOnlyForWantOfCapacity(t *testing.T) {
 	deadlineExplore(t, deadlineConfigs(deadlineFullMode()))
 }
@@ -2005,36 +1957,26 @@ func (w *deadlineWorld) playUntil(st *deadlineState, until func(*deadlineState) 
 	return st
 }
 
-// TestCanaryCapacityDeadline_AStepOfFourSerialStartsIsStoppedWhileItsLastStartComesUp
-// holds the current reading of the 8:8 shape. 8 prefill and 8 decode behind
-// two routers under RecreatePod at 10 percent run a 10/30/60/100 canary
-// with a ready timeout of 90 seconds; a pod takes 20 seconds to come up
-// and the pass that reads it runs 5 seconds later. The second step adds
-// two Instances per side, which the batch step admits one after another,
-// the decoder's first: four starts, 95 seconds in all. The ready timeout
-// runs from the pass that first read the step short, so the unit stops
-// with CapacityTimeout at 91 seconds while the fourth start, opened 16
-// seconds earlier, has 4 seconds to go, and every pod is healthy. The fix
-// removes this test's reading and the known class with it.
-func TestCanaryCapacityDeadline_AStepOfFourSerialStartsIsStoppedWhileItsLastStartComesUp(t *testing.T) {
+// Four serial starts can take longer than the ready timeout in total.
+func TestCanaryCapacityDeadline_AStepOfFourSerialStartsCompletesWhenEachStartLandsInsideTheReadyTimeout(t *testing.T) {
 	w := newDeadlineWorld(t, deadlineConfigFor(deadlineShapes[0], deadlineGangs[0], v1beta1.UpdateStrategyRecreatePod, "four-timed", deadlineCaseTimeout, deadlineTimings[0]), canaryScheme(t))
 	st := w.playTo("staging-1")
+	opened := st.now
 	st = w.playUntil(st, func(st *deadlineState) bool {
-		u := w.unit(st)
-		return u.state == rollout.CanaryStateFailed || u.record.CurrentStep > 1
+		state := w.unit(st).state
+		return state == rollout.CanaryStateFailed || state == rollout.CanaryStateServing
 	})
-	u := w.unit(st)
-	if u.state != rollout.CanaryStateFailed || u.record.Failed.Reason != v1beta1.CanaryFailureCapacityTimeout {
-		t.Fatalf("current reading: the second step must stop with CapacityTimeout while its fourth start comes up; got %s", w.describe(st))
+	if u := w.unit(st); u.state != rollout.CanaryStateServing || u.record.CurrentStep != 1 || len(st.stops) != 0 {
+		t.Fatalf("the second step stopped before its four starts served: %s", w.describe(st))
 	}
-	if len(st.stops) != 1 || st.stops[0].fault || st.stops[0].coming == 0 {
-		t.Fatalf("the stop must be recorded with a start coming up and no fault in the world; got %+v", st.stops)
+	if elapsed := st.now.Sub(opened); elapsed <= deadlineCaseTimeout {
+		t.Fatalf("the four starts took %s, want longer than %s", elapsed, deadlineCaseTimeout)
 	}
-	stop := st.stops[0]
-	if since := stop.at.Sub(stop.since); since != deadlineCaseTimeout+time.Second {
-		t.Fatalf("the stop must land one pass after the ready timeout from the first short pass, got %s", since)
+	end := w.playUntil(st, w.finished)
+	if r := end.isvc.Status.Rollout; r == nil || r.LastRun == nil || r.LastRun.Outcome != v1beta1.RolloutRunCompleted || len(end.stops) != 0 {
+		t.Fatalf("the rollout did not complete: %s", w.describe(end))
 	}
-	t.Logf("%s; path: %s", w.readStopMessage(stop), deadlinePath(st))
+	t.Logf("four starts served in %s with a %s ready timeout", st.now.Sub(opened), deadlineCaseTimeout)
 }
 
 func (w *deadlineWorld) readStopMessage(stop deadlineStop) string {
@@ -2042,13 +1984,7 @@ func (w *deadlineWorld) readStopMessage(stop deadlineStop) string {
 	return message
 }
 
-// TestCanaryCapacityDeadline_AStepWhoseStartCanGetNoCapacityStopsInsideOneReadyTimeout
-// holds the deadline's job. The case's shape under SurgeThenDrain, the
-// second step staging; the decoder's starts toward the new revision can
-// get no capacity from the moment the step opens. The engines wait for the
-// decoder's Instance of the batch, nothing comes up, and the unit stops
-// with CapacityTimeout one ready timeout after the wait began, within one
-// pass.
+// When the first decoder cannot start, the second step must still time out.
 func TestCanaryCapacityDeadline_AStepWhoseStartCanGetNoCapacityStopsInsideOneReadyTimeout(t *testing.T) {
 	w := newDeadlineWorld(t, deadlineConfigFor(deadlineShapes[0], deadlineGangs[0], v1beta1.UpdateStrategySurgeThenDrain, "four-timed", deadlineCaseTimeout, deadlineTimings[0]), canaryScheme(t))
 	st := w.playTo("staging-1")
@@ -2059,10 +1995,41 @@ func TestCanaryCapacityDeadline_AStepWhoseStartCanGetNoCapacityStopsInsideOneRea
 	}
 	stop := st.stops[0]
 	if late := stop.at.Sub(stop.anchor()); late > deadlineCaseTimeout+w.cfg.timing.lag+2*time.Second {
-		t.Fatalf("the stop must land inside one ready timeout and a pass of the wait's start, the unit's last progress or its last start admitted; got %s", late)
+		t.Fatalf("the blocked step took %s to stop after its last progress", late)
 	}
 	if stop.at.Sub(stop.since) < deadlineCaseTimeout {
 		t.Fatalf("the stop must not land before one ready timeout has passed since the wait began; got %s", stop.at.Sub(stop.since))
 	}
 	t.Logf("%s; path: %s", w.readStopMessage(stop), deadlinePath(st))
+}
+
+// An eight-pod gang first serves and immediately loses a pod. The group keeps
+// the time it first served while the gang rebuilds and the next decoder starts.
+func TestCanaryCapacityDeadline_AStepKeepsItsDeadlineWhenTheInstanceThatLastCameUpIsLost(t *testing.T) {
+	w := newDeadlineWorld(t, deadlineConfigFor(deadlineShapes[0], [2]int32{8, 8}, v1beta1.UpdateStrategyRecreatePod, "four-timed", deadlineCaseTimeout, deadlineTimings[0]), canaryScheme(t))
+	st := w.playTo("staging-1")
+	hash := w.unit(st).record.CanaryRevisionHash
+	st = w.playUntil(st, func(st *deadlineState) bool { return st.members[0].servingOn(hash) == 2 })
+	lost := -1
+	for idx, r := range st.members[0].rows {
+		if r.kind == deadlineRowServing && r.rev == hash && (lost < 0 || r.readySince.After(st.members[0].rows[lost].readySince)) {
+			lost = idx
+		}
+	}
+	if lost < 0 || !st.members[1].newestAdmission(hash).Equal(st.now) {
+		t.Fatalf("the picture is wrong: the engine's Instance must have just served and the decoder's second start just opened; got %s", w.describe(st))
+	}
+	st = w.apply(st, deadlineMove{kind: "podloss", member: 0, idx: lost})
+	st = w.playUntil(st, func(st *deadlineState) bool {
+		u := w.unit(st)
+		return u.state == rollout.CanaryStateFailed || u.state == rollout.CanaryStateServing
+	})
+	if u := w.unit(st); u.state != rollout.CanaryStateServing || len(st.stops) != 0 {
+		t.Fatalf("the step must serve once the repair and the decoder's second Instance come up, with no stop recorded; got %s, stops %+v", w.describe(st), st.stops)
+	}
+	end := w.playUntil(st, func(st *deadlineState) bool { return w.finished(st) })
+	if r := end.isvc.Status.Rollout; r == nil || r.LastRun == nil || r.LastRun.Outcome != v1beta1.RolloutRunCompleted || len(end.stops) != 0 {
+		t.Fatalf("the canary must complete with no stop on the way; got %s, stops %+v", w.describe(end), end.stops)
+	}
+	t.Logf("the step served with its lost Instance rebuilt and the canary completed; path: %s", deadlinePath(end))
 }

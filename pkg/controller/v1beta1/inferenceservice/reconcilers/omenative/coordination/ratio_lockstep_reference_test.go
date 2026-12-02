@@ -14,6 +14,7 @@ import (
 // patch, a peer named that the reference does not list changes nothing,
 // and the band is unchanged.
 func TestLockstepHold_APeerHeldStillPacesNothing(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	pacing := v1beta1.CoordinationPacing{Type: v1beta1.CoordinationPacingRatioBalanced, RatioTolerancePercent: ptr.To(int32(5))}
 	ahead := func(heldStill v1beta1.ComponentType) RatioState {

@@ -2,6 +2,7 @@ package autoscaler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -15,11 +16,41 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 )
 
-// defaultDispatchMinReplicas is the compatibility default for omitted bounds.
-// Dispatch paths without scale-to-zero support also use it as their floor.
-const defaultDispatchMinReplicas int32 = 1
+// Defaults supplies the replica minimum and HPA CPU target when a component omits them.
+type Defaults struct {
+	MinReplicas           *int
+	CPUUtilizationPercent *int32
+}
+
+// DefaultsFromDeployConfig reads the replica minimum and CPU target for this reconcile pass.
+func DefaultsFromDeployConfig(cfg *controllerconfig.DeployConfig) Defaults {
+	if cfg == nil {
+		return Defaults{}
+	}
+	return Defaults{MinReplicas: cfg.Replicas.Min(), CPUUtilizationPercent: cfg.DefaultCPUUtilizationPercent}
+}
+
+// minReplicasDefault is the configured minimum, or 0 and false when none is set.
+func (d Defaults) minReplicasDefault() (int32, bool) {
+	if d.MinReplicas == nil || *d.MinReplicas <= 0 {
+		return 0, false
+	}
+	return int32(*d.MinReplicas), true
+}
+
+// needsScaler reports whether the class writes an HPA or a ScaledObject,
+// the two objects that carry replica bounds.
+func needsScaler(a *v1beta1.ComponentAutoscaler) bool {
+	class := autoscalerClass(a)
+	return class == v1beta1.AutoscalerHPA || class == v1beta1.AutoscalerKEDA
+}
+
+// noMinReplicas names what a Component with an HPA or KEDA scaler must set
+// when neither its spec nor the deploy block carries a minimum.
+const noMinReplicas = "minReplicas is not set and deploy.replicas.defaultMinReplicas is not set in inferenceservice-config"
 
 // IRDispatchInput is the per-Component projection of everything
 // DispatchAutoscaler needs that's not already on the IR object. The
@@ -52,6 +83,10 @@ type IRDispatchInput struct {
 	// replicas come from here. The dispatch does NOT consult any other
 	// field — the Autoscaler block is carried on ResolvedAutoscaler above.
 	ComponentExt *v1beta1.ComponentExtensionSpec
+
+	// Defaults are the deploy block's minimum replica count and CPU target,
+	// read when the spec sets none.
+	Defaults Defaults
 }
 
 // RawDispatchInput carries the resolved autoscaler and Deployment identity for
@@ -65,6 +100,10 @@ type RawDispatchInput struct {
 
 	ResolvedAutoscaler *v1beta1.ComponentAutoscaler
 	ComponentExt       *v1beta1.ComponentExtensionSpec
+
+	// Defaults are the deploy block's minimum replica count and CPU target,
+	// read when the spec sets none.
+	Defaults Defaults
 
 	// PolicySourced marks ResolvedAutoscaler as a policy render: dispatch
 	// stamps it into the Deployment's last-rendered annotation afterwards,
@@ -105,7 +144,7 @@ func DispatchForRawComponent(ctx context.Context, input RawDispatchInput) error 
 		input.ResolvedAutoscaler = lkg
 	}
 
-	minR, maxR, err := rawMinMaxReplicas(input.ComponentExt, input.ResolvedAutoscaler)
+	minR, maxR, err := rawMinMaxReplicas(input.ComponentExt, input.ResolvedAutoscaler, input.Defaults)
 	if err != nil {
 		return fmt.Errorf("DispatchForRawComponent: invalid replica bounds: %w", err)
 	}
@@ -117,17 +156,18 @@ func DispatchForRawComponent(ctx context.Context, input RawDispatchInput) error 
 	}
 
 	dispatchErr := DispatchAutoscaler(ctx, DispatchParams{
-		Client:         input.Client,
-		Scheme:         input.Scheme,
-		Owner:          owner,
-		Namespace:      input.ComponentMeta.Namespace,
-		Name:           input.ComponentMeta.Name,
-		Labels:         cloneMetadataMap(input.ComponentMeta.Labels),
-		Annotations:    cloneMetadataMap(input.ComponentMeta.Annotations),
-		ScaleTargetRef: scaleTargetRef,
-		Autoscaler:     input.ResolvedAutoscaler,
-		MinReplicas:    minR,
-		MaxReplicas:    maxR,
+		Client:                input.Client,
+		Scheme:                input.Scheme,
+		Owner:                 owner,
+		Namespace:             input.ComponentMeta.Namespace,
+		Name:                  input.ComponentMeta.Name,
+		Labels:                cloneMetadataMap(input.ComponentMeta.Labels),
+		Annotations:           cloneMetadataMap(input.ComponentMeta.Annotations),
+		ScaleTargetRef:        scaleTargetRef,
+		Autoscaler:            input.ResolvedAutoscaler,
+		MinReplicas:           minR,
+		MaxReplicas:           maxR,
+		CPUUtilizationPercent: input.Defaults.CPUUtilizationPercent,
 	})
 	// A pending HPA / KEDA switch has already applied this block, so it is
 	// recorded as last-known-good before the pending result is returned.
@@ -256,15 +296,18 @@ func clearRawLastRendered(ctx context.Context, c client.Client, namespace, name 
 	return nil
 }
 
-func rawMinMaxReplicas(c *v1beta1.ComponentExtensionSpec, autoscaler *v1beta1.ComponentAutoscaler) (int32, int32, error) {
+func rawMinMaxReplicas(c *v1beta1.ComponentExtensionSpec, autoscaler *v1beta1.ComponentAutoscaler, defaults Defaults) (int32, int32, error) {
 	if c == nil {
 		return 0, 0, fmt.Errorf("component replica bounds are required")
 	}
-	// Stored objects can reach reconciliation without admission defaults, so
-	// omitted bounds use the same compatibility floor as the generators.
-	minR := int(defaultDispatchMinReplicas)
+	// Stored components may omit the minimum. A scaler needs one before it can be written.
+	minimum, minSet := defaults.minReplicasDefault()
+	minR := int(minimum)
 	if c.MinReplicas != nil {
-		minR = *c.MinReplicas
+		minR, minSet = *c.MinReplicas, true
+	}
+	if !minSet && needsScaler(autoscaler) {
+		return 0, 0, errors.New(noMinReplicas)
 	}
 	if minR < 0 {
 		return 0, 0, fmt.Errorf("minReplicas must be non-negative, got %d", minR)
@@ -273,14 +316,17 @@ func rawMinMaxReplicas(c *v1beta1.ComponentExtensionSpec, autoscaler *v1beta1.Co
 	if maxR < 0 {
 		return 0, 0, fmt.Errorf("maxReplicas must be non-negative, got %d", maxR)
 	}
-	if minR == 0 && !validTypedRawKEDA(autoscaler) {
+	if minR == 0 && minSet && !validTypedRawKEDA(autoscaler) {
 		return 0, 0, fmt.Errorf("minReplicas=0 requires typed KEDA with at least one trigger")
 	}
 	if maxR == 0 {
 		maxR = minR
-		if maxR == 0 {
-			maxR = int(defaultDispatchMinReplicas)
+		if minR == 0 {
+			maxR = int(minimum)
 		}
+	}
+	if maxR == 0 && needsScaler(autoscaler) {
+		return 0, 0, errors.New("set maxReplicas or configure a default replica count in inferenceservice-config")
 	}
 	if minR > maxR {
 		return 0, 0, fmt.Errorf("minReplicas must not exceed maxReplicas: %d > %d", minR, maxR)
@@ -309,7 +355,7 @@ func validTypedRawKEDA(autoscaler *v1beta1.ComponentAutoscaler) bool {
 //   - ScaleTargetRef: ome.io/v1beta1/InferenceReplica/<ir-name>. The
 //     IR's /scale subresource is the canonical scale target for
 //     IR-managed Components.
-//   - Min/Max replicas: input.ComponentExt.MinReplicas (default 1) and
+//   - Min/Max replicas: the component or configured minimum and
 //     input.ComponentExt.MaxReplicas (clamped up to MinReplicas by the
 //     IR projection).
 //
@@ -328,7 +374,10 @@ func DispatchForIRComponent(ctx context.Context, input IRDispatchInput) error {
 		return fmt.Errorf("DispatchForIRComponent: IR %s/%s is terminating", input.IR.Namespace, input.IR.Name)
 	}
 
-	minR, maxR := minMaxReplicas(input.ComponentExt)
+	minR, maxR, minSet := minMaxReplicas(input.ComponentExt, input.Defaults)
+	if !minSet && needsScaler(input.ResolvedAutoscaler) {
+		return fmt.Errorf("DispatchForIRComponent: %s", noMinReplicas)
+	}
 
 	owner := metav1.OwnerReference{
 		APIVersion: v1beta1.SchemeGroupVersion.String(),
@@ -345,17 +394,18 @@ func DispatchForIRComponent(ctx context.Context, input IRDispatchInput) error {
 	}
 
 	return DispatchAutoscaler(ctx, DispatchParams{
-		Client:         input.Client,
-		Scheme:         input.Scheme,
-		Owner:          owner,
-		Namespace:      input.IR.Namespace,
-		Name:           input.IR.Name,
-		Labels:         cloneMetadataMap(input.IR.Labels),
-		Annotations:    irRunnerAnnotations(input.IR),
-		ScaleTargetRef: scaleTargetRef,
-		Autoscaler:     input.ResolvedAutoscaler,
-		MinReplicas:    minR,
-		MaxReplicas:    maxR,
+		Client:                input.Client,
+		Scheme:                input.Scheme,
+		Owner:                 owner,
+		Namespace:             input.IR.Namespace,
+		Name:                  input.IR.Name,
+		Labels:                cloneMetadataMap(input.IR.Labels),
+		Annotations:           irRunnerAnnotations(input.IR),
+		ScaleTargetRef:        scaleTargetRef,
+		Autoscaler:            input.ResolvedAutoscaler,
+		MinReplicas:           minR,
+		MaxReplicas:           maxR,
+		CPUUtilizationPercent: input.Defaults.CPUUtilizationPercent,
 	})
 }
 
@@ -380,17 +430,12 @@ func cloneMetadataMap(in map[string]string) map[string]string {
 	return out
 }
 
-// minMaxReplicas projects ComponentExtensionSpec bounds into the int32
-// pair the generators expect. MinReplicas defaults to 1 when nil or
-// non-positive (matches hpa.calculateMinReplicas + keda.defaultMinReplicas).
-// MaxReplicas defaults to 0 when zero — the HPA / KEDA generators clamp
-// MaxReplicas up to MinReplicas when MaxReplicas < MinReplicas, so a
-// zero MaxReplicas degenerates to a single-replica HPA/SO that just
-// reports current load without changing the desired count.
-func minMaxReplicas(c *v1beta1.ComponentExtensionSpec) (int32, int32) {
-	minR := defaultDispatchMinReplicas
+// minMaxReplicas returns the bounds of a replica-managed component.
+// The third result reports whether its spec or the deploy block supplies a positive minimum.
+func minMaxReplicas(c *v1beta1.ComponentExtensionSpec, defaults Defaults) (int32, int32, bool) {
+	minR, minSet := defaults.minReplicasDefault()
 	if c != nil && c.MinReplicas != nil && *c.MinReplicas > 0 {
-		minR = int32(*c.MinReplicas)
+		minR, minSet = int32(*c.MinReplicas), true
 	}
 	var maxR int32
 	if c != nil {
@@ -399,5 +444,5 @@ func minMaxReplicas(c *v1beta1.ComponentExtensionSpec) (int32, int32) {
 	if maxR < minR {
 		maxR = minR
 	}
-	return minR, maxR
+	return minR, maxR, minSet
 }

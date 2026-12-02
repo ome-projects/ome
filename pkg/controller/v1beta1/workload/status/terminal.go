@@ -16,11 +16,8 @@ import (
 // from a pass-start observation that a concurrent writer may have
 // overtaken.
 
-// FinalizeAndRemove applies the shared terminal ordering for lifecycle
-// paths outside ordinary scale-down: prove the row is still the row the
-// pass selected, let the adapter finalize the Instance's own resources,
-// then remove the row. Deployment modes with no per-Instance resources
-// keep the plain removal path.
+// FinalizeAndRemove removes the selected Instance row after its resources are gone.
+// A guarded writer checks the owner and row before cleanup and again at removal.
 func FinalizeAndRemove(
 	ctx context.Context,
 	deps types.Deps,
@@ -31,47 +28,65 @@ func FinalizeAndRemove(
 	if expected != nil && expected.Index != index {
 		return false, fmt.Errorf("terminal finalization identity index %d does not match target %d", expected.Index, index)
 	}
+	removal := instanceRemoval{input: &input, dependencies: &deps, index: index, expected: expected}
 	if input.ApplyInstanceMutationsWithRetryBlock == nil && input.FinalizeInstanceResources == nil {
-		if input.RemoveInstance == nil {
-			return false, fmt.Errorf("terminal lifecycle requires a status removal adapter")
-		}
-		if _, err := input.RemoveInstance(ctx, index); err != nil {
-			return false, err
-		}
-		deps.ExpectationsCache().Forget(input.Key.Namespace, input.Key.OwnerName, input.Key.Component, index)
-		return true, nil
+		return removal.removeDirectly(ctx)
 	}
 	write, err := newGuardedWrite(input)
 	if err != nil {
 		return false, err
 	}
-
 	if input.FinalizeInstanceResources != nil {
-		guard, state := Guard(input, index, expected)
-		if held, err := guardHolds(ctx, input, index, guard); !held {
-			return false, err
-		}
-		if state.Absent && expected != nil {
-			deps.ExpectationsCache().Forget(input.Key.Namespace, input.Key.OwnerName, input.Key.Component, index)
-			return true, nil
-		}
-		if !state.Absent && !state.Matched {
-			return false, nil
-		}
-		complete, err := input.FinalizeInstanceResources(ctx, index)
-		if err != nil {
-			return false, err
-		}
-		if !complete {
-			return false, nil
-		}
+		return removal.finalizeThenRemove(ctx, write)
 	}
+	return removal.removeGuardedRow(ctx, write)
+}
 
-	guard, state := Guard(input, index, expected)
+type instanceRemoval struct {
+	input        *types.ReconcileInput
+	dependencies *types.Deps
+	index        int32
+	expected     *types.InstanceStatus
+}
+
+// removeDirectly clears expectations when the adapter removes the row or finds it absent.
+func (r *instanceRemoval) removeDirectly(ctx context.Context) (bool, error) {
+	if r.input.RemoveInstance == nil {
+		return false, fmt.Errorf("terminal lifecycle requires a status removal adapter")
+	}
+	if _, err := r.input.RemoveInstance(ctx, r.index); err != nil {
+		return false, err
+	}
+	r.forgetExpectations()
+	return true, nil
+}
+
+// finalizeThenRemove skips cleanup when a selected row has disappeared.
+// When the caller selected an absent row, its resources may still need cleanup.
+func (r *instanceRemoval) finalizeThenRemove(ctx context.Context, write *guardedWrite) (bool, error) {
+	guard, state := Guard(*r.input, r.index, r.expected)
+	if held, err := guardHolds(ctx, *r.input, r.index, guard); !held {
+		return false, err
+	}
+	if state.Absent && r.expected != nil {
+		r.forgetExpectations()
+		return true, nil
+	}
+	if !state.Absent && !state.Matched {
+		return false, nil
+	}
+	if complete, err := r.input.FinalizeInstanceResources(ctx, r.index); err != nil || !complete {
+		return false, err
+	}
+	return r.removeGuardedRow(ctx, write)
+}
+
+// removeGuardedRow clears expectations when the write commits or confirms that the row is absent.
+func (r *instanceRemoval) removeGuardedRow(ctx context.Context, write *guardedWrite) (bool, error) {
+	guard, state := Guard(*r.input, r.index, r.expected)
 	mutation := types.InstanceMutation{
-		Index:  index,
+		Index:  r.index,
 		Remove: true,
-		// A row that is already gone is the removal already in place.
 		BatchPrecondition: write.guard(func(rows types.InstanceMutationSnapshot) bool {
 			if !guard(rows) {
 				return false
@@ -81,17 +96,20 @@ func FinalizeAndRemove(
 		}),
 		OnCommit: func(_, _ *types.InstanceStatus) {
 			write.committed = true
-			deps.ExpectationsCache().Forget(input.Key.Namespace, input.Key.OwnerName, input.Key.Component, index)
+			r.forgetExpectations()
 		},
 	}
-	done, err := write.commit(ctx, input, []types.InstanceMutation{mutation}, "", nil)
-	if err != nil || !done {
-		return false, err
+	done, err := write.commit(ctx, *r.input, []types.InstanceMutation{mutation}, "", nil)
+	if done && state.Absent {
+		r.forgetExpectations()
 	}
-	if state.Absent {
-		deps.ExpectationsCache().Forget(input.Key.Namespace, input.Key.OwnerName, input.Key.Component, index)
-	}
-	return true, nil
+	return done, err
+}
+
+// forgetExpectations ends the wait for pod events belonging to this Instance.
+func (r *instanceRemoval) forgetExpectations() {
+	key := r.input.Key
+	r.dependencies.ExpectationsCache().Forget(key.Namespace, key.OwnerName, key.Component, r.index)
 }
 
 // RecordRecycleAttempt is the bookkeeping a terminal-pod recycle leaves

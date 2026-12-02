@@ -34,6 +34,7 @@ type phaseTimesCase struct {
 // the same member, and the readiness condition's time while the condition is
 // the same apart from it. Everything else the pass computed stands.
 func TestKeepPhaseTimes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range phaseTimesCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			SnapshotLiveGroupEntries(tc.live).KeepPhaseTimes(tc.pass)

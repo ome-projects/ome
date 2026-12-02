@@ -22,6 +22,7 @@ import (
 // unit, the way they read a blueGreen group: the ratio band, the group
 // budgets and the Sequential gate do not.
 func TestEvaluateUpdateGate_CanaryUnitConsultsThePairingGateAndTheBatchStep(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	members := map[v1beta1.ComponentType]batchMemberFixture{
 		eng: {desired: 2, surge: "1", strategy: v1beta1.UpdateStrategySurgeThenDrain},
@@ -146,6 +147,7 @@ func canaryUnitGate(t *testing.T, isvc *v1beta1.InferenceService, c client.Clien
 }
 
 func TestEvaluateUpdateGate_ACanaryStepMovesTheDecoderBeforeTheEngines(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	cases := []struct {
 		name                    string
@@ -208,6 +210,7 @@ func TestEvaluateUpdateGate_ACanaryStepMovesTheDecoderBeforeTheEngines(t *testin
 }
 
 func TestEvaluateUpdateGate_ACanaryRevertMovesBothSidesTogether(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	cases := []struct {
 		name                    string

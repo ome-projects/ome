@@ -3,6 +3,7 @@ package inferencereplica
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	kedav1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
@@ -1130,5 +1131,22 @@ func TestHandleTPUSliceDemandScaleReadsNoNodes(t *testing.T) {
 	}
 	if nodeReads.Count() != 0 {
 		t.Error("the nodes were read for an update that keeps the runners")
+	}
+}
+
+func TestReplicaAdmissionUsesConfiguredDepth(t *testing.T) {
+	parent := clusterRuntime("parent", v1beta1.ServingRuntimeSpec{EngineConfig: &v1beta1.EngineSpec{}}, nil)
+	child := clusterRuntime("runtime-a", v1beta1.ServingRuntimeSpec{}, map[string]string{constants.RuntimeInheritFromAnnotationKey: parent.Name})
+	validator := identityValidator(t, parent, child)
+	req := asUser(createReq(t, refsIR(v1beta1.EngineComponent)), plainUser)
+	validator.InheritMaxDepth = 1
+	resp := validator.Handle(t.Context(), req)
+	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "max depth 1") {
+		t.Fatalf("limit one: allowed=%v, result=%v", resp.Allowed, resp.Result)
+	}
+	validator.InheritMaxDepth = 2
+	resp = validator.Handle(t.Context(), req)
+	if !resp.Allowed {
+		t.Fatalf("limit two: %v", resp.Result)
 	}
 }

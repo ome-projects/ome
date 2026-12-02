@@ -17,6 +17,7 @@ import (
 // transient +1 surge (a surge only adds capacity), so a SurgeThenDrain
 // roll never holds forever, even under the tightest tolerance.
 func TestEvaluateSurge_ZeroToleranceAllowsOnlyMinimalSurge(t *testing.T) {
+	t.Parallel()
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
 		RatioTolerancePercent: int32Ptr(0),
@@ -45,6 +46,7 @@ func TestEvaluateSurge_ZeroToleranceAllowsOnlyMinimalSurge(t *testing.T) {
 // reference, is refused. Admission refuses this shape at creation; the
 // gate meets it after a resize.
 func TestEvaluateSurge_ZeroToleranceAdmitsTheOneDrainAtATime(t *testing.T) {
+	t.Parallel()
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
 		RatioTolerancePercent: int32Ptr(0),
@@ -75,6 +77,7 @@ func TestEvaluateSurge_ZeroToleranceAdmitsTheOneDrainAtATime(t *testing.T) {
 // baseline and disable the surge tiebreaker; the clamp keeps the
 // semantics identical to tolerance zero.
 func TestEvaluateSurge_NegativeToleranceClampsToZero(t *testing.T) {
+	t.Parallel()
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
 		RatioTolerancePercent: int32Ptr(-25),
@@ -103,6 +106,7 @@ func TestEvaluateSurge_NegativeToleranceClampsToZero(t *testing.T) {
 // tiebreaker). A requested multi-pod surge is trimmed down to the
 // largest delta that stays on or inside the edge.
 func TestEvaluateSurge_UpperToleranceEdgeInclusiveAndTrimsDelta(t *testing.T) {
+	t.Parallel()
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
 		RatioTolerancePercent: int32Ptr(25),
@@ -136,6 +140,7 @@ func TestEvaluateSurge_UpperToleranceEdgeInclusiveAndTrimsDelta(t *testing.T) {
 // proposal large enough to fully restore the drained member IS
 // admitted.
 func TestEvaluateSurge_MemberAtZeroServingFailsSafe(t *testing.T) {
+	t.Parallel()
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
 		RatioTolerancePercent: int32Ptr(25),
@@ -169,6 +174,7 @@ func TestEvaluateSurge_MemberAtZeroServingFailsSafe(t *testing.T) {
 // leading member — and admits only steps that restore the anchored
 // ratio.
 func TestEvaluateSurge_MidRollScaleDownHoldsUntilRatioRestored(t *testing.T) {
+	t.Parallel()
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
 		RatioTolerancePercent: int32Ptr(25),
@@ -205,6 +211,7 @@ func TestEvaluateSurge_MidRollScaleDownHoldsUntilRatioRestored(t *testing.T) {
 // against an empty anchor would treat every member as absent and
 // hold the first step of every rollout forever.
 func TestCheckRatioGate_EmptyOriginalMapIsNoSnapshot(t *testing.T) {
+	t.Parallel()
 	tol := int32(25)
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
@@ -251,6 +258,7 @@ func TestCheckRatioGate_EmptyOriginalMapIsNoSnapshot(t *testing.T) {
 // member (which no longer reports serving pods) would otherwise read
 // as a zero-serving peer and veto every step forever.
 func TestCheckRatioGate_RemovedMemberStaleAnchorIgnored(t *testing.T) {
+	t.Parallel()
 	tol := int32(25)
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
@@ -295,5 +303,19 @@ func TestCheckRatioGate_RemovedMemberStaleAnchorIgnored(t *testing.T) {
 	allowed, reason := CheckRatioGate(isvc, v1beta1.EngineComponent, 0)
 	if !allowed {
 		t.Fatalf("stale anchor entry for a removed member must not constrain the tolerance (engine drain 3:2 = 1.5 sits on the tolerance edge); got denied: %s", reason)
+	}
+}
+
+func TestEvaluateSurge_LargeCountsIncludeTheToleranceEdge(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	pacing := v1beta1.CoordinationPacing{Type: v1beta1.CoordinationPacingRatioBalanced, RatioTolerancePercent: int32Ptr(20)}
+	state := RatioState{
+		Original: map[v1beta1.ComponentType]int32{eng: 300_000_000, dec: 300_000_000},
+		Serving:  map[v1beta1.ComponentType]int32{eng: 359_999_999, dec: 300_000_000},
+	}
+	d := EvaluateSurge(pacing, state, eng, 2)
+	if d.AllowedSurgeDelta != 1 || d.Reason != "within tolerance" {
+		t.Fatalf("360 million engines reach the upper edge for 300 million decoders: %+v", d)
 	}
 }

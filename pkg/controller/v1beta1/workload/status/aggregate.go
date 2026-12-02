@@ -68,20 +68,21 @@ func CountReadyPods(pods []*corev1.Pod) int32 {
 }
 
 // CountServingPods counts an Instance's pods in their Service's rotation:
-// Ready by the control plane, carrying the controller's serving gate
-// (podreadiness.ReadyAndServing), and not terminating. An Instance with no
-// routable serving pod serves nothing, whatever its workers read, and
-// counts 0: a Service publishes the leader of a gang and never a worker
-// (query.RoutedRunner), so a gang whose leader is gone is out of rotation
-// however many workers keep the gate, while a gang whose leader serves
-// counts every serving member. This is the count MaxUnavailable budgets in
-// coordination/ratio.go gate against; it drops when the controller takes a
-// pod out of rotation (in-place update drain, recreate Phase A), when the
-// node under a pod stops reporting, whatever the stale container statuses
-// say, and when a pod is deleted: a terminating pod keeps its conditions
-// until its containers stop, but the EndpointSlice controller has already
-// taken it out of every Service's ready endpoints, so it serves nothing
-// new.
+// Ready by the control plane, carrying the controller's serving gate, in no
+// terminal phase (podreadiness.ReadyAndServing), and not terminating. An
+// Instance with no routable serving pod serves nothing, whatever its
+// workers read, and counts 0: a Service publishes the leader of a gang and
+// never a worker (query.RoutedRunner), so a gang whose leader is gone or
+// terminal is out of rotation however many workers keep the gate, while a
+// gang whose leader serves counts every serving member. This is the count
+// MaxUnavailable budgets in coordination/ratio.go gate against; it drops
+// when the controller takes a pod out of rotation (in-place update drain,
+// recreate Phase A), when the node under a pod stops reporting, whatever
+// the stale container statuses say, when a pod turns Failed or Succeeded,
+// whatever conditions it still carries, and when a pod is deleted: a
+// terminating pod keeps its conditions until its containers stop, but the
+// EndpointSlice controller has already taken it out of every Service's
+// ready endpoints, so it serves nothing new.
 func CountServingPods(pods []*corev1.Pod) int32 {
 	var n int32
 	routable := false
@@ -123,7 +124,9 @@ type AvailabilityWindow struct {
 // positive window for at least MinReadySeconds. Membership alone is not
 // enough: the Component's headless Service publishes not-ready addresses
 // for peer discovery, so its EndpointSlices mark every live pod Ready
-// whatever the pod's own Ready condition reads. The duration is how long
+// whatever the pod's own Ready condition reads. A pod in a terminal phase
+// is not Available while a slice still lists it
+// (podreadiness.IsPodAvailable). The duration is how long
 // until the earliest in-rotation pod still inside the window becomes
 // Available (0 when none is pending): the counters it feeds change at that
 // instant without any watch event, so the caller schedules its next

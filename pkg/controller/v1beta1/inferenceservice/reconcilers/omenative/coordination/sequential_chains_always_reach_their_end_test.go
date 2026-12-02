@@ -191,7 +191,7 @@ const (
 	seqRetryBackoff           // a failure was recorded; no fresh start until the backoff ends
 	seqRetryDue               // the backoff ended; the next pass admits a wave of starts
 	seqRetryRetrying          // one wave at a time while an attempt is in flight
-	seqRetryHeld              // the retries are spent; no fresh start until a new revision
+	seqRetryHeld              // the record blocks new starts after the last attempt fails
 )
 
 var seqRetryNames = [...]string{"", "backoff", "due", "retrying", "held"}
@@ -1353,7 +1353,8 @@ func (w *seqWorld) pass(st *seqState, i int) (admitted int, hold *seqHold) {
 			class := "wait-skipped"
 			switch {
 			case !recorded && prev.ready != metav1.ConditionTrue:
-				class = "known-wait-skipped-until-the-finish-is-recorded"
+				// A start here would skip the wait because neither controller has published a finish time.
+				class = "wait-skipped-before-the-finish-is-recorded"
 			case m.statusTarget != m.target && m.current != m.statusTarget && w.stagedOrDone(m, m.statusTarget):
 				// The member's own status still records the revision before
 				// the push, at whose staged shape its Instances sit: the member
@@ -1519,9 +1520,10 @@ func (w *seqWorld) progressMoves(st *seqState) []seqMove {
 		switch {
 		case m.retry == seqRetryBackoff:
 			out = append(out, seqMove{kind: "backoff", member: i})
-		case m.retry != seqRetryNone && m.retry != seqRetryHeld && !m.inFlight() && m.count(seqFailedUnserving, seqFailedSurge) == 0:
-			// Every row outlived the failure the record counts: the record is
-			// removed once the rows have stood Ready for the window.
+		case m.retry != seqRetryNone && !m.inFlight() && m.count(seqFailedUnserving, seqFailedSurge) == 0 &&
+			(m.retry != seqRetryHeld || w.everyInstanceReadyOn(m, m.retryRev)):
+			// A held record can clear once every remaining Instance serves its revision
+			// for the readiness window. Starting another attempt would serve no purpose.
 			out = append(out, seqMove{kind: "prune", member: i})
 		}
 		if w.cfg.afterReady > 0 && w.waitRunning(st, i) {
@@ -1757,8 +1759,6 @@ type seqFinding struct {
 var seqKnownClasses = map[string]string{
 	"known-run-stays-open-while-a-member-rests-at-its-partition":           "the chain reached its end with a member resting at its partition (between one and the partition of its Instances on another version), the group reads Idle, and the run stays open for good: the run layer closes a run on an unconverged member only through a Staged group phase, which a Sequential chain never computes, and the staged member diverges no more, so no new run opens either (a gap)",
 	"known-failed-replacement-toward-the-target-waits-under-the-partition": "a surge replacement that failed toward the roll target stands under an Instance the partition holds, and its retry is a start on that Instance, which the partition refuses; the member holds with the Instance and the exits named, lowering the partition or pushing another revision, which removes the pod, until the operator acts (by design: the partition keeps the Instance on the revision it serves, and the failed attempt is the roll's own open work)",
-	"known-wait-skipped-until-the-finish-is-recorded":                      "the next member's first start is admitted before the service controller records the previous member's finish, when that member's Ready condition is not True at the moment its roll reads done (Unknown while a retry record keeps its current revision behind, False while it is under its serving minimum): the gate reads no clock, applies neither the wait nor the readiness rule, and admits the start; the finish is recorded on the next service pass and every later start waits (a gap)",
-	"known-held-record-outlives-the-retired-instance":                      "an Instance whose retries are spent is retired by a scale-down, and its Held retry record stays: the member's every Instance runs the new version, its current revision never moves, it reads \"update held after N failed attempt(s)\" for a failure no Instance carries, the chain moves on from its shape, and the run never closes until a new revision or a release of the held revision; under a partition no Instance is held, so the member never reads at its staged shape either, the chain never moves on from it, and the later members wait on it for good (a gap)",
 	"known-spent-retries-hold-the-chain":                                   "an earlier Component whose retries are spent with Instances left on the old version keeps every later Component waiting under \"Sequential waiting on <c>\"; the hold names the Component, not its spent retries (the Sequential failure hold)",
 	"known-retries-spent":                                                  "the only unfinished Component's retries are spent and nothing waits on it; a new revision or a release of the held revision ends it",
 	"known-stale-projection-starts-a-retracted-revision":                   "a member still projected for a push the operator has since replaced starts that revision in the pass before the projector rewrites its spec, when the earlier member has nothing to roll for the new spec; the gate reads the stale projection as the member's own turn (left open)",
@@ -1842,12 +1842,6 @@ func (w *seqWorld) classifyStopped(st *seqState) (class, message string) {
 			return "no-way-out", "the chain is at its end with no run open and still reads incomplete: " + st.String()
 		}
 		for i := range st.members {
-			m := &st.members[i]
-			if m.retry == seqRetryHeld && m.current != m.target {
-				return "known-held-record-outlives-the-retired-instance", fmt.Sprintf("%s runs version %d on every Instance under a Held record (%s) and the run %s stays open with the group reading %s", w.cfg.members[i].comp, st.rev, st.holds[i], run.RunID, w.groupPhases(st))
-			}
-		}
-		for i := range st.members {
 			if w.restsAtPartition(&st.members[i], st.rev) {
 				return "known-run-stays-open-while-a-member-rests-at-its-partition", fmt.Sprintf("%s rests at its partition and the run %s stays open with the group reading %s", w.cfg.members[i].comp, run.RunID, w.groupPhases(st))
 			}
@@ -1857,16 +1851,6 @@ func (w *seqWorld) classifyStopped(st *seqState) (class, message string) {
 	var lines []string
 	for i, mc := range w.cfg.members {
 		m := &st.members[i]
-		if m.retry == seqRetryHeld && m.current != m.target && m.partition() > 0 && w.everyInstanceReadyOn(m, st.rev) {
-			// The Held record keeps the current revision behind while every
-			// Instance runs the target; with none held the staged-shape
-			// reading never says done, so the gate keeps the member active.
-			lines = append(lines, fmt.Sprintf("%s runs version %d on every Instance under a Held record and a partition of %d; no Instance is held, so it never reads at its staged shape and the chain never moves on from it", mc.comp, st.rev, m.partition()))
-			if class == "" {
-				class = "known-held-record-outlives-the-retired-instance"
-			}
-			continue
-		}
 		if w.finishedFor(m, st.rev) && m.count(seqLost, seqShort, seqRebuild, seqCreating) == 0 && w.stagedOrDone(m, st.rev) {
 			continue
 		}
@@ -1987,9 +1971,10 @@ func (w *seqWorld) stagedOrDone(m *seqMember, rev int8) bool {
 
 // seqReport is what one configuration's exploration found.
 type seqReport struct {
-	states, depth, runs int
-	findings            map[string]seqFinding
-	counts              map[string]int
+	gateCalls, runPasses int
+	states, depth, runs  int
+	findings             map[string]seqFinding
+	counts               map[string]int
 }
 
 func (w *seqWorld) record(rep *seqReport, st *seqState) {
@@ -2231,15 +2216,84 @@ func seqConfigs(full bool) []seqConfig {
 	return out
 }
 
-// seqExplore explores every configuration keep admits (and, when
-// OME_SEQUENTIAL_HUNT_ONLY is set, whose name contains it) and reports each
-// broken invariant with the shortest path to it. A finding of class
-// no-way-out (a state that cannot move with nothing known explaining it),
-// order (a later Component started before an earlier one finished), a wait
-// skipped, a run left open or a plan gate held with no run, budget, depth or
-// unsettled fails the test; the known classes are reported with their
-// reading, and a known class no configuration reached is named so a fix
-// that removed it also removes its line.
+// seqExploreExample is the first picture of one class in one configuration.
+type seqExploreExample struct {
+	cfg     seqConfig
+	finding seqFinding
+}
+
+// seqExploreSummary keeps the counts and first examples in configuration order.
+type seqExploreSummary struct {
+	started                               time.Time
+	configs, states, allRuns, gate, runPs int
+	totals                                map[string]int // states per class
+	configsWith                           map[string]int // configurations per class
+	examples                              map[string][]seqExploreExample
+}
+
+func (s *seqExploreSummary) add(cfg seqConfig, rep seqReport) {
+	s.configs++
+	s.states += rep.states
+	s.allRuns += rep.runs
+	s.gate += rep.gateCalls
+	s.runPs += rep.runPasses
+	for class, c := range rep.counts {
+		s.totals[class] += c
+	}
+	for class, f := range rep.findings {
+		s.configsWith[class]++
+		if len(s.examples[class]) < 8 {
+			s.examples[class] = append(s.examples[class], seqExploreExample{cfg: cfg, finding: f})
+		}
+	}
+}
+
+// log prints the counts and, per class, how it is read and its first
+// pictures.
+func (s *seqExploreSummary) log(t *testing.T) {
+	t.Logf("%d configurations, %d states, %d random runs, %d gate questions, %d run passes, %s", s.configs, s.states, s.allRuns, s.gate, s.runPs, time.Since(s.started).Round(time.Second))
+	classes := make([]string, 0, len(s.totals))
+	for class := range s.totals {
+		classes = append(classes, class)
+	}
+	sort.Strings(classes)
+	for _, class := range classes {
+		if known, ok := seqKnownClasses[class]; ok {
+			t.Logf("%s: %d states across %d configurations: %s", class, s.totals[class], s.configsWith[class], known)
+		} else {
+			t.Logf("%s: %d states across %d configurations", class, s.totals[class], s.configsWith[class])
+		}
+		for _, ex := range s.examples[class] {
+			t.Logf("  [%s]\n    %s\n    path: %s\n    state: %s", ex.cfg.name, ex.finding.message, seqPath(ex.finding.state), ex.finding.state)
+		}
+	}
+	for class := range seqKnownClasses {
+		if s.totals[class] == 0 {
+			t.Logf("known class %s: no configuration reached it in this mode", class)
+		}
+	}
+}
+
+func checkSeqResult(t *testing.T, rep seqReport) {
+	t.Helper()
+	classes := make([]string, 0, len(rep.counts))
+	for class := range rep.counts {
+		classes = append(classes, class)
+	}
+	sort.Strings(classes)
+	for _, class := range classes {
+		if _, ok := seqKnownClasses[class]; !ok {
+			f, ok := rep.findings[class]
+			if !ok {
+				t.Errorf("%s: %d states, no picture kept", class, rep.counts[class])
+				continue
+			}
+			t.Errorf("%s: %d states\n    %s\n    path: %s\n    state: %s", class, rep.counts[class], f.message, seqPath(f.state), f.state)
+		}
+	}
+}
+
+// seqExplore checks the selected configurations and reports their totals in input order.
 func seqExplore(t *testing.T, keep func(seqConfig) bool) {
 	t.Helper()
 	full := os.Getenv("OME_SEQUENTIAL_HUNT") == "full"
@@ -2254,23 +2308,11 @@ func seqExplore(t *testing.T, keep func(seqConfig) bool) {
 			configs = append(configs, cfg)
 		}
 	}
-	started := time.Now()
-	totals := map[string]int{}
-	configsWith := map[string]int{}
-	var states, gateCalls, runPasses, allRuns int
-	type example struct {
-		cfg     seqConfig
-		finding seqFinding
-	}
-	examples := map[string][]example{}
-	for n, cfg := range configs {
+	summary := &seqExploreSummary{started: time.Now(), totals: map[string]int{}, configsWith: map[string]int{}, examples: map[string][]seqExploreExample{}}
+	coordination.RunConfigurations(t, configs, full, func(c seqConfig) string { return c.name }, func(t *testing.T, n int, cfg seqConfig) seqReport {
 		w := newSeqWorld(t, cfg)
 		rep := w.explore(maxStates, maxDepth)
 		w.randomRuns(&rep, 1, runs, 4*maxDepth)
-		states += rep.states
-		gateCalls += w.gateCalls
-		runPasses += w.runPasses
-		allRuns += rep.runs
 		if full {
 			var parts []string
 			for class, c := range rep.counts {
@@ -2279,40 +2321,11 @@ func seqExplore(t *testing.T, keep func(seqConfig) bool) {
 			sort.Strings(parts)
 			t.Logf("config %d/%d [%s]: %d states, depth %d: %s", n+1, len(configs), cfg.name, rep.states, rep.depth, strings.Join(parts, " "))
 		}
-		for class, c := range rep.counts {
-			totals[class] += c
-		}
-		for class, f := range rep.findings {
-			configsWith[class]++
-			if len(examples[class]) < 8 {
-				examples[class] = append(examples[class], example{cfg: cfg, finding: f})
-			}
-		}
-	}
-	classes := make([]string, 0, len(totals))
-	for class := range totals {
-		classes = append(classes, class)
-	}
-	sort.Strings(classes)
-	t.Logf("%d configurations, %d states, %d random runs, %d gate questions, %d run passes, %s", len(configs), states, allRuns, gateCalls, runPasses, time.Since(started).Round(time.Second))
-	for _, class := range classes {
-		if known, ok := seqKnownClasses[class]; ok {
-			t.Logf("%s: %d states across %d configurations: %s", class, totals[class], configsWith[class], known)
-		} else {
-			t.Logf("%s: %d states across %d configurations", class, totals[class], configsWith[class])
-		}
-		for _, ex := range examples[class] {
-			t.Logf("  [%s]\n    %s\n    path: %s\n    state: %s", ex.cfg.name, ex.finding.message, seqPath(ex.finding.state), ex.finding.state)
-		}
-		if _, ok := seqKnownClasses[class]; !ok {
-			t.Errorf("%s: %d states (first: %s: %s)", class, totals[class], examples[class][0].cfg.name, examples[class][0].finding.message)
-		}
-	}
-	for class := range seqKnownClasses {
-		if totals[class] == 0 {
-			t.Logf("known class %s: no configuration reached it in this mode", class)
-		}
-	}
+		checkSeqResult(t, rep)
+		rep.gateCalls, rep.runPasses = w.gateCalls, w.runPasses
+		return rep
+	}, summary.add)
+	summary.log(t)
 }
 
 // TestSequentialChains_TwoComponentChainsReachTheirEnd explores every chain
@@ -2323,12 +2336,14 @@ func seqExplore(t *testing.T, keep func(seqConfig) bool) {
 // and gang members, spent retries, scales, partition edits, canary steps, a
 // pause and a resume, a second push and a push back to version 1 thrown in.
 func TestSequentialChains_TwoComponentChainsReachTheirEnd(t *testing.T) {
+	t.Parallel()
 	seqExplore(t, func(c seqConfig) bool { return len(c.members) == 2 })
 }
 
 // TestSequentialChains_ThreeComponentChainsReachTheirEnd explores the same
 // space with a router of two as the chain's last member.
 func TestSequentialChains_ThreeComponentChainsReachTheirEnd(t *testing.T) {
+	t.Parallel()
 	seqExplore(t, func(c seqConfig) bool { return len(c.members) == 3 })
 }
 
@@ -2403,6 +2418,7 @@ func (w *seqWorld) rollTo(st *seqState, member int) *seqState {
 // chain without the partition closes its run Completed. The test records
 // the current behaviour.
 func TestSequentialChains_TheRunStaysOpenWhenTheFirstMemberRestsAtItsPartition(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{8, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategySurgeThenDrain, "1", []int32{2, 0}, 0, 3, seqBudgets{}))
 	st := w.initial()
@@ -2460,6 +2476,7 @@ func TestSequentialChains_TheRunStaysOpenWhenTheFirstMemberRestsAtItsPartition(t
 // The run stays open behind the staged engine in both pictures, the known
 // gap recorded above.
 func TestSequentialChains_APartitionRaisedAboveTheMovedCountRestsStagedAndReleasesTheChain(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	budgets := seqBudgets{partitionEdits: 2, scales: 1}
 	for _, tc := range []struct {
@@ -2523,6 +2540,7 @@ func TestSequentialChains_APartitionRaisedAboveTheMovedCountRestsStagedAndReleas
 // router waits on the decoder; it still waits once the decoder's status
 // records version 3.
 func TestSequentialChains_ALaterMemberWaitsUntilTheStagedOneRecordsTheNextPush(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8, 2}, []v1beta1.ComponentType{eng, dec, rtr}, v1beta1.UpdateStrategyRecreatePod, "10%", []int32{0, 2, 0}, 0, 3, seqBudgets{pushes: 1}))
 	st := w.initial()
@@ -2571,6 +2589,7 @@ func TestSequentialChains_ALaterMemberWaitsUntilTheStagedOneRecordsTheNextPush(t
 // which names the Component and not its spent retries. The same hold appears on a
 // real cluster.
 func TestSequentialChains_SpentRetriesOnTheFirstComponentHoldTheSecondUnderItsName(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategyRecreatePod, "10%", nil, 0, 1, seqBudgets{fails: 1}))
 	st := w.initial()
@@ -2600,6 +2619,7 @@ func TestSequentialChains_SpentRetriesOnTheFirstComponentHoldTheSecondUnderItsNa
 // holds starts, not creations, and the decoder's turn later covers the
 // eight Instances that existed when the run opened.
 func TestSequentialChains_AScaleUpOnTheWaitingComponentBuildsOnTheTargetVersionAtOnce(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategyRecreatePod, "10%", nil, 0, 3, seqBudgets{scales: 1}))
 	st := w.initial()
@@ -2633,6 +2653,7 @@ func TestSequentialChains_AScaleUpOnTheWaitingComponentBuildsOnTheTargetVersionA
 // the engine is unfinished; the decoder's other seven Instances wait for
 // their turn and the chain ends with the run closed.
 func TestSequentialChains_ALostInstanceOfTheWaitingMemberIsRebuiltOnTheNewVersionAtOnce(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategyRecreatePod, "10%", nil, 0, 3, seqBudgets{losses: 1}))
 	st := w.initial()
@@ -2667,6 +2688,7 @@ func TestSequentialChains_ALostInstanceOfTheWaitingMemberIsRebuiltOnTheNewVersio
 // rebuilt: the wait is measured from the recorded finish, so it does not
 // start over.
 func TestSequentialChains_APodLostOnTheFinishedComponentKeepsOneWaitClock(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategySurgeThenDrain, "10%", nil, 10*time.Minute, 3, seqBudgets{losses: 1}))
 	w.settleOrder = []int{0, 1} // the engine's status write lands before the decoder asks
@@ -2713,6 +2735,7 @@ func TestSequentialChains_APodLostOnTheFinishedComponentKeepsOneWaitClock(t *tes
 // out the ten minutes from the engine's Ready transition and start once the
 // wait has passed. The same chain with no partition waits the same way.
 func TestSequentialChains_TheWaitAfterReadinessIsMeasuredAfterAStagedComponent(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategyRecreatePod, "10%", []int32{2, 0}, 10*time.Minute, 3, seqBudgets{}))
 	w.settleOrder = []int{0, 1}
@@ -2750,6 +2773,7 @@ func TestSequentialChains_TheWaitAfterReadinessIsMeasuredAfterAStagedComponent(t
 // decoders start; the chain ends with 2 engines on version 1 and the
 // decoder's hold cleared.
 func TestSequentialChains_ThePartitionOnTheFirstComponentHandsOverOnceStaged(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategyRecreatePod, "10%", []int32{2, 0}, 0, 3, seqBudgets{}))
 	st := w.initial()
@@ -2780,6 +2804,7 @@ func TestSequentialChains_ThePartitionOnTheFirstComponentHandsOverOnceStaged(t *
 // again after the resume and the decoders start as soon as the wait has
 // passed.
 func TestSequentialChains_APauseHoldsTheChainAndAResumeContinuesIt(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategyRecreatePod, "10%", nil, 10*time.Minute, 3, seqBudgets{pauses: 2}))
 	w.settleOrder = []int{0, 1}
@@ -2829,6 +2854,7 @@ func TestSequentialChains_APauseHoldsTheChainAndAResumeContinuesIt(t *testing.T)
 // to version 1 one batch at a time, the decoders never start, and the run
 // closes Completed with every Instance on version 1.
 func TestSequentialChains_ARollbackMidChainReturnsTheFirstMemberAndStartsNoOther(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategyRecreatePod, "10%", nil, 0, 3, seqBudgets{rollbacks: 1}))
 	st := w.initial()
@@ -2876,6 +2902,7 @@ func TestSequentialChains_ARollbackMidChainReturnsTheFirstMemberAndStartsNoOther
 // run closed. A push to another revision is the other exit
 // (TestSequentialChains_AHeldInstanceKeepsItsFailedReplacementOnlyWhileThePushStillAsksForIt).
 func TestSequentialChains_AFailedReplacementUnderARaisedPartitionHoldsWithTheExitNamed(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategySurgeThenDrain, "10%", []int32{2, 0}, 0, 3, seqBudgets{fails: 1, partitionEdits: 2}))
 	st := w.initial()
@@ -2953,50 +2980,64 @@ func seqHeldRecordOutlivesTheRetiredInstance(t *testing.T) (*seqWorld, *seqState
 	return w, st
 }
 
-// TestSequentialChains_TheFirstStartOfTheNextMemberSlipsBeforeTheFinishIsRecorded
-// records the finding the exploration reports as
-// known-wait-skipped-until-the-finish-is-recorded, on the picture above.
-// The engine's roll reads done the moment the failed Instance is retired,
-// its Ready condition reads Unknown, and the decoder's replica asks before
-// the service controller records the engine's finish: the gate reads no
-// clock and admits the decoder's first start without the ten minute wait.
-// The finish is recorded on the next service pass and the decoder's next
-// start waits. The test records the current behaviour.
-func TestSequentialChains_TheFirstStartOfTheNextMemberSlipsBeforeTheFinishIsRecorded(t *testing.T) {
-	w, st := seqHeldRecordOutlivesTheRetiredInstance(t)
-	decoder := st.members[1]
-	if open := decoder.count(seqDrain); open != 1 {
-		t.Fatalf("the decoder's first start must have been admitted without the wait; the finding is fixed, so this test and the known class are updated (%s)", st)
+// The model publishes instance readiness and the current revision together. This
+// snapshot represents the time between those writes, before the group records the finish.
+func seqWindowBeforeTheFinishIsRecorded(t *testing.T) (*seqWorld, *seqState) {
+	t.Helper()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	w := newSeqWorld(t, seqChain([]int32{12, 8}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategyRecreatePod, "10%", nil, 10*time.Minute, 1, seqBudgets{}))
+	w.settleOrder = []int{0, 1}
+	st := w.initial()
+	w.settle(st, w.order(0))
+	st = w.projectAll(st)
+	st = w.rollTo(st, 0)
+	if engine := st.members[0]; !w.finishedFor(&engine, 2) || engine.current != 2 || engine.ready != metav1.ConditionTrue {
+		t.Fatalf("the picture is wrong: every engine must run version 2 with the current revision promoted, got %s", engine)
 	}
-	var found bool
-	for _, b := range st.breaks {
-		found = found || b.class == "known-wait-skipped-until-the-finish-is-recorded"
+	if open := st.members[1].count(seqDrain); open != 0 {
+		t.Fatalf("the picture is wrong: the decoder must not have started under the ten minute wait, got %s", st)
 	}
-	if !found {
-		t.Fatalf("the explorer must read the start as the wait skipped until the finish is recorded, got %v", st.breaks)
+	window := st.clone()
+	engine := &window.members[0]
+	engine.current = 1
+	engine.ready, engine.readyTrue = metav1.ConditionUnknown, false
+	if window.service.Status.RolloutCoordination != nil {
+		for gi := range window.service.Status.RolloutCoordination.Groups {
+			window.service.Status.RolloutCoordination.Groups[gi].MemberFinished = nil
+		}
 	}
-	if recorded, _ := st.finishRecorded(v1beta1.EngineComponent); !recorded {
-		t.Fatalf("the service controller must have recorded the engine's finish after the start, got %s", st)
-	}
-	// The admitted Instance serves, so the decoder's next start reaches the
-	// gate instead of its own budget.
-	st = w.serveOn(st, 1, 1)
-	if h := st.holds[1]; h == nil || h.gate != v1beta1.RolloutHoldGateSequential || !strings.Contains(h.reason, "Sequential.Soak") {
-		t.Fatalf("the decoder's next start must wait once the finish is recorded, got hold %s", h)
-	}
-	t.Logf("known-wait-skipped-until-the-finish-is-recorded: %s (%s)", seqKnownClasses["known-wait-skipped-until-the-finish-is-recorded"], st)
+	return w, window
 }
 
-// TestSequentialChains_AHeldRecordOfARetiredInstanceKeepsTheRunOpen records
-// the finding the exploration reports as
-// known-held-record-outlives-the-retired-instance, on the picture above.
-// The decoders roll to the end and the chain's group reads Idle. The
-// engine still reads "update held after 1 failed attempt(s)" for a failure
-// no Instance carries, its current revision never moves to version 2, and
-// the run never closes. A push of version 3 releases it: the chain rolls
-// again and ends with its run closed. The test records the current
-// behaviour.
-func TestSequentialChains_AHeldRecordOfARetiredInstanceKeepsTheRunOpen(t *testing.T) {
+// The decoder must wait for the group to record the engine's finish and then
+// wait ten minutes from that record before starting its first instance.
+func TestSequentialChains_TheNextMembersFirstStartWaitsUntilTheFinishIsRecorded(t *testing.T) {
+	t.Parallel()
+	w, window := seqWindowBeforeTheFinishIsRecorded(t)
+	const unrecorded = "Sequential.Soak: decoder waits for the group to record that engine finished; it starts once engine is Ready and the 10m0s soak after engine has elapsed"
+	allowed, reason := coordination.CheckSequentialGate(w.ctx, w.reader(window), window.service, v1beta1.DecoderComponent)
+	if allowed || reason != unrecorded {
+		t.Fatalf("the engine's finish is not on record; the gate answered allowed=%v reason=%q, want held with %q", allowed, reason, unrecorded)
+	}
+	if admitted, hold := w.pass(window, 1); admitted != 0 || hold == nil || hold.gate != v1beta1.RolloutHoldGateSequential || hold.reason != unrecorded {
+		t.Fatalf("the decoder's pass must start nothing and hold for the record; admitted %d, hold %s", admitted, hold)
+	}
+	w.servicePass(window)
+	if recorded, _ := window.finishRecorded(v1beta1.EngineComponent); !recorded {
+		t.Fatalf("the service controller's pass must record the engine's finish, got %s", window)
+	}
+	const running = "Sequential.Soak: decoder waiting out the 10m0s soak after engine"
+	if admitted, hold := w.pass(window, 1); admitted != 0 || hold == nil || hold.gate != v1beta1.RolloutHoldGateSequential || hold.reason != running {
+		t.Fatalf("once the finish is on record the decoder must wait out the ten minutes; admitted %d, hold %s", admitted, hold)
+	}
+	for _, b := range window.breaks {
+		t.Errorf("the explorer read a break in the window: %s: %s", b.class, b.message)
+	}
+}
+
+// Both remaining engines serve version 2. Clearing the record lets the run finish.
+func TestSequentialChains_AHeldRecordOfARetiredInstanceIsRemovedAndTheRunCloses(t *testing.T) {
+	t.Parallel()
 	w, st := seqHeldRecordOutlivesTheRetiredInstance(t)
 	st = w.apply(st, seqMove{kind: "wait", member: 0})
 	st = w.serveAll(st)
@@ -3006,38 +3047,22 @@ func TestSequentialChains_AHeldRecordOfARetiredInstanceKeepsTheRunOpen(t *testin
 	if !w.membersComplete(st) || w.groupPhases(st) != string(v1beta1.CoordinationPhaseIdle) {
 		t.Fatalf("the chain must reach its end with the group reading Idle, got %s", st)
 	}
-	if h := st.holds[0]; h == nil || h.gate != v1beta1.RolloutHoldGateHeld {
-		t.Fatalf("the engine must still read its Held hold, got %s", h)
+	engine := st.members[0]
+	if engine.retry != seqRetryNone || engine.current != 2 || engine.ready != metav1.ConditionTrue {
+		t.Fatalf("the engine's Held record must be removed once every engine left has stood Ready on version 2, with the current revision at version 2, got %s", engine)
 	}
-	if st.activeRun() == nil {
-		t.Fatalf("the run closed %s behind the Held record; the finding is fixed, so this test and the known class are updated", st.lastRunOutcome())
-	}
-	if class, _ := w.classifyStopped(st); class != "known-held-record-outlives-the-retired-instance" {
-		t.Fatalf("the explorer must read this state as the Held record outliving the retired Instance, got %s", class)
-	}
-	t.Logf("known-held-record-outlives-the-retired-instance: %s (%s)", seqKnownClasses["known-held-record-outlives-the-retired-instance"], st)
-
-	// A new revision releases the Held record.
-	st = w.apply(st, seqMove{kind: "push"})
-	st = w.serveAll(st)
-	for len(w.progressMoves(st)) > 0 {
-		st = w.apply(st, w.progressMoves(st)[0])
+	if h := st.holds[0]; h != nil && h.gate == v1beta1.RolloutHoldGateHeld {
+		t.Fatalf("the engine must not read a Held hold for a failure no Instance carries, got %s", h)
 	}
 	if !w.complete(st) || st.lastRunOutcome() != v1beta1.RolloutRunCompleted {
-		t.Fatalf("after the push the chain must end with its run closed Completed, got %s", st)
+		t.Fatalf("the chain must end with its run closed Completed, got %s", st)
 	}
 }
 
-// TestSequentialChains_AHeldRecordOfARetiredInstanceUnderAPartitionKeepsTheChain
-// records the same finding under a partition, on the picture above: the
-// operator sets a partition of 1 on the engine. Both engines left run
-// version 2, so no Instance is held and the staged-shape reading never says
-// done, while the Held record keeps the current revision at version 1: the
-// gate keeps the engine active and the decoder waits under "Sequential
-// waiting on engine" for good. Clearing the partition lets the chain move
-// on from the engine's shape, and it ends the way the test above records.
-// The test records the current behaviour.
-func TestSequentialChains_AHeldRecordOfARetiredInstanceUnderAPartitionKeepsTheChain(t *testing.T) {
+// Both remaining engines serve version 2 even with a partition of one.
+// The decoder can follow them after its wait.
+func TestSequentialChains_AHeldRecordOfARetiredInstanceUnderAPartitionIsRemovedAndTheChainMovesOn(t *testing.T) {
+	t.Parallel()
 	w, st := seqHeldRecordOutlivesTheRetiredInstance(t)
 	st = w.serveAll(st)
 	st = w.apply(st, seqMove{kind: "partition", member: 0, value: 1})
@@ -3046,26 +3071,15 @@ func TestSequentialChains_AHeldRecordOfARetiredInstanceUnderAPartitionKeepsTheCh
 	for len(w.progressMoves(st)) > 0 {
 		st = w.apply(st, w.progressMoves(st)[0])
 	}
-	if w.membersComplete(st) {
-		t.Fatalf("the decoder must not have rolled behind the held engine; the finding is fixed, so this test and the known class are updated (%s)", st)
+	engine := st.members[0]
+	if engine.retry != seqRetryNone || engine.current != 2 || engine.partition() != 1 {
+		t.Fatalf("the engine's Held record must be removed under the partition with the current revision at version 2, got %s", engine)
 	}
-	if h := st.holds[1]; h == nil || h.gate != v1beta1.RolloutHoldGateSequential || !strings.Contains(h.reason, "Sequential waiting on engine") {
-		t.Fatalf("the decoder must wait on the engine, got hold %s", h)
+	if h := st.holds[1]; h != nil && h.gate == v1beta1.RolloutHoldGateSequential && strings.Contains(h.reason, "Sequential waiting on engine") {
+		t.Fatalf("the decoder must not wait on an engine whose every Instance runs version 2, got hold %s", h)
 	}
-	if class, _ := w.classifyStopped(st); class != "known-held-record-outlives-the-retired-instance" {
-		t.Fatalf("the explorer must read this state as the Held record outliving the retired Instance, got %s", class)
-	}
-	t.Logf("known-held-record-outlives-the-retired-instance under a partition: %s", st)
-
-	// Clearing the partition lets the chain move on from the engine's shape.
-	st = w.apply(st, seqMove{kind: "partition", member: 0, value: 0})
-	st = w.projectAll(st)
-	st = w.serveAll(st)
-	for len(w.progressMoves(st)) > 0 {
-		st = w.apply(st, w.progressMoves(st)[0])
-	}
-	if !w.membersComplete(st) || st.activeRun() == nil {
-		t.Fatalf("after the partition is cleared the chain must reach its end with the run still open behind the Held record, got %s", st)
+	if !w.membersComplete(st) || st.activeRun() != nil {
+		t.Fatalf("the chain must reach its end with the run closed while the partition stays set, got %s", st)
 	}
 }
 
@@ -3100,6 +3114,7 @@ func seqParsePath(path string) []seqMove {
 // reads, the Sequential gate's own answer and the group entries. Skipped
 // without both variables.
 func TestSequentialChains_ReplayAPath(t *testing.T) {
+	t.Parallel()
 	name, path := os.Getenv("OME_SEQUENTIAL_HUNT_ONLY"), os.Getenv("OME_SEQUENTIAL_HUNT_PATH")
 	if name == "" || path == "" {
 		t.Skip("set OME_SEQUENTIAL_HUNT_ONLY to a configuration name and OME_SEQUENTIAL_HUNT_PATH to a path")
@@ -3183,6 +3198,7 @@ func (w *seqWorld) surfaces(st *seqState) string {
 // run stays open behind the engine resting at its partition until the
 // partition is lowered and the engine rolls too.
 func TestSequentialChains_AHeldInstanceKeepsItsFailedReplacementOnlyWhileThePushStillAsksForIt(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	setup := func(t *testing.T) (*seqWorld, *seqState) {
 		w := newSeqWorld(t, seqChain([]int32{4, 2}, []v1beta1.ComponentType{eng, dec}, v1beta1.UpdateStrategySurgeThenDrain, "1", nil, 0, 3, seqBudgets{fails: 1, partitionEdits: 2, pushes: 1}))
@@ -3286,12 +3302,13 @@ func TestSequentialChains_AHeldInstanceKeepsItsFailedReplacementOnlyWhileThePush
 // version 3 to the end. The run stays open behind the decoder resting at
 // its partition, the known gap recorded above.
 func TestSequentialChains_AFailedReplacementOfALeftRevisionUnderAHeldInstanceIsRemovedAndTheChainGoesOn(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	cfg := seqConfig{
 		members: []seqMemberConfig{
-			{comp: eng, desired: 16, strategy: v1beta1.UpdateStrategyRecreatePod, budget: "10%"},
-			{comp: dec, desired: 9, strategy: v1beta1.UpdateStrategySurgeThenDrain, budget: "1"},
-			{comp: rtr, desired: 3, strategy: v1beta1.UpdateStrategyRecreatePod, budget: "10%"},
+			{comp: eng, desired: 16, pods: 1, strategy: v1beta1.UpdateStrategyRecreatePod, budget: "10%"},
+			{comp: dec, desired: 9, pods: 1, strategy: v1beta1.UpdateStrategySurgeThenDrain, budget: "1"},
+			{comp: rtr, desired: 3, pods: 1, strategy: v1beta1.UpdateStrategyRecreatePod, budget: "10%"},
 		},
 		maxAttempts: 3,
 		budgets:     seqBudgets{fails: 1, partitionEdits: 1, pushes: 1},

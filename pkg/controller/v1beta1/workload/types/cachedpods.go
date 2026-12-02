@@ -47,6 +47,13 @@ func (l *CachedPodList) Client() client.Client {
 	return l.client
 }
 
+type sharedPodListKey struct{}
+
+// ReadingSharedPodList reports whether the caller is listing pods for the pass's read-only view.
+func ReadingSharedPodList(ctx context.Context) bool {
+	return ctx.Value(sharedPodListKey{}) != nil
+}
+
 // Pods hands out the list taken this pass while the pass has written no
 // pod, and takes it again through list for every reader once it has: the
 // cache shows a write some time after it, so a list one reader took right
@@ -59,7 +66,7 @@ func (l *CachedPodList) Pods(ctx context.Context, list func(context.Context) ([]
 	if l.taken && l.writes == 0 {
 		return l.pods, nil
 	}
-	pods, err := list(ctx)
+	pods, err := list(context.WithValue(ctx, sharedPodListKey{}, true))
 	if err != nil {
 		return nil, err
 	}

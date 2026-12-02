@@ -33,6 +33,9 @@ func TestRunnerFlagsIncompleteRefusesEachMissingInput(t *testing.T) {
 		"header timeout": func(f *runnerFlags) { f.headerTimeout = 0 }, "timeout": func(f *runnerFlags) { f.timeout = 0 },
 		"identity lifetime equal to the timeout": func(f *runnerFlags) { f.identityTTL = f.timeout },
 		"identity lifetime below the timeout":    func(f *runnerFlags) { f.identityTTL = f.timeout / 2 },
+		"negative timeout":                       func(f *runnerFlags) { f.timeout = -time.Second },
+		"negative readiness interval":            func(f *runnerFlags) { f.readinessInterval = -time.Second },
+		"negative header timeout":                func(f *runnerFlags) { f.headerTimeout = -time.Second },
 		"IPv6 loopback host":                     func(f *runnerFlags) { f.host = "::1" },
 		"non-loopback host":                      func(f *runnerFlags) { f.host = "10.0.0.1" },
 		"host name":                              func(f *runnerFlags) { f.host = "localhost" },
@@ -51,12 +54,16 @@ func TestRunnerFlagsIncompleteRefusesEachMissingInput(t *testing.T) {
 		t.Error("a second IPv4 loopback address was refused")
 	}
 	for name, in := range map[string][3]string{
-		"empty namespace":         {"", lockImage, lockRevision},
-		"image without a digest":  {"ome", "repo/ome:v1", lockRevision},
-		"image with a short hash": {"ome", "repo/ome@sha256:abc", lockRevision},
-		"short revision":          {"ome", lockImage, "abc"},
-		"revision not hex":        {"ome", lockImage, "g123456789"},
-		"upper-case revision":     {"ome", lockImage, strings.ToUpper(lockRevision)},
+		"empty namespace":                       {"", lockImage, lockRevision},
+		"image without a digest":                {"ome", "repo/ome:v1", lockRevision},
+		"image with a short hash":               {"ome", "repo/ome@sha256:abc", lockRevision},
+		"short revision":                        {"ome", lockImage, "abc"},
+		"revision not hex":                      {"ome", lockImage, "g123456789"},
+		"upper-case revision":                   {"ome", lockImage, strings.ToUpper(lockRevision)},
+		"image with an upper-case digest":       {"ome", strings.ToUpper(lockImage), lockRevision},
+		"upper-case letters in the digest":      {"ome", strings.Replace(lockImage, "abcdef", "ABCDEF", 1), lockRevision},
+		"forty-one hexadecimal characters":      {"ome", lockImage, lockRevision + "a"},
+		"revision longer than forty characters": {"ome", lockImage, lockRevision + "ab"},
 	} {
 		if !completeRunnerFlags().incomplete(in[0], in[1], in[2]) {
 			t.Errorf("%s: accepted", name)
@@ -222,5 +229,12 @@ func TestClusterImageReadsTheClusterEntry(t *testing.T) {
 	}
 	if _, err := clusterImage(path, "a"); err == nil {
 		t.Error("a malformed images file was accepted")
+	}
+}
+
+func checkRunnerReadError(t *testing.T, got, want error) {
+	t.Helper()
+	if got == nil || want == nil || reflect.TypeOf(got) != reflect.TypeOf(want) || got.Error() != want.Error() {
+		t.Fatalf("runner returned %T %v, reader returned %T %v", got, got, want, want)
 	}
 }

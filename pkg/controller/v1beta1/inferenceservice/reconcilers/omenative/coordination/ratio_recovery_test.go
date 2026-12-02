@@ -7,12 +7,14 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
 func TestEvaluateSurge_CapacityRecoveryLadders(t *testing.T) {
+	t.Parallel()
 	engine := v1beta1.EngineComponent
 	decoder := v1beta1.DecoderComponent
 	router := v1beta1.RouterComponent
@@ -133,6 +135,7 @@ func TestEvaluateSurge_CapacityRecoveryLadders(t *testing.T) {
 }
 
 func TestEvaluateSurge_CapacityRecoveryUsesDesiredRatio(t *testing.T) {
+	t.Parallel()
 	tolerance := int32(25)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -171,6 +174,7 @@ func TestEvaluateSurge_CapacityRecoveryUsesDesiredRatio(t *testing.T) {
 }
 
 func TestEvaluateSurge_CapacityDeficitPreservesStrictMultiDelta(t *testing.T) {
+	t.Parallel()
 	tolerance := int32(50)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -207,6 +211,7 @@ func TestEvaluateSurge_CapacityDeficitPreservesStrictMultiDelta(t *testing.T) {
 }
 
 func TestEvaluateSurge_CapacityRecoverySerializesAndKeepsDrainsStrict(t *testing.T) {
+	t.Parallel()
 	tolerance := int32(25)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -272,6 +277,7 @@ func mkZeroServingRatioFixture() *v1beta1.InferenceService {
 // The pair is an engine beside a router, which the batch step does not
 // govern, so the band's recovery ladder answers through the full stack.
 func TestCheckRatio_CapacityRecoveryUsesAuthoritativeIRState(t *testing.T) {
+	t.Parallel()
 	isvc := withRouterForDecoder(mkZeroServingRatioFixture())
 	failed := make([]v1beta1.OMENativeInstanceStatus, 8)
 	for i := range failed {
@@ -296,6 +302,7 @@ func TestCheckRatio_CapacityRecoveryUsesAuthoritativeIRState(t *testing.T) {
 }
 
 func TestCheckRatio_CapacityRecoveryCountsPersistedSurge(t *testing.T) {
+	t.Parallel()
 	isvc := mkZeroServingRatioFixture()
 	engineInstances := []v1beta1.OMENativeInstanceStatus{{
 		Index: 0,
@@ -320,6 +327,7 @@ func TestCheckRatio_CapacityRecoveryCountsPersistedSurge(t *testing.T) {
 }
 
 func TestCheckRatio_CapacityRecoveryRequiresCompletePositiveObservation(t *testing.T) {
+	t.Parallel()
 	t.Run("missing member IR uses strict ratio path", func(t *testing.T) {
 		isvc := mkZeroServingRatioFixture()
 		delete(isvc.Status.Components, v1beta1.DecoderComponent)
@@ -353,6 +361,7 @@ func TestCheckRatio_CapacityRecoveryRequiresCompletePositiveObservation(t *testi
 }
 
 func TestCheckRatio_CapacityRecoveryDistinguishesDeficitFromScaleDown(t *testing.T) {
+	t.Parallel()
 	t.Run("zero-serving positive shape bootstraps", func(t *testing.T) {
 		isvc := mkSymmetricRatioFixture(25)
 		isvc.Status.Components[v1beta1.DecoderComponent] = v1beta1.ComponentStatusSpec{
@@ -446,6 +455,7 @@ func mkScaleUpRatioState(newE, newR int32) RatioState {
 // engine, behind, proceeds; once the engine is level the decoder's surge is
 // admitted again, so the pair converges.
 func TestEvaluateSurge_ScaleUpKeepsLockstepArmed(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -480,6 +490,7 @@ func TestEvaluateSurge_ScaleUpKeepsLockstepArmed(t *testing.T) {
 // even while the lockstep would hold it. The same lead at the anchor count
 // stays held, so the anchor is the boundary.
 func TestEvaluateSurge_LostServingPodRecovers(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := func(tol int32) v1beta1.CoordinationPacing {
 		return v1beta1.CoordinationPacing{
@@ -524,6 +535,7 @@ func TestEvaluateSurge_LostServingPodRecovers(t *testing.T) {
 // surges freely, and a member whose peer has finished its roll is admitted
 // by the surge tiebreaker.
 func TestEvaluateSurge_ScaleUpWithNoRollingPeerSurgesFreely(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -569,6 +581,7 @@ func mkScaleUpRatioFixture() *v1beta1.InferenceService {
 // is held on gate Ratio by the lockstep, the engine proceeds, and a router
 // that really lost a pod is still refilled.
 func TestEvaluateUpdateGate_ScaleUpKeepsLockstepArmed(t *testing.T) {
+	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
 	isvc := mkScaleUpRatioFixture()
 	client := fakeClientForISVC(isvc)
@@ -589,5 +602,26 @@ func TestEvaluateUpdateGate_ScaleUpKeepsLockstepArmed(t *testing.T) {
 	routerCtx := ResolveGateContext(context.Background(), fakeClientForISVC(lost), lost, rtr)
 	if allowed, reason := routerCtx.CheckRatio(0, 0, +1); !allowed || !strings.Contains(reason, "capacity recovery") {
 		t.Fatalf("a router that lost a serving pod below its anchor must still be refilled: allowed=%v reason=%q", allowed, reason)
+	}
+}
+
+func TestEvaluateUpdateGate_WaitsForTheFirstReplacementBelowTheServingRange(t *testing.T) {
+	t.Parallel()
+	eng, router := v1beta1.EngineComponent, v1beta1.RouterComponent
+	surge := v1beta1.UpdateStrategySurgeThenDrain
+	members := map[v1beta1.ComponentType]batchMemberFixture{
+		eng:    {desired: 8, strategy: surge, surging: 1},
+		router: {desired: 8, strategy: surge},
+	}
+	engine := batchReplica(eng, members[eng])
+	for range 3 {
+		oldPodGone(engine)
+	}
+	group := batchGroupFixture{components: []v1beta1.ComponentType{eng, router}, tolerance: ptr.To(int32(25))}
+	isvc := batchService(group, members)
+	c := fake.NewClientBuilder().WithScheme(pairingScheme(t)).WithObjects(engine, batchReplica(router, members[router])).Build()
+	allowed, gate, why := batchGate(t, isvc, c, eng, workloadtypes.UpdateStrategySurgeThenDrain, 0)
+	if allowed || gate != v1beta1.RolloutHoldGateRatio || !strings.Contains(why, "1 replacement open") {
+		t.Fatalf("only 5 engines serve beside 8 routers and one replacement is pending: allowed=%v gate=%q reason=%q", allowed, gate, why)
 	}
 }

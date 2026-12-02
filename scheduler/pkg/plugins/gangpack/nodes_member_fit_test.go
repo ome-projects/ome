@@ -1,10 +1,12 @@
 package gangpack
 
 import (
+	"math/rand"
 	"testing"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kube-scheduler/framework"
 )
 
@@ -188,5 +190,167 @@ func TestMemberFitRefusesWhatItCannotRead(t *testing.T) {
 	}
 	if !needOf(member).fits(entry, node) {
 		t.Fatal("fits = false for a member the node has room for, want true")
+	}
+}
+
+type fitReadCounter struct {
+	framework.NodeInfo
+	reads int
+}
+
+func (n *fitReadCounter) GetAllocatable() framework.Resource {
+	n.reads++
+	return n.NodeInfo.GetAllocatable()
+}
+
+func TestGangRoomChecksEqualMembersOncePerNode(t *testing.T) {
+	member := memberAsking("1", "1Gi", "1Gi", "1")
+	member.Spec.NodeSelector = map[string]string{"pool": "serving"}
+	member.Spec.Affinity = requiringNodeLabel("pool", "serving")
+	member.Spec.Tolerations = []v1.Toleration{{Key: "reserved", Operator: v1.TolerationOpExists}}
+	other := member.DeepCopy()
+	other.Spec.NodeName = "another-node"
+	equal := member.DeepCopy()
+	equal.Name = "worker"
+	equal.Spec.Containers[0].Resources.Requests[v1.ResourceCPU] = resource.MustParse("500m")
+	equal.Spec.Overhead = v1.ResourceList{v1.ResourceCPU: resource.MustParse("500m")}
+	equal.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution =
+		preferringNodeLabel("zone", "east").NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution
+
+	// A cordoned node rejects each fit after the first read of its capacity.
+	node := nodeWithRoom()
+	node.Spec.Unschedulable = true
+	entry := &fitReadCounter{NodeInfo: nodeInfo(node)}
+	newGangRoom([]domainNode{{info: entry, node: node}}, membersOf([]*v1.Pod{member, other, equal}), 3)
+	if entry.reads != 2 {
+		t.Fatalf("checked the node %d times for two distinct sets of requirements", entry.reads)
+	}
+}
+
+func TestGangRoomReadsAntiAffinityFromEveryMemberEachCycle(t *testing.T) {
+	nodes := []framework.NodeInfo{nodeInfo(gpuNode("n1", "a", "2"))}
+	leader := gangGPUPod("team", "group", "1")
+	worker := leader.DeepCopy()
+	worker.Name = "worker"
+	if room := feasibleByDomain(nodes, testKey, []*v1.Pod{leader, worker}); room["a"] != 2 {
+		t.Fatalf("two members can share the node, got room %v", room)
+	}
+	updated := worker.DeepCopy()
+	updated.Spec.Affinity = &v1.Affinity{PodAntiAffinity: &v1.PodAntiAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: []v1.PodAffinityTerm{{
+			TopologyKey:   v1.LabelHostname,
+			LabelSelector: &metav1.LabelSelector{MatchLabels: leader.Labels},
+		}},
+	}}
+	if room := feasibleByDomain(nodes, testKey, []*v1.Pod{leader, updated}); room["a"] != 0 {
+		t.Fatalf("the worker requires a separate node, got room %v", room)
+	}
+}
+
+func TestGangRoomKeepsEachMembersRequirementsAndPlace(t *testing.T) {
+	node := nodeWithRoom()
+	withNoScheduleTaint(node, "reserved")
+	nodes := []domainNode{{info: nodeInfo(node, runningOnTheNode()), node: node}}
+	member := memberAsking("1", "1Gi", "1Gi", "1")
+	member.Spec.Tolerations = []v1.Toleration{{Key: "reserved", Operator: v1.TolerationOpExists}}
+	for _, tt := range []struct {
+		name   string
+		change func(*v1.PodSpec)
+	}{
+		{"CPU", func(p *v1.PodSpec) { p.Overhead = v1.ResourceList{v1.ResourceCPU: resource.MustParse("2")} }},
+		{"memory", func(p *v1.PodSpec) { p.Overhead = v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")} }},
+		{"storage", func(p *v1.PodSpec) {
+			p.Overhead = v1.ResourceList{v1.ResourceEphemeralStorage: resource.MustParse("10Gi")}
+		}},
+		{"accelerator count", func(p *v1.PodSpec) { p.Overhead = v1.ResourceList{gpu: resource.MustParse("4")} }},
+		{"accelerator kind", func(p *v1.PodSpec) { p.Overhead = v1.ResourceList{"example.com/device": resource.MustParse("1")} }},
+		{"node name", func(p *v1.PodSpec) { p.NodeName = "another-node" }},
+		{"selector", func(p *v1.PodSpec) { p.NodeSelector = map[string]string{"pool": "other"} }},
+		{"required affinity", func(p *v1.PodSpec) { p.Affinity = requiringNodeLabel("pool", "other") }},
+		{"empty required affinity", func(p *v1.PodSpec) {
+			p.Affinity = &v1.Affinity{NodeAffinity: &v1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &v1.NodeSelector{}}}
+		}},
+		{"toleration", func(p *v1.PodSpec) { p.Tolerations[0].Key = "other" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			other := member.DeepCopy()
+			tt.change(&other.Spec)
+			sibling := member.DeepCopy()
+			sibling.Name = "worker"
+			room := newGangRoom(nodes, membersOf([]*v1.Pod{member, other, nil, sibling}), 3)
+			if room.fit(0, 1) || room.fit(0, 2) || !room.currentCanJoin(2) || room.currentCanJoin(3) {
+				t.Fatal("only the current member and its equal sibling should fit")
+			}
+			room = newGangRoom(nodes, membersOf([]*v1.Pod{other, member, sibling}), 2)
+			if room.currentCanJoin(2) || len(room.candidates(1)) != 0 {
+				t.Fatal("the two siblings cannot take the current member's place")
+			}
+		})
+	}
+}
+
+// TestMaxMatchingOneClassCountsTheSlotsTheMatchingFinds holds that the slot
+// count answers the matching when every member asks the same of a node: the
+// same answer as the augmenting-path search on every random room and limit,
+// with no allocation.
+func TestMaxMatchingOneClassCountsTheSlotsTheMatchingFinds(t *testing.T) {
+	rng := rand.New(rand.NewSource(9))
+	for trial := 0; trial < 300; trial++ {
+		nodes, pods := 1+rng.Intn(6), 1+rng.Intn(6)
+		fits := make([]bool, nodes)
+		room := make([]int, nodes)
+		for n := range room {
+			fits[n] = rng.Intn(2) == 0
+			if fits[n] {
+				room[n] = rng.Intn(4)
+			}
+		}
+		r := &gangRoom{
+			members: gangMembers{classes: make([]memberNeed, 1), classOf: make([]int, pods)},
+			nodes:   make([]domainNode, nodes),
+			fits:    fits,
+			room:    room,
+		}
+		for limit := 0; limit <= pods+1; limit++ {
+			if got, want := r.slotsForOneClass(room, limit), r.augmentingMatch(room, limit); got != want {
+				t.Fatalf("trial %d nodes %d pods %d limit %d: slot count %d, matching %d (fits %v room %v)",
+					trial, nodes, pods, limit, got, want, fits, room)
+			}
+		}
+		if allocs := testing.AllocsPerRun(100, func() { r.slotsForOneClass(room, pods) }); allocs != 0 {
+			t.Fatalf("slot count allocates %v times, want none", allocs)
+		}
+	}
+}
+
+func TestGangRoomCountsEveryFittingRequest(t *testing.T) {
+	node := nodeWithRoom()
+	nodes := []domainNode{{info: nodeInfo(node), node: node}}
+	half := memberAsking("2", "4Gi", "10Gi", "4")
+	for _, tc := range []struct {
+		name     string
+		other    *v1.Pod
+		canShare bool
+	}{
+		{"both members fit together", memberAsking("1", "1Gi", "1Gi", "1"), true},
+		{"5 CPUs exceed 4", memberAsking("3", "1Gi", "1Gi", "1"), false},
+		{"9Gi of memory exceeds 8Gi", memberAsking("1", "5Gi", "1Gi", "1"), false},
+		{"21Gi of storage exceeds 20Gi", memberAsking("1", "1Gi", "11Gi", "1"), false},
+		{"9 accelerators exceed 8", memberAsking("1", "1Gi", "1Gi", "5"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, members := range [][]*v1.Pod{{half, tc.other}, {tc.other, half}} {
+				room := newGangRoom(nodes, membersOf(members), 2)
+				if !room.fit(0, 0) || !room.fit(0, 1) {
+					t.Fatal("each member fits on the node alone")
+				}
+				if got := room.currentCanJoin(2); got != tc.canShare {
+					t.Errorf("both members can join = %t, want %t", got, tc.canShare)
+				}
+				if got := room.candidates(1).Has(node.Name); got != tc.canShare {
+					t.Errorf("node offered to the current member = %t, want %t", got, tc.canShare)
+				}
+			}
+		})
 	}
 }

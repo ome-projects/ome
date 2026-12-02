@@ -18,9 +18,11 @@ func TestValidatePlacement_ModeAndAffinityShapes_RejectsWhatTheModeForbids(t *te
 		{name: "local service", placement: `null`},
 		{name: "unconstrained single", placement: `{"mode":"Single"}`},
 		{name: "bounded replacement retries", placement: `{"mode":"Single","replacementTimeout":"5m"}`},
+		{name: "one nanosecond is a valid replacement timeout", placement: `{"mode":"Single","replacementTimeout":"1ns"}`},
 		{name: "zero replacement timeout", placement: `{"mode":"Single","replacementTimeout":"0s"}`, wantError: "replacementTimeout"},
 		{name: "replacement timeout only for Single", placement: `{"mode":"All","replacementTimeout":"5m"}`, wantError: "replacementTimeout"},
 		{name: "unconstrained all", placement: `{"mode":"All"}`},
+		{name: "a split can request one replica", placement: `{"mode":"Split","split":{"replicas":1}}`},
 		{name: "equal split", placement: `{"mode":"Split","split":{"replicas":6}}`},
 		{name: "capacity split", placement: `{"mode":"SplitByCapacity","split":{"replicas":6,"maxPerCluster":{"default":4}},"maxSurge":1}`},
 		{name: "weighted static", placement: `{"mode":"Split","clusterAffinity":[{"weights":{"default":{"min":3}},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-a"]}]}]}`},
@@ -48,6 +50,58 @@ func TestValidatePlacement_ModeAndAffinityShapes_RejectsWhatTheModeForbids(t *te
 			}
 			if err != nil && !strings.Contains(err.Error(), tt.wantError) {
 				t.Fatalf("want %q in %v", tt.wantError, err)
+			}
+		})
+	}
+}
+
+func TestValidatePlacement_NilSpec_IsAdmitted(t *testing.T) {
+	if err := ValidatePlacement(nil); err != nil {
+		t.Fatalf("a nil spec is admitted, got %v", err)
+	}
+}
+
+func TestValidatePlacement_ReportsPlacementErrorsInOrder(t *testing.T) {
+	const sharedRatioSentence = "clusterAffinity weights are allowed only in Split and replace spec.placement.split; remove split"
+	for _, testCase := range []struct {
+		name, spec, want, exact string
+	}{
+		{name: "empty weights in Split are refused as an empty block", spec: `{"engine":{},"placement":{"policy":"ClusterAffinity","mode":"Split","clusterAffinity":[{"weights":{},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-a"]}]}]}}`, want: "weights must set at least one component"},
+		{name: "empty weights outside Split are refused as misplaced", spec: `{"engine":{},"placement":{"policy":"ClusterAffinity","mode":"Single","clusterAffinity":[{"weights":{},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-a"]}]}]}}`, want: "weights is permitted only in Split mode"},
+		{name: "a negative replacement timeout on Single is refused", spec: `{"placement":{"policy":"ClusterAffinity","mode":"Single","replacementTimeout":"-1s"}}`, exact: "spec.placement.replacementTimeout must be positive and is permitted only for Single"},
+		{name: "a zero replacement timeout on All is refused", spec: `{"placement":{"policy":"ClusterAffinity","mode":"All","replacementTimeout":"0s"}}`, want: "replacementTimeout"},
+		{name: "a split block on All is refused", spec: `{"placement":{"policy":"ClusterAffinity","mode":"All","split":{}}}`, exact: "spec.placement.split is permitted only for Split and SplitByCapacity"},
+		{name: "a negative split replica count is refused", spec: `{"placement":{"policy":"ClusterAffinity","mode":"Split","split":{"replicas":-2}}}`, exact: "spec.placement.split.replicas must be positive when specified"},
+		{name: "an engine cap without an engine is rejected", spec: `{"decoder":{},"placement":{"policy":"ClusterAffinity","mode":"Split","split":{"maxPerCluster":{"engine":60}}}}`, exact: "spec.placement.split.maxPerCluster.engine names a component the service does not declare"},
+		{name: "a weight on the second term names its index", spec: `{"engine":{},"placement":{"policy":"ClusterAffinity","mode":"Split","clusterAffinity":[{"weights":{"engine":{"min":2}},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-a"]}]},{"weights":{"decoder":{"min":1}},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-b"]}]}]}}`, exact: "spec.placement.clusterAffinity[1].weights.decoder names a component the service does not declare"},
+		{name: "a zero router minimum is refused when Split divides the routers", spec: `{"engine":{},"router":{"minReplicas":0},"placement":{"policy":"ClusterAffinity","mode":"Split"}}`, want: "set a positive router.minReplicas"},
+		{name: "weights in SplitByCapacity are refused with the shared sentence", spec: `{"engine":{},"placement":{"policy":"ClusterAffinity","mode":"SplitByCapacity","clusterAffinity":[{"weights":{"engine":{"min":2}},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-a"]}]}]}}`, exact: sharedRatioSentence},
+		{name: "a bad policy is reported before a bad mode", spec: `{"placement":{"policy":"Legacy","mode":"Unexpected"}}`, want: "spec.placement.policy must be ClusterAffinity"},
+		{name: "a bad mode is reported before misplaced weights", spec: `{"engine":{},"placement":{"policy":"ClusterAffinity","mode":"Unexpected","split":{"replicas":2},"clusterAffinity":[{"weights":{"engine":{"min":1}},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-a"]}]}]}}`, exact: "spec.placement.mode must explicitly select Single, All, Split, or SplitByCapacity"},
+		{name: "misplaced weights are reported before a missing requirement", spec: `{"engine":{},"placement":{"policy":"ClusterAffinity","mode":"Split","split":{"replicas":2},"clusterAffinity":[{"weights":{"engine":{"min":1}}}]}}`, exact: sharedRatioSentence},
+		{name: "a bad term is reported before a bad split replica count", spec: `{"placement":{"policy":"ClusterAffinity","mode":"Split","split":{"replicas":0},"clusterAffinity":[{}]}}`, want: "term must contain"},
+		{name: "a term failure keeps its path under spec.placement", spec: `{"placement":{"policy":"ClusterAffinity","mode":"Split","clusterAffinity":[{}]}}`, exact: "spec.placement.clusterAffinity[0]: term must contain a label or field requirement"},
+		{name: "a bad split replica count is reported before an undeclared ceiling", spec: `{"engine":{},"placement":{"policy":"ClusterAffinity","mode":"Split","split":{"replicas":0,"maxPerCluster":{"decoder":4}}}}`, want: "split.replicas must be positive"},
+		{name: "a replacement timeout is reported before a split block on All", spec: `{"placement":{"policy":"ClusterAffinity","mode":"All","replacementTimeout":"5m","split":{}}}`, want: "replacementTimeout"},
+		{name: "a bad term is reported before a zero timeout on Single", spec: `{"placement":{"policy":"ClusterAffinity","mode":"Single","replacementTimeout":"0s","clusterAffinity":[{}]}}`, want: "term must contain"},
+		{name: "a decoder cap is reported before a zero router minimum", spec: `{"engine":{},"router":{"minReplicas":0},"placement":{"policy":"ClusterAffinity","mode":"Split","split":{"maxPerCluster":{"decoder":4}}}}`, exact: "spec.placement.split.maxPerCluster.decoder names a component the service does not declare"},
+		{name: "an undeclared weight is reported before a missing router minimum", spec: `{"engine":{},"router":{},"placement":{"policy":"ClusterAffinity","mode":"Split","clusterAffinity":[{"weights":{"default":{"min":2}},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-a"]}]},{"weights":{"decoder":{"min":1}},"matchFields":[{"key":"metadata.name","operator":"In","values":["member-b"]}]}]}}`, want: "weights.decoder names"},
+		{name: "an undeclared router cap is reported before the Split-only router rule", spec: `{"engine":{},"decoder":{},"placement":{"policy":"ClusterAffinity","mode":"SplitByCapacity","split":{"maxPerCluster":{"router":4}}}}`, exact: "spec.placement.split.maxPerCluster.router names a component the service does not declare"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var spec v1beta1.InferenceServiceSpec
+			if err := json.Unmarshal([]byte(testCase.spec), &spec); err != nil {
+				t.Fatal(err)
+			}
+			err := ValidatePlacement(&spec)
+			if err == nil {
+				t.Fatalf("want a refusal, got none")
+			}
+			if testCase.exact != "" && err.Error() != testCase.exact {
+				t.Fatalf("want %q, got %q", testCase.exact, err.Error())
+			}
+			if testCase.exact == "" && !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("want %q in %v", testCase.want, err)
 			}
 		})
 	}
@@ -156,4 +210,18 @@ func TestValidatePlacementModeUpdate_ModeChanges_RejectsEveryChangeNamingBothMod
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestValidatePlacement_PreservesAffinityError(t *testing.T) {
+	spec := &v1beta1.InferenceServiceSpec{
+		Placement: &v1beta1.PlacementSpec{
+			Policy:          v1beta1.PlacementPolicyClusterAffinity,
+			Mode:            v1beta1.PlacementModeSplit,
+			ClusterAffinity: []v1beta1.ClusterAffinityTerm{{}},
+		},
+	}
+	const want = "clusterAffinity[0]: term must contain a label or field requirement"
+	if cause := errors.Unwrap(ValidatePlacement(spec)); cause == nil || cause.Error() != want {
+		t.Fatalf("want cause %q, got %v", want, cause)
+	}
 }

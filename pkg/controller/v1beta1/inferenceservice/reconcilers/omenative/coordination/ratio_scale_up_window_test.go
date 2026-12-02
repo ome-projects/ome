@@ -49,6 +49,7 @@ func mkScaledUpReferenceFixture() (*v1beta1.InferenceService, map[v1beta1.Compon
 // and proceeds once the new Instances serve. A router that lost a serving
 // pod beside the one coming up is short of capacity and is still refilled.
 func TestEvaluateUpdateGate_ScaleUpKeepsTheLockstepHoldOnceTheReferenceFollowsTheSpec(t *testing.T) {
+	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
 	isvc, rows := mkScaledUpReferenceFixture()
 	client := fakeClientForISVCWithInstances(isvc, rows)

@@ -109,6 +109,7 @@ func drivePartnerlessPrefill(t *testing.T, group batchGroupFixture, defaults Gro
 // decoder's one revision serves both prefill versions and the batch pacing
 // stands.
 func TestEvaluateUpdateGate_PartnerlessSideRollsAtItsOwnBudgetWhenNoToleranceIsConfigured(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := workloadtypes.UpdateStrategySurgeThenDrain
 	budgetHold := "surge budget 1 exhausted (current 1, in-flight 0, would become 2)"
@@ -177,6 +178,7 @@ func TestEvaluateUpdateGate_PartnerlessSideRollsAtItsOwnBudgetWhenNoToleranceIsC
 // prefill start beside an open one waits for the prefill's own previous
 // batch to serve, and the five old prefill roll one per batch.
 func TestEvaluateUpdateGate_PartnerlessSideKeepsTheBatchPacingUnderAConfiguredTolerance(t *testing.T) {
+	t.Parallel()
 	eng := v1beta1.EngineComponent
 	surge := workloadtypes.UpdateStrategySurgeThenDrain
 	want := "engine batch 3 waits for engine batch 2 to serve (1 of 2 serving)"

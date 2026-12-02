@@ -772,6 +772,7 @@ func pairingModelRunner() huntModelRunner {
 // on their ordinary rules takes a side below its pairable minimum or
 // leaves the fleet without a pairable pair, and every roll ends.
 func TestPairingGates_EveryProtocolChangeOfTheReferenceShapesEnds(t *testing.T) {
+	t.Parallel()
 	runner := pairingModelRunner()
 	runner.explore(t, pairingModelConfigs(runner.full()))
 }
@@ -825,6 +826,7 @@ func huntPathMoves(path string) []huntMove {
 // the length of the recreate. The test holds that answer, so a gate that
 // charges the step is seen: it flips the second half.
 func TestCheckPairing_APushBackChargesNoStepOfTheTargetCohort(t *testing.T) {
+	t.Parallel()
 	hashes := func(hash string, n int) []string {
 		out := make([]string, n)
 		for i := range out {
@@ -871,6 +873,7 @@ func TestCheckPairing_APushBackChargesNoStepOfTheTargetCohort(t *testing.T) {
 // partition cleared too. The test holds that picture, so a change of the
 // batch step's or the budget's reading of a kept replacement is seen.
 func TestPairingGates_KeptReplacementsWaitOnEachOther(t *testing.T) {
+	t.Parallel()
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	off, _, _, _, _, _ := pairingModelSettings()
 	cfg := outOfPairingOf(pairingModelConfig("minimum", [2]int32{12, 4}, surge, surge, off, 0, repushSecondChange), v1beta1.DecoderComponent, "0")
@@ -966,6 +969,7 @@ func requireHold(t *testing.T, st *huntState, side int, gate v1beta1.RolloutHold
 // waits for its own kept replacement, kept for the engine's Instances on
 // the first protocol. Nothing moves, with every partition cleared too.
 func TestPairingGates_KeptReplacementsWaitOnEachOtherOnTheReferenceShape(t *testing.T) {
+	t.Parallel()
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	_, chart, _, _, _, _ := pairingModelSettings()
 	cfg := pairingModelConfig("second-change", [2]int32{12, 8}, surge, surge, chart, 0, repushSecondChange)
@@ -989,6 +993,7 @@ func TestPairingGates_KeptReplacementsWaitOnEachOtherOnTheReferenceShape(t *test
 // decoder's, which the kept replacement leaves unsettled: the batch step
 // waives a kept replacement for the pairing peer, not for the router.
 func TestPairingGates_AKeptReplacementWaitsOnTheRouterThroughTheBatchStep(t *testing.T) {
+	t.Parallel()
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	off, _, _, _, _, _ := pairingModelSettings()
 	cfg := withRouterMember(pairingModelConfig("router", [2]int32{12, 4}, recreate, surge, off, 0, repushSecondChange), surge)
@@ -1015,6 +1020,7 @@ func TestPairingGates_AKeptReplacementWaitsOnTheRouterThroughTheBatchStep(t *tes
 // engines. The cheapest-step rule sees an engine step the budget cannot
 // open, so it admits nothing.
 func TestPairingGates_ThePairingGatesHoldEachOtherAcrossTheSurgeBudget(t *testing.T) {
+	t.Parallel()
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	_, _, keep, _, _, _ := pairingModelSettings()
 	cfg := withFollower(pairingModelConfig("policy", [2]int32{12, 4}, surge, recreate, keep, 0, repushSecondChange), v1beta1.DecoderComponent)
@@ -1043,6 +1049,7 @@ func TestPairingGates_ThePairingGatesHoldEachOtherAcrossTheSurgeBudget(t *testin
 // change is half done, one Instance of each side on pair-v2 and one on
 // pair-v1, when the operator changes to pair-v3.
 func TestPairingGates_AKeptSurgeAndThePairableMinimumStopARoll(t *testing.T) {
+	t.Parallel()
 	surge, inPlace, recreate := v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategyRecreatePod
 	off, _, _, _, _, _ := pairingModelSettings()
 	for _, tc := range []struct {
@@ -1081,6 +1088,7 @@ func TestPairingGates_AKeptSurgeAndThePairableMinimumStopARoll(t *testing.T) {
 // can come up on pair-v3, the engine's replacement on pair-v3 is kept, and
 // that replacement spends the engine's one surge slot.
 func TestPairingGates_KeptReplacementsWaitOnEachOtherAtTwoBesideOne(t *testing.T) {
+	t.Parallel()
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	off, _, _, _, _, _ := pairingModelSettings()
 	cfg := pairingModelConfig("small", [2]int32{2, 1}, surge, surge, off, 0, repushSecondChange)
@@ -1112,6 +1120,7 @@ func TestPairingGates_KeptReplacementsWaitOnEachOtherAtTwoBesideOne(t *testing.T
 // gate's own count. The test holds that answer, so a gate that reads the
 // leaving side's own minimum is seen: it flips the test.
 func TestEvaluatePairingDrain_AReplacementRemovedAfterAPushBackIsNotChargedToItsOwnSide(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	isvc := pairingISVC("v1")
 	engines := sizedReplica(isvc, eng, v1beta1.UpdateStrategySurgeThenDrain, 12, 3)

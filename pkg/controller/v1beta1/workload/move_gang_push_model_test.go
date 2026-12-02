@@ -285,13 +285,12 @@ func (w *gangWorld) overdueWaitClass(_ *scaleSide, rec workloadtypes.MigrationRe
 	return ""
 }
 
-// failedRecordClass names a request on a gang refused as a single pod
-// that spans nodes while the side has more Instances than it wants: a
-// gang the scale-down is removing is out of the plan, so the move reads
-// its shape as one pod.
+// failedRecordClass names a request on a gang the scale-down is removing
+// while the side has more Instances than it wants: the gang is out of
+// the plan, so the move refuses it naming the scale-down.
 func (w *gangWorld) failedRecordClass(s *scaleSide, rec workloadtypes.MigrationRecord) string {
-	if w.podsPerInstance(s) > 1 && int32(len(w.rows(s))) > s.h.replicas && strings.Contains(rec.Message, "source pods span multiple nodes") {
-		return "move-on-a-gang-the-scale-down-removes-refused-as-spanning-nodes"
+	if w.podsPerInstance(s) > 1 && int32(len(w.rows(s))) > s.h.replicas && s.h.scaleDownRefusedMove(rec) {
+		return "move-on-a-gang-the-scale-down-removes-refused-as-beyond-the-count"
 	}
 	return ""
 }
@@ -1035,13 +1034,14 @@ func gangConfigs(full bool) []gangConfig {
 // gangExpectedClasses are the readings of this file a probe may end
 // with that are not findings, beside the move model's.
 var gangExpectedClasses = map[string]bool{
-	"built-once-since-the-request":                            true,
-	"answered-without-a-build-since-the-request":              true,
-	"rebuilt-off-the-node-and-the-move-closed-satisfied":      true,
-	"second-request-on-the-same-instance-closed-already-left": true,
-	"second-request-on-the-reused-index-closed-already-left":  true,
-	"second-request-moved-the-same-instance-again":            true,
-	"second-request-moved-the-instance-now-at-the-index":      true,
+	"move-on-a-gang-the-scale-down-removes-refused-as-beyond-the-count": true,
+	"built-once-since-the-request":                                      true,
+	"answered-without-a-build-since-the-request":                        true,
+	"rebuilt-off-the-node-and-the-move-closed-satisfied":                true,
+	"second-request-on-the-same-instance-closed-already-left":           true,
+	"second-request-on-the-reused-index-closed-already-left":            true,
+	"second-request-moved-the-same-instance-again":                      true,
+	"second-request-moved-the-instance-now-at-the-index":                true,
 	// After a lost member the gang's repair rebuilds it once at its own
 	// index; that build answers the loss, not the request.
 	"repaired-after-the-loss-off-the-node-and-the-move-closed-satisfied":              true,
@@ -1056,14 +1056,30 @@ var gangExpectedClasses = map[string]bool{
 // known class is reported and does not fail the run; a change of
 // behaviour removes its entry and the lock test that holds the picture.
 var knownGangClasses = map[string]string{
-	"the-next-gang-took-the-requests-index-and-its-node":              "a gang surge frees the index of the gang it replaced, the next gang surge takes that index as the lowest free one, and its members land on the least-loaded nodes, among them the node the request named once the old gang left it; the request closed as already left since the Instance it was filed for runs elsewhere; a request binds the Instance, not the node, and no rule keeps the Component's later builds off a node a request named; whether one should is a choice for the maintainers (held by TestMoveGang_TheRequestsIndexIsReusedByTheNextGangOnTheNodeTheRequestNamed)",
-	"another-instance-landed-on-the-moves-node":                       "the same placement under another index: a gang built after the request closed lands on the node the request named, as the least-loaded node then (the same choice)",
-	"rebuilt-on-the-requests-node-then-moved-again":                   "the roll's recreate or the repair rebuilds a gang with an open move request on the node the request names, the least-loaded node once the old gang left it, and the move then builds the gang again elsewhere: two builds for one request; a rebuild that kept off the node an open request names would make it one",
-	"move-waits-unnamed-while-the-roll-rebuilds-its-gang-in-place":    "a request on a gang the roll is rebuilding in place is deferred without a word until the rebuilt gang is Ready, since an attempt in flight is expected to end by itself; a gang of eight takes as long as its slowest member; it is the wait every source mid-update gets, and nothing names it",
-	"move-waits-unnamed-while-the-repair-rebuilds-its-gang":           "a request on a gang its repair is rebuilding is deferred without a word until the gang is Ready again (the same unnamed wait)",
-	"move-waits-unnamed-behind-the-move-in-flight-on-its-instance":    "a second request on an Instance whose first request is still moving it stands Accepted with no text until the first closes: the pass drives one record per Instance and says nothing on the one behind it: a queued request carries no text",
-	"move-past-its-accept-deadline-while-waiting-for-the-roll":        "a request waiting for the roll's surge replacements keeps the deadline it was accepted with on its record while the clock passes it: the deadline stands still for that wait and is measured again from the first pass with no surge in flight, as the text says",
-	"move-on-a-gang-the-scale-down-removes-refused-as-spanning-nodes": "a request on a gang the scale-down is removing is refused as a single pod whose pods span several nodes: the gang is out of the plan the scale-down built, so the move reads its shape as one pod; the refusal is right, its reason is not",
+	"the-next-gang-took-the-requests-index-and-its-node":           "a gang surge frees the index of the gang it replaced, the next gang surge takes that index as the lowest free one, and its members land on the least-loaded nodes, among them the node the request named once the old gang left it; the request closed as already left since the Instance it was filed for runs elsewhere; a request binds the Instance, not the node, and no rule keeps the Component's later builds off a node a request named; whether one should is a choice for the maintainers (held by TestMoveGang_TheRequestsIndexIsReusedByTheNextGangOnTheNodeTheRequestNamed)",
+	"another-instance-landed-on-the-moves-node":                    "the same placement under another index: a gang built after the request closed lands on the node the request named, as the least-loaded node then (the same choice)",
+	"move-waits-unnamed-while-the-roll-rebuilds-its-gang-in-place": "a request on a gang the roll is rebuilding in place is deferred without a word until the rebuilt gang is Ready, since an attempt in flight is expected to end by itself; a gang of eight takes as long as its slowest member; it is the wait every source mid-update gets, and nothing names it",
+	"move-waits-unnamed-while-the-repair-rebuilds-its-gang":        "a request on a gang its repair is rebuilding is deferred without a word until the gang is Ready again (the same unnamed wait)",
+	"move-waits-unnamed-behind-the-move-in-flight-on-its-instance": "a second request on an Instance whose first request is still moving it stands Accepted with no text until the first closes: the pass drives one record per Instance and says nothing on the one behind it: a queued request carries no text",
+	"move-past-its-accept-deadline-while-waiting-for-the-roll":     "a request waiting for the roll's surge replacements keeps the deadline it was accepted with on its record while the clock passes it: the deadline stands still for that wait and is measured again from the first pass with no surge in flight, as the text says",
+}
+
+// A failure message alone cannot show which copy the scale-down removed.
+func TestMoveGang_ARefusalForAKeptCopyIsUnexpected(t *testing.T) {
+	cfg := gangConfig{moveConfig: moveConfig{scaleConfig: scaleConfig{shape: scaleShape{3, 0, 8}}}}
+	w := newGangWorld(t, cfg)
+	w.reachIdle()
+	s := w.sides[0]
+	w.setReplicas(s, 2)
+	w.tick()
+	uuid := w.fileMoveRequest(s, 0)
+	rec := *s.h.migration(uuid)
+	rec.Phase = workloadtypes.MigrationPhaseFailed
+	rec.Message = "source Instance 0 is beyond the Component's count of 2; the scale-down removes it"
+	w.readCompletion(s, rec)
+	if w.counts["move-failed"] != 1 {
+		t.Fatalf("expected one unexpected refusal for a kept copy, got %v", sortedFindingClasses(w.findings))
+	}
 }
 
 // gangKnownClasses are every known class a run reads against: the
@@ -1306,6 +1322,92 @@ func TestMoveGang_TheRollsSurgesAndTheMoveNeverClaimOneIndex(t *testing.T) {
 	}
 }
 
+// During a roll from three gangs to two, a move on the departing gang names the scale-down.
+// Both surviving gangs finish with eight pods on the new version.
+func TestMoveGang_ARequestOnAGangTheScaleDownRemovesIsRefusedNamingTheScaleDown(t *testing.T) {
+	cfg := gangConfig{moveConfig: moveConfig{scaleConfig: scaleConfig{shape: scaleShape{3, 0, 8}, settings: scaleSettings{prefill: workloadtypes.UpdateStrategyRecreatePod}}}}
+	w := newGangWorld(t, cfg)
+	w.reachIdle()
+	snap := w.momentSnapshots(false)[whenRotating]
+	if snap == nil {
+		t.Fatalf("the roll never reached its rotating moment")
+	}
+	w.startProbe(snap)
+	s := w.sides[0]
+	w.setReplicas(s, 2)
+	uuid := w.fileMoveRequest(s, 2)
+	w.gside, w.source = s, 2
+	w.identity = w.identityOf(s, 2)
+	w.fromNode = w.request.fromNode
+	for _, pod := range s.h.podsOf(2) {
+		w.podsAtRequest[pod.UID] = true
+	}
+	settled := w.playOut()
+	w.finishProbe(settled)
+	rec := s.h.migration(uuid)
+	if rec == nil || rec.Phase != workloadtypes.MigrationPhaseFailed {
+		t.Fatalf("the move should close Failed; got %v; picture: %s", rec, w.picture())
+	}
+	if want := "Instance 2 is an extra copy beyond the Component's count of 2. Let the scale-down remove it."; rec.Message != want {
+		t.Errorf("the refusal should name the scale-down; got %q, want %q", rec.Message, want)
+	}
+	if rec.SurgeInstance != nil {
+		t.Errorf("a refused move must not build a replacement; record=%+v", *rec)
+	}
+	if n := w.eventsNaming(w.request, workloadtypes.EventReasonMigrationRequestRejected); n != 1 {
+		t.Errorf("one event should say the move was refused; got %d", n)
+	}
+	if n := w.eventsNaming(w.request, workloadtypes.EventReasonMigrationFromNodeMismatch); n != 0 {
+		t.Errorf("no event should blame the nodes; got %d", n)
+	}
+	if n := w.counts["move-on-a-gang-the-scale-down-removes-refused-as-beyond-the-count"]; n != 1 {
+		t.Errorf("the model should read the refusal once; classes %v", sortedFindingClasses(w.findings))
+	}
+	if !settled || !w.complete() {
+		t.Fatalf("the roll and the scale-down should finish around the refusal; picture: %s", w.picture())
+	}
+	rows := w.rows(s)
+	if len(rows) != 2 {
+		t.Fatalf("two gangs should stand after the scale-down; got %d; picture: %s", len(rows), w.picture())
+	}
+	for _, r := range rows {
+		if r.Phase != workloadtypes.InstancePhaseReady {
+			t.Errorf("gang %d should stand Ready; it reads %v", r.Index, r.Phase)
+		}
+		if live := len(s.h.podsOf(r.Index)); live != 8 {
+			t.Errorf("gang %d should be whole with 8 pods; it has %d", r.Index, live)
+		}
+	}
+}
+
+// The scale-down can keep the two higher-numbered gangs when the first gang is on a cordoned node.
+func TestMoveGang_TheScaleDownCanRemoveTheLowestIndex(t *testing.T) {
+	cfg := gangConfig{moveConfig: moveConfig{scaleConfig: scaleConfig{shape: scaleShape{3, 0, 8}, settings: scaleSettings{prefill: workloadtypes.UpdateStrategyRecreatePod}}}}
+	w := newGangWorld(t, cfg)
+	w.reachIdle()
+	snap := w.momentSnapshots(false)[whenRotating]
+	if snap == nil {
+		t.Fatal("the roll did not start")
+	}
+	w.startProbe(snap)
+	s := w.sides[0]
+	for _, pod := range s.h.podsOf(0) {
+		if query.RoutedRunner(pod) {
+			s.h.cordonNode(pod.Spec.NodeName)
+		}
+	}
+	w.setReplicas(s, 2)
+	uuid := w.fileMoveRequest(s, 0)
+	w.tick()
+	rec := s.h.migration(uuid)
+	if rec == nil || rec.Phase != workloadtypes.MigrationPhaseFailed || rec.SurgeAllocated() {
+		t.Fatalf("expected the move to end without a replacement, got %+v", rec)
+	}
+	if want := "Instance 0 is an extra copy beyond the Component's count of 2. Let the scale-down remove it."; rec.Message != want {
+		t.Errorf("move says %q, want %q", rec.Message, want)
+	}
+}
+
 // TestMoveGang_ARequestOnAGangTheRollRebuildsInPlaceWaitsUnnamedUntilItIsReady
 // holds the current picture on eight gangs of eight under RecreatePod:
 // while the roll rotates the operator asks the gang the roll is rebuilding
@@ -1395,18 +1497,26 @@ func (w *gangWorld) uncordonEveryNode(s *scaleSide) {
 	w.path = append(w.path, "every cordon is removed")
 }
 
-// TestMoveGang_ARequestThatFollowedItsGangMeasuresItsWindowFromTheRollsRelease
-// holds the deadline on two gangs of two under a surge of one, in a
-// cluster with room only on the nodes the gangs hold. Version 2 is
-// pushed; the roll's copy of gang 0 comes up on the nodes gang 0 holds,
-// its leader on gang 0's leader's node, and the operator asks gang 0 off
-// that node while the copy comes up. The record names the roll as what
-// it waits for and says its window will run from the roll's release. The
-// copy serves, the old gang leaves, and the record follows the Instance
-// to the copy's index and keeps its wait's word; the room is then opened
-// again. On the first pass with no surge in flight the Instance still
-// sits on the node, so the move starts with its whole window, measured
-// from that pass.
+func (w *gangWorld) waitForCopyOnLeaderNode(s *scaleSide, source int32) {
+	w.t.Helper()
+	node := s.h.podOf(source, workloadtypes.RunnerLeader).Spec.NodeName
+	for range moveSettleTicks {
+		w.tick()
+		row := s.h.instance(source)
+		if row == nil || row.Operation == nil || row.Operation.SurgeIndex == nil {
+			continue
+		}
+		for _, pod := range s.h.podsOf(*row.Operation.SurgeIndex) {
+			if query.RoutedRunner(pod) && pod.Spec.NodeName != "" && pod.Spec.NodeName == node {
+				return
+			}
+		}
+	}
+	w.t.Fatalf("the rollout did not place the copy of gang %d's leader on %q", source, node)
+}
+
+// The copy's leader already occupies the requested node when the operator files the move.
+// The request follows the gang and gets its full timeout when the rollout releases it.
 func TestMoveGang_ARequestThatFollowedItsGangMeasuresItsWindowFromTheRollsRelease(t *testing.T) {
 	cfg := gangConfig{moveConfig: moveConfig{scaleConfig: scaleConfig{shape: scaleShape{2, 0, 2}, settings: scaleSettings{prefill: workloadtypes.UpdateStrategySurgeThenDrain, budget: "1"}}}}
 	w := newGangWorld(t, cfg)
@@ -1419,7 +1529,7 @@ func TestMoveGang_ARequestThatFollowedItsGangMeasuresItsWindowFromTheRollsReleas
 	}
 	w.cordonEveryNodeBut(s, held...)
 	w.push(fixedImage)
-	w.tick()
+	w.waitForCopyOnLeaderNode(s, 0)
 	if !w.land(gangProbe{moment: whenSettling, verb: gangRequest, side: 0, target: gangOpen}) {
 		t.Fatalf("the roll should be surging a gang; picture: %s", w.picture())
 	}

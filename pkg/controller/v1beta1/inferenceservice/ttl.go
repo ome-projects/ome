@@ -22,16 +22,15 @@ const ttlExpiredReason = "TTLExpired"
 // can hold: a Duration counts nanoseconds in an int64.
 const maxTTLSeconds = math.MaxInt64 / int64(time.Second)
 
-// ttlRemaining reports how long until the InferenceService's
-// spec.ttlSecondsAfterCreation passes; a value <= 0 means it already has.
-// ok is false when no TTL applies: none is set, or it is longer than
-// maxTTLSeconds, a time no Duration can count, so it never passes.
+// ttlRemaining reports the time until expiry for a service with a creation
+// timestamp and a positive TTL that fits in a Duration. When ok is true,
+// zero or less means the service has reached its deadline.
 func ttlRemaining(isvc *v1beta1.InferenceService, now time.Time) (remaining time.Duration, ok bool) {
 	ttl := isvc.Spec.TTLSecondsAfterCreation
 	if ttl == nil || isvc.CreationTimestamp.IsZero() {
 		return 0, false
 	}
-	if *ttl > maxTTLSeconds {
+	if *ttl <= 0 || *ttl > maxTTLSeconds {
 		return 0, false
 	}
 	// A TTL from 1, the least the schema admits, to maxTTLSeconds fits a
@@ -57,15 +56,13 @@ func requeueBy(result ctrl.Result, err error, after time.Duration) ctrl.Result {
 	return result
 }
 
-// deleteExpired deletes an InferenceService whose
-// spec.ttlSecondsAfterCreation has passed. Background propagation lets
-// garbage collection remove what it owns, and the UID precondition keeps a
-// recreated object with the same name from being deleted in its place.
+// deleteExpired deletes the service only if it still matches the object the
+// controller read. An edit or recreation makes the API refuse the deletion.
+// Garbage collection removes the objects a deleted service owns.
 func (r *InferenceServiceReconciler) deleteExpired(ctx context.Context, isvc *v1beta1.InferenceService) error {
-	uid := isvc.UID
 	err := r.Delete(ctx, isvc,
 		client.PropagationPolicy(metav1.DeletePropagationBackground),
-		client.Preconditions{UID: &uid},
+		client.Preconditions{UID: &isvc.UID, ResourceVersion: &isvc.ResourceVersion},
 	)
 	if apierrors.IsNotFound(err) {
 		return nil

@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,49 @@ func TestSplitEventKeySeparatesTheVariant(t *testing.T) {
 	}
 }
 
+func TestParseRejectsAnUnknownRestartPolicy(t *testing.T) {
+	initial := func(policy string) string {
+		return `scenario: policy-word
+arrows: [T-empty-create]
+initial:
+  spec:
+    replicas: 1
+    image: registry.example.com/runtime:v1
+    restartPolicy: ` + policy + `
+timeline:
+  - tick: 1
+`
+	}
+	edit := func(policy string) string {
+		return minimalScenario + "    events:\n      - spec.policyTuning[restartPolicy]: {value: " + policy + "}\n"
+	}
+	for _, word := range []string{"RecreateInstance", "none"} {
+		checkRestartPolicyError(t, initial(word), "policy-word: initial.spec.restartPolicy", word)
+		checkRestartPolicyError(t, edit(word), "minimal tick 1: spec.policyTuning[restartPolicy]", word)
+	}
+	for _, word := range []string{"None", "RecreateInstanceOnPodRestart"} {
+		if _, err := Parse([]byte(initial(word)), Vocabulary{}); err != nil {
+			t.Errorf("initial restartPolicy %q must parse: %v", word, err)
+		}
+		if _, err := Parse([]byte(edit(word)), Vocabulary{}); err != nil {
+			t.Errorf("policy edit to %q must parse: %v", word, err)
+		}
+	}
+}
+
+func checkRestartPolicyError(t *testing.T, data, field, word string) {
+	t.Helper()
+	_, err := Parse([]byte(data), Vocabulary{})
+	if err == nil {
+		t.Fatalf("loaded %s with unknown policy %q", field, word)
+	}
+	for _, want := range []string{field, strconv.Quote(word), "None", "RecreateInstanceOnPodRestart"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("expected %q in the error, got %v", want, err)
+		}
+	}
+}
+
 func TestParseDurationNamesTheFieldItRejected(t *testing.T) {
 	if d, err := ParseDuration("grace", ""); err != nil || d != 0 {
 		t.Fatalf("an empty duration is zero: got (%v, %v)", d, err)
@@ -68,5 +112,21 @@ func TestPodRefRunnerNameDefaults(t *testing.T) {
 	}
 	if got := (PodRef{Runner: "worker"}).RunnerName(); got != "worker" {
 		t.Errorf("named runner: got %q want %q", got, "worker")
+	}
+}
+
+func TestParseRequiresAValueForRestartPolicyEdits(t *testing.T) {
+	for _, body := range []string{"RecreateInstance", `{value: ""}`, "{}"} {
+		data := minimalScenario + "  - tick: 2\n    events:\n      - spec.policyTuning[restartPolicy]: " + body + "\n"
+		_, err := Parse([]byte(data), Vocabulary{})
+		if err == nil {
+			t.Errorf("loaded a restart policy edit without a value field set: %s", body)
+			continue
+		}
+		for _, want := range []string{"minimal tick 2", "spec.policyTuning[restartPolicy]", "value", "None", "RecreateInstanceOnPodRestart"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("edit %s: expected %q in the error, got %v", body, want, err)
+			}
+		}
 	}
 }

@@ -28,7 +28,7 @@ func RenderRouter(ctx context.Context, p *Piece, service *v1beta1.InferenceServi
 	if err != nil {
 		return Rendered{}, err
 	}
-	t := Templates{ObjectMeta: meta, Primary: primary}
+	t := Templates{ObjectMeta: meta, Primary: primary, PodOnlyAnnotationPrefixes: p.InferenceServiceConfig.PodOnlyPrefixes()}
 	return Rendered{Templates: t, ComponentExt: &spec.ComponentExtensionSpec}, nil
 }
 

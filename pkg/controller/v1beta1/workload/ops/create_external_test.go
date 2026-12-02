@@ -1483,15 +1483,18 @@ func (r *batchMutationRecorder) apply(_ context.Context, mutations []workload.In
 	return nil
 }
 
-// These batch fixtures have no retry blocks. Their combined status writer
-// accepts a named version only when the retry-block update changes nothing.
+// These fixtures have no retry blocks. Check the empty block after the
+// instance updates supply their versions and start times.
 func enableVersionedBatchWrites(input *workload.ReconcileInput) {
 	input.ApplyInstanceMutationsWithRetryBlock = func(ctx context.Context, mutations []workload.InstanceMutation, rev string, mutate func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+		if err := input.ApplyInstanceMutations(ctx, mutations); err != nil {
+			return err
+		}
 		block := workload.RetryBlock{TargetRevision: rev}
 		if mutate != nil && mutate(&block) != workload.RetryBlockUnchanged {
 			return fmt.Errorf("batch fixture cannot persist a retry block for %s", rev)
 		}
-		return input.ApplyInstanceMutations(ctx, mutations)
+		return nil
 	}
 }
 
@@ -1888,8 +1891,10 @@ func TestCreate_BatchedAtomicRetryBlockFailureCreatesNoStatusOrPods(t *testing.T
 	var attemptedBatch []int32
 	input.ApplyInstanceMutationsWithRetryBlock = func(_ context.Context, mutations []workload.InstanceMutation, revision string, mutate func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
 		retryCalls++
+		// The writer evaluates both changes before the combined write fails.
 		for _, mutation := range mutations {
 			attemptedBatch = append(attemptedBatch, mutation.Index)
+			mutation.Mutate(&workload.InstanceStatus{Index: mutation.Index})
 		}
 		block := workload.FindRetryBlock(input.ObservedState.RetryBlocks, revision)
 		if block == nil {
@@ -2009,6 +2014,11 @@ func TestCreate_BatchedAtomicCreatingFailureDoesNotBlockReadyInstances(t *testin
 	input.ApplyInstanceMutationsWithRetryBlock = func(ctx context.Context, mutations []workload.InstanceMutation, _ string, mutate func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
 		if mutate == nil {
 			return recorder.apply(ctx, mutations)
+		}
+		for _, mutation := range mutations {
+			row := recorder.statuses[mutation.Index]
+			row.Index = mutation.Index
+			mutation.Mutate(&row)
 		}
 		block := workload.RetryBlock{TargetRevision: target.Name, State: workload.RetryBlockBackoff}
 		if got := mutate(&block); got != workload.RetryBlockPersist {
@@ -5470,5 +5480,161 @@ func TestCreateCommittedIndices_LeavesAShortGangUnderThePause(t *testing.T) {
 	}
 	if s := findInstanceStatusOnIR(c, isvc, workload.ComponentEngine, 0); s == nil || s.Phase != v1beta1.OMENativeInstanceReady || s.Operation != nil {
 		t.Fatalf("the short gang must stay Ready under the pause, got %+v", s)
+	}
+}
+
+// The first instance still serves the previous version while the second waits for its first successful start.
+func createAfterFirstAttemptLost(t *testing.T, stopped, held bool) (*v1beta1.OMENativeInstanceStatus, *appsv1.ControllerRevision, []corev1.Pod) {
+	t.Helper()
+	resetExpectations(t)
+	isvc := minimalISVC("example-model", "namespace-a", 2)
+	target := fixtureRevision(t, isvc)
+	peer := v1beta1.OMENativeInstanceStatus{
+		Index: 0, Incarnation: 3, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: isvc.Name + "-engine-prior",
+	}
+	failed := v1beta1.OMENativeInstanceStatus{Index: 1, Incarnation: 2, Phase: v1beta1.OMENativeInstanceFailed}
+	if stopped {
+		failed.Operation = &v1beta1.InstanceOperation{
+			ID: "update-1", Type: v1beta1.InstanceOperationUpdate, Step: workload.UpdateStepParked, TargetRevision: target.Name,
+		}
+	}
+	peerPod := promotablePodForInstance(isvc, 0)
+	peerPod.Labels[query.LabelRevisionHash] = "prior"
+	peerPod.Labels[query.LabelInstanceIncarnation] = "3"
+	peerPod.Status.Phase = corev1.PodRunning
+	peerPod.Spec.Containers[0].Image = "registry.example.com/runtime:prior"
+	c := newFakeClient(t, isvc, seedInstanceStatuses(isvc, peer, failed), peerPod)
+	input := buildTestInput(isvc, c, workload.ComponentEngine)
+	if held {
+		input.ObservedState.RetryBlocks = []workload.RetryBlock{{TargetRevision: target.Name, State: workload.RetryBlockHeld}}
+	}
+	plan := buildPlanSinglePodEngine(2)
+	plan.Instances[0].Incarnation = peer.Incarnation
+	plan.Instances[1].Incarnation = failed.Incarnation
+	if _, err := ops.CreateFreshIndices(t.Context(), workload.Deps{Client: c}, input, plan, target); err != nil {
+		t.Fatal(err)
+	}
+	if got := findInstanceStatusOnIR(c, isvc, workload.ComponentEngine, 0); !reflect.DeepEqual(got, &peer) {
+		t.Fatalf("serving peer changed: got %+v, want %+v", got, peer)
+	}
+	pods := &corev1.PodList{}
+	if err := c.List(t.Context(), pods, client.InNamespace(isvc.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	foundPeer := false
+	for _, pod := range pods.Items {
+		if pod.UID == peerPod.UID && pod.Name == peerPod.Name && pod.Labels[query.LabelRevisionHash] == "prior" &&
+			query.PodSetReadyAndServing([]*corev1.Pod{&pod}, 1) {
+			foundPeer = true
+		}
+	}
+	if !foundPeer {
+		t.Fatal("the original serving pod of instance 0 is missing")
+	}
+	row := findInstanceStatusOnIR(c, isvc, workload.ComponentEngine, 1)
+	if row == nil || row.Incarnation != failed.Incarnation || row.RunningRevision != "" {
+		t.Fatalf("expected instance 1 to keep its attempt number and have no running revision, got %+v", row)
+	}
+	return row, target, pods.Items
+}
+
+func TestCreateFreshIndices_RebuildsAFailedRowThatRecordsNoRunningRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{{"first attempt", false}, {"stopped update", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, target, pods := createAfterFirstAttemptLost(t, tc.stopped, false)
+			if row.Phase != v1beta1.OMENativeInstanceCreating || row.Operation == nil ||
+				row.Operation.Type != v1beta1.InstanceOperationCreate || row.Operation.TargetRevision != target.Name {
+				t.Fatalf("expected a create on %s, got %+v", target.Name, row)
+			}
+			if len(pods) != 2 {
+				t.Fatalf("expected the serving pod and one replacement, got %d pods", len(pods))
+			}
+			for _, pod := range pods {
+				if pod.Name != "example-model-engine-1-default-0" {
+					continue
+				}
+				if pod.Labels[query.LabelRevisionHash] != testRevisionHash || pod.Labels[query.LabelInstanceIncarnation] != "2" {
+					t.Fatalf("replacement has the wrong revision or attempt number in its labels: %v", pod.Labels)
+				}
+				if want := fixtureTemplate().Containers[0].Image; len(pod.Spec.Containers) != 1 || pod.Spec.Containers[0].Image != want {
+					t.Fatalf("replacement must run %s, got containers %v", want, pod.Spec.Containers)
+				}
+				return
+			}
+			t.Fatal("instance 1 has no replacement pod")
+		})
+	}
+}
+
+func TestCreateFreshIndices_FailedRowWithNoRunningRevisionWaitsOnAHeldRecord(t *testing.T) {
+	row, _, pods := createAfterFirstAttemptLost(t, false, true)
+	if row.Phase != v1beta1.OMENativeInstanceFailed || row.Operation != nil {
+		t.Fatalf("the retry is held, expected instance 1 to stay Failed, got %+v", row)
+	}
+	if len(pods) != 1 || pods[0].Name != "example-model-engine-0-default-0" {
+		t.Fatalf("the serving peer should have the only pod, got %v", pods)
+	}
+}
+
+func TestCreateFreshIndices_OneStartPerRevisionRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		state       workload.RetryBlockState
+		want        int
+		servedIndex int32
+	}{
+		{name: "no retry record", want: 2},
+		{name: "the retry is due", state: workload.RetryBlockBackoff, want: 1},
+		{name: "the authorized attempt is gone", state: workload.RetryBlockRetryInProgress, want: 1},
+		{name: "due retry after instance 1 served", state: workload.RetryBlockBackoff, want: 1, servedIndex: 1},
+		{name: "due retry after instance 2 served", state: workload.RetryBlockBackoff, want: 1, servedIndex: 2},
+		{name: "lost retry after instance 1 served", state: workload.RetryBlockRetryInProgress, want: 1, servedIndex: 1},
+		{name: "lost retry after instance 2 served", state: workload.RetryBlockRetryInProgress, want: 1, servedIndex: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetExpectations(t)
+			isvc := minimalISVC("example-model", "namespace-a", 3)
+			revision := fixtureRevision(t, isvc)
+			peer := v1beta1.OMENativeInstanceStatus{Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: isvc.Name + "-engine-prior"}
+			first := v1beta1.OMENativeInstanceStatus{Index: 1, Incarnation: 1, Phase: v1beta1.OMENativeInstanceFailed}
+			second := first
+			second.Index = 2
+			switch tc.servedIndex {
+			case first.Index:
+				first.RunningRevision = revision.Name
+			case second.Index:
+				second.RunningRevision = revision.Name
+			}
+			peerPod := promotablePodForInstance(isvc, 0)
+			peerPod.Labels[query.LabelRevisionHash] = "prior"
+			c := newFakeClient(t, isvc, seedInstanceStatuses(isvc, peer, first, second), peerPod)
+			input := buildTestInput(isvc, c, workload.ComponentEngine)
+			if tc.state != "" {
+				due := metav1.NewTime(input.Now())
+				input.ObservedState.RetryBlocks = []workload.RetryBlock{{
+					TargetRevision: revision.Name, State: tc.state, NextRetryAt: &due, AttemptsStarted: 1,
+				}}
+			}
+			if _, err := ops.CreateFreshIndices(t.Context(), workload.Deps{Client: c}, input, buildPlanSinglePodEngine(3), revision); err != nil {
+				t.Fatal(err)
+			}
+			pods := &corev1.PodList{}
+			if err := c.List(t.Context(), pods, client.InNamespace(isvc.Namespace)); err != nil {
+				t.Fatal(err)
+			}
+			opened := 0
+			for _, idx := range []int32{1, 2} {
+				row := findInstanceStatusOnIR(c, isvc, workload.ComponentEngine, idx)
+				if row != nil && row.Operation != nil && row.Operation.Type == v1beta1.InstanceOperationCreate && row.Operation.TargetRevision == revision.Name {
+					opened++
+				}
+			}
+			if opened != tc.want || len(pods.Items) != 1+tc.want {
+				t.Errorf("two failed instances requested a start: opened %d creates, found %d pods including the peer, want %d creates and %d pods", opened, len(pods.Items), tc.want, 1+tc.want)
+			}
+		})
 	}
 }

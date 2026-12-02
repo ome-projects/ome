@@ -35,6 +35,27 @@ func TestCreatingMutation_ClaimsOnceAndPinsAnUnpinnedAttempt(t *testing.T) {
 	}
 }
 
+func TestCreateRetryFromStarts_AMatchingGangCanClaimTheRetry(t *testing.T) {
+	due := metav1.NewTime(time.Unix(120, 0).UTC())
+	mutations := []types.InstanceMutation{
+		CreatingMutation(0, 1, time.Minute, "version-1", due),
+		CreatingMutation(1, 1, time.Minute, "version-1", due),
+	}
+	claim, matching := CreateRetryFromStarts(mutations, "version-1")
+	other := types.InstanceStatus{Index: 0, Incarnation: 1, Phase: types.InstancePhaseCreating,
+		Operation: &types.InstanceOperation{Type: types.InstanceOperationCreate, TargetRevision: "version-2", StartedAt: due},
+	}
+	mutations[0].Mutate(&other)
+	mutations[1].Mutate(&types.InstanceStatus{Index: 1})
+	if matching[0] || !matching[1] {
+		t.Fatalf("the second gang alone runs version 1, got %v", matching)
+	}
+	block := types.RetryBlock{TargetRevision: "version-1", State: types.RetryBlockBackoff, NextRetryAt: &due}
+	if got := claim(&block); got != types.RetryBlockPersist || block.State != types.RetryBlockRetryInProgress {
+		t.Fatalf("a gang started on version 1 at its retry time, got %v and %s", got, block.State)
+	}
+}
+
 // The live promote enters Ready once, records the revision, clears the
 // attempt and the target revision it was for, and leaves a settled Ready row
 // alone: a second promote of the same revision changes nothing and keeps the

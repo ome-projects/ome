@@ -80,7 +80,7 @@ func TestAppendOverlayVolumeMounts(t *testing.T) {
 		perNodeOverlay("foo-pernode", "/mnt/models/foo"),
 	}
 	c := &corev1.Container{}
-	render.AppendOverlayVolumeMounts(nil, overlays, c)
+	assert.NoError(t, render.AppendOverlayVolumeMounts(&render.Piece{InferenceServiceConfig: testModelPathsConfig(t)}, overlays, c))
 
 	assert.Len(t, c.VolumeMounts, 2, "Sharded contributes no mount")
 
@@ -106,7 +106,7 @@ func TestAppendOverlayEnvVars(t *testing.T) {
 		skippedOverlay("foo-gone", "not found"),
 	}
 	c := &corev1.Container{}
-	render.AppendOverlayEnvVars(nil, overlays, c)
+	assert.NoError(t, render.AppendOverlayEnvVars(&render.Piece{InferenceServiceConfig: testModelPathsConfig(t)}, overlays, c))
 
 	envs := map[string]string{}
 	for _, e := range c.Env {
@@ -149,7 +149,7 @@ func TestMountedOverlaySummary(t *testing.T) {
 		shardedOverlay("foo-sharded", "s3://bucket/tree"),
 		skippedOverlay("foo-gone", "not found"),
 	}
-	got := MountedOverlaySummary(overlays)
+	got := MountedOverlaySummary("/opt/ml/model-overlays", overlays)
 	assert.Len(t, got, 2, "skipped overlays excluded from MountedOverlays")
 
 	byName := map[string]v1beta1.MountedOverlay{}
@@ -185,9 +185,10 @@ func TestAppendOverlayEnvVars_PreservesExisting(t *testing.T) {
 	c := &corev1.Container{
 		Env: []corev1.EnvVar{{Name: "OVERLAY_FOO_MODEL_PATH", Value: "user-set"}},
 	}
-	render.AppendOverlayEnvVars(nil, []isvcutils.ResolvedOverlay{
+	err := render.AppendOverlayEnvVars(&render.Piece{InferenceServiceConfig: testModelPathsConfig(t)}, []isvcutils.ResolvedOverlay{
 		pvcOverlay("foo", "ns", "pvc", "p"),
 	}, c)
+	assert.NoError(t, err)
 	var got string
 	for _, e := range c.Env {
 		if e.Name == "OVERLAY_FOO_MODEL_PATH" {

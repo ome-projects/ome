@@ -69,8 +69,13 @@ func (r *GatewayAddressResolver) Resolve(ctx context.Context, isvc *v1beta1.Infe
 	if err := remote.Get(ctx, gwKey, gateway); err != nil {
 		return nil, fmt.Errorf("read serving Gateway %s/%s on cluster %q: %w", gwKey.Namespace, gwKey.Name, cluster.Cluster, err)
 	}
-	addresses := ipAddressesOf(gateway.Status.Addresses)
+	addresses, zoned := ipAddressesOf(gateway.Status.Addresses)
 	if len(addresses) == 0 {
+		if zoned.IsValid() {
+			return nil, fmt.Errorf("serving Gateway %s/%s on cluster %q has no usable IP address. "+
+				"Address %q is tied to one network interface. Configure the Gateway to advertise an address reachable from the global Gateway",
+				gwKey.Namespace, gwKey.Name, cluster.Cluster, zoned)
+		}
 		return nil, fmt.Errorf("serving Gateway %s/%s on cluster %q has no IP status addresses", gwKey.Namespace, gwKey.Name, cluster.Cluster)
 	}
 	return addresses, nil
@@ -102,10 +107,11 @@ func servingGatewayKey(route *gatewayapiv1.HTTPRoute, cluster ServingCluster) (t
 	return types.NamespacedName{Namespace: gwNamespace, Name: string(parent.Name)}, nil
 }
 
-// ipAddressesOf keeps the status addresses of the IP type (or of no type)
-// that parse as an address, in canonical form, each once, ordered by family
-// and then by address.
-func ipAddressesOf(statusAddresses []gatewayapiv1.GatewayStatusAddress) []BackendAddress {
+// ipAddressesOf returns each unzoned IP address once, ordered by family and address.
+// It also returns one address with a zone, if present, so the caller can explain
+// why the Gateway has no usable address.
+func ipAddressesOf(statusAddresses []gatewayapiv1.GatewayStatusAddress) ([]BackendAddress, netip.Addr) {
+	var zoned netip.Addr
 	addresses := make([]BackendAddress, 0, len(statusAddresses))
 	seen := make(map[BackendAddress]struct{}, len(statusAddresses))
 	for _, statusAddress := range statusAddresses {
@@ -114,6 +120,10 @@ func ipAddressesOf(statusAddresses []gatewayapiv1.GatewayStatusAddress) []Backen
 		}
 		addr, err := netip.ParseAddr(strings.TrimSpace(statusAddress.Value))
 		if err != nil {
+			continue
+		}
+		if addr.Zone() != "" {
+			zoned = addr
 			continue
 		}
 		addressType := discoveryv1.AddressTypeIPv6
@@ -133,40 +143,51 @@ func ipAddressesOf(statusAddresses []gatewayapiv1.GatewayStatusAddress) []Backen
 		}
 		return addresses[i].Address < addresses[j].Address
 	})
-	return addresses
+	return addresses, zoned
 }
 
-// gatewayParentForHost selects the generated route's parent Gateway for a
-// backend hostname. OME's workload-cluster HTTPRoute builder emits hostnames
-// and parentRefs in matching order. A single parent is unambiguous regardless
-// of the number of hostnames.
+// A generated route either shares one Gateway across published hostnames
+// or pairs each hostname with the parent at the same position.
 func gatewayParentForHost(route *gatewayapiv1.HTTPRoute, host string) (gatewayapiv1.ParentReference, error) {
-	if len(route.Spec.ParentRefs) == 0 {
+	parents := route.Spec.ParentRefs
+	if len(parents) == 0 {
 		return gatewayapiv1.ParentReference{}, fmt.Errorf("HTTPRoute %s/%s has no parentRefs", route.Namespace, route.Name)
 	}
-	hostIndexes := make([]int, 0, 1)
-	want := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	for i, candidate := range route.Spec.Hostnames {
-		got := strings.TrimSuffix(strings.ToLower(string(candidate)), ".")
-		if got == want {
-			hostIndexes = append(hostIndexes, i)
-		}
-	}
-	if len(hostIndexes) == 0 {
+	index, matches := matchingRouteHostnames(route.Spec.Hostnames, host)
+	switch {
+	case matches == 0:
 		return gatewayapiv1.ParentReference{}, fmt.Errorf("HTTPRoute %s/%s does not publish hostname %q", route.Namespace, route.Name, host)
+	case len(parents) == 1:
+		return checkedGatewayParent(parents[0])
+	case len(parents) != len(route.Spec.Hostnames):
+		return gatewayapiv1.ParentReference{}, fmt.Errorf("HTTPRoute %s/%s has %d parentRefs and %d hostnames; backend parent is ambiguous",
+			route.Namespace, route.Name, len(parents), len(route.Spec.Hostnames))
+	case matches > 1:
+		return gatewayapiv1.ParentReference{}, fmt.Errorf("HTTPRoute %s/%s publishes hostname %q for multiple parents", route.Namespace, route.Name, host)
 	}
+	return checkedGatewayParent(parents[index])
+}
 
-	parentIndex := 0
-	if len(route.Spec.ParentRefs) > 1 {
-		if len(route.Spec.ParentRefs) != len(route.Spec.Hostnames) {
-			return gatewayapiv1.ParentReference{}, fmt.Errorf("HTTPRoute %s/%s has %d parentRefs and %d hostnames; backend parent is ambiguous", route.Namespace, route.Name, len(route.Spec.ParentRefs), len(route.Spec.Hostnames))
+// matchingRouteHostnames returns the position of a match and the number of matches.
+// Only a unique match identifies a parent by position.
+func matchingRouteHostnames(hostnames []gatewayapiv1.Hostname, host string) (index, count int) {
+	want := hostnameForComparison(strings.TrimSpace(host))
+	for position, candidate := range hostnames {
+		if hostnameForComparison(string(candidate)) == want {
+			index = position
+			count++
 		}
-		if len(hostIndexes) != 1 {
-			return gatewayapiv1.ParentReference{}, fmt.Errorf("HTTPRoute %s/%s publishes hostname %q for multiple parents", route.Namespace, route.Name, host)
-		}
-		parentIndex = hostIndexes[0]
 	}
-	parent := route.Spec.ParentRefs[parentIndex]
+	return index, count
+}
+
+// Hostnames compare in lowercase without their final dot.
+func hostnameForComparison(host string) string {
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+// An omitted group or kind means the Gateway API group or the Gateway kind, respectively.
+func checkedGatewayParent(parent gatewayapiv1.ParentReference) (gatewayapiv1.ParentReference, error) {
 	if parent.Group != nil && *parent.Group != gatewayapiv1.Group(gatewayapiv1.GroupVersion.Group) {
 		return gatewayapiv1.ParentReference{}, fmt.Errorf("parentRef %q has unsupported group %q", parent.Name, *parent.Group)
 	}

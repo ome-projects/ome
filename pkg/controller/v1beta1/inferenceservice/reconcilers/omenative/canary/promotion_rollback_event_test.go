@@ -199,9 +199,8 @@ func emptyStableUnit(t *testing.T) (*v1beta1.InferenceService, ReconcileInputs, 
 	return isvc, in, rec
 }
 
-// The gate decides a rollback on a unit whose stable revision runs no
-// Instance: the unit stops Failed instead, and the operator still reads
-// why the gate decided, before the stop's own events.
+// The first split reports the missing stable pods. If analysis requests a rollback,
+// the next two events explain the failed check and why rollback cannot proceed.
 func TestReconcile_AnalysisRollbackToAnEmptyStableStillNamesTheBreach(t *testing.T) {
 	isvc, in, rec := emptyStableUnit(t)
 	mustReconcile(t, isvc, in)
@@ -209,8 +208,9 @@ func TestReconcile_AnalysisRollbackToAnEmptyStableStillNamesTheBreach(t *testing
 		t.Fatalf("the unit stops Failed with the stable revision unavailable, got %+v", isvc.Status.Canary)
 	}
 	events := eventsFrom(rec)
-	if len(events) < 2 || !strings.Contains(events[0], EventReasonCanaryAnalysisRolledBack) || !strings.Contains(events[1], EventReasonCanaryStableRevisionEmpty) {
-		t.Fatalf("the gate's decision is said first, then the stop, got %v", events)
+	if len(events) < 3 || !strings.Contains(events[0], EventReasonCanaryTrafficOffStable) || !strings.Contains(events[1], EventReasonCanaryAnalysisRolledBack) || !strings.Contains(events[2], EventReasonCanaryStableRevisionEmpty) {
+		t.Fatalf("the first split warns that the stable share has no pod behind it, then the gate's decision is said, then the stop, got %v", events)
 	}
-	wantOneWarningNaming(t, events[:1], "engine canary step 0", "failing samples reached the limit (1 of 1)", "engine err")
+	wantOneWarningNaming(t, events[:1], "no pod serves engine stable revision old", "its 50% share of the traffic goes to engine revision new")
+	wantOneWarningNaming(t, events[1:2], "engine canary step 0", "failing samples reached the limit (1 of 1)", "engine err")
 }

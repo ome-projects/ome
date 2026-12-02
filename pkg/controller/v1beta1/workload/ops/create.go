@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -13,6 +14,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/obsmetrics"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/drain"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/evidence"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/holds"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
@@ -93,20 +95,17 @@ func CreateFreshIndicesOutside(ctx context.Context, deps workload.Deps, input wo
 		if _, ok := opened[idx]; ok {
 			return false
 		}
-		return surgeFreeIndex(input, idx, target, heldByRoll[idx]) || stoppedAttemptGoneOnTheTarget(input, idx, pods, target) ||
+		held := heldByRoll[idx]
+		return surgeFreeIndex(input, idx, pods, target, held) || stoppedUpdateNeedsPods(input, idx, pods, target, held) ||
 			promotedSetShortOfAMember(input, plan, idx, pods, target)
 	})
 }
 
-// stoppedAttemptGoneOnTheTarget reports a row on the roll target that
-// keeps an Update its deadline stopped, with no live pod left: the fresh
-// start createFreshStart reads. The roll never re-opens a row that already
-// records the target, and the row holds a slot in the roll's budget, so
-// the fresh scope reaches it as it reaches a podless Failed row on the
-// target; otherwise the roll waits on a slot only this rebuild frees.
-func stoppedAttemptGoneOnTheTarget(input workload.ReconcileInput, idx int32, pods []*corev1.Pod, target *appsv1.ControllerRevision) bool {
+// A stopped update can lose every pod while the instance is on the target
+// version or held on its old version. Rebuilding it frees its budget slot.
+func stoppedUpdateNeedsPods(input workload.ReconcileInput, idx int32, pods []*corev1.Pod, target *appsv1.ControllerRevision, heldByRoll bool) bool {
 	s := input.ObservedState.Instance(idx)
-	return target != nil && s != nil && s.RunningRevision == target.Name &&
+	return target != nil && s != nil && s.RunningRevision != "" && (s.RunningRevision == target.Name || heldByRoll) &&
 		workload.OperationParked(s.Operation) && query.LivePodCount(pods) == 0
 }
 
@@ -195,9 +194,14 @@ func createFinishableAt(input workload.ReconcileInput, s *workload.InstanceStatu
 // another index's op — overwriting it with a Create stamp unpins the
 // in-flight replacement gang from the plan and scale-down deletes it
 // mid-surge. All excluded.
-func surgeFreeIndex(input workload.ReconcileInput, idx int32, target *appsv1.ControllerRevision, heldByRoll bool) bool {
+//
+// Create can retry a stopped instance that has no running revision and no live pods.
+func surgeFreeIndex(input workload.ReconcileInput, idx int32, pods []*corev1.Pod, target *appsv1.ControllerRevision, heldByRoll bool) bool {
 	s := input.ObservedState.Instance(idx)
 	if s == nil || workload.StateOf(s) == workload.StatePending {
+		return true
+	}
+	if failedWithoutRevisionOrPods(s, pods) {
 		return true
 	}
 	if s.Phase == workload.InstancePhaseFailed && s.Operation == nil {
@@ -205,6 +209,11 @@ func surgeFreeIndex(input workload.ReconcileInput, idx int32, target *appsv1.Con
 	}
 	return s.Phase == workload.InstancePhaseCreating &&
 		(s.Operation == nil || s.Operation.Type == workload.InstanceOperationCreate)
+}
+
+// An earlier set may have served even when the failed set has no running revision.
+func failedWithoutRevisionOrPods(s *workload.InstanceStatus, pods []*corev1.Pod) bool {
+	return failedRowClaimsNoVerb(s) && s.RunningRevision == "" && query.LivePodCount(pods) == 0
 }
 
 // promotedSetShortOfAMember reports an Instance the roll already moved
@@ -331,6 +340,7 @@ func createFilteredBatched(
 			return ctrl.Result{}, err
 		}
 	}
+	pass.recordWaitingSlots()
 	if len(pass.retirements) > 0 {
 		return pass.retireOlderCreates(ctx)
 	}
@@ -360,6 +370,7 @@ type createPass struct {
 	actions     []createPassAction
 	retirements []retiredCreateAttempt
 	selection   scaleUpSelection
+	retryStarts map[string]bool
 	// finishes holds the pass's finish records, one per Instance that
 	// reaches its finish, allocated once for the plan's Instances; an action
 	// points into it, and the slice never grows past what it was made with.
@@ -370,9 +381,13 @@ type createPass struct {
 	// allReady stays true while every admitted Instance is settled; the pass
 	// then needs no cadence and waits on watches and on the explicit waits.
 	allReady bool
-	// retryBlockWait is the earliest explicit wait a retry record named.
-	retryBlockWait time.Duration
-	revisionErr    error
+	// Every new Instance targeting the same revision shares one group decision.
+	checkedScale bool
+	checkedGroup bool
+	groupHold    *workload.RolloutHold
+	waitingSlots []int32
+	startWait    time.Duration
+	revisionErr  error
 }
 
 // newCreatePass reads what every Instance's decision shares. The lost-node
@@ -444,8 +459,8 @@ func (s *scaleUpSelection) admit(podCost int32) bool {
 
 // waitNoLaterThan keeps the earliest positive explicit wait for the requeue.
 func (p *createPass) waitNoLaterThan(wait time.Duration) {
-	if wait > 0 && (p.retryBlockWait == 0 || wait < p.retryBlockWait) {
-		p.retryBlockWait = wait
+	if wait > 0 && (p.startWait == 0 || wait < p.startWait) {
+		p.startWait = wait
 	}
 }
 
@@ -620,12 +635,8 @@ func (c *createCandidate) onePromoteAway() bool {
 	return len(c.missing) == 0 && len(c.existing) > 0 && query.AllPodsRuntimeReady(c.existing)
 }
 
-// retireOnOlderRevision replaces an attempt committed to a revision other
-// than the target with a fresh attempt at the target, when the attempt is
-// one the pass may retire (createAttemptRetargetable) and once the target's
-// retry record would admit the replacement: otherwise the old attempt would
-// be torn down and nothing would take its place, so the record's due time
-// joins the requeue instead.
+// Replacing a first create asks permission to start on the new revision.
+// A peer stop lets the accepted create finish on its recorded revision.
 func (c *createCandidate) retireOnOlderRevision(context.Context) (bool, error) {
 	p := c.pass
 	retired, ok := retireSupersededCreateMutation(p.input, c.index, c.existing, p.target, p.plan.InstanceReadyTimeout)
@@ -636,6 +647,10 @@ func (c *createCandidate) retireOnOlderRevision(context.Context) (bool, error) {
 	if wait, denied := retargetDeniedByRetryBlock(p.input, c.index, p.target); denied {
 		p.waitNoLaterThan(wait)
 		return false, nil
+	}
+	if c.observed.RunningRevision == "" && p.targetHeld() {
+		p.waitNoLaterThan(p.input.Requeue.Gate)
+		return c.observed.Operation.TargetRevision != "", nil
 	}
 	p.retirements = append(p.retirements, retired)
 	return false, nil
@@ -667,22 +682,23 @@ func (c *createCandidate) refillTakesTheTarget() bool {
 // set alone and never waits on them.
 func (c *createCandidate) removeLeftoverPods(ctx context.Context) (bool, error) {
 	p := c.pass
-	if stale := retiredAttemptPods(p.input, c.index, c.existing, p.target); len(stale) > 0 {
-		if _, err := deleteSupersededRevisionPods(ctx, p.deps, p.input, c.index, stale, p.target.Name); err != nil {
-			return false, err
-		}
-		p.allReady = false
-		return false, nil
+	pods := retiredAttemptPods(p.input, c.index, c.existing, p.target)
+	canFinish := len(pods) == 0
+	revision := c.revision
+	if canFinish {
+		pods = c.surgeLeftoverPods()
+	} else {
+		revision = p.target.Name
 	}
-	leftovers := c.surgeLeftoverPods()
-	if len(leftovers) == 0 {
+	if len(pods) == 0 {
 		return true, nil
 	}
-	if _, err := deleteSupersededRevisionPods(ctx, p.deps, p.input, c.index, leftovers, c.revision); err != nil {
+	p.allReady = false
+	if current, err := cleanupInstanceCurrent(ctx, p.input, c.observed, pods); err != nil || !current {
 		return false, err
 	}
-	p.allReady = false
-	return true, nil
+	_, err := deleteSupersededRevisionPods(ctx, p.deps, p.input, c.index, pods, revision)
+	return canFinish && err == nil, err
 }
 
 // surgeLeftoverPods lists the pods of a committed attempt's Instance that
@@ -712,12 +728,8 @@ func (c *createCandidate) surgeLeftoverPods() []*corev1.Pod {
 	return leftovers
 }
 
-// planStart decides the start of an Instance short of its pod set: the retry
-// record and the restart policy must allow the create and the pass's pod
-// budget must have room. A denied fresh start is settled (it holds no pods
-// and runs no deadline) and waits on the record's own due time; a denied
-// rebuild, a deferred Instance and a selected one keep the cadence. An
-// Instance holding every pod it expects goes on to its finish.
+// A new Instance waits for both its revision's retry record and a group
+// stop to clear. A rebuild already under way keeps its deadline.
 func (c *createCandidate) planStart(context.Context) (bool, error) {
 	if len(c.missing) == 0 {
 		return true, nil
@@ -731,11 +743,38 @@ func (c *createCandidate) planStart(context.Context) (bool, error) {
 		}
 		return false, nil
 	}
+	block := workload.FindRetryBlock(p.input.ObservedState.RetryBlocks, c.revision)
+	retry := block != nil && (block.State == workload.RetryBlockBackoff || block.State == workload.RetryBlockRetryInProgress) &&
+		c.observed != nil && createFreshStart(c.observed, c.existing)
+	if c.waitsForGroup(retry) {
+		p.waitingSlots = append(p.waitingSlots, c.index)
+		p.waitNoLaterThan(p.input.Requeue.Gate)
+		return false, nil
+	}
 	p.allReady = false
-	if p.selection.admit(int32(len(c.missing))) {
+	if c.admitStart(retry) {
 		p.actions = append(p.actions, createPassAction{start: c.startAction()})
 	}
 	return false, nil
+}
+
+// The create pass starts at most one failed instance on a revision's retry.
+// Finishing pods for an existing attempt uses only the scale-up pod budget.
+func (c *createCandidate) admitStart(retry bool) bool {
+	p := c.pass
+	if retry && p.retryStarts[c.revision] {
+		return false
+	}
+	if !p.selection.admit(int32(len(c.missing))) {
+		return false
+	}
+	if retry {
+		if p.retryStarts == nil {
+			p.retryStarts = make(map[string]bool)
+		}
+		p.retryStarts[c.revision] = true
+	}
+	return true
 }
 
 // startAction is the Creating write of a selected start and what the create
@@ -808,9 +847,17 @@ func (c *createCandidate) requireRuntimeReady(context.Context) (bool, error) {
 // waiting out its availability window becomes promotable at a computable
 // instant and needs no poll; one still waiting for kubelet to fold the gate
 // into PodReady has no such instant and keeps the cadence.
-func (c *createCandidate) waitForPromoteBar(context.Context) (bool, error) {
+func (c *createCandidate) waitForPromoteBar(ctx context.Context) (bool, error) {
 	p := c.pass
 	promotable, wait := query.PodSetPromotable(c.podSet, p.plan.MinReadySeconds, p.input.Now())
+	budget := p.plan.UpdateStrategy.RollingUpdate
+	if promotable && budget != nil && budget.MaxUnavailable != nil && p.heldByRoll[c.index] && rebuildingRunningVersion(c.observed) {
+		var err error
+		promotable, err = c.rebuiltPodListed(ctx)
+		if err != nil {
+			return false, err
+		}
+	}
 	c.finish = p.newFinish(createReadyAction{
 		instance: c.inst,
 		existing: c.podSet,
@@ -825,6 +872,29 @@ func (c *createCandidate) waitForPromoteBar(context.Context) (bool, error) {
 		p.allReady = false
 	}
 	p.actions = append(p.actions, createPassAction{ready: c.finish})
+	return false, nil
+}
+
+func rebuildingRunningVersion(row *workload.InstanceStatus) bool {
+	return row != nil && row.RunningRevision != "" && row.Operation != nil &&
+		row.Operation.Type == workload.InstanceOperationCreate && row.Operation.TargetRevision == row.RunningRevision
+}
+
+// The budget can spend this instance's place as soon as its rebuild finishes.
+// Its serving pod must have reached the Service for the version it keeps.
+func (c *createCandidate) rebuiltPodListed(ctx context.Context) (bool, error) {
+	p := c.pass
+	revision := query.RevisionFromName(c.revision)
+	for _, pod := range c.podSet {
+		if !query.RoutedRunner(pod) || !query.RevisionFromPod(pod).Same(revision) {
+			continue
+		}
+		service := drainServiceForPod(p.input, p.plan, pod)
+		listed, err := drain.RebuiltPodListed(ctx, p.deps.Client, p.deps.Reader(), service, pod)
+		if err != nil || listed {
+			return listed, err
+		}
+	}
 	return false, nil
 }
 
@@ -959,6 +1029,77 @@ func (p *createPass) adjacentFinishes(i int) []*createReadyAction {
 	return finishes
 }
 
+// Rebuilds, accepted creates and new Instances joining a canary's stable
+// revision can proceed while a peer holds the rollout on its target.
+func (c *createCandidate) waitsForGroup(retry bool) bool {
+	p := c.pass
+	if p.input.UpdateGate == nil || p.target == nil || c.revision != p.target.Name {
+		return false
+	}
+	if c.observed != nil && c.observed.RunningRevision != "" {
+		return false
+	}
+	if !createFreshStart(c.observed, c.existing) || query.LivePodCount(c.existing) != 0 {
+		return false
+	}
+	if !p.checkedScale {
+		p.checkedScale = true
+		if p.hasEarlierRevision() {
+			p.targetHeld()
+		}
+	}
+	// A failed Instance can replace its lost pod when its own revision can retry.
+	return p.groupHold != nil && !retry
+}
+
+// Scaling to zero removes every Instance row. The component still records
+// the revision it served before the roll.
+func (p *createPass) hasEarlierRevision() bool {
+	state := &p.input.ObservedState
+	if state.CurrentRevision != "" && state.CurrentRevision != p.target.Name {
+		return true
+	}
+	for i := range state.InstanceStatuses {
+		row := &state.InstanceStatuses[i]
+		if row.RunningRevision != "" && row.RunningRevision != p.target.Name {
+			return true
+		}
+		if op := row.Operation; op != nil && op.Type == workload.InstanceOperationCreate &&
+			op.TargetRevision != "" && op.TargetRevision != p.target.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// Every first start on the target shares the peer's answer for this pass.
+func (p *createPass) targetHeld() bool {
+	if !p.checkedGroup && p.input.UpdateGate != nil {
+		p.checkedGroup = true
+		// No instance asks here: -1 matches no row, so the gate answers for a fresh start.
+		allowed, gate, reason := p.input.UpdateGate(-1, "", p.plan.UpdateStrategy.Type, workload.InFlightStarts{})
+		if !allowed && gate == workload.RolloutHoldGateHeld {
+			p.groupHold = &workload.RolloutHold{Gate: gate, Reason: reason, Target: p.target.Name}
+		}
+	}
+	return p.groupHold != nil
+}
+
+// The operator sees both the peer's reason and every requested Instance still waiting.
+func (p *createPass) recordWaitingSlots() {
+	if len(p.waitingSlots) == 0 || p.input.RecordRolloutHold == nil {
+		return
+	}
+	noun, names := workload.InstanceNoun(p.waitingSlots)
+	action := "wait as empty slots"
+	if len(p.waitingSlots) == 1 {
+		action = "waits as an empty slot"
+	}
+	hold := *p.groupHold
+	hold.Reason = fmt.Sprintf("%s. %s %s %s until the roll resumes.", strings.TrimSuffix(hold.Reason, "."), noun, names, action)
+	p.input.RecordRolloutHold(&hold)
+}
+
 // requeue is the one result of the pass: the earliest of the cadence (only
 // while an Instance is still coming up) and every explicit wait the pass
 // collected, where an explicit wait always beats the bare rate-limited
@@ -970,12 +1111,12 @@ func (p *createPass) requeue() ctrl.Result {
 	var res ctrl.Result
 	promoteWait := p.input.PromoteWindow.Pending()
 	nodeDeathWait := until(p.input.Now(), p.nodeDeathAt)
-	if !p.allReady || p.retryBlockWait > 0 || promoteWait > 0 || nodeDeathWait > 0 {
+	if !p.allReady || p.startWait > 0 || promoteWait > 0 || nodeDeathWait > 0 || len(p.waitingSlots) > 0 {
 		cadence := time.Duration(0)
 		if !p.allReady {
 			cadence = CreateRequeueInterval(p.input)
 		}
-		res = workload.PassRequeue(cadence, p.retryBlockWait, promoteWait, nodeDeathWait)
+		res = workload.PassRequeue(cadence, p.startWait, promoteWait, nodeDeathWait)
 	}
 	return workload.NoSoonerThan(res, p.input.Pacing.Pending())
 }
@@ -997,7 +1138,8 @@ func processStartActions(
 	for _, action := range actions {
 		mutations = append(mutations, action.statusMutation)
 	}
-	ownerPresent, err := applyCreateIntentMutations(ctx, input, mutations, rev)
+	mutateRetryBlock, matching := status.CreateRetryFromStarts(mutations, rev)
+	ownerPresent, err := applyCreateIntentMutations(ctx, input, mutations, rev, mutateRetryBlock)
 	if err != nil {
 		return true, fmt.Errorf("batch patch status Creating: %w", err)
 	}
@@ -1009,6 +1151,9 @@ func processStartActions(
 		if err := ctx.Err(); err != nil {
 			rollbackErr := rollbackStartActions(ctx, input, actions[i:])
 			return true, errors.Join(err, rollbackErr)
+		}
+		if matching != nil && !matching[i] {
+			continue
 		}
 		if action.firstCreate {
 			workload.RecordNormal(deps.Recorder, workload.EventTarget(input), workload.EventReasonInstanceCreated,
@@ -1296,15 +1441,11 @@ func applyInstanceMutationsWithOutcome(ctx context.Context, input workload.Recon
 
 // applyCreateIntentMutations commits the Creating intents of one group of
 // starts pinned to rev, with the attempt start on rev's RetryBlock.
-func applyCreateIntentMutations(ctx context.Context, input workload.ReconcileInput, mutations []workload.InstanceMutation, rev string) (bool, error) {
+func applyCreateIntentMutations(ctx context.Context, input workload.ReconcileInput, mutations []workload.InstanceMutation, rev string, mutateRetryBlock func(*workload.RetryBlock) workload.RetryBlockDisposition) (bool, error) {
 	if len(mutations) == 0 {
 		return true, nil
 	}
 	if input.ApplyInstanceMutationsWithRetryBlock != nil {
-		var mutateRetryBlock func(*workload.RetryBlock) workload.RetryBlockDisposition
-		if rev != "" {
-			mutateRetryBlock = status.RetryBlockStartAttempt
-		}
 		err := input.ApplyInstanceMutationsWithRetryBlock(ctx, mutations, rev, mutateRetryBlock)
 		if errors.Is(err, workload.ErrStatusOwnerGone) {
 			return false, nil
@@ -1314,10 +1455,13 @@ func applyCreateIntentMutations(ctx context.Context, input workload.ReconcileInp
 	if err := applyInstanceMutations(ctx, input, mutations); err != nil {
 		return true, err
 	}
-	if rev == "" {
+	if mutateRetryBlock == nil || input.MutateRetryBlock == nil {
 		return true, nil
 	}
-	return true, status.RetryBlockAttemptStarted(ctx, input, rev)
+	if err := input.MutateRetryBlock(ctx, rev, mutateRetryBlock); err != nil {
+		return true, fmt.Errorf("mark retry in progress (rev=%s): %w", rev, err)
+	}
+	return true, nil
 }
 
 // missingPodTargets diffs the set's names against the live pods, building
@@ -2071,7 +2215,7 @@ func activeOrdinalForInstance(input workload.ReconcileInput, idx int32) int32 {
 // expectation and create, and answer a refusal; last, release the waits a
 // refused pass left on the row.
 func createMissingPods(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan, idx int32, targets []podTarget, standing []*corev1.Pod, tmpl podTemplate) (int, error) {
-	if len(targets) == 0 {
+	if len(targets) == 0 || input.RetryHolds[tmpl.revision.Name()] > 0 {
 		return 0, nil
 	}
 	// A gang whose PodGroup name this owner cannot write (held by another
@@ -2085,14 +2229,21 @@ func createMissingPods(ctx context.Context, deps workload.Deps, input workload.R
 	if err := query.RequireNamedRevision(tmpl.revision); err != nil {
 		return 0, fmt.Errorf("cannot create pods for instance %d: %w", idx, err)
 	}
-	// Capacity the provisioner has not readied withholds the whole batch:
-	// nothing created is the same wait, and the hold pass reports it.
-	selectors, ready, err := provisionPods(ctx, deps, input, plan, inst, targets)
+	plan, ready, err := ensureGroupSizedForSet(ctx, deps, input, plan, inst)
 	if err != nil || !ready {
 		return 0, err
 	}
-	set := newPodSetCreate(deps, input, plan, inst, idx, standing, tmpl)
-	pods, err := set.renderAll(ctx, targets, selectors)
+	// Capacity the provisioner has not readied withholds the whole batch:
+	// nothing created is the same wait, and the hold pass reports it.
+	selectors, annotations, ready, err := provisionPods(ctx, deps, input, plan, inst, targets)
+	if err != nil || !ready {
+		return 0, err
+	}
+	set, err := newPodSetCreate(ctx, deps, input, plan, inst, idx, standing, tmpl)
+	if err != nil {
+		return 0, err
+	}
+	pods, err := set.renderAll(ctx, targets, selectors, annotations)
 	if err != nil {
 		return 0, err
 	}
@@ -2112,6 +2263,33 @@ func createMissingPods(ctx context.Context, deps workload.Deps, input workload.R
 		}
 	}
 	return len(set.members), set.releaseWaits(ctx)
+}
+
+// The PodGroup pass sizes each group from the plan. A rebuild can choose a
+// different revision in the same pass, so resize its group before writing any pods.
+func ensureGroupSizedForSet(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan) (workload.ComponentPlan, bool, error) {
+	members := inst.TotalPods()
+	if deps.EnsureGangPodGroup == nil || members <= 1 {
+		return plan, true, nil
+	}
+	// A second edit can restore the width the cache still reports. Check the
+	// stored group before an open rebuild creates its replacement members.
+	row := input.ObservedState.Instance(inst.Index)
+	rebuilding := row != nil && row.Operation != nil && row.Operation.Type == workload.InstanceOperationUpdate && row.Operation.Step == workload.UpdateStepDrain
+	planned := plan.InstanceAt(inst.Index)
+	if planned == nil || (planned.TotalPods() == members && !rebuilding) {
+		return plan, true, nil
+	}
+	key, err := deps.EnsureGangPodGroup(ctx, input, plan, inst)
+	if errors.Is(err, workload.ErrGangNameUnusable) {
+		return plan, false, nil
+	}
+	if err != nil {
+		return plan, false, fmt.Errorf("resize PodGroup for instance %d: %w", inst.Index, err)
+	}
+	plan.InstanceTopologyKeys = cloneInstanceTopologyKeys(plan.InstanceTopologyKeys)
+	plan.InstanceTopologyKeys[inst.Index] = key
+	return plan, true, nil
 }
 
 // podSetCreate is the creation of one Instance's missing pods: the template
@@ -2142,9 +2320,14 @@ type podSetCreate struct {
 	members []*corev1.Pod
 }
 
-func newPodSetCreate(deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan, idx int32, standing []*corev1.Pod, tmpl podTemplate) *podSetCreate {
+func newPodSetCreate(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan, idx int32, standing []*corev1.Pod, tmpl podTemplate) (*podSetCreate, error) {
 	renderPlan := plan
 	renderPlan.PairingProtocol = tmpl.pairingProtocol
+	exclusions, err := tmpl.rebuildExclusions(ctx, deps.Client, inst)
+	if err != nil {
+		return nil, err
+	}
+	inst.ExcludedNodes = exclusions
 	// A gang's pods address each other by hostname, and a pod set keeps
 	// the hostnames it started with: the pods made here take the hostnames
 	// the live pods of the set answer to, whatever count the row has moved
@@ -2171,16 +2354,16 @@ func newPodSetCreate(deps workload.Deps, input workload.ReconcileInput, plan wor
 		tmpl:         tmpl,
 		revisionHash: tmpl.revision.Hash(),
 		refusal:      refusedCreateReadingOf(inst, tmpl),
-	}
+	}, nil
 }
 
 // renderAll builds every target's pod before any is created, so a set the
 // namespace's quotas cannot admit whole is known before a member exists.
-func (s *podSetCreate) renderAll(ctx context.Context, targets []podTarget, selectors []map[string]string) ([]*corev1.Pod, error) {
+func (s *podSetCreate) renderAll(ctx context.Context, targets []podTarget, selectors, annotations []map[string]string) ([]*corev1.Pod, error) {
 	s.size = len(targets)
 	pods := make([]*corev1.Pod, len(targets))
 	for i, t := range targets {
-		pod, err := s.render(ctx, t, selectors[i])
+		pod, err := s.render(ctx, t, selectors[i], annotations[i])
 		if err != nil {
 			return nil, err
 		}
@@ -2190,9 +2373,9 @@ func (s *podSetCreate) renderAll(ctx context.Context, targets []podTarget, selec
 }
 
 // render builds the pod of one target: the runner's template, the
-// provisioner's node selector merged in, the revision label checked against
-// the template it identifies.
-func (s *podSetCreate) render(ctx context.Context, t podTarget, selector map[string]string) (*corev1.Pod, error) {
+// provisioner's node selector and annotations merged in, the revision label
+// checked against the template it identifies.
+func (s *podSetCreate) render(ctx context.Context, t podTarget, selector, annotations map[string]string) (*corev1.Pod, error) {
 	template := s.tmpl.podSpec
 	if t.Runner.Name == workload.RunnerWorker && s.tmpl.workerPodSpec != nil {
 		template = s.tmpl.workerPodSpec
@@ -2214,7 +2397,7 @@ func (s *podSetCreate) render(ctx context.Context, t podTarget, selector map[str
 	if err != nil {
 		return nil, fmt.Errorf("render pod %s: %w", t.Name, err)
 	}
-	if err := confine(pod, selector); err != nil {
+	if err := confine(pod, selector, annotations); err != nil {
 		return nil, fmt.Errorf("confine pod %s: %w", t.Name, err)
 	}
 	if !query.RevisionFromPod(pod).Same(s.tmpl.revision) {
@@ -2279,7 +2462,7 @@ func (s *podSetCreate) answerRefusal(ctx context.Context, t podTarget, err error
 		}
 		return &podRejectionError{podName: t.Name, rejection: rejection, err: err}
 	case workload.APIRejectionAdmissionUnavailable:
-		if rerr := recordAdmissionWait(ctx, s.deps, s.input, s.plan, s.idx, t.Name, rejection); rerr != nil {
+		if rerr := recordAdmissionWait(ctx, s.deps, s.input, s.plan, s.idx, t.Name, rejection, nil); rerr != nil {
 			return fmt.Errorf("record admission wait (instance=%d, pod=%s): %w", s.idx, t.Name, rerr)
 		}
 		return &podRejectionError{podName: t.Name, rejection: rejection, err: err}
@@ -2309,34 +2492,44 @@ func (s *podSetCreate) releaseWaits(ctx context.Context) error {
 // pods start together, so one created ahead of a withheld peer would
 // only hold capacity for an Instance that cannot run. Every target is
 // asked even after one is withheld, so provisioning starts for all of
-// them on the same pass. The selectors are index-aligned with targets;
-// a nil provisioner places every target unconfined.
-func provisionPods(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan, targets []podTarget) ([]map[string]string, bool, error) {
+// them on the same pass. An Instance whose pods wait on a queue is
+// confined instead: its pods are created before their capacity, which is
+// readied once the queue admits them. The selectors and annotations are
+// index-aligned with targets; a nil provisioner places every target
+// unconfined.
+func provisionPods(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan, targets []podTarget) ([]map[string]string, []map[string]string, bool, error) {
 	selectors := make([]map[string]string, len(targets))
+	annotations := make([]map[string]string, len(targets))
 	if deps.Provisioner == nil {
-		return selectors, true, nil
+		return selectors, annotations, true, nil
+	}
+	queued, err := deps.Provisioner.Queued(ctx, input, plan, inst)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("ask whether instance %d is queued: %w", inst.Index, err)
 	}
 	ready := true
 	for i, t := range targets {
-		selector, placed, err := deps.Provisioner.Place(ctx, input, plan, inst, t.Runner, t.Ordinal)
-		if err != nil {
-			return nil, false, fmt.Errorf("place pod %s: %w", t.Name, err)
+		var placed bool
+		if queued {
+			selectors[i], annotations[i], placed, err = deps.Provisioner.Confine(ctx, input, plan, inst, t.Runner, t.Ordinal)
+		} else {
+			selectors[i], placed, err = deps.Provisioner.Place(ctx, input, plan, inst, t.Runner, t.Ordinal)
 		}
-		selectors[i] = selector
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("place pod %s: %w", t.Name, err)
+		}
 		ready = ready && placed
 	}
-	return selectors, ready, nil
+	return selectors, annotations, ready, nil
 }
 
-// confine merges the provisioner's node selector into the rendered pod.
-// A key the template already selects on with a different value would
-// leave the pod unschedulable on the capacity readied for it, so it is
-// an error rather than an override either way.
-func confine(pod *corev1.Pod, selector map[string]string) error {
-	if len(selector) == 0 {
-		return nil
-	}
-	if pod.Spec.NodeSelector == nil {
+// confine merges the provisioner's node selector and annotations into the
+// rendered pod. A selector key the template already selects on with a
+// different value would leave the pod unschedulable on the capacity readied
+// for it, and an annotation the template sets otherwise would lose its
+// meaning, so either is an error rather than an override.
+func confine(pod *corev1.Pod, selector, annotations map[string]string) error {
+	if len(selector) > 0 && pod.Spec.NodeSelector == nil {
 		pod.Spec.NodeSelector = make(map[string]string, len(selector))
 	}
 	for k, v := range selector {
@@ -2344,6 +2537,15 @@ func confine(pod *corev1.Pod, selector map[string]string) error {
 			return fmt.Errorf("node selector %s=%s conflicts with the provisioned %s", k, current, v)
 		}
 		pod.Spec.NodeSelector[k] = v
+	}
+	if len(annotations) > 0 && pod.Annotations == nil {
+		pod.Annotations = make(map[string]string, len(annotations))
+	}
+	for k, v := range annotations {
+		if current, ok := pod.Annotations[k]; ok && current != v {
+			return fmt.Errorf("annotation %s=%s conflicts with the provisioned %s", k, current, v)
+		}
+		pod.Annotations[k] = v
 	}
 	return nil
 }

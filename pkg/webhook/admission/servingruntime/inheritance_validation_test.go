@@ -48,7 +48,7 @@ func TestValidateClusterRuntimeInheritance_NoAnnotation(t *testing.T) {
 	c := fakeclient.New(t)
 
 	csr := clusterServingRuntime("solo")
-	g.Expect(validateClusterRuntimeInheritance(context.Background(), c, csr)).To(gomega.Succeed())
+	g.Expect(validateClusterRuntimeInheritance(context.Background(), c, csr, 5)).To(gomega.Succeed())
 }
 
 func TestValidateClusterRuntimeInheritance_ParentExists(t *testing.T) {
@@ -57,7 +57,7 @@ func TestValidateClusterRuntimeInheritance_ParentExists(t *testing.T) {
 	c := fakeclient.New(t, fakeclient.WithObjects(profile))
 
 	csr := clusterServingRuntime("rt", withParent("profile-infra"))
-	g.Expect(validateClusterRuntimeInheritance(context.Background(), c, csr)).To(gomega.Succeed())
+	g.Expect(validateClusterRuntimeInheritance(context.Background(), c, csr, 5)).To(gomega.Succeed())
 }
 
 func TestValidateClusterRuntimeInheritance_ParentMissing(t *testing.T) {
@@ -65,7 +65,7 @@ func TestValidateClusterRuntimeInheritance_ParentMissing(t *testing.T) {
 	c := fakeclient.New(t)
 
 	csr := clusterServingRuntime("rt", withParent("missing-parent"))
-	err := validateClusterRuntimeInheritance(context.Background(), c, csr)
+	err := validateClusterRuntimeInheritance(context.Background(), c, csr, 5)
 	g.Expect(err).To(gomega.HaveOccurred())
 	var pnf *runtimeinheritance.ParentNotFoundError
 	g.Expect(errors.As(err, &pnf)).To(gomega.BeTrue())
@@ -78,7 +78,7 @@ func TestValidateClusterRuntimeInheritance_Cycle(t *testing.T) {
 	a := clusterServingRuntime("a", withParent("b"))
 	c := fakeclient.New(t, fakeclient.WithObjects(a, b))
 
-	err := validateClusterRuntimeInheritance(context.Background(), c, a)
+	err := validateClusterRuntimeInheritance(context.Background(), c, a, 5)
 	g.Expect(err).To(gomega.HaveOccurred())
 	var ce *runtimeinheritance.CycleError
 	g.Expect(errors.As(err, &ce)).To(gomega.BeTrue())
@@ -97,7 +97,7 @@ func TestValidateClusterRuntimeInheritance_DepthExceeded(t *testing.T) {
 	c := fakeclient.New(t, fakeclient.WithObjects(objects...))
 
 	leaf := clusterServingRuntime("leaf", withParent("n5"))
-	err := validateClusterRuntimeInheritance(context.Background(), c, leaf)
+	err := validateClusterRuntimeInheritance(context.Background(), c, leaf, 5)
 	g.Expect(err).To(gomega.HaveOccurred())
 	var de *runtimeinheritance.MaxDepthExceededError
 	g.Expect(errors.As(err, &de)).To(gomega.BeTrue())
@@ -109,7 +109,7 @@ func TestValidateNamespacedRuntimeInheritance_SameNamespace(t *testing.T) {
 	c := fakeclient.New(t, fakeclient.WithObjects(parent))
 
 	sr := servingRuntime("rt", "team", withParent("ns-profile"))
-	g.Expect(validateNamespacedRuntimeInheritance(context.Background(), c, sr)).To(gomega.Succeed())
+	g.Expect(validateNamespacedRuntimeInheritance(context.Background(), c, sr, 5)).To(gomega.Succeed())
 }
 
 func TestValidateNamespacedRuntimeInheritance_FallsBackToCluster(t *testing.T) {
@@ -118,7 +118,7 @@ func TestValidateNamespacedRuntimeInheritance_FallsBackToCluster(t *testing.T) {
 	c := fakeclient.New(t, fakeclient.WithObjects(parent))
 
 	sr := servingRuntime("rt", "team", withParent("cluster-profile"))
-	g.Expect(validateNamespacedRuntimeInheritance(context.Background(), c, sr)).To(gomega.Succeed())
+	g.Expect(validateNamespacedRuntimeInheritance(context.Background(), c, sr, 5)).To(gomega.Succeed())
 }
 
 // A parent is read from the runtime's own namespace and from cluster scope
@@ -129,7 +129,7 @@ func TestValidateNamespacedRuntimeInheritance_CrossNamespaceRejected(t *testing.
 	c := fakeclient.New(t, fakeclient.WithObjects(otherNS))
 
 	sr := servingRuntime("rt", "team", withParent("shared"))
-	err := validateNamespacedRuntimeInheritance(context.Background(), c, sr)
+	err := validateNamespacedRuntimeInheritance(context.Background(), c, sr, 5)
 	g.Expect(err).To(gomega.HaveOccurred())
 	var pnf *runtimeinheritance.ParentNotFoundError
 	g.Expect(errors.As(err, &pnf)).To(gomega.BeTrue())

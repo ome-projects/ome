@@ -9,108 +9,80 @@ import (
 	"sigs.k8s.io/ome/pkg/rollout"
 )
 
-// EffectivePartition returns the StatefulSet-style partition the controller
-// should apply to a component while a canary is in progress, reading the
-// current step from status. Instances with index < Partition are held on the
-// stable revision; (desired - Partition) roll to the canary revision.
-//
-// It is a pure read used by the controller to project the partition onto the
-// InferenceReplica's rollout-control spec.pacing.partition before the
-// component reconcilers run; the engine's partition hold reads it ahead of
-// an operator-set lifecycle partition. Returns (nil, false) when no canary
-// plan is effective for the Component; policies is the run layer's reading
-// of the referenced policies, which the view resolves through outside a run.
-//
-//   - The current step's Capacity resolved against desired, never below the
-//     held floor: the stable revision keeps its last instance until the done
-//     sentinel, because it carries traffic until the final write lands and
-//     drains through the window after it. A step's capacity is staged on the
-//     remaining instances, and the 100% write moves traffic onto the canary
-//     capacity that is Ready before the stable instance is released.
-//   - A unit stopped Failed holds every Instance on the revision it runs
-//     (Partition = desired): the roll stands where the stop found it until a
-//     rollback, a resume or a new revision moves it.
-//   - A unit with no record that reads RollingBack under a run that records
-//     every member at its stable revision holds nothing (Partition 0): its
-//     Instances still off that revision roll back to it with no step, after
-//     a push the operator took back. A unit that sits such a run out whole
-//     reads Stable and keeps step 0's partition, so the next push rolls no
-//     more than step 0 stages before its record is written.
-//
-// Rollback (ome.io/rollout-rollback) is special-cased: when the status records
-// a rolled-back revision, this returns Partition 0 (hold nothing). Partition
-// alone cannot reverse a roll — the workload skips held instances rather than
-// draining their canary pods — so the revert is driven by the IR's
-// RollbackToRevision target (it overrides the desired pod template with the
-// stable revision and rolls every instance back onto it). A non-zero partition
-// here would fight that revert, so it is forced to 0 for the duration.
+// EffectivePartition returns how many instances the replica should hold at their current revisions.
+// It returns nil and false if no canary with steps governs the component.
 func EffectivePartition(isvc *v1beta1.InferenceService, policies rollout.Policies, component v1beta1.ComponentType, desiredReplicas int32) (*int32, bool) {
-	g := rollout.CanaryGroupFor(isvc, policies, component)
-	if g == nil || g.Canary == nil || len(g.Canary.Steps) == 0 {
+	group := governingCanaryGroup(isvc, policies, component)
+	if group == nil {
 		return nil, false
 	}
-	// The canary partition applies only to the canary group's own Component(s).
-	if !groupHasComponent(g, component) {
-		return nil, false
+	record := rollout.GroupCanaryStatusFor(isvc, policies, component)
+	phase := isvc.Status.Components[rollout.PrimaryOf(group)].RolloutPhase
+	steps := group.Canary.Steps
+	switch {
+	case disruptiveForceRunning(record):
+		return zeroPartition(), true
+	case unitStopped(record, phase, len(steps)):
+		return &desiredReplicas, true
+	case hasRejectedRevision(record):
+		return zeroPartition(), true
+	case rollingBackWithoutTargetChange(isvc, group, record, phase):
+		return zeroPartition(), true
 	}
-	plan := g.Canary
-	// The group's run state is keyed by its primary; a member of the group's
-	// other unit must read the same state to stay in step with it.
-	cs := rollout.GroupCanaryStatusFor(isvc, policies, component)
-	phase := isvc.Status.Components[rollout.PrimaryOf(g)].RolloutPhase
-	// A running disruptive force holds NOTHING (0): every Instance of every
-	// member rolls to the new revision at once.
-	if disruptiveForceRunning(cs) {
-		zero := int32(0)
-		return &zero, true
+	step := currentStepIndex(record, phase, steps)
+	if pastLastStep(step, len(steps)) {
+		return zeroPartition(), true
 	}
-	// Stopped Failed: hold EVERY Instance where it stands. A stop promises
-	// that nothing moves, so no further Instance of any member rolls onto
-	// the stopped revision until a rollback, a resume or a new revision;
-	// the step's own partition would keep releasing the Instances the step
-	// had not reached yet.
-	if rollout.StateOf(cs, phase, len(plan.Steps)) == rollout.CanaryStateFailed {
-		all := desiredReplicas
-		return &all, true
+	partition := stepPartition(steps[step], desiredReplicas)
+	return &partition, true
+}
+
+// Engines and decoders can share a canary record. Only listed group members use its partition.
+func governingCanaryGroup(isvc *v1beta1.InferenceService, policies rollout.Policies, component v1beta1.ComponentType) *v1beta1.RolloutGroup {
+	group := rollout.CanaryGroupFor(isvc, policies, component)
+	if group == nil || group.Canary == nil || len(group.Canary.Steps) == 0 {
+		return nil
 	}
-	// Rolled back: hold NOTHING via partition (0). The component is driven back
-	// onto the stable revision by the IR's RollbackToRevision target, not by the
-	// partition; a non-zero partition here would fight that revert.
-	if cs != nil && cs.RolledBackRevisionHash != "" {
-		zero := int32(0)
-		return &zero, true
+	if !groupHasComponent(group, component) {
+		return nil
 	}
-	// No record, reading RollingBack, under a run that records every member
-	// at its stable revision: the unit has no step to stage, and an
-	// Instance still off that revision is rolling back to it after a push
-	// the operator took back. Hold NOTHING (0): step 0's partition would
-	// keep that Instance where it stands, with the run open on it for good.
-	// A unit that sits such a run out whole reads Stable and keeps step 0's
-	// partition below, the hold a push lands on before its record is written.
-	if cs == nil && phase == v1beta1.RolloutPhaseRollingBack && v1beta1.RolloutRunActive(isvc) && !groupRetargeted(isvc, g, rollout.PrimaryOf(g)) {
-		zero := int32(0)
-		return &zero, true
+	return group
+}
+
+// A Failed phase alone stops even the last live step. A completed group ignores that phase.
+func unitStopped(record *v1beta1.CanaryStatus, phase v1beta1.RolloutPhase, stepCount int) bool {
+	return rollout.StateOf(record, phase, stepCount) == rollout.CanaryStateFailed
+}
+
+// The group records the rejected revision when rollback begins and keeps it after completion.
+func hasRejectedRevision(record *v1beta1.CanaryStatus) bool {
+	return record != nil && record.RolledBackRevisionHash != ""
+}
+
+// During rollback without a step record, check the open run's targets for the group.
+// Release all instances when at least one target exists and every listed target matches its stable revision.
+func rollingBackWithoutTargetChange(isvc *v1beta1.InferenceService, group *v1beta1.RolloutGroup, record *v1beta1.CanaryStatus, phase v1beta1.RolloutPhase) bool {
+	return record == nil && phase == v1beta1.RolloutPhaseRollingBack &&
+		v1beta1.RolloutRunActive(isvc) && !groupRetargeted(isvc, group, rollout.PrimaryOf(group))
+}
+
+// A group without a record starts at its first step. The phase and traffic recover a negative step index.
+func currentStepIndex(record *v1beta1.CanaryStatus, phase v1beta1.RolloutPhase, steps []v1beta1.RolloutGroupStep) int32 {
+	if record == nil {
+		return 0
 	}
-	idx := int32(0)
-	if cs != nil {
-		// Status is an unvalidated subresource: a negative step is an
-		// external write, read back from the record before it can index
-		// plan.Steps.
-		idx = rollout.StepOf(cs, phase, plan.Steps)
-	}
-	// Done sentinel (CurrentStep past the last step): hold NOTHING, the
-	// component rolls entirely onto the canary revision (partition 0). This
-	// is the release of the held floor: the final traffic write landed and
-	// the drain window elapsed, so the last stable instance rolls now and the
-	// unit reads Stable once it has. Don't clamp to the final step and
-	// recompute: the floor would strand that instance on the stable revision
-	// permanently after completion.
-	if int(idx) >= len(plan.Steps) {
-		zero := int32(0)
-		return &zero, true
-	}
-	p := stepPartition(plan.Steps[idx], desiredReplicas)
-	return &p, true
+	return rollout.StepOf(record, phase, steps)
+}
+
+// An index at or beyond the number of steps releases the last stable instance.
+func pastLastStep(step int32, stepCount int) bool {
+	return int(step) >= stepCount
+}
+
+// Each caller can change its returned partition independently.
+func zeroPartition() *int32 {
+	zero := int32(0)
+	return &zero
 }
 
 // StepPartition returns the current canary step's partition for a Component,

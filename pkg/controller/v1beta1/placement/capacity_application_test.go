@@ -8,13 +8,17 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/placement/capacity"
+	"sigs.k8s.io/ome/pkg/placement/resolution"
 	quotacapacity "sigs.k8s.io/ome/pkg/quota/capacity"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 func TestCapacityApplicationRechecksAcceptedInputs(t *testing.T) {
@@ -25,27 +29,7 @@ func TestCapacityApplicationRechecksAcceptedInputs(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "matching inputs"},
-		{name: "catchall flavor has empty labels", setup: func(t *testing.T, f *capacityProviderFixture) {
-			cl := f.workers["member-a"]
-			flavor := &kueuev1beta2.ResourceFlavor{}
-			if err := cl.Get(t.Context(), client.ObjectKey{Name: "gpu-a"}, flavor); err != nil {
-				t.Fatal(err)
-			}
-			flavor.Spec.NodeLabels = map[string]string{}
-			if err := cl.Update(t.Context(), flavor); err != nil {
-				t.Fatal(err)
-			}
-			root := &v1beta1.AcceleratorQuota{}
-			if err := cl.Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
-				t.Fatal(err)
-			}
-			root.Status.Capacity[0].Attribution.NodeLabels = map[string]string{}
-			root.Status.Capacity[0].Attribution.FlavorSetHash = quotacapacity.MappingFingerprint([]string{"example.com/gpu"}, []quotacapacity.Flavor{{Name: flavor.Name, UID: flavor.UID, NodeLabels: flavor.Spec.NodeLabels}})
-			if err := cl.Update(t.Context(), root); err != nil {
-				t.Fatal(err)
-			}
-			f.syncFleet(t)
-		}},
+		{name: "catchall flavor has empty labels", setup: useCatchallCapacityFlavor},
 		{name: "heartbeat version can advance", edit: func(t *testing.T, f *capacityProviderFixture) {
 			f.clock.Step(time.Second)
 			root := &v1beta1.AcceleratorQuota{}
@@ -99,28 +83,46 @@ func TestCapacityApplicationRechecksAcceptedInputs(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(t, f)
 			}
-			samples, err := f.r.readSplitCapacity(t.Context(), f.source, f.clusters, f.clock.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			evidence, err := recordedCapacitySample(samples["member-a"])
-			if err != nil {
-				t.Fatal(err)
-			}
-			assignment := &v1beta1.CandidateAllocationStatus{Capacity: evidence, ClusterUID: f.clusters[0].UID}
-			desired, err := f.r.derivedFor(f.source)
-			if err != nil {
-				t.Fatal(err)
-			}
+			accepted, desired := acceptedCapacitySample(t, f)
+			assignment := &v1beta1.CandidateAllocationStatus{Capacity: accepted, ClusterUID: f.clusters[0].UID}
 			if tt.edit != nil {
 				tt.edit(t, f)
 			}
-			err = f.r.checkCapacityApplication(t.Context(), f.workers["member-a"], f.source, desired, assignment)
+			err := f.r.checkCapacityApplication(t.Context(), f.workers["member-a"], f.source, desired, assignment)
 			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
 				t.Fatalf("application: %s: %v", diff, err)
 			}
 		})
 	}
+}
+
+func useCatchallCapacityFlavor(t *testing.T, f *capacityProviderFixture) {
+	t.Helper()
+	cl := f.workers["member-a"]
+	flavor := &kueuev1beta2.ResourceFlavor{}
+	if err := cl.Get(t.Context(), client.ObjectKey{Name: "gpu-a"}, flavor); err != nil {
+		t.Fatal(err)
+	}
+	flavor.Spec.NodeLabels = map[string]string{}
+	if err := cl.Update(t.Context(), flavor); err != nil {
+		t.Fatal(err)
+	}
+	root := &v1beta1.AcceleratorQuota{}
+	if err := cl.Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
+		t.Fatal(err)
+	}
+	root.Status.Capacity[0].Attribution.NodeLabels = map[string]string{}
+	root.Status.Capacity[0].Attribution.FlavorSetHash = quotacapacity.MappingFingerprint([]string{"example.com/gpu"}, []quotacapacity.Flavor{{Name: flavor.Name, UID: flavor.UID, NodeLabels: flavor.Spec.NodeLabels}})
+	if err := cl.Update(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	f.syncFleet(t)
+
+	// The fake client omits empty maps when it encodes a report.
+	// Give the member read an explicit empty map to compare with the saved pool.
+	f.workers["member-a"] = fakeclient.Wrap(t, cl, fakeclient.EditedRead(func(root *v1beta1.AcceleratorQuota) {
+		root.Status.Capacity[0].Attribution.NodeLabels = map[string]string{}
+	}))
 }
 
 // capacitySample is the accepted hardware record a capacity assignment carries.
@@ -295,4 +297,54 @@ func TestCapacityApplicationPrefillDecodeSample(t *testing.T) {
 		t.Fatalf("accepted sample: components %v, allocatable %d; want the decoder before the engine and 16 accelerators times 3 units", components, accepted.Pools[0].Allocatable)
 	}
 	checkCapacityRefusals(t, prefillDecodeCapacityFixture, prefillDecodeCapacityCases())
+}
+
+// The resolver rejects duplicate rows before placement receives the report.
+// Supply two rows directly to check that placement also rejects the second one.
+func TestCheckAcceptedPoolRefusesSecondHardwareRow(t *testing.T) {
+	now := time.Unix(1000, 0).UTC()
+	r := &Reconciler{Capacity: providerConfig(), CapacityClock: clocktesting.NewFakeClock(now)}
+	attribution := v1beta1.AcceleratorCapacityAttribution{Complete: true, FlavorUID: "member-a-flavor", NodeLabels: map[string]string{"hardware": "a"}, FlavorSetHash: "mapping"}
+	row := v1beta1.AcceleratorCapacityStatus{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a", Allocatable: *resource.NewQuantity(16, resource.DecimalSI), ObservedAt: ptr.To(metav1.NewTime(now)), Attribution: attribution.DeepCopy()}
+	pool := v1beta1.PlacementCapacityPool{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a", Allocatable: 16, ReportUID: "member-a-root", Attribution: *attribution.DeepCopy()}
+	demand := func(rows ...v1beta1.AcceleratorCapacityStatus) *resolution.ResolvedDemand {
+		return &resolution.ResolvedDemand{Report: metav1.ObjectMeta{UID: "member-a-root"}, Hardware: rows, Demand: capacity.Demand{PrimaryUnits: 1}}
+	}
+	if err := r.checkAcceptedPool(pool, demand(row)); err != nil {
+		t.Fatalf("one hardware row refused: %v", err)
+	}
+	if err := r.checkAcceptedPool(pool, demand(row, row)); err == nil || err.Error() != "accepted member hardware changed before application" {
+		t.Fatalf("second hardware row: error %v, want the changed-hardware refusal", err)
+	}
+}
+
+// TestHardwareMatchesPoolEquatesMissingAndEmptyLabels holds that a hardware
+// row without node labels matches a pool with an empty label set, and back,
+// while a row with labels never matches a pool without them.
+func TestHardwareMatchesPoolEquatesMissingAndEmptyLabels(t *testing.T) {
+	present := map[string]string{"hardware": "a"}
+	for _, tt := range []struct {
+		name           string
+		hardwareLabels map[string]string
+		poolLabels     map[string]string
+		want           bool
+	}{
+		{name: "missing row labels match empty pool labels", poolLabels: map[string]string{}, want: true},
+		{name: "empty row labels match missing pool labels", hardwareLabels: map[string]string{}, want: true},
+		{name: "missing labels match on both sides", want: true},
+		{name: "empty labels match on both sides", hardwareLabels: map[string]string{}, poolLabels: map[string]string{}, want: true},
+		{name: "row labels do not match missing pool labels", hardwareLabels: present, want: false},
+		{name: "missing row labels do not match pool labels", poolLabels: present, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hardware := v1beta1.AcceleratorCapacityStatus{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a",
+				Allocatable: *resource.NewQuantity(16, resource.DecimalSI),
+				Attribution: &v1beta1.AcceleratorCapacityAttribution{Complete: true, FlavorUID: "member-a-flavor", NodeLabels: tt.hardwareLabels, FlavorSetHash: "mapping"}}
+			pool := v1beta1.PlacementCapacityPool{ResourceName: "example.com/gpu", ResourceFlavor: "gpu-a", Allocatable: 16,
+				Attribution: v1beta1.AcceleratorCapacityAttribution{Complete: true, FlavorUID: "member-a-flavor", NodeLabels: tt.poolLabels, FlavorSetHash: "mapping"}}
+			if got := hardwareMatchesPool(hardware, pool, 1); got != tt.want {
+				t.Fatalf("hardwareMatchesPool with row labels %v and pool labels %v: %v, want %v", tt.hardwareLabels, tt.poolLabels, got, tt.want)
+			}
+		})
+	}
 }

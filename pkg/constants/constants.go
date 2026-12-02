@@ -74,6 +74,7 @@ var (
 	DeploymentMode                          = OMEAPIGroupName + "/deploymentMode"
 	AutoscalerClass                         = OMEAPIGroupName + "/autoscalerClass"
 	AutoscalerPropagatedMetadataKeys        = OMEAPIGroupName + "/autoscaler-propagated-metadata-keys"
+	AutoscalerAPIDefaultMetrics             = OMEAPIGroupName + "/autoscaler-api-default-metrics"
 	AutoscalerPolicyLastRendered            = OMEAPIGroupName + "/last-rendered-autoscaler"
 	AutoscalerPolicyAllowInUseDelete        = OMEAPIGroupName + "/allow-in-use-delete"
 	WorkloadClusterAutoscalerPolicyLabel    = OMEAPIGroupName + "/autoscaler-policy"
@@ -133,8 +134,10 @@ var (
 	// ServingRuntime inheritance + profile marker.
 	RuntimeProfileAnnotationKey     = OMEAPIGroupName + "/runtime-profile"
 	RuntimeInheritFromAnnotationKey = OMEAPIGroupName + "/inherit-from"
-	RuntimeInheritMaxDepth          = 5
-	InheritanceReadyConditionType   = "InheritanceReady"
+	// RuntimeInheritMaxDepth is the chain length the CLI draws and checks.
+	// The controller reads servingRuntime.inheritMaxDepth from its configuration.
+	RuntimeInheritMaxDepth        = 5
+	InheritanceReadyConditionType = "InheritanceReady"
 	// Engine-preset annotation. Value selects an
 	// OME-shipped preset (e.g. "sglang-pd") whose engine defaults a
 	// mutating webhook injects into the runtime spec at admission.
@@ -295,10 +298,8 @@ const (
 	IsvcNamespaceHeader    = "OME-Isvc-Namespace"
 )
 
-// Controller Constants
-var (
-	DefaultMinReplicas = 1
-)
+// InferenceReplicaCountWhenUnset is the single instance the replica API runs for an omitted count.
+const InferenceReplicaCountWhenUnset int32 = 1
 
 type AutoscalerClassType string
 type AutoscalerMetricsType string
@@ -332,11 +333,6 @@ var AutoscalerAllowedMetricsList = []AutoscalerMetricsType{
 	AutoScalerMetricsCPU,
 	AutoScalerMetricsMemory,
 }
-
-// Autoscaler Default Metrics Value
-var (
-	DefaultCPUUtilization int32 = 80
-)
 
 // Webhook Constants
 var (
@@ -434,24 +430,15 @@ const (
 	AuthtypeOKEWorkloadIdentity = "OkeWorkloadIdentity"
 )
 
-// Cohere volume mount paths
+// The runner and agent containers share this volume and its subdirectories.
 const (
 	ModelEmptyDirVolumeName                   = "model-empty-dir"
 	ModelDefaultSourcePath                    = "/mnt/model"
-	ModelDefaultMountPathPrefix               = "/opt/ml"
 	ModelDefaultMountPath                     = "/opt/ml/model"
-	FineTunedWeightDownloadMountPath          = "/mnt/finetuned/download"
-	CohereTFewFineTunedWeightVolumeMountPath  = "/opt/ml/tfew"
-	CohereTFewFineTunedWeightDefaultPath      = "/opt/ml/tfew/fastertransformer/1"
 	BaseModelVolumeMountSubPath               = "base"
 	FineTunedWeightDownloadVolumeMountSubPath = "download"
 	FineTunedWeightVolumeMountSubPath         = "finetuned"
 	TensorRTModelVolumeMountSubPath           = "tensorrt_llm"
-)
-
-// Constants used for inference container arguments
-const (
-	LLamaVllmFTServingServedModelNamePrefix = "/data"
 )
 
 var (
@@ -474,27 +461,14 @@ var (
 		VisibilityLabel,
 	}
 
-	// PodOnlyAnnotationPrefixes contains annotation prefixes (or exact keys) that should only
-	// be applied to Pods, not to Services. These are typically used for pod-level configurations
-	// like monitoring, networking interfaces, container injection, and other pod-specific settings.
-	// A service-level annotation under one of them reaches the pod template, as OME's own
-	// keys do; other service-level annotations the Component does not declare stay off the pods.
-	//
-	// Entries can be either:
-	// - Prefix patterns ending with "/" (e.g., "k8s.grafana.com/") - matches all annotations with this prefix
-	// - Exact annotation keys (e.g., FineTunedAdapterInjectionKey) - matches only that specific annotation
-	//
-	// Both styles work correctly because IsPrefixSupported uses strings.HasPrefix for matching.
-	PodOnlyAnnotationPrefixes = []string{
-		"k8s.grafana.com/",           // Grafana scraping annotations (k8s.grafana.com/scrape, k8s.grafana.com/port)
-		"loki.grafana.com/",          // Loki log collection annotations (loki.grafana.com/scrape, loki.grafana.com/log-format)
-		"prometheus.io/",             // Prometheus scraping annotations (prometheus.io/scrape, prometheus.io/port, prometheus.io/path)
-		"networking.gke.io/",         // GKE multi-NIC and RDMA network annotations (networking.gke.io/interfaces, etc.)
-		"rdma.ome.io/",               // OME RDMA injection annotations (RDMAAutoInjectAnnotationKey, RDMAProfileAnnotationKey, etc.)
-		"runtime.ome.io/",            // OME runtime profile annotations (shm/probe/observability profiles + container-name override)
-		ModelInitInjectionKey,        // ome.io/inject-model-init - triggers model init container injection via webhook
-		FineTunedAdapterInjectionKey, // ome.io/inject-fine-tuned-adapter - triggers fine-tuned adapter injection via webhook
-		ServingSidecarInjectionKey,   // ome.io/inject-serving-sidecar - triggers serving sidecar injection via webhook
+	// OMEPodOnlyAnnotationPrefixes identifies OME's pod settings that a Service must omit.
+	// The operator configures additional prefixes for other systems.
+	OMEPodOnlyAnnotationPrefixes = []string{
+		"rdma.ome.io/",               // RDMA injection: auto-inject, profile and container name
+		"runtime.ome.io/",            // runtime profiles (shm, probe, observability) and their container name
+		ModelInitInjectionKey,        // ome.io/inject-model-init
+		FineTunedAdapterInjectionKey, // ome.io/inject-fine-tuned-adapter
+		ServingSidecarInjectionKey,   // ome.io/inject-serving-sidecar
 	}
 )
 
@@ -970,8 +944,7 @@ func ParseModelInfoFromConfigMapKey(configMapKey string) (namespace, modelName s
 	return "", "", false, false
 }
 
-// ModelInitInjectionKey is the model-init injection annotation; it is listed
-// in PodOnlyAnnotationPrefixes so it never reaches a Service.
+// ModelInitInjectionKey enables model initialization on pods.
 var ModelInitInjectionKey = OMEAPIGroupName + "/inject-model-init"
 
 // ArtifactCompleteMarkerFileName is the OCI-artifact reuse marker: the object

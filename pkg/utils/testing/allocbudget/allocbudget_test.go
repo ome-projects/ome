@@ -332,3 +332,19 @@ func TestCopies_AreTheSame(t *testing.T) {
 		}
 	}
 }
+
+func TestExactCallCountHoldsAcrossGoReleases(t *testing.T) {
+	for _, release := range []string{goRelease(runtime.Version()), "go1.0.1"} {
+		tb := &recordingTB{TB: t}
+		file := Open(tb, writeGolden(t, release), false)
+		file.CheckExactCount("one", 1000)
+		if len(tb.errors) != 0 {
+			t.Fatalf("an exact match under %s failed: %v", release, tb.errors)
+		}
+		file.CheckExactCount("one", 1001)
+		file.Close()
+		if len(tb.errors) != 1 || !strings.Contains(tb.errors[0], "measured 1001, want exactly 1000") {
+			t.Errorf("one extra call under %s gave %v", release, tb.errors)
+		}
+	}
+}

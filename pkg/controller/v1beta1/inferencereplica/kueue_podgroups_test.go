@@ -3,6 +3,8 @@ package inferencereplica
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 const (
@@ -481,5 +484,70 @@ func TestReleasingKueuePodGroups_ReconcileErrorWins(t *testing.T) {
 		return ctrl.Result{}, reconcileErr
 	}); !errors.Is(err, reconcileErr) || errors.Is(err, listErr) {
 		t.Errorf("error = %v, want only the reconcile's own error", err)
+	}
+}
+
+func TestReleasingKueuePodGroups_KeepsCachedPodsUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		storedVersion  string
+		wantFinalizers []string
+	}{
+		{"current pod", "2", []string{"example.com/keep"}},
+		{"pod changed since the cached read", "3", []string{constants.KueuePodFinalizer, "example.com/keep"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkKueueReleaseFromCache(t, tc.storedVersion, tc.wantFinalizers)
+		})
+	}
+}
+
+func checkKueueReleaseFromCache(t *testing.T, storedVersion string, wantFinalizers []string) {
+	t.Helper()
+	ir := podGroupTestReplica()
+	group := query.KueuePodGroupName(ir.NamePrefix(), workloadtypes.ComponentEngine, 0, 1)
+	running := groupPod(groupPodOptions{name: "member", group: group, recreations: "1", controller: ir.UID})
+	held := running.DeepCopy()
+	held.DeletionTimestamp = ptr.To(metav1.Now())
+	held.ResourceVersion = "2"
+	held.Finalizers = append(held.Finalizers, "example.com/keep")
+	other := groupPod(groupPodOptions{name: "other", group: group, recreations: "1", controller: "other-uid"})
+	other.OwnerReferences = append(other.OwnerReferences, metav1.OwnerReference{UID: ir.UID})
+	heldBefore, otherBefore := held.DeepCopy(), other.DeepCopy()
+
+	stored := held.DeepCopy()
+	stored.ResourceVersion = storedVersion
+	wl := groupWorkload(group, stored)
+	wl.UID = "workload-uid"
+	writes := fakeclient.CountingWrites()
+	base := fakeclient.New(t, fakeclient.WithScheme(fakeclient.Scheme(t, kueuev1beta2.AddToScheme)),
+		fakeclient.WithObjects(stored, wl), writes)
+	cache := fakeclient.ReadFromMemory(running)
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		List: func(ctx context.Context, _ client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			return cache.List(ctx, list, opts...)
+		},
+	})
+	r := &Reconciler{Client: c, APIReader: base}
+	_, err := r.releasingKueuePodGroups(t.Context(), ir, func() (ctrl.Result, error) {
+		cache = fakeclient.ReadFromMemory(other, held)
+		return ctrl.Result{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache.Lists != 1 || cache.Copies != 0 || !reflect.DeepEqual(held, heldBefore) || !reflect.DeepEqual(other, otherBefore) {
+		t.Fatal("release must read the current cache once and leave both held pods unchanged")
+	}
+	wantWrites := []client.ObjectKey{client.ObjectKeyFromObject(wl), client.ObjectKeyFromObject(held)}
+	if got := writes.Keys(); !slices.Equal(got, wantWrites) || workloadExists(t, base, group) {
+		t.Fatalf("writes = %v, want the Workload deleted and then the member patched", got)
+	}
+	var got corev1.Pod
+	if err := base.Get(t.Context(), client.ObjectKeyFromObject(held), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Finalizers, wantFinalizers) {
+		t.Errorf("pod finalizers = %v, want %v", got.Finalizers, wantFinalizers)
 	}
 }

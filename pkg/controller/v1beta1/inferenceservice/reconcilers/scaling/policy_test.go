@@ -2,6 +2,7 @@ package scaling
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -9,6 +10,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 )
 
 func TestResolve(t *testing.T) {
@@ -89,10 +91,10 @@ func TestFollowerBounds(t *testing.T) {
 		{"only-a-minimum", &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(2)}, 2, nil},
 		{"both", &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(2), MaxReplicas: 8}, 2, ptr.To[int32](8)},
 		{"maximum-raised-to-minimum", &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(5), MaxReplicas: 3}, 5, ptr.To[int32](5)},
-		{"zero-minimum-raised-to-one", &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(0)}, 1, nil},
+		{"zero-minimum-takes-the-configured-minimum", &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(0)}, 1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := FollowerBounds(tc.spec)
+			got := FollowerBounds(tc.spec, autoscaler.Defaults{MinReplicas: ptr.To(1)})
 			if got.Min != tc.min || (got.Max == nil) != (tc.max == nil) || (got.Max != nil && *got.Max != *tc.max) {
 				t.Fatalf("FollowerBounds(%+v) = %+v; want min %d max %v", tc.spec, got, tc.min, tc.max)
 			}
@@ -135,5 +137,18 @@ func TestFollows(t *testing.T) {
 	delete(components, v1beta1.EngineComponent)
 	if Follows(policy, v1beta1.DecoderComponent, components, modes) {
 		t.Fatal("no follower loses its autoscaler when the anchor is undeclared")
+	}
+}
+
+// A follower with no minimum of its own and no configured minimum has no bounds
+// to size from, and the coordinator says which field would give it one.
+func TestFollowerWithoutAnyMinimumIsRefusedNamingTheField(t *testing.T) {
+	bounds := FollowerBounds(&v1beta1.ComponentExtensionSpec{}, autoscaler.Defaults{})
+	if bounds.Min != 0 {
+		t.Fatalf("no minimum anywhere: want min 0, got %d", bounds.Min)
+	}
+	_, err := Target(4, 500, bounds)
+	if err == nil || !strings.Contains(err.Error(), "deploy.replicas.defaultMinReplicas") {
+		t.Fatalf("want a refusal naming the field, got %v", err)
 	}
 }

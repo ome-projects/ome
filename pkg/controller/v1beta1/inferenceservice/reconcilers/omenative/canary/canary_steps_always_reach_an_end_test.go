@@ -472,19 +472,23 @@ func (w *gateWorld) replica(st *gateState, i int) *v1beta1.InferenceReplica {
 // gateInstancePods are the pods of one Instance as the kubelet reports
 // them: count pods of a gang-sized Instance on one revision, named after
 // the service, the Component, the Instance index and the runner, Ready or
-// not; the suffix tells a replacement's pods from the old ones.
+// not; the suffix tells a replacement's pods from the old ones. Each
+// runner numbers its pods from zero, as the workload's writer does.
 func gateInstancePods(ns, service string, comp v1beta1.ComponentType, idx int, gang, count int32, rev, suffix string, ready bool) []runtime.Object {
 	var out []runtime.Object
 	for ordinal := int32(0); ordinal < count; ordinal++ {
 		runner := v1beta1.RunnerNameDefault
+		numbered := ordinal
 		if gang > 1 {
 			runner = v1beta1.RunnerNameWorker
+			numbered = ordinal - 1
 			if ordinal == 0 {
 				runner = v1beta1.RunnerNameLeader
+				numbered = 0
 			}
 		}
-		name := fmt.Sprintf("%s-%s-%d-%s-%d%s", service, comp, idx, runner, ordinal, suffix)
-		pod := canaryRunnerPod(ns, service, string(comp), rev, name, runner, strconv.Itoa(int(ordinal)))
+		name := fmt.Sprintf("%s-%s-%d-%s-%d%s", service, comp, idx, runner, numbered, suffix)
+		pod := canaryRunnerPod(ns, service, string(comp), rev, name, runner, strconv.Itoa(int(numbered)))
 		pod.Labels[query.LabelInstanceIdx] = strconv.Itoa(idx)
 		if !ready {
 			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
@@ -665,7 +669,7 @@ func (w *gateWorld) pass(st *gateState) {
 	policies := out.Policies
 	if out.Opened {
 		for _, g := range rollout.CanaryGroups(isvc, policies) {
-			if err := BindRun(w.ctx, c, isvc, g, RunOpen{Adopted: out.Adopted, Closed: out.Closed}); err != nil {
+			if err := BindRun(w.ctx, c, isvc, g, RunOpen{Adopted: out.AdoptedGroup(g), Closed: out.Closed}); err != nil {
 				w.fail("bind run: %v", err)
 			}
 		}

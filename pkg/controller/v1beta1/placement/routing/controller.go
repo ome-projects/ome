@@ -750,8 +750,13 @@ func buildSpec(
 		ObservedISVCGeneration: isvc.Generation,
 	}
 	useReportedWeight := capacityPolicy.IsEnabled() && capacityPolicy.Capacity.Mode == v1beta1.RoutingCapacityModeReported
-	if useReportedWeight {
+	// StaticWeights polls nothing, so it applies whether or not polling is enabled.
+	useStaticWeights := capacityPolicy.Capacity.Mode == v1beta1.RoutingCapacityModeStaticWeights
+	switch {
+	case useReportedWeight:
 		empty.CapacityMode = v1beta1.RoutingCapacityModeReported
+	case useStaticWeights:
+		empty.CapacityMode = v1beta1.RoutingCapacityModeStaticWeights
 	}
 	pl := isvc.Status.Placement
 	if pl != nil && pl.Plan != nil {
@@ -804,6 +809,15 @@ func buildSpec(
 					capacityFallbackReasons[i] = "reported capacity cannot be represented as a weight"
 				}
 			}
+		} else if useStaticWeights {
+			guaranteed, err := placementcontroller.MemberGuaranteedReplicas(isvc, *c)
+			if err != nil {
+				// Without a guaranteed count the cluster keeps its replica-based weight.
+				capacityFallbackReasons[i] = fmt.Sprintf("guaranteed capacity is unavailable: %v", err)
+			} else {
+				clusters[i].Mode = v1beta1.RoutingCapacityModeStaticWeights
+				clusters[i].GuaranteedReplicas = guaranteed
+			}
 		} else if reported != nil {
 			count := int32(*reported)
 			clusters[i].Reported = &count
@@ -823,13 +837,14 @@ func buildSpec(
 			// fleet-wide probe failure.
 			Healthy: clusters[i].hasReadyCapacity() && (clusters[i].Reachable == nil || *clusters[i].Reachable),
 			Capacity: &v1beta1.TrafficMapCapacity{
-				ReportedWeight: clusters[i].ReportedWeight,
-				Allocated:      clusters[i].EffectiveAllocated(),
-				Ready:          c.ReadyReplicas,
-				Factor:         clusters[i].appliedFactor(),
-				Source:         allocationSource(clusters[i]),
-				Reported:       clusters[i].Reported,
-				FallbackReason: capacityFallbackReasons[i],
+				ReportedWeight:     clusters[i].ReportedWeight,
+				Allocated:          clusters[i].EffectiveAllocated(),
+				Ready:              c.ReadyReplicas,
+				Factor:             clusters[i].appliedFactor(),
+				Source:             allocationSource(clusters[i]),
+				Reported:           clusters[i].Reported,
+				GuaranteedReplicas: staticGuaranteedReplicas(clusters[i]),
+				FallbackReason:     capacityFallbackReasons[i],
 			},
 			Probe: probe.Provenance(targets[i]),
 		}
@@ -922,10 +937,21 @@ func applyTrafficDrains(entries []v1beta1.TrafficMapEntry, overrides []trafficdr
 	return hadPositive && !slices.ContainsFunc(entries, func(e v1beta1.TrafficMapEntry) bool { return e.Weight > 0 })
 }
 
+// staticGuaranteedReplicas is the guaranteed count a StaticWeights cluster
+// weighs, nil otherwise.
+func staticGuaranteedReplicas(h ClusterCapacity) *int32 {
+	if !h.usesStaticWeights() {
+		return nil
+	}
+	guaranteed := h.GuaranteedReplicas
+	return &guaranteed
+}
+
 // allocationSource names the capacity authority. Ceiling mode records Endpoint
 // only when the report lowered Allocated. Reported mode records Endpoint when
 // the report is the cluster's capacity and ControlPlane when the cluster fell back to
-// its replica count.
+// its replica count. StaticWeights mode records ControlPlane: the guaranteed
+// count comes from the spec and the placement plan.
 func allocationSource(h ClusterCapacity) v1beta1.CapacitySource {
 	if h.Mode == v1beta1.RoutingCapacityModeReported {
 		if h.usesReportedWeight() {

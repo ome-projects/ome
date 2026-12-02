@@ -11,10 +11,13 @@ package drain
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	netutils "k8s.io/utils/net"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -46,6 +49,87 @@ func IsPodInRotation(ctx context.Context, reader client.Reader, namespace, servi
 	return NewBatcher(reader, namespace).IsPodInRotation(ctx, serviceName, pod)
 }
 
+// RebuiltPodListed checks the Service before a rebuilt pod frees rollout capacity.
+// A standalone replica can serve without a per-version Service. Confirm its
+// absence with the API server when the cache has not seen the Service.
+func RebuiltPodListed(ctx context.Context, cache, live client.Reader, serviceName string, pod *corev1.Pod) (bool, error) {
+	if err := requireTarget("RebuiltPodListed", serviceName, pod); err != nil {
+		return false, err
+	}
+	list, err := EndpointSlicesForService(ctx, cache, pod.Namespace, serviceName)
+	if err != nil {
+		return false, err
+	}
+	service := &corev1.Service{}
+	key := client.ObjectKey{Namespace: pod.Namespace, Name: serviceName}
+	cacheErr := cache.Get(ctx, key, service)
+	cacheMissing := apierrors.IsNotFound(cacheErr)
+	if cacheErr != nil && !cacheMissing {
+		return false, fmt.Errorf("get Service %s for rebuilt pod %s: %w", key, pod.Name, cacheErr)
+	}
+	standalone := cacheMissing && len(list) == 0
+	if !standalone && !serviceListsRebuiltPod(service, list, pod) {
+		return false, nil
+	}
+
+	// The Service can release its secondary address before the cache sees the change.
+	// Read its current families before another instance starts updating.
+	current := &corev1.Service{}
+	if err := live.Get(ctx, key, current); err != nil {
+		if apierrors.IsNotFound(err) {
+			return cacheMissing, nil
+		}
+		return false, fmt.Errorf("get Service %s for rebuilt pod %s: %w", key, pod.Name, err)
+	}
+	return serviceListsRebuiltPod(current, list, pod), nil
+}
+
+func serviceListsRebuiltPod(service *corev1.Service, list []discoveryv1.EndpointSlice, pod *corev1.Pod) bool {
+	for _, slice := range list {
+		// An EndpointSlice can outlive the Service address that sent traffic to it.
+		if !serviceRoutesAddressType(service, slice.AddressType) {
+			continue
+		}
+		for _, ep := range slice.Endpoints {
+			if listsRebuiltPod(ep, pod) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// An older Service can identify its IP family through its cluster address alone.
+func serviceRoutesAddressType(service *corev1.Service, family discoveryv1.AddressType) bool {
+	if len(service.Spec.IPFamilies) > 0 {
+		return slices.Contains(service.Spec.IPFamilies, corev1.IPFamily(family))
+	}
+	switch netutils.IPFamilyOfString(service.Spec.ClusterIP) {
+	case netutils.IPv4:
+		return family == discoveryv1.AddressTypeIPv4
+	case netutils.IPv6:
+		return family == discoveryv1.AddressTypeIPv6
+	default:
+		return true
+	}
+}
+
+func listsRebuiltPod(ep discoveryv1.Endpoint, pod *corev1.Pod) bool {
+	ref := ep.TargetRef
+	if !EndpointAvailable(ep) || ref == nil || (ref.Kind != "" && ref.Kind != "Pod") ||
+		(ref.Namespace != "" && ref.Namespace != pod.Namespace) || ref.Name != pod.Name ||
+		(ref.UID != "" && ref.UID != pod.UID) || len(ep.Addresses) == 0 {
+		return false
+	}
+	if pod.Status.PodIP == "" && len(pod.Status.PodIPs) == 0 {
+		return true
+	}
+	// The pod can keep its UID when its address changes. The Service sends
+	// traffic to the first address in the endpoint.
+	address := ep.Addresses[0]
+	return address == pod.Status.PodIP || slices.Contains(pod.Status.PodIPs, corev1.PodIP{IP: address})
+}
+
 // Batcher reads each Service's EndpointSlices once and answers every
 // pod's drain, routed and rotation readings from that one read, so the
 // pods of one pass are all read against the same endpoints. The list and
@@ -57,7 +141,7 @@ type Batcher struct {
 	namespace string
 	// endpoints is each Service's EndpointSlice list as read this pass,
 	// indexed by the pods it names.
-	endpoints map[string]serviceEndpoints
+	endpoints map[string]*serviceEndpoints
 	// absent is the drain gate's answer for each Service that had no
 	// EndpointSlice when it was read.
 	absent map[string]serviceAbsence
@@ -66,9 +150,10 @@ type Batcher struct {
 // serviceEndpoints is one Service's EndpointSlice list as read this pass,
 // or the error the read returned.
 type serviceEndpoints struct {
-	index endpointIndex
-	empty bool
-	err   error
+	slices    []discoveryv1.EndpointSlice
+	index     endpointIndex
+	available map[endpointPod][]string
+	err       error
 }
 
 // serviceAbsence is the drain gate's answer for a Service with no
@@ -84,7 +169,7 @@ func NewBatcher(reader client.Reader, namespace string) *Batcher {
 	return &Batcher{
 		reader:    reader,
 		namespace: namespace,
-		endpoints: map[string]serviceEndpoints{},
+		endpoints: map[string]*serviceEndpoints{},
 		absent:    map[string]serviceAbsence{},
 	}
 }
@@ -100,14 +185,24 @@ func (b *Batcher) IsPodDrained(ctx context.Context, serviceName string, pod *cor
 	if endpoints.err != nil {
 		return false, endpoints.err
 	}
-	if endpoints.empty {
+	if len(endpoints.slices) == 0 {
 		absence := b.readAbsence(ctx, serviceName)
 		if absence.err != nil {
 			return false, absence.err
 		}
 		return absence.drained, nil
 	}
-	return !endpoints.index.routed(pod), nil
+	return !endpoints.byName().routed(pod), nil
+}
+
+// PodDrainState also reports whether a Ready endpoint names the pod. A Service with
+// no EndpointSlices holds the drain until Kubernetes publishes its endpoints.
+func (b *Batcher) PodDrainState(ctx context.Context, serviceName string, pod *corev1.Pod) (drained, published bool, err error) {
+	drained, err = b.IsPodDrained(ctx, serviceName, pod)
+	if err != nil || drained {
+		return drained, false, err
+	}
+	return false, b.read(ctx, serviceName).index.routed(pod), nil
 }
 
 // IsPodRouted reports whether pod is still published through
@@ -127,10 +222,10 @@ func (b *Batcher) IsPodRouted(ctx context.Context, serviceName string, pod *core
 	if endpoints.err != nil {
 		return false, endpoints.err
 	}
-	if endpoints.empty {
+	if len(endpoints.slices) == 0 {
 		return true, nil
 	}
-	return endpoints.index.routed(pod), nil
+	return endpoints.byName().routed(pod), nil
 }
 
 // IsPodInRotation reports whether serviceName publishes pod as an
@@ -146,7 +241,26 @@ func (b *Batcher) IsPodInRotation(ctx context.Context, serviceName string, pod *
 	if endpoints.err != nil {
 		return false, endpoints.err
 	}
-	return endpoints.index.inRotation(pod), nil
+	return endpoints.byName().inRotation(pod), nil
+}
+
+// PodCanReceiveTraffic checks the endpoint for a pod routed by a Service.
+// A pod that needs a routing Service waits for its endpoint to appear.
+func (b *Batcher) PodCanReceiveTraffic(ctx context.Context, serviceName string, pod *corev1.Pod, requireEndpoint bool) (bool, error) {
+	if serviceName == "" {
+		return !requireEndpoint, nil
+	}
+	if err := requireTarget("PodCanReceiveTraffic", serviceName, pod); err != nil {
+		return false, err
+	}
+	endpoints := b.read(ctx, serviceName)
+	if endpoints.err != nil {
+		return false, endpoints.err
+	}
+	if len(endpoints.slices) == 0 && !requireEndpoint {
+		return b.RoutesNothing(ctx, serviceName)
+	}
+	return endpoints.listsPod(pod), nil
 }
 
 // RoutesNothing reports whether serviceName carries no traffic path at
@@ -166,7 +280,7 @@ func (b *Batcher) RoutesNothing(ctx context.Context, serviceName string) (bool, 
 	if endpoints.err != nil {
 		return false, endpoints.err
 	}
-	if !endpoints.empty {
+	if len(endpoints.slices) != 0 {
 		return false, nil
 	}
 	absence := b.readAbsence(ctx, serviceName)
@@ -188,22 +302,75 @@ func requireTarget(reading, serviceName string, pod *corev1.Pod) error {
 	return nil
 }
 
-// read lists the Service's EndpointSlices at most once per Batcher, the
-// error included: a pass that could not read them must not read them
-// again and answer differently halfway through. The list is indexed as
-// it is read.
-func (b *Batcher) read(ctx context.Context, serviceName string) serviceEndpoints {
+// read keeps the Service's EndpointSlices and any read error for the pass.
+// All routing checks build their indexes from that one list.
+func (b *Batcher) read(ctx context.Context, serviceName string) *serviceEndpoints {
 	if endpoints, ok := b.endpoints[serviceName]; ok {
 		return endpoints
 	}
 	slices, err := EndpointSlicesForService(ctx, b.reader, b.namespace, serviceName)
-	endpoints := serviceEndpoints{err: err}
-	if err == nil {
-		endpoints.empty = len(slices) == 0
-		endpoints.index = indexEndpoints(slices)
-	}
+	endpoints := &serviceEndpoints{slices: slices, err: err}
 	b.endpoints[serviceName] = endpoints
 	return endpoints
+}
+
+func (s *serviceEndpoints) byName() endpointIndex {
+	if s.index.exact == nil {
+		s.index = indexEndpoints(s.slices)
+	}
+	return s.index
+}
+
+type endpointPod struct {
+	namespace, name string
+	uid             types.UID
+}
+
+// Two pods can take turns at the same name. A published UID identifies
+// which one receives traffic. Without a UID, compare the published addresses
+// with the addresses the kubelet assigned to this pod.
+func (s *serviceEndpoints) listsPod(pod *corev1.Pod) bool {
+	if s.available == nil {
+		s.available = availableEndpoints(s.slices)
+	}
+	for _, ns := range [...]string{pod.Namespace, ""} {
+		if _, ok := s.available[endpointPod{ns, pod.Name, pod.UID}]; pod.UID != "" && ok {
+			return true
+		}
+		addresses, ok := s.available[endpointPod{ns, pod.Name, ""}]
+		if ok && matchesPodAddress(pod, addresses) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesPodAddress(pod *corev1.Pod, addresses []string) bool {
+	if pod.Status.PodIP != "" && slices.Contains(addresses, pod.Status.PodIP) {
+		return true
+	}
+	for _, ip := range pod.Status.PodIPs {
+		if slices.Contains(addresses, ip.IP) {
+			return true
+		}
+	}
+	// Without a pod address or endpoint UID, the only common identifier is the name.
+	return pod.Status.PodIP == "" && len(pod.Status.PodIPs) == 0
+}
+
+func availableEndpoints(slices []discoveryv1.EndpointSlice) map[endpointPod][]string {
+	pods := make(map[endpointPod][]string)
+	for i := range slices {
+		for j := range slices[i].Endpoints {
+			ep := &slices[i].Endpoints[j]
+			ref := ep.TargetRef
+			if isPodReference(ref) && EndpointAvailable(*ep) {
+				key := endpointPod{ref.Namespace, ref.Name, ref.UID}
+				pods[key] = append(pods[key], ep.Addresses...)
+			}
+		}
+	}
+	return pods
 }
 
 // readAbsence resolves, at most once per Batcher, what an empty slice
@@ -262,7 +429,7 @@ func indexEndpoints(slices []discoveryv1.EndpointSlice) endpointIndex {
 // rotation or routed only; a pod already in rotation stays so. A ref of
 // another kind names no pod.
 func (x *endpointIndex) add(ref *corev1.ObjectReference, inRotation bool) {
-	if ref == nil || (ref.Kind != "" && ref.Kind != "Pod") {
+	if !isPodReference(ref) {
 		return
 	}
 	if ref.Namespace == "" {
@@ -274,6 +441,10 @@ func (x *endpointIndex) add(ref *corev1.ObjectReference, inRotation bool) {
 	}
 	key := client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}
 	x.exact[key] = x.exact[key] || inRotation
+}
+
+func isPodReference(ref *corev1.ObjectReference) bool {
+	return ref != nil && (ref.Kind == "" || ref.Kind == "Pod")
 }
 
 // routed reports whether some Ready endpoint named pod.

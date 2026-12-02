@@ -190,3 +190,50 @@ func (f *staleCopyFlush) stalePass(live client.Client, groups *v1beta1.RolloutCo
 	working.Status.SetConditions(conditions)
 	return working, base
 }
+
+func TestServiceWriteKeepsARemovedRunAbsent(t *testing.T) {
+	for _, duringRetry := range []bool{false, true} {
+		f := serviceWithTrafficPlan(t)
+		working := f.persisted()
+		base := canary.NewBase(working)
+		live := f.persisted()
+		live.Status.Rollout.ActiveRun = nil
+		if duringRetry {
+			f.restoreStatusDuringFirstWrite(t, &live.Status)
+		} else {
+			f.g.Expect(f.live.Status().Update(t.Context(), live)).To(gomega.Succeed())
+		}
+		f.reconcileTraffic(t, working, 2, 2, boundaryPassAt.Time)
+		f.g.Expect(working.Status.Canary.CurrentStep).To(gomega.Equal(int32(1)))
+		err := f.reconciler.FlushStatusThenConsume(t.Context(), working, constants.OMENative, nil, base)
+		f.g.Expect(err).NotTo(gomega.HaveOccurred())
+		saved := f.persisted()
+		f.g.Expect(saved.Status.Rollout.ActiveRun).To(gomega.BeNil(), "the pass restored a removed run")
+		f.g.Expect(saved.Status.Canary.CurrentStep).To(gomega.Equal(int32(0)))
+		f.g.Expect(saved.Status.Components[v1beta1.EngineComponent].Traffic).To(gomega.Equal(live.Status.Components[v1beta1.EngineComponent].Traffic))
+		f.g.Expect(base.Stale()).To(gomega.BeTrue())
+	}
+}
+
+func TestServiceWriteKeepsTheReplacementRunsStep(t *testing.T) {
+	f := serviceWithTrafficPlan(t)
+	working := f.persisted()
+	base := canary.NewBase(working)
+	live := f.persisted()
+	replacement := live.Status.Rollout.ActiveRun.DeepCopy()
+	live.Status.Rollout.ActiveRun = nil
+	f.g.Expect(f.live.Status().Update(t.Context(), live)).To(gomega.Succeed())
+	replacement.RunID = "run-2"
+	replacement.OpenedAt = boundaryLiveAt
+	replacement.PinnedAt = boundaryLiveAt
+	live.Status.Rollout.ActiveRun = replacement
+	f.g.Expect(f.live.Status().Update(t.Context(), live)).To(gomega.Succeed())
+
+	f.reconcileTraffic(t, working, 2, 2, boundaryPassAt.Time)
+	f.g.Expect(working.Status.Canary.CurrentStep).To(gomega.Equal(int32(1)))
+	f.g.Expect(f.reconciler.FlushStatusThenConsume(t.Context(), working, constants.OMENative, nil, base)).To(gomega.Succeed())
+	latest := f.persisted()
+	f.g.Expect(latest.Status.Rollout.ActiveRun.RunID).To(gomega.Equal("run-2"))
+	f.g.Expect(latest.Status.Canary.CurrentStep).To(gomega.Equal(int32(0)), "the older pass advanced the replacement run")
+	f.g.Expect(base.Stale()).To(gomega.BeTrue())
+}

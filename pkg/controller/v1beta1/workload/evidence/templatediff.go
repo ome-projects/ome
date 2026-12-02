@@ -5,7 +5,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
 
@@ -138,12 +137,7 @@ func PodImagesMatch(pod *corev1.Pod, target *corev1.PodSpec) bool {
 // edit. The previous-CR diff lets OMENative remove ONLY keys it once
 // authored that the user has since deleted from spec.
 func AnnotationsDiff(podAnnotations, previousTargetAnnotations, newTargetAnnotations map[string]string) map[string]any {
-	return metadataDiff(podAnnotations, previousTargetAnnotations, newTargetAnnotations, func(key string) bool {
-		// The in-place roll's image-transition record is the roll's own
-		// bookkeeping, never part of a revision's PodMeta, so the diff
-		// neither adds nor deletes it.
-		return key == constants.InferenceServiceInPlaceImageTransitionAnnotationKey
-	})
+	return metadataDiff(podAnnotations, previousTargetAnnotations, newTargetAnnotations, query.WorkloadOwnedPodAnnotation)
 }
 
 // LabelsDiff is AnnotationsDiff for metadata.labels: the target's labels are

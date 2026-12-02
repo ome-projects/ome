@@ -92,6 +92,10 @@ secret_name: "command_r-dek"
 Supported environment variables:
 All environment variables ***must*** start the prefix `OME_AGENT_` to be recognized by the OME-Agent.
 
+The agent image supplies the transfer settings below in its YAML file. A custom installation must supply the settings for each module it starts through the file or the environment.
+Part sizes and thresholds use MiB. The serving sidecar counts the first attempt in `download_retries` and waits `download_retry_delay` between failed attempts.
+The hub client requires `endpoint` and `max_concurrent_downloads`. Its `cache_dir` is optional.
+
 | YAML Key                                      | Environment Variable                                    | Default                   | Required                                                                             |
 |-----------------------------------------------|---------------------------------------------------------|---------------------------|--------------------------------------------------------------------------------------|
 | `auth_type`                                   | `OME_AGENT_AUTH_TYPE`                                   |                           | yes                                                                                  |
@@ -103,6 +107,18 @@ All environment variables ***must*** start the prefix `OME_AGENT_` to be recogni
 | `retry_internal_in_seconds`                   | `OME_AGENT_RETRY_INTERVAL_IN_SECONDS`                   | 10                        | no                                                                                   |
 | `model_name`                                  | `OME_AGENT_MODEL_NAME`                                  |                           | yes                                                                                  |
 | `hf_token`                                    | `OME_AGENT_HF_TOKEN`                                    |                           | no                                                                                   |
+| `serving_agent.download_chunk_size_mb`        | `OME_AGENT_SERVING_AGENT_DOWNLOAD_CHUNK_SIZE_MB`        | 20                        | serving-agent |
+| `serving_agent.download_threads`              | `OME_AGENT_SERVING_AGENT_DOWNLOAD_THREADS`              | 12                        | serving-agent |
+| `serving_agent.big_file_threshold_mb`         | `OME_AGENT_SERVING_AGENT_BIG_FILE_THRESHOLD_MB`         | 200                       | serving-agent |
+| `serving_agent.download_retries`              | `OME_AGENT_SERVING_AGENT_DOWNLOAD_RETRIES`              | 3                         | serving-agent |
+| `serving_agent.download_retry_delay`          | `OME_AGENT_SERVING_AGENT_DOWNLOAD_RETRY_DELAY`          | 5s                        | serving-agent |
+| `fine_tuned_adapter.download_chunk_size_mb`   | `OME_AGENT_FINE_TUNED_ADAPTER_DOWNLOAD_CHUNK_SIZE_MB`   | 128                       | fine-tuned-adapter |
+| `fine_tuned_adapter.download_threads`         | `OME_AGENT_FINE_TUNED_ADAPTER_DOWNLOAD_THREADS`         | 12                        | fine-tuned-adapter |
+| `fine_tuned_adapter.big_file_threshold_mb`    | `OME_AGENT_FINE_TUNED_ADAPTER_BIG_FILE_THRESHOLD_MB`    | 200                       | fine-tuned-adapter |
+| `replica.upload_chunk_size_mb`                | `OME_AGENT_REPLICA_UPLOAD_CHUNK_SIZE_MB`                | 50                        | replica |
+| `replica.upload_threads`                      | `OME_AGENT_REPLICA_UPLOAD_THREADS`                      | 10                        | replica |
+| `replica.download_chunk_size_mb`              | `OME_AGENT_REPLICA_DOWNLOAD_CHUNK_SIZE_MB`              | 20                        | replica |
+| `replica.download_threads`                    | `OME_AGENT_REPLICA_DOWNLOAD_THREADS`                    | 20                        | replica |
 | `num_connections`                             | `OME_AGENT_NUM_CONNECTIONS`                             | 10                        | no                                                                                   |
 | `download_size_limit_gb`                      | `OME_AGENT_DOWNLOAD_SIZE_LIMIT_GB`                      | 650                       | no                                                                                   |
 | `enable_size_limit_check`                     | `OME_AGENT_ENABLE_SIZE_LIMIT_CHECK`                     | true                      | no                                                                                   |

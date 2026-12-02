@@ -105,51 +105,82 @@ func (p *ModelConfigParser) ParseModelConfigFromFiles(ctx context.Context, files
 		return nil, fmt.Errorf("model config file input set is empty")
 	}
 
-	configInput, safetensorsFiles, hfQuantConfigBytes, err := splitModelConfigFileInputs(ctx, files)
+	configuration, weights, quantizationData, err := splitAndRequireModelConfiguration(ctx, files)
 	if err != nil {
 		return nil, err
 	}
-	if configInput == nil {
-		return nil, fmt.Errorf("no model_index.json or config.json found in file input set")
-	}
-	if path.Base(configInput.Path) == DefaultConfigFileName {
-		// Transformer weights belong to the directory of config.json.
-		// Diffusers model_index.json can span component directories.
-		configDir := path.Dir(configInput.Path)
-		localFiles := make([]modelconfig.SafetensorsFileInput, 0, len(safetensorsFiles))
-		for _, file := range safetensorsFiles {
-			if path.Dir(file.Path) == configDir {
-				localFiles = append(localFiles, file)
-			}
-		}
-		safetensorsFiles = localFiles
-	}
+	weights = weightsForModelConfiguration(configuration.Path, weights)
+	standaloneQuantization := p.parseOptionalQuantization(quantizationData)
 
-	var standaloneQuantConfig *modelconfig.HFQuantConfig
-	if len(hfQuantConfigBytes) > 0 {
-		parsed, perr := modelconfig.ParseHFQuantConfig(hfQuantConfigBytes)
-		if perr != nil {
-			p.logger.Warnw("parse hf_quant_config.json failed", "error", perr)
-		} else {
-			standaloneQuantConfig = parsed
-		}
-	}
-
-	hfModel, err := modelconfig.ParseModelConfig(*configInput)
+	model, err := parseChosenModelConfiguration(configuration)
 	if err != nil {
-		return nil, fmt.Errorf("parse model config %s: %w", configInput.Path, err)
+		return nil, err
 	}
-	quantConfig := resolveQuantConfig(standaloneQuantConfig, hfModel)
+	quantization := resolveQuantConfig(standaloneQuantization, model)
 
-	var parameterCount *int64
-	if len(safetensorsFiles) > 0 {
-		count, perr := modelconfig.FindAndParseSafetensorsFilesWithQuantConfig(safetensorsFiles, quantConfig)
-		if perr != nil {
-			return nil, fmt.Errorf("parse safetensors metadata from file inputs: %w", perr)
-		}
-		parameterCount = &count
+	parameterCount, err := countWeightParameters(weights, quantization)
+	if err != nil {
+		return nil, err
 	}
-	return p.finishParse(hfModel, quantConfig, parameterCount, baseModel, clusterBaseModel), nil
+	return p.finishParse(model, quantization, parameterCount, baseModel, clusterBaseModel), nil
+}
+
+func splitAndRequireModelConfiguration(fileContext context.Context, files []ModelConfigFileInput) (*modelconfig.ModelConfigInput, []modelconfig.SafetensorsFileInput, []byte, error) {
+	configuration, weights, quantizationData, err := splitModelConfigFileInputs(fileContext, files)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if configuration == nil {
+		return nil, nil, nil, fmt.Errorf("no model_index.json or config.json found in file input set")
+	}
+	return configuration, weights, quantizationData, nil
+}
+
+// A pipeline can store weights across directories. Transformer weights belong beside their configuration.
+func weightsForModelConfiguration(configurationPath string, weights []modelconfig.SafetensorsFileInput) []modelconfig.SafetensorsFileInput {
+	if path.Base(configurationPath) != DefaultConfigFileName {
+		return weights
+	}
+	directory := path.Dir(configurationPath)
+	localFiles := make([]modelconfig.SafetensorsFileInput, 0, len(weights))
+	for _, file := range weights {
+		if path.Dir(file.Path) == directory {
+			localFiles = append(localFiles, file)
+		}
+	}
+	return localFiles
+}
+
+func (p *ModelConfigParser) parseOptionalQuantization(quantizationData []byte) *modelconfig.HFQuantConfig {
+	if len(quantizationData) == 0 {
+		return nil
+	}
+	parsed, err := modelconfig.ParseHFQuantConfig(quantizationData)
+	if err != nil {
+		p.logger.Warnw("parse hf_quant_config.json failed", "error", err)
+		return nil
+	}
+	return parsed
+}
+
+func parseChosenModelConfiguration(configuration *modelconfig.ModelConfigInput) (modelconfig.HuggingFaceModel, error) {
+	model, err := modelconfig.ParseModelConfig(*configuration)
+	if err != nil {
+		return nil, fmt.Errorf("parse model config %s: %w", configuration.Path, err)
+	}
+	return model, nil
+}
+
+// A nil count lets the model configuration supply its own estimate.
+func countWeightParameters(weights []modelconfig.SafetensorsFileInput, quantization *modelconfig.HFQuantConfig) (*int64, error) {
+	if len(weights) == 0 {
+		return nil, nil
+	}
+	count, err := modelconfig.FindAndParseSafetensorsFilesWithQuantConfig(weights, quantization)
+	if err != nil {
+		return nil, fmt.Errorf("parse safetensors metadata from file inputs: %w", err)
+	}
+	return &count, nil
 }
 
 // resolveQuantConfig picks the one quantization config that both the
@@ -243,79 +274,90 @@ func (p *ModelConfigParser) updateParsedModelMetadata(baseModel *v1beta1.BaseMod
 	}
 }
 
-// splitModelConfigFileInputs normalizes paths and sorts the file set
-// (so iteration is deterministic across producers), then routes each
-// file to the appropriate bucket: model_index.json → diffusion,
-// config.json → transformer, hf_quant_config.json → standalone quant
-// config, safetensors / .index.json → counting helper. When several
-// folders hold a model_index.json, config.json or hf_quant_config.json,
-// the one nearest the model root wins (see locationRank), so the model's
-// own config.json is read rather than a sentence-transformers module's
-// 1_Pooling/config.json. A config_sentence_transformers.json beside the
-// chosen config.json rides along with it. Files outside the recognized
-// basename set are dropped silently.
-func splitModelConfigFileInputs(ctx context.Context, files []ModelConfigFileInput) (*modelconfig.ModelConfigInput, []modelconfig.SafetensorsFileInput, []byte, error) {
-	if ctx == nil {
-		ctx = context.Background()
+// splitModelConfigFileInputs chooses the model and quantization configurations
+// and returns all weight files in path order.
+func splitModelConfigFileInputs(fileContext context.Context, files []ModelConfigFileInput) (*modelconfig.ModelConfigInput, []modelconfig.SafetensorsFileInput, []byte, error) {
+	if fileContext == nil {
+		fileContext = context.Background()
 	}
-
-	normalized := make([]ModelConfigFileInput, 0, len(files))
-	for _, file := range files {
-		if err := ctx.Err(); err != nil {
+	sorted, err := cleanAndSortModelFiles(fileContext, files)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	selection := modelFileSelection{weights: make([]modelconfig.SafetensorsFileInput, 0)}
+	for _, file := range sorted {
+		if err := fileContext.Err(); err != nil {
 			return nil, nil, nil, err
+		}
+		selection.keepWeightOrChooseConfiguration(file)
+	}
+	return selection.manifestOrTransformerConfiguration(sorted), selection.weights, selection.quantization.Data, nil
+}
+
+// cleanAndSortModelFiles validates paths in the caller's order and sorts a separate list by cleaned path.
+func cleanAndSortModelFiles(fileContext context.Context, files []ModelConfigFileInput) ([]ModelConfigFileInput, error) {
+	sorted := make([]ModelConfigFileInput, 0, len(files))
+	for _, file := range files {
+		if err := fileContext.Err(); err != nil {
+			return nil, err
 		}
 		relativePath, err := cleanInputFilePath(file.Path)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
-		normalized = append(normalized, ModelConfigFileInput{Path: relativePath, Data: file.Data})
+		sorted = append(sorted, ModelConfigFileInput{Path: relativePath, Data: file.Data})
 	}
-	sort.Slice(normalized, func(i, j int) bool {
-		return normalized[i].Path < normalized[j].Path
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Path < sorted[j].Path
 	})
+	return sorted, nil
+}
 
-	var (
-		modelIndexInput    *modelconfig.ModelConfigInput
-		configInput        *modelconfig.ModelConfigInput
-		hfQuantConfigPath  string
-		hfQuantConfigBytes []byte
-		safetensorsFiles   = make([]modelconfig.SafetensorsFileInput, 0)
-	)
-	for _, file := range normalized {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, nil, err
-		}
-		if isSafetensorsFileInput(file.Path) {
-			safetensorsFiles = append(safetensorsFiles, modelconfig.SafetensorsFileInput{Path: file.Path, Data: file.Data})
-			continue
-		}
-		switch path.Base(file.Path) {
-		case DefaultModelIndexFileName:
-			if modelIndexInput == nil || locationRank(file.Path) < locationRank(modelIndexInput.Path) {
-				input := modelconfig.ModelConfigInput{Path: file.Path, Data: file.Data}
-				modelIndexInput = &input
-			}
-		case DefaultConfigFileName:
-			if configInput == nil || locationRank(file.Path) < locationRank(configInput.Path) {
-				input := modelconfig.ModelConfigInput{Path: file.Path, Data: file.Data}
-				configInput = &input
-			}
-		case modelconfig.HFQuantConfigFileName:
-			if hfQuantConfigPath == "" || locationRank(file.Path) < locationRank(hfQuantConfigPath) {
-				hfQuantConfigPath, hfQuantConfigBytes = file.Path, file.Data
-			}
-		}
+type modelFileSelection struct {
+	manifest      ModelConfigFileInput
+	configuration ModelConfigFileInput
+	quantization  ModelConfigFileInput
+	weights       []modelconfig.SafetensorsFileInput
+}
+
+// keepWeightOrChooseConfiguration keeps the first file at the lowest location rank for each configuration name.
+// Cleaned paths are nonempty, so an empty path means that name has no selected file.
+func (selection *modelFileSelection) keepWeightOrChooseConfiguration(file ModelConfigFileInput) {
+	if isSafetensorsFileInput(file.Path) {
+		selection.weights = append(selection.weights, modelconfig.SafetensorsFileInput{Path: file.Path, Data: file.Data})
+		return
 	}
 
-	// model_index.json (diffusion) beats config.json — we prefer the
-	// pipeline manifest when both exist.
-	if modelIndexInput != nil {
-		return modelIndexInput, safetensorsFiles, hfQuantConfigBytes, nil
+	var current *ModelConfigFileInput
+	switch path.Base(file.Path) {
+	case DefaultModelIndexFileName:
+		current = &selection.manifest
+	case DefaultConfigFileName:
+		current = &selection.configuration
+	case modelconfig.HFQuantConfigFileName:
+		current = &selection.quantization
+	default:
+		return
 	}
-	if configInput != nil {
-		configInput.SentenceTransformersConfig = sentenceTransformersConfigBeside(configInput.Path, normalized)
+	if current.Path == "" || locationRank(file.Path) < locationRank(current.Path) {
+		*current = file
 	}
-	return configInput, safetensorsFiles, hfQuantConfigBytes, nil
+}
+
+// manifestOrTransformerConfiguration prefers the pipeline manifest and attaches sentence settings only to a transformer configuration.
+func (selection *modelFileSelection) manifestOrTransformerConfiguration(files []ModelConfigFileInput) *modelconfig.ModelConfigInput {
+	if selection.manifest.Path != "" {
+		return &modelconfig.ModelConfigInput{Path: selection.manifest.Path, Data: selection.manifest.Data}
+	}
+	file := selection.configuration
+	if file.Path == "" {
+		return nil
+	}
+	return &modelconfig.ModelConfigInput{
+		Path:                       file.Path,
+		Data:                       file.Data,
+		SentenceTransformersConfig: sentenceTransformersConfigBeside(file.Path, files),
+	}
 }
 
 // sentenceTransformersConfigBeside returns the data of the
@@ -558,64 +600,105 @@ func (p *ModelConfigParser) updateModelSpec(spec *v1beta1.BaseModelSpec, metadat
 	return updated
 }
 
-// updateField writes new into current only when current is the zero
-// value for its type (nil pointer, empty slice, empty struct) and new
-// carries a value; a nil pointer in new is nothing to write. Returns
-// whether the write happened. The type switch covers every pointer/slice
-// kind that BaseModelSpec uses for parser-derived fields.
-func updateField(current interface{}, new interface{}) bool {
-	switch c := current.(type) {
+// updateField fills one unset model field and reports whether it wrote a value.
+func updateField(current, parsed any) bool {
+	switch field := current.(type) {
 	case **string:
-		if *c == nil && new != nil {
-			val := new.(string)
-			*c = &val
-			return true
-		}
+		return fillString(field, parsed)
 	case *[]string:
-		if len(*c) == 0 && len(new.([]string)) > 0 {
-			*c = new.([]string)
-			return true
-		}
+		return fillStringList(field, parsed)
 	case *v1beta1.ModelFormat:
-		if c.Name == "" {
-			*c = new.(v1beta1.ModelFormat)
-			return true
-		}
+		return fillModelFormat(field, parsed)
 	case **v1beta1.ModelFrameworkSpec:
-		if framework, ok := new.(*v1beta1.ModelFrameworkSpec); ok && framework != nil && *c == nil {
-			*c = framework
-			return true
-		}
+		return shareParsedSettingsIfUnset(field, parsed)
 	case **int32:
-		if *c == nil {
-			if val, ok := new.(int32); ok && val > 0 {
-				*c = &val
-				return true
-			}
-		}
+		return fillTokenLimit(field, parsed)
 	case **v1beta1.DiffusionPipelineSpec:
-		if pipeline, ok := new.(*v1beta1.DiffusionPipelineSpec); ok && pipeline != nil && *c == nil {
-			*c = pipeline
-			return true
-		}
+		return shareParsedSettingsIfUnset(field, parsed)
 	case **v1beta1.ModelQuantization:
-		if *c == nil && new.(v1beta1.ModelQuantization) != "" {
-			val := new.(v1beta1.ModelQuantization)
-			*c = &val
-			return true
-		}
+		return fillQuantization(field, parsed)
 	case *runtime.RawExtension:
-		// Fill-only, like every other field here. ModelConfiguration is a
-		// preserve-unknown-fields RawExtension: the apiserver re-serializes it
-		// with sorted keys, so byte-comparing that against the parser's
-		// struct-order output never matches — which marks the field changed on
-		// every pass and rewrites the spec with no real difference.
-		if len(c.Raw) == 0 && new != nil && len(new.([]byte)) > 0 {
-			c.Raw = append(c.Raw[:0], new.([]byte)...)
-			return true
-		}
+		return fillModelConfiguration(field, parsed)
 	}
 	return false
+}
+
+// fillString accepts an empty string as a value for an unset field.
+func fillString(field **string, parsed any) bool {
+	if *field != nil || parsed == nil {
+		return false
+	}
+	*field = new(parsed.(string))
+	return true
+}
+
+// fillStringList gives an empty field the parsed list when it has entries.
+func fillStringList(field *[]string, parsed any) bool {
+	if len(*field) != 0 {
+		return false
+	}
+	values := parsed.([]string)
+	if len(values) == 0 {
+		return false
+	}
+	*field = values
+	return true
+}
+
+// fillModelFormat takes the entire parsed format when the stored format has no name.
+func fillModelFormat(field *v1beta1.ModelFormat, parsed any) bool {
+	if field.Name != "" {
+		return false
+	}
+	*field = parsed.(v1beta1.ModelFormat)
+	return true
+}
+
+// shareParsedSettingsIfUnset lets an unset framework or pipeline refer to the parsed settings.
+func shareParsedSettingsIfUnset[T any](field **T, parsed any) bool {
+	value, _ := parsed.(*T)
+	if value == nil || *field != nil {
+		return false
+	}
+	*field = value
+	return true
+}
+
+// fillTokenLimit accepts a positive int32 when the model has no token limit.
+func fillTokenLimit(field **int32, parsed any) bool {
+	value, _ := parsed.(int32)
+	if *field != nil || value <= 0 {
+		return false
+	}
+	*field = &value
+	return true
+}
+
+// fillQuantization sets a missing quantization only when the parser supplies a name.
+func fillQuantization(field **v1beta1.ModelQuantization, parsed any) bool {
+	if *field != nil {
+		return false
+	}
+	value := parsed.(v1beta1.ModelQuantization)
+	if value == "" {
+		return false
+	}
+	*field = &value
+	return true
+}
+
+// fillModelConfiguration copies bytes only into an empty configuration.
+// Once stored, the same JSON may come back with its keys in a different order.
+func fillModelConfiguration(field *runtime.RawExtension, parsed any) bool {
+	if len(field.Raw) != 0 || parsed == nil {
+		return false
+	}
+	data := parsed.([]byte)
+	if len(data) == 0 {
+		return false
+	}
+	field.Raw = append(field.Raw, data...)
+	return true
 }
 
 // ApplyModelMetadata updates unset BaseModel spec fields from parsed metadata.

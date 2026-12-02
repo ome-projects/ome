@@ -540,6 +540,7 @@ func (r huntModelRunner) explore(t *testing.T, configs []huntConfig) {
 // unit: no two sides wait on each other, no budget is exceeded, and every
 // share gap wider than the tolerance plus one step has a known cause.
 func TestBatchStep_ReferenceShapesUnderPartitionsScalesAndGangs(t *testing.T) {
+	t.Parallel()
 	runner := batchModelRunner()
 	runner.explore(t, batchModelConfigs(runner.full()))
 }
@@ -573,6 +574,7 @@ func serveUntil(t *testing.T, w *huntWorld, st *huntState, until func(*huntState
 // progress-from-a-scale-up; this test fails the day created Instances stop
 // counting as the roll's progress.
 func TestBatchStep_AScaledUpSidesCreatedInstancesAreReadAsBatchesAlreadyStarted(t *testing.T) {
+	t.Parallel()
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	cfg := pair([2]int32{12, 8}, surge, surge, "10%", GroupDefaults{}, false)
 	cfg.fails, cfg.scales, cfg.shareBound = 0, 1, true
@@ -636,6 +638,7 @@ func TestBatchStep_AScaledUpSidesCreatedInstancesAreReadAsBatchesAlreadyStarted(
 // the picture as version-mix-by-batch-number; this test fails the day the
 // step plans the two sides' batches to the tolerance under maintainRatio.
 func TestBatchStep_UnderMaintainRatioAloneADecoderScaledToElevenOutrunsTheEngine(t *testing.T) {
+	t.Parallel()
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	cfg := pair([2]int32{20, 10}, recreate, recreate, "10%", GroupDefaults{}, false)
 	cfg.tolerance = ptr.To(int32(20))
@@ -700,6 +703,7 @@ func TestBatchStep_UnderMaintainRatioAloneADecoderScaledToElevenOutrunsTheEngine
 // worker on the old version is not offered a start until the refill lands.
 // This test fails the day a gang short of a worker stops settling its batch.
 func TestBatchStep_APromotedGangShortOfAWorkerStillSettlesItsBatch(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	cfg := gangs(pair([2]int32{12, 8}, recreate, recreate, "10%", GroupDefaults{}, false), 8, 8)

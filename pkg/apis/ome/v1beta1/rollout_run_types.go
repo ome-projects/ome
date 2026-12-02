@@ -115,6 +115,10 @@ type RolloutRunTarget struct {
 	// open. It is preserved across retargets and is the exact rollback target.
 	// +optional
 	StableRevision string `json:"stableRevision,omitempty"`
+	// StartsBeforeRun counts the Instances already on the target when this group's target changed.
+	// For an unchanged member it also counts attempts its previous rollout already started.
+	// +optional
+	StartsBeforeRun *int32 `json:"startsBeforeRun,omitempty"`
 }
 
 // RolloutRunPlan is the frozen effective plan: the resolved groups in their

@@ -45,62 +45,65 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch;create;update;patch;delete
 
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+// Reconcile publishes a placed service's global route when the TrafficMap publisher permits it.
+// A missing service ends the pass. Deletion, a disabled backend, or loss of a target can remove an existing route.
+func (reconciler *Reconciler) Reconcile(requestContext context.Context, request ctrl.Request) (ctrl.Result, error) {
+	isvc, readError := reconciler.loadService(requestContext, request.NamespacedName)
+	if isvc == nil {
+		return ctrl.Result{}, readError
+	}
+	if owned, readError := reconciler.legacyTrafficMapHandoffPending(requestContext, request.NamespacedName); owned || readError != nil {
+		return ctrl.Result{}, readError
+	}
+
+	if !reconciler.Config.IsEnabled() || !isvc.DeletionTimestamp.IsZero() {
+		return reconciler.releasePublication(requestContext, isvc)
+	}
+	return reconciler.publishOrReleaseService(requestContext, request, isvc)
+}
+
+// loadService returns a nil service when the read fails. A missing service ends the pass without an error.
+func (reconciler *Reconciler) loadService(requestContext context.Context, key types.NamespacedName) (*v1beta1.InferenceService, error) {
 	isvc := &v1beta1.InferenceService{}
-	if err := r.Get(ctx, req.NamespacedName, isvc); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
+	if readError := reconciler.Get(requestContext, key, isvc); readError != nil {
+		return nil, client.IgnoreNotFound(readError)
 	}
-	pending, err := r.legacyTrafficMapHandoffPending(ctx, req.NamespacedName)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if pending {
+	return isvc, nil
+}
+
+// publishOrReleaseService removes an existing route when the service lacks a target.
+// An invalid host template leaves the route in place. A usable target needs a finalizer and a second ownership check.
+func (reconciler *Reconciler) publishOrReleaseService(requestContext context.Context, request ctrl.Request, isvc *v1beta1.InferenceService) (ctrl.Result, error) {
+	target, available, targetError := reconciler.resolveTarget(isvc, nil)
+	if targetError != nil {
+		reconciler.Log.Error(targetError, "endpoint: resolve target failed", "isvc", request.String())
 		return ctrl.Result{}, nil
 	}
-
-	// Backend not configured, or the service deleting: tear down anything
-	// already published, which carries no OwnerReferences and would leak if the
-	// finalizer were dropped without unpublishing, and release the object.
-	if !r.Config.IsEnabled() || !isvc.DeletionTimestamp.IsZero() {
-		return r.releasePublication(ctx, isvc)
+	if !available {
+		return reconciler.releasePublication(requestContext, isvc)
 	}
 
-	target, ok, err := r.resolveTarget(isvc, nil)
-	if err != nil {
-		// An invalid global-host template is an operator configuration error;
-		// surface it and retry on the next change rather than hot-looping.
-		r.Log.Error(err, "endpoint: resolve target failed", "isvc", req.String())
-		return ctrl.Result{}, nil
+	if writeError := reconciler.ensureFinalizer(requestContext, isvc); writeError != nil {
+		return requeueOnConflict(writeError)
 	}
-
-	if !ok {
-		// Not placed, or no usable host yet: a service that does not publish
-		// is not held.
-		return r.releasePublication(ctx, isvc)
+	if owned, readError := reconciler.legacyTrafficMapHandoffPending(requestContext, client.ObjectKeyFromObject(isvc)); owned || readError != nil {
+		return ctrl.Result{}, readError
 	}
-
-	if err := r.ensureFinalizer(ctx, isvc); err != nil {
-		return requeueOnConflict(err)
+	if publishError := reconciler.Publisher.Publish(requestContext, isvc, target); publishError != nil {
+		return ctrl.Result{}, publishError
 	}
-	pending, err = r.legacyTrafficMapHandoffPending(ctx, client.ObjectKeyFromObject(isvc))
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if pending {
-		return ctrl.Result{}, nil
-	}
-	if err := r.Publisher.Publish(ctx, isvc, target); err != nil {
-		return ctrl.Result{}, err
-	}
-	r.Log.Info("endpoint published", "isvc", req.String(), "backend", r.Publisher.Name(),
+	reconciler.Log.Info("endpoint published", "isvc", request.String(), "backend", reconciler.Publisher.Name(),
 		"globalHost", target.GlobalHost, "homes", len(target.Clusters))
-	if r.Config.GatewayBackend.EndpointSlices.Enabled && r.Config.GatewayBackend.EndpointSlices.AddressRefreshInterval > 0 {
-		return ctrl.Result{RequeueAfter: r.Config.GatewayBackend.EndpointSlices.AddressRefreshInterval}, nil
+	return reconciler.nextAddressRefresh(), nil
+}
+
+// nextAddressRefresh schedules another pass when direct gateway addresses have a positive refresh interval.
+func (reconciler *Reconciler) nextAddressRefresh() ctrl.Result {
+	settings := reconciler.Config.GatewayBackend.EndpointSlices
+	if settings.Enabled && settings.AddressRefreshInterval > 0 {
+		return ctrl.Result{RequeueAfter: settings.AddressRefreshInterval}
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}
 }
 
 // resolveTarget builds the publication Target from status.placement. ok is false
@@ -198,7 +201,7 @@ func servingClustersFromPlacement(pl *v1beta1.PlacementStatus) []ServingCluster 
 			})
 		}
 	}
-	sort.Slice(clusters, func(i, j int) bool { return clusters[i].Cluster < clusters[j].Cluster })
+	sortServingClusters(clusters)
 	return clusters
 }
 

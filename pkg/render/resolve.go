@@ -116,7 +116,20 @@ func ResolveModel(ctx context.Context, in Inputs) (*v1beta1.BaseModelSpec, *meta
 // ResolveOverlays reads spec.model.overlays in order. An overlay that cannot
 // be mounted is a skipped entry; only a failed read is an error.
 func ResolveOverlays(ctx context.Context, in Inputs) ([]isvcutils.ResolvedOverlay, error) {
-	return isvcutils.ResolveOverlays(in.Client, in.Service)
+	overlays, err := isvcutils.ResolveOverlays(in.Client, in.Service)
+	if err != nil {
+		return nil, err
+	}
+	for i, ov := range overlays {
+		if ov.Skipped() || isvcutils.IsShardedBaseModel(ov.Spec) {
+			continue
+		}
+		if _, _, mounted := overlayVolume(ov); !mounted {
+			overlays[i].Spec = nil
+			overlays[i].SkipReason = fmt.Sprintf("overlay %q has no volume claim or node path", ov.Ref.Name)
+		}
+	}
+	return overlays, nil
 }
 
 // Resolve reads the model unless supplied, reads the overlays unless

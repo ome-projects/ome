@@ -50,6 +50,30 @@ func (r *Reconciler) readSplitCapacity(ctx context.Context, source *v1beta1.Infe
 	if err := r.Capacity.Validate(); err != nil {
 		return nil, err
 	}
+	inputs, err := r.resolveSplitDemands(ctx, source, clusters)
+	if err != nil {
+		return nil, err
+	}
+	reader := capacity.Reader{Client: r.APIReader, RootName: r.Capacity.RootName, MaxAge: r.Capacity.MaxAge}
+	samples, err := reader.Read(ctx, inputs.matched, inputs.demands, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.verifySplitSamples(ctx, inputs.matched, inputs.resolved, samples); err != nil {
+		return nil, err
+	}
+	return samples, nil
+}
+
+type splitCapacityInputs struct {
+	matched  []v1beta1.WorkloadCluster
+	demands  map[string]capacity.Demand
+	resolved map[string]*resolution.ResolvedDemand
+}
+
+// resolveSplitDemands reads each live member that matches the service.
+// A failed member read ends selection at that member.
+func (r *Reconciler) resolveSplitDemands(parentContext context.Context, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster) (*splitCapacityInputs, error) {
 	selector, err := placementSelector(source)
 	if err != nil || selector == nil {
 		return nil, fmt.Errorf("capacity placement requires valid cluster affinity: %v", err)
@@ -58,48 +82,69 @@ func (r *Reconciler) readSplitCapacity(ctx context.Context, source *v1beta1.Infe
 	if err != nil {
 		return nil, err
 	}
-	matched := []v1beta1.WorkloadCluster{}
-	demands := map[string]capacity.Demand{}
-	resolved := map[string]*resolution.ResolvedDemand{}
+	inputs := &splitCapacityInputs{
+		demands:  make(map[string]capacity.Demand),
+		resolved: make(map[string]*resolution.ResolvedDemand),
+	}
 	for _, cluster := range clusters {
 		if _, matches := selector.Match(&cluster); !matches || !cluster.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if _, duplicate := resolved[cluster.Name]; duplicate {
-			return nil, fmt.Errorf("duplicate capacity registration %q", cluster.Name)
+		if err := r.addSplitMemberDemand(parentContext, source, desired, cluster, inputs); err != nil {
+			return nil, err
 		}
-		cctx, cancel := context.WithTimeout(ctx, r.placeTimeout())
-		demand, err := r.resolveCapacityMember(cctx, source, desired, cluster.Name, cluster.UID)
-		cancel()
-		if err != nil {
-			return nil, fmt.Errorf("cluster %q demand: %w", cluster.Name, err)
-		}
-		matched = append(matched, cluster)
-		resolved[cluster.Name], demands[cluster.Name] = demand, demand.Demand
 	}
-	reader := capacity.Reader{Client: r.APIReader, RootName: r.Capacity.RootName, MaxAge: r.Capacity.MaxAge}
-	samples, err := reader.Read(ctx, matched, demands, now)
+	return inputs, nil
+}
+
+// addSplitMemberDemand records a member once its accelerator demand is known.
+// Two registrations with the same name cannot supply separate readings.
+func (r *Reconciler) addSplitMemberDemand(parentContext context.Context, source, desired *v1beta1.InferenceService, cluster v1beta1.WorkloadCluster, inputs *splitCapacityInputs) error {
+	if _, duplicate := inputs.resolved[cluster.Name]; duplicate {
+		return fmt.Errorf("duplicate capacity registration %q", cluster.Name)
+	}
+	memberContext, cancel := context.WithTimeout(parentContext, r.placeTimeout())
+	demand, err := r.resolveCapacityMember(memberContext, source, desired, cluster.Name, cluster.UID)
+	cancel()
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("cluster %q demand: %w", cluster.Name, err)
 	}
+	inputs.matched = append(inputs.matched, cluster)
+	inputs.resolved[cluster.Name], inputs.demands[cluster.Name] = demand, demand.Demand
+	return nil
+}
+
+// verifySplitSamples matches each hardware sample to its member demand,
+// refuses samples read from changed inputs and attaches the demand contract
+// that authorizes member workloads.
+func (r *Reconciler) verifySplitSamples(ctx context.Context, matched []v1beta1.WorkloadCluster, resolved map[string]*resolution.ResolvedDemand, samples map[string]capacity.Sample) error {
 	for _, cluster := range matched {
 		demand, sample := resolved[cluster.Name], samples[cluster.Name]
 		if err := matchCapacityReport(sample, demand); err != nil {
-			return nil, fmt.Errorf("cluster %q: %w", cluster.Name, err)
+			return fmt.Errorf("cluster %q: %w", cluster.Name, err)
 		}
-		cctx, cancel := context.WithTimeout(ctx, r.placeTimeout())
-		err := demand.Check(cctx)
-		if err == nil {
-			_, err = r.plannedClient(cctx, cluster.Name, cluster.UID)
-		}
-		cancel()
-		if err != nil {
-			return nil, fmt.Errorf("cluster %q capacity inputs changed: %w", cluster.Name, err)
+		if err := r.recheckSplitInputs(ctx, cluster, demand); err != nil {
+			return err
 		}
 		sample.DemandContract = demand.Contract.DeepCopy()
 		samples[cluster.Name] = sample
 	}
-	return samples, nil
+	return nil
+}
+
+// recheckSplitInputs checks the registration only after the member's demand
+// still matches. Both reads share a deadline.
+func (r *Reconciler) recheckSplitInputs(parentContext context.Context, cluster v1beta1.WorkloadCluster, demand *resolution.ResolvedDemand) error {
+	memberContext, cancel := context.WithTimeout(parentContext, r.placeTimeout())
+	err := demand.Check(memberContext)
+	if err == nil {
+		_, err = r.plannedClient(memberContext, cluster.Name, cluster.UID)
+	}
+	cancel()
+	if err != nil {
+		return fmt.Errorf("cluster %q capacity inputs changed: %w", cluster.Name, err)
+	}
+	return nil
 }
 
 func matchCapacityReport(sample capacity.Sample, demand *resolution.ResolvedDemand) error {
@@ -214,16 +259,12 @@ func (r *Reconciler) checkAcceptedPool(pool v1beta1.PlacementCapacityPool, deman
 // accepted attribution. An attribution without node labels equals one with
 // an empty label set.
 func hardwareMatchesPool(hardware v1beta1.AcceleratorCapacityStatus, pool v1beta1.PlacementCapacityPool, primaryUnits int64) bool {
-	attribution := hardware.Attribution.DeepCopy()
-	if attribution != nil && len(attribution.NodeLabels) == 0 {
-		attribution.NodeLabels = nil
-	}
 	// Accepted evidence counts hardware in primary units of the ratio.
 	units := max(primaryUnits, 1)
 	scaled := hardware.Allocatable.DeepCopy()
 	scaled.Mul(units)
 	return scaled.Cmp(*resource.NewQuantity(pool.Allocatable, resource.DecimalSI)) == 0 &&
-		equality.Semantic.DeepEqual(attribution, &pool.Attribution)
+		equality.Semantic.DeepEqual(hardware.Attribution, &pool.Attribution)
 }
 
 // hardwareObservedWithinAge reports whether a row was observed at a known

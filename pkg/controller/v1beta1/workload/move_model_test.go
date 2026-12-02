@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -901,6 +902,45 @@ func alternates(texts []string) bool {
 	return n >= moveFlapWindow && texts[n-1] == texts[n-3] && texts[n-2] == texts[n-4] && texts[n-1] != texts[n-2]
 }
 
+func TestMoveModelRequiresACauseWhenAReplacementTimesOut(t *testing.T) {
+	cfg := moveConfig{scaleConfig: scaleConfig{shape: scaleShape{prefill: 2, pods: 1}}}
+	w := newMoveWorld(t, cfg)
+	w.filed = []*moveRequestFacts{{uuid: "move", surgeInFlight: true}}
+	rec := workloadtypes.MigrationRecord{RequestUUID: "move", Phase: workloadtypes.MigrationPhaseFailed}
+	const prefix = "deadline exceeded in phase SurgePending"
+	for _, msg := range []string{prefix, prefix + ": unrecognized cause"} {
+		rec.Message = msg
+		w.readCompletion(w.sides[0], rec)
+	}
+	if w.counts["move-failed"] != 2 {
+		t.Errorf("the model classified two unexplained failures as %v", w.counts)
+	}
+}
+
+// A phase alone cannot explain why a replacement missed its deadline.
+var moveReplacementExpiry = regexp.MustCompile("^deadline exceeded in phase SurgePending: (" +
+	"surge pods never became ready|" +
+	"(last status reported )?[0-9]+ of [0-9]+ replacement pods Available; (" +
+	"waiting on pods? [^;]+ to be (Ready|Available)|waiting for all [0-9]+ replacement pods to be Available|" +
+	"waiting for the replacement to enter rotation|check the replacement's Service endpoints|the current pod list contains [0-9]+))$")
+
+// The move can fail for a scale-down when the plan omits the source and its pods span nodes.
+func (h *recoveryHarness) scaleDownRefusedMove(rec workloadtypes.MigrationRecord) bool {
+	if !strings.Contains(rec.Message, "beyond the Component's count") || rec.SurgeAllocated() || h.lastPlan == nil {
+		return false
+	}
+	if h.lastPlan.InstanceAt(rec.SourceInstance) != nil || h.instance(rec.SourceInstance) == nil {
+		return false
+	}
+	nodes := map[string]bool{}
+	for _, pod := range h.podsOf(rec.SourceInstance) {
+		if node := pod.Spec.NodeName; node != "" {
+			nodes[node] = true
+		}
+	}
+	return len(nodes) > 1
+}
+
 // readCompletion reads a move record the pass just closed: a Completed
 // move's replacement serves off the node the move left, and a Failed
 // move names a reason this model knows.
@@ -941,14 +981,16 @@ func (w *moveWorld) readCompletion(s *scaleSide, rec workloadtypes.MigrationReco
 			w.note("move-expires-while-following-a-gang-surge", "the move %s expired: %s: %s", rec.RequestUUID, rec.Message, w.picture())
 		case strings.Contains(rec.Message, "source drain incomplete") && w.lostNodes[s][rec.FromNode]:
 			w.note("move-expired-draining-a-source-on-a-lost-kubelet", "the move %s expired: %s: %s", rec.RequestUUID, rec.Message, w.picture())
-		case strings.Contains(rec.Message, "surge pods never became ready") && w.waitedBehindTheSurges(rec.RequestUUID):
+		case moveReplacementExpiry.MatchString(rec.Message) && w.waitedBehindTheSurges(rec.RequestUUID):
 			w.note("move-expired-after-waiting-behind-the-rolls-surges", "the move %s waited behind the roll's surges for most of its deadline, started late and expired: %s: %s", rec.RequestUUID, rec.Message, w.picture())
-		case strings.Contains(rec.Message, "surge pods never became ready"):
+		case moveReplacementExpiry.MatchString(rec.Message):
 			w.note("move-expired-waiting-for-its-replacement", "the move %s expired: %s: %s", rec.RequestUUID, rec.Message, w.picture())
 		case strings.Contains(rec.Message, "source instance has no live pods"):
 			w.note("move-refused-source-without-pods", "the move %s was refused: %s", rec.RequestUUID, rec.Message)
 		case strings.Contains(rec.Message, "source InstanceStatus missing"):
 			w.note("move-refused-source-gone", "the move %s was refused: %s", rec.RequestUUID, rec.Message)
+		case s.h.scaleDownRefusedMove(rec):
+			w.note("move-refused-source-beyond-the-count", "the move %s was refused: %s", rec.RequestUUID, rec.Message)
 		case (strings.Contains(rec.Message, "ImagePullBackOff") || strings.Contains(rec.Message, "pulling image")) && s.h.findBlock(s.h.target.Name) != nil:
 			w.note("move-failed-on-a-target-no-pod-can-pull", "the move %s built its replacement on the roll's target, which no pod can pull while the target's retry record waits, and closed Failed: %s: %s", rec.RequestUUID, rec.Message, w.picture())
 		default:
@@ -2135,7 +2177,7 @@ var moveExpectedClasses = map[string]bool{
 	"move-waits-under-the-pause": true, "move-waits-with-its-text-at-the-end": true,
 	"move-built-once-on-its-revision-behind-a-hold": true, "move-built-once-on-its-revision-and-now-held": true, "move-built-once-then-a-later-verb-took-the-instance": true, "move-expired-while-its-source-was-down": true,
 	"lost-instance-left-failed-under-a-held-revision": true, "move-built-once-on-its-revision-while-the-roll-stands": true,
-	"move-refused-source-without-pods": true, "move-refused-source-gone": true,
+	"move-refused-source-without-pods": true, "move-refused-source-gone": true, "move-refused-source-beyond-the-count": true,
 	"rebuilt-once-on-the-roll-target": true, "rebuilt-once-on-its-revision": true, "rebuilt-on-its-revision-then-rolled": true,
 	"rebuilt-on-its-revision-under-a-backoff-then-rolled": true, "lost-instance-rebuilt-by-its-move": true,
 }
@@ -2354,6 +2396,40 @@ func moveExplore(t *testing.T, keep func(moveConfig) bool) {
 // alternate passes and nothing past its deadline unnamed.
 func TestMove_EveryMoveEndsBuiltOnceOrNamed(t *testing.T) {
 	moveExplore(t, func(moveConfig) bool { return true })
+}
+
+// A move for a single pod can start even when the scale-down omits its copy.
+func TestMove_ARefusalForASingleScheduledPodIsUnexpected(t *testing.T) {
+	cfg := moveConfig{scaleConfig: scaleConfig{
+		shape:    scaleShape{3, 0, 1},
+		settings: scaleSettings{prefill: workloadtypes.UpdateStrategyRecreatePod},
+	}}
+	w := newMoveWorld(t, cfg)
+	w.reachIdle()
+	snap := w.captureRollMoments(moveSettleTicks)[scaleAtRotating]
+	if snap == nil {
+		t.Fatal("the update did not reach a mix of old and new pods")
+	}
+	w.startProbe(snap)
+	s := w.sides[0]
+	w.setReplicas(s, 2)
+	uuid := w.fileMoveRequest(s, 2)
+	rec := *s.h.migration(uuid)
+	w.tick()
+
+	pods := s.h.podsOf(rec.SourceInstance)
+	if len(pods) != 1 || rec.FromNode == "" || pods[0].Spec.NodeName != rec.FromNode {
+		t.Fatal("the source must have one pod on the requested node")
+	}
+	if actual := s.h.migration(uuid); s.h.lastPlan.InstanceAt(rec.SourceInstance) != nil || !actual.SurgeAllocated() {
+		t.Fatalf("expected the move to start for the extra copy, got %+v", actual)
+	}
+	rec.Phase = workloadtypes.MigrationPhaseFailed
+	rec.Message = "Instance 2 is an extra copy beyond the Component's count of 2. Let the scale-down remove it."
+	w.readCompletion(s, rec)
+	if w.counts["move-failed"] != 1 {
+		t.Fatalf("the model accepted a refusal for one scheduled pod: %v", sortedFindingClasses(w.findings))
+	}
 }
 
 // TestMove_AMoveDuringARollBuildsItsReplacementOnTheRollsTarget holds

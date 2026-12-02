@@ -143,7 +143,7 @@ func TestDispatch_PDDecoderCanaryPodCrashLoopFailsTheUnit(t *testing.T) {
 	w.dispatchAt(t, t0.Add(30*time.Second))
 
 	cs := w.status()
-	if w.phase() != v1beta1.RolloutPhaseFailed || cs.Failed == nil || cs.Failed.Reason != v1beta1.CanaryFailureCapacityTimeout || cs.CurrentStep != 0 {
+	if w.phase() != v1beta1.RolloutPhaseFailed || cs.Failed == nil || cs.Failed.Reason != v1beta1.CanaryFailureCrashLoop || cs.CurrentStep != 0 {
 		t.Fatalf("a decoder canary pod in a crash loop must stop the unit Failed at its step, got phase %q status %+v", w.phase(), cs)
 	}
 	select {

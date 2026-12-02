@@ -16,22 +16,16 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
 
-// Options is the manager's cache configuration. Pods are the one cluster-scale
-// type, and an unscoped informer holds every pod in the cluster before any
-// reconcile runs, so the pod cache holds only pods carrying the
-// ome.io/inferenceservice label key; every pod OME creates carries it, so the
-// scope hides nothing the controllers read. A cached pod keeps only the parts
-// the controllers read (query.PodCacheTransform); a reader of another part
-// reads the pod live. managedFields are dropped from every cached object; OME
-// never reads them. Field indexes are not part of the shape: each controller
-// registers its own when it is set up.
+// Options restricts the pod cache to pods labelled for an InferenceService.
+// The cache drops managed fields on every object and keeps a smaller copy of
+// pods and EndpointSlices. Controllers register their indexes during setup.
 func Options() (cache.Options, error) {
 	omePods, err := podSelector()
 	if err != nil {
 		return cache.Options{}, err
 	}
 	return cache.Options{
-		DefaultTransform: cache.TransformStripManagedFields(),
+		DefaultTransform: query.EndpointSliceCacheTransform(),
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Pod{}: {Label: omePods, Transform: query.PodCacheTransform()},
 		},

@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/constants"
@@ -522,14 +523,25 @@ func WorkerSizeFromRevision(cr *appsv1.ControllerRevision) (size int32, ok bool)
 	if cr == nil {
 		return 0, false
 	}
+	if size, ok := annotatedWorkerSize(cr); ok {
+		return size, true
+	}
+	p, _ := PayloadFromControllerRevision(cr)
+	return payloadWorkerSize(p)
+}
+
+func annotatedWorkerSize(cr *appsv1.ControllerRevision) (int32, bool) {
 	if v, found := cr.Annotations[query.AnnotationWorkerSize]; found {
 		n, err := strconv.ParseInt(v, 10, 32)
 		if err == nil && n > 0 {
 			return int32(n), true
 		}
 	}
-	p, err := PayloadFromControllerRevision(cr)
-	if err != nil || p == nil || p.WorkerSize == nil || *p.WorkerSize <= 0 {
+	return 0, false
+}
+
+func payloadWorkerSize(p *DataPayload) (int32, bool) {
+	if p == nil || p.WorkerSize == nil || *p.WorkerSize <= 0 {
 		return 0, false
 	}
 	return *p.WorkerSize, true
@@ -955,17 +967,20 @@ func RowRevisions(instances []workload.InstanceStatus) iter.Seq2[string, string]
 	}
 }
 
-// ReferencedRevisionNames returns, sorted, every revision name the rows
-// record a pod set under: the revision each runs, converges to, or its
-// attempt pinned. except is left out; the roll target renders the desired
-// width and needs no lookup.
-func ReferencedRevisionNames(statuses []workload.InstanceStatus, except string) []string {
+// ReferencedRevisionNames returns, sorted, every revision name a pod set
+// can render at: the revision the status reports as current, which a new
+// Instance joins while a canary step holds the Component whether or not a
+// row still runs it, and the revision each row runs, converges to, or its
+// attempt names. except is left out; the roll target renders the desired
+// template and needs no lookup.
+func ReferencedRevisionNames(statuses []workload.InstanceStatus, current, except string) []string {
 	seen := map[string]struct{}{}
 	add := func(name string) {
 		if name != "" && name != except {
 			seen[name] = struct{}{}
 		}
 	}
+	add(current)
 	for i := range statuses {
 		add(statuses[i].RunningRevision)
 		add(statuses[i].TargetRevision)
@@ -1006,6 +1021,46 @@ func WorkerSizesByRevision(ctx context.Context, reads client.Reader, namespace s
 		return nil, nil
 	}
 	return out, nil
+}
+
+// InstanceLayoutsByRevision reads each stored revision once. A gang with an
+// omitted key has an empty value. Older payloads can also omit the worker count.
+func InstanceLayoutsByRevision(ctx context.Context, reads client.Reader, namespace string, names []string) (map[string]int32, map[string]string, error) {
+	if reads == nil || len(names) == 0 {
+		return nil, nil, nil
+	}
+	widths := make(map[string]int32)
+	keys := make(map[string]string)
+	for _, name := range names {
+		cr := &appsv1.ControllerRevision{}
+		if err := reads.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, cr); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, nil, fmt.Errorf("read revision %s/%s: %w", namespace, name, err)
+		}
+		payload, err := PayloadFromControllerRevision(cr)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read revision %s/%s topology: %w", namespace, name, err)
+		}
+		size, hasSize := annotatedWorkerSize(cr)
+		if !hasSize {
+			size, hasSize = payloadWorkerSize(payload)
+		}
+		if hasSize {
+			widths[name] = size
+		}
+		if payload != nil && payload.WorkerPodSpec != nil {
+			keys[name] = ptr.Deref(payload.TopologyKey, "")
+		}
+	}
+	if len(widths) == 0 {
+		widths = nil
+	}
+	if len(keys) == 0 {
+		keys = nil
+	}
+	return widths, keys, nil
 }
 
 // HasReadyRowOn reports whether any Instance is recorded Ready on the

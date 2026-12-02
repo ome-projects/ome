@@ -61,6 +61,7 @@ func mkRatioPairFixture(tol int32, recorded map[v1beta1.ComponentType]int32, lif
 // The ratio consult is asked directly; on a pair whose engine and decoder
 // both step, the batch step takes its place in the gate stack.
 func TestCheckRatio_ResizedDecodeSideIsFinishedAtItsNewCount(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	isvc := mkRatioPairFixture(20, map[v1beta1.ComponentType]int32{eng: 15, dec: 15}, map[v1beta1.ComponentType]v1beta1.LifecycleStatus{
 		eng: {Replicas: 30, ServingReplicas: 30, UpdatedReplicas: 18},
@@ -112,6 +113,7 @@ func TestCheckRatio_ResizedDecodeSideIsFinishedAtItsNewCount(t *testing.T) {
 // The ratio consult is asked directly; on a pair whose engine and decoder
 // both step, the batch step takes its place in the gate stack.
 func TestCheckRatio_ScaledDownPairDrainsAgainstTheNewCounts(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	firstNewPod := map[v1beta1.ComponentType]v1beta1.LifecycleStatus{
 		eng: {Replicas: 7, ServingReplicas: 6, UpdatedReplicas: 0},
@@ -158,6 +160,7 @@ func TestCheckRatio_ScaledDownPairDrainsAgainstTheNewCounts(t *testing.T) {
 // the count it rolls toward. A caller that supplies no desired counts is
 // measured over the reference it supplies.
 func TestEvaluateSurge_PeerIsFinishedAtItsCurrentDesiredCount(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,

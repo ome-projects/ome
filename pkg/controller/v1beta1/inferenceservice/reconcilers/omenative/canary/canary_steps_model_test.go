@@ -17,6 +17,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/analysis"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/scaling"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
@@ -175,12 +176,16 @@ func (w *gateWorld) followerCount(st *gateState, engine int32) (int32, bool) {
 	if !ok {
 		return 0, false
 	}
-	count, err := scaling.Target(engine, ratio.MilliValue(), scaling.FollowerBounds(&st.isvc.Spec.Decoder.ComponentExtensionSpec))
+	count, err := scaling.Target(engine, ratio.MilliValue(), scaling.FollowerBounds(&st.isvc.Spec.Decoder.ComponentExtensionSpec, chartReplicaDefaults))
 	if err != nil {
 		w.fail("follower count: %v", err)
 	}
 	return count.Target, true
 }
+
+// chartReplicaDefaults is the replica minimum a chart install configures, the
+// one the follower count is raised to when the decoder names none.
+var chartReplicaDefaults = autoscaler.Defaults{MinReplicas: ptr.To(1)}
 
 // memberIndex is the index of a Component among the members, -1 when the
 // shape has none.

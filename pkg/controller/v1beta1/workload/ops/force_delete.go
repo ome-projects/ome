@@ -22,7 +22,7 @@ import (
 // escalateStuckTerminating evaluates one Terminating pod against the
 // force-delete predicate and, when the node reading is actionable,
 // force-deletes it (grace 0, UID-preconditioned), then events and
-// ledgers the action. Foreign-finalizer pods get a once-per-pod-UID
+// records the action. Pods held by another controller's finalizers get a once-per-pod-UID
 // Warning instead. All other classifications are silent no-ops.
 //
 // Callers with periodic polling may treat errors as advisory. A caller
@@ -321,28 +321,28 @@ func removePodNow(ctx context.Context, deps workload.Deps, pod *corev1.Pod) (boo
 // recordForceDelete writes the audit row every force-delete ends with: a
 // pod removed because its node stopped reporting it.
 func recordForceDelete(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32) error {
-	if err := recordForceDeleteLedgerEntry(ctx, deps, input, pod, idx, audit.OutcomeForceDeleteUnreachable); err != nil {
+	if err := recordForceDeleteEntry(ctx, deps, input, pod, idx, audit.OutcomeForceDeleteUnreachable); err != nil {
 		return fmt.Errorf("record force-delete ledger entry (pod=%s): %w", pod.Name, err)
 	}
 	return nil
 }
 
 // reportFinalizerBlockedPod emits the once-per-pod-UID Warning for an
-// overdue Terminating pod pinned by foreign finalizers, using a
-// terminal ledger row keyed by the pod UID as the dedup marker.
+// overdue Terminating pod held by another controller's finalizers, with a
+// terminal row of the audit record, keyed by the pod UID, as the dedup key.
 //
 // Dedup argument: the pod UID keys the row (a given UID has exactly
 // one DeletionTimestamp, ever), the row is persisted in the audit
 // ConfigMap so it survives controller restarts, and UpsertEntry
-// replaces rather than appends on the same key — so a wedged pod
-// produces at most one Warning for its lifetime. Repeats are possible
-// only while the ledger write itself keeps failing (abnormal and
+// replaces rather than appends on the same key — so a pod held this
+// way produces at most one Warning for its lifetime. Repeats are possible
+// only while the record write itself keeps failing (abnormal and
 // bounded to one attempt per reconciliation pass) or after ring-buffer
-// eviction of the marker (requires 200 newer terminal entries while
-// the same pod stays wedged).
+// eviction of the row (requires 200 newer terminal entries while
+// the same pod stays held).
 func reportFinalizerBlockedPod(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32, res evidence.TerminatingResult) error {
 	owner, _ := input.AuditOwner()
-	ledger, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
+	auditRecord, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
 	if err != nil {
 		return fmt.Errorf("load audit ledger (pod=%s): %w", pod.Name, err)
 	}
@@ -350,7 +350,7 @@ func reportFinalizerBlockedPod(ctx context.Context, deps workload.Deps, input wo
 	// for the same UID means the force-delete already fired and the pod
 	// somehow persisted (e.g. a finalizer added between evidence read and
 	// delete) — a genuinely new condition that must still warn.
-	for _, e := range ledger.Entries {
+	for _, e := range auditRecord.Entries {
 		if e.RequestUUID == string(pod.UID) && e.Reason == audit.ReasonForceDelete &&
 			e.Outcome == audit.OutcomeForceDeleteFinalizerReport {
 			return nil
@@ -359,25 +359,25 @@ func reportFinalizerBlockedPod(ctx context.Context, deps workload.Deps, input wo
 	workload.RecordWarning(deps.Recorder, workload.EventTarget(input), workload.EventReasonPodDeleteBlockedByFinalizer,
 		"OMENative %s: pod %s is %s past its own deletion deadline but pinned by finalizers %v; OME never strips another controller's finalizer — the finalizer owner must resolve it",
 		workload.InstanceKey(input.Key.Component, idx), pod.Name, res.Overdue.Round(time.Second), pod.Finalizers)
-	return recordForceDeleteLedgerEntry(ctx, deps, input, pod, idx, audit.OutcomeForceDeleteFinalizerReport)
+	return recordForceDeleteEntry(ctx, deps, input, pod, idx, audit.OutcomeForceDeleteFinalizerReport)
 }
 
-// recordForceDeleteLedgerEntry persists the terminal ForceDelete audit
+// recordForceDeleteEntry persists the terminal ForceDelete audit
 // row for pod. RequestUUID carries the pod UID so the row is naturally
 // idempotent per pod object (UpsertEntry replaces on the same key).
 //
-// The ledger is one object per owner, written by every Component's pass,
+// The record is one object per owner, written by every Component's pass,
 // so a write that loses the race is reloaded and retried rather than
 // failing the pass that already removed the pod.
-func recordForceDeleteLedgerEntry(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32, outcome string) error {
+func recordForceDeleteEntry(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32, outcome string) error {
 	owner, ownerGVK := input.AuditOwner()
 	now := input.Now().UTC().Format(time.RFC3339)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		ledger, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
+		auditRecord, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
 		if err != nil {
 			return fmt.Errorf("load audit ledger: %w", err)
 		}
-		ledger.UpsertEntry(audit.Entry{
+		auditRecord.UpsertEntry(audit.Entry{
 			RequestUUID:    string(pod.UID),
 			Component:      string(input.Key.Component),
 			SourceInstance: idx,
@@ -388,7 +388,7 @@ func recordForceDeleteLedgerEntry(ctx context.Context, deps workload.Deps, input
 			StartedAt:      now,
 			CompletedAt:    now,
 		})
-		if err := audit.PersistLedgerForOwner(ctx, deps.Client, owner, ownerGVK, ledger); err != nil {
+		if err := audit.PersistLedgerForOwner(ctx, deps.Client, owner, ownerGVK, auditRecord); err != nil {
 			return fmt.Errorf("persist audit ledger: %w", err)
 		}
 		return nil

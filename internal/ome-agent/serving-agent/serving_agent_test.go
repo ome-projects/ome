@@ -32,6 +32,7 @@ func TestNewServingSidecar(t *testing.T) {
 		UnzippedFineTunedWeightDirectory: "/test/path/unzipped",
 		ZippedFineTunedWeightDirectory:   "/test/path/zipped",
 		ObjectStorageDataStore:           mockDataStore,
+		Transfer:                         testServingTransfer(),
 	}
 
 	sidecar, err := NewServingSidecar(config)

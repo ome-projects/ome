@@ -2,6 +2,7 @@ package routing
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -351,34 +352,80 @@ func (p ProbeConfig) httpPoll() httpPoll {
 // validateStatusLists requires both status lists, with valid HTTP codes, no
 // code in both, and none of 401, 403 and 429 as a gate code.
 func (p ProbeConfig) validateStatusLists() error {
+	return firstError(
+		p.requireAcceptStatuses,
+		p.requireGateStatuses,
+		p.rejectAcceptStatusOutsideRange,
+		p.rejectOutOfRangeOrForbiddenGateStatus,
+		p.rejectSharedStatus,
+	)
+}
+
+// requireAcceptStatuses requires at least one status that counts as a pass.
+func (p ProbeConfig) requireAcceptStatuses() error {
 	if len(p.AcceptStatuses) == 0 {
 		return fmt.Errorf("routing.probe.acceptStatuses is required when routing.probe.path is set")
 	}
+	return nil
+}
+
+// requireGateStatuses requires at least one status that counts as a failure.
+func (p ProbeConfig) requireGateStatuses() error {
 	if len(p.GateStatuses) == 0 {
 		return fmt.Errorf("routing.probe.gateStatuses is required when routing.probe.path is set")
 	}
+	return nil
+}
+
+// rejectAcceptStatusOutsideRange rejects an accept code outside the HTTP
+// status range, naming the first such code in list order.
+func (p ProbeConfig) rejectAcceptStatusOutsideRange() error {
 	for _, status := range p.AcceptStatuses {
-		if status < 100 || status > 599 {
+		if !responseStatusInRange(status) {
 			return fmt.Errorf("routing.probe.acceptStatuses contains invalid HTTP status %d", status)
-		}
-	}
-	for _, status := range p.GateStatuses {
-		if status < 100 || status > 599 {
-			return fmt.Errorf("routing.probe.gateStatuses contains invalid HTTP status %d", status)
-		}
-		if status == 401 || status == 403 || status == 429 {
-			return fmt.Errorf("routing.probe.gateStatuses must not contain %d", status)
-		}
-	}
-	for _, s := range p.AcceptStatuses {
-		for _, g := range p.GateStatuses {
-			if s == g {
-				return fmt.Errorf("routing.probe: status %d is in both acceptStatuses and gateStatuses", s)
-			}
 		}
 	}
 	return nil
 }
+
+// rejectOutOfRangeOrForbiddenGateStatus reports the first bad gate code in list order.
+// The accept list can still count a forbidden gate code as a success.
+func (p ProbeConfig) rejectOutOfRangeOrForbiddenGateStatus() error {
+	for _, status := range p.GateStatuses {
+		if !responseStatusInRange(status) {
+			return fmt.Errorf("routing.probe.gateStatuses contains invalid HTTP status %d", status)
+		}
+		if slices.Contains(forbiddenGateStatuses, status) {
+			return fmt.Errorf("routing.probe.gateStatuses must not contain %d", status)
+		}
+	}
+	return nil
+}
+
+// rejectSharedStatus rejects a code configured in both lists, naming the
+// first shared code in accept list order.
+func (p ProbeConfig) rejectSharedStatus() error {
+	for _, status := range p.AcceptStatuses {
+		if slices.Contains(p.GateStatuses, status) {
+			return fmt.Errorf("routing.probe: status %d is in both acceptStatuses and gateStatuses", status)
+		}
+	}
+	return nil
+}
+
+// responseStatusInRange includes unassigned codes within the five response classes.
+func responseStatusInRange(status int) bool {
+	return status >= lowestResponseStatus && status <= highestResponseStatus
+}
+
+const (
+	lowestResponseStatus  = 100
+	highestResponseStatus = 599
+)
+
+// forbiddenGateStatuses are the response codes that never gate a cluster:
+// 401 and 403 blame the prober's own credentials, and 429 reports overload.
+var forbiddenGateStatuses = []int{401, 403, 429}
 
 // validateThresholds requires a positive failure and success threshold.
 func (p ProbeConfig) validateThresholds() error {
@@ -537,14 +584,21 @@ func (c CapacityConfig) httpPoll() httpPoll {
 	return httpPoll{key: "routing.capacity", path: c.Path, method: c.Method, period: c.Period, timeout: c.Timeout}
 }
 
-// validateMode requires a known mode, and polling for Reported mode, whether or
-// not the source is enabled.
+// validateMode requires a known mode, polling for Reported mode, and no polling
+// for StaticWeights, whether or not the source is enabled.
 func (c CapacityConfig) validateMode() error {
-	if c.Mode != "" && c.Mode != v1beta1.RoutingCapacityModeCeiling && c.Mode != v1beta1.RoutingCapacityModeReported {
-		return fmt.Errorf("routing.capacity.mode %q must be Ceiling or Reported", c.Mode)
-	}
-	if c.Mode == v1beta1.RoutingCapacityModeReported && !c.IsEnabled() {
-		return fmt.Errorf("routing.capacity.mode Reported requires capacity polling")
+	switch c.Mode {
+	case "", v1beta1.RoutingCapacityModeCeiling:
+	case v1beta1.RoutingCapacityModeReported:
+		if !c.IsEnabled() {
+			return fmt.Errorf("routing.capacity.mode Reported requires capacity polling")
+		}
+	case v1beta1.RoutingCapacityModeStaticWeights:
+		if c.IsEnabled() {
+			return fmt.Errorf("routing.capacity.mode StaticWeights polls no endpoint; routing.capacity.path must be empty")
+		}
+	default:
+		return fmt.Errorf("routing.capacity.mode %q must be Ceiling, Reported, or StaticWeights", c.Mode)
 	}
 	return nil
 }

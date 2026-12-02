@@ -6,7 +6,7 @@ package escalation_test
 //
 //   Branch 1 (workload-caused): RetryBlock recorded + Operation cleared
 //     + Phase=Failed in ONE MutateInstance mutation.
-//   Branch 2 (relocatable): a TERMINAL AutoRecover ledger entry (the
+//   Branch 2 (relocatable): a TERMINAL AutoRecover record entry (the
 //     relocation directive: Phase=Completed, Outcome=relocate-recreate)
 //     recorded, budget-gated, then the SAME clear-Op + Failed backstop
 //     as branch 3. RetryBlocks untouched; the rebuild is steered off
@@ -17,7 +17,7 @@ package escalation_test
 //
 // Fixtures follow the closure-recorder pattern (see
 // ops/update_retryblock_test.go retryWriterInput) with a fake clock and
-// a controller-runtime fake client for the audit-ledger branch.
+// a controller-runtime fake client for the audit record branch.
 
 import (
 	"context"
@@ -70,7 +70,7 @@ type dispositionRecorders struct {
 // dispositionFixtureInput wires the ReconcileInput closure recorders
 // over insts. updateRevision seeds ObservedState.UpdateRevision (the
 // Create-op fallback target). owner, when non-nil, becomes OwnerObject
-// (the audit-ledger owner for branch 2).
+// (the audit record owner for branch 2).
 func dispositionFixtureInput(fc *clocktesting.FakeClock, insts *[]types.InstanceStatus, updateRevision string, policy *types.RetryPolicy, owner client.Object) (types.ReconcileInput, *dispositionRecorders) {
 	rec := &dispositionRecorders{}
 	input := types.ReconcileInput{
@@ -157,7 +157,7 @@ func loadLedger(t *testing.T, c client.Client) *audit.Ledger {
 	t.Helper()
 	l, err := audit.LoadLedgerForOwner(context.Background(), c, ledgerOwnerCM())
 	if err != nil {
-		t.Fatalf("load ledger: %v", err)
+		t.Fatalf("load the audit record: %v", err)
 	}
 	return l
 }
@@ -478,12 +478,12 @@ func TestDispose_RelocationDirective_GPUCase(t *testing.T) {
 		t.Errorf("OnRelocationDirective: got %v want one call for engine", directives)
 	}
 
-	// The directive ledger entry, field for field — TERMINAL record.
-	ledger := loadLedger(t, c)
-	if len(ledger.Entries) != 1 {
-		t.Fatalf("ledger entries: got %d want 1", len(ledger.Entries))
+	// The directive record entry, field for field — TERMINAL record.
+	auditRecord := loadLedger(t, c)
+	if len(auditRecord.Entries) != 1 {
+		t.Fatalf("record entries: got %d want 1", len(auditRecord.Entries))
 	}
-	e := ledger.Entries[0]
+	e := auditRecord.Entries[0]
 	if e.RequestUUID == "" {
 		t.Errorf("RequestUUID: empty, want a generated uuid")
 	}
@@ -519,7 +519,7 @@ func TestDispose_RelocationDirective_GPUCase(t *testing.T) {
 		}
 	}
 	if got := len(loadLedger(t, c).Entries); got != 3 {
-		t.Fatalf("ledger entries after 3 attempts: got %d want 3", got)
+		t.Fatalf("record entries after 3 attempts: got %d want 3", got)
 	}
 
 	// Fourth attempt: budget exhausted → terminal, no new entry.
@@ -532,7 +532,7 @@ func TestDispose_RelocationDirective_GPUCase(t *testing.T) {
 		t.Fatalf("over-budget outcome: got %v want DeadlineDecisionTerminal", outcome)
 	}
 	if got := len(loadLedger(t, c).Entries); got != 3 {
-		t.Errorf("ledger entries after over-budget call: got %d want 3 (no new entry)", got)
+		t.Errorf("record entries after over-budget call: got %d want 3 (no new entry)", got)
 	}
 	if len(rec.commits) != 1 || rec.commits[0].after.Phase != types.InstancePhaseFailed || rec.commits[0].after.Operation != nil {
 		t.Errorf("over-budget commit: got %+v want single Failed-no-op commit", rec.commits)
@@ -544,8 +544,8 @@ func TestDispose_RelocationDirective_GPUCase(t *testing.T) {
 
 // TestDispose_RelocationDirective_MirrorsStatusRecord: branch 2 writes
 // the born-terminal Auto visibility mirror through AppendMigration
-// AFTER the ledger persist — one record per directive, uuid matching
-// the ledger row, Attempt matching the ledger's attempt count, and the
+// AFTER the record persist — one record per directive, uuid matching
+// the record row, Attempt matching the record's attempt count, and the
 // born-terminal shape: Phase=Relocated, StartedAt=CompletedAt=now,
 // Deadline stamped = now (required field, no deadline semantics),
 // Succeeded unset at birth.
@@ -584,9 +584,9 @@ func TestDispose_RelocationDirective_MirrorsStatusRecord(t *testing.T) {
 		t.Fatalf("AppendMigration calls: got %d want 1", len(appended))
 	}
 	rec := appended[0]
-	ledger := loadLedger(t, c)
-	if len(ledger.Entries) != 1 || rec.RequestUUID != ledger.Entries[0].RequestUUID {
-		t.Errorf("record uuid: got %q want the ledger directive's %q", rec.RequestUUID, ledger.Entries[0].RequestUUID)
+	auditRecord := loadLedger(t, c)
+	if len(auditRecord.Entries) != 1 || rec.RequestUUID != auditRecord.Entries[0].RequestUUID {
+		t.Errorf("record uuid: got %q want the recorded directive's %q", rec.RequestUUID, auditRecord.Entries[0].RequestUUID)
 	}
 	if rec.Trigger != types.MigrationTriggerAuto || rec.Phase != types.MigrationPhaseRelocated {
 		t.Errorf("record: got trigger=%q phase=%q want Auto/Relocated (born terminal)", rec.Trigger, rec.Phase)
@@ -613,7 +613,7 @@ func TestDispose_RelocationDirective_MirrorsStatusRecord(t *testing.T) {
 		t.Errorf("record: got surge=%v allocatedAt=%v want both nil (Auto never allocates — capacity stays blind)", rec.SurgeInstance, rec.AllocatedAt)
 	}
 
-	// Second attempt: Attempt tracks the ledger count.
+	// Second attempt: Attempt tracks the record count.
 	fc.SetTime(t0.Add(5 * time.Minute))
 	if outcome := dispose(); outcome != escalation.DeadlineDecisionRelocate {
 		t.Fatalf("attempt 2 outcome: got %v want DeadlineDecisionRelocate", outcome)
@@ -625,7 +625,7 @@ func TestDispose_RelocationDirective_MirrorsStatusRecord(t *testing.T) {
 
 // TestDispose_RelocationDirective_RecordMirrorFailureTolerated: the
 // status record is a mirror — a failed AppendMigration must NOT fail
-// the disposition. The ledger directive (the exclusion-memory
+// the disposition. The record directive (the exclusion-memory
 // authority) persists, the outcome stays RelocationDirective, and the
 // terminal backstop completes.
 func TestDispose_RelocationDirective_RecordMirrorFailureTolerated(t *testing.T) {
@@ -651,10 +651,10 @@ func TestDispose_RelocationDirective_RecordMirrorFailureTolerated(t *testing.T) 
 	if outcome != escalation.DeadlineDecisionRelocate {
 		t.Fatalf("outcome: got %v want DeadlineDecisionRelocate", outcome)
 	}
-	// The ledger row landed — the exclusion overlay is unaffected.
-	ledger := loadLedger(t, c)
-	if len(ledger.Entries) != 1 || ledger.Entries[0].Reason != audit.ReasonAutoRecover || ledger.Entries[0].FromNode != "node-a" {
-		t.Fatalf("ledger: got %+v want the directive row despite the mirror failure", ledger.Entries)
+	// The record row landed — the exclusion overlay is unaffected.
+	auditRecord := loadLedger(t, c)
+	if len(auditRecord.Entries) != 1 || auditRecord.Entries[0].Reason != audit.ReasonAutoRecover || auditRecord.Entries[0].FromNode != "node-a" {
+		t.Fatalf("audit record: got %+v want the directive row despite the mirror failure", auditRecord.Entries)
 	}
 	if len(rec.commits) != 1 || rec.commits[0].after.Phase != types.InstancePhaseFailed || rec.commits[0].after.Operation != nil {
 		t.Errorf("commit: got %+v want single Failed-no-op commit", rec.commits)
@@ -759,7 +759,7 @@ func TestDispose_RelocationDirective_CapEventDampedToTransition(t *testing.T) {
 		}
 	}
 	if got := len(loadLedger(t, c).Entries); got != 2 {
-		t.Errorf("ledger entries: got %d want 2 (post-cap disposals record nothing)", got)
+		t.Errorf("record entries: got %d want 2 (post-cap disposals record nothing)", got)
 	}
 }
 
@@ -786,7 +786,7 @@ func TestDispose_RelocationDirective_ReplayDedup(t *testing.T) {
 		CompletedAt: t0.UTC().Format(time.RFC3339),
 	})
 	if err := audit.PersistLedgerForOwner(context.Background(), c, owner, corev1.SchemeGroupVersion.WithKind("ConfigMap"), seeded); err != nil {
-		t.Fatalf("seed ledger: %v", err)
+		t.Fatalf("seed the audit record: %v", err)
 	}
 
 	// The op is still present (the crash window) and predates the entry.
@@ -823,9 +823,9 @@ func TestDispose_RelocationDirective_ReplayDedup(t *testing.T) {
 		t.Fatalf("outcome: got %v want DeadlineDecisionRelocate (replay counts as recorded)", outcome)
 	}
 	// Exactly one entry — the replayed write is deduped.
-	ledger := loadLedger(t, c)
-	if len(ledger.Entries) != 1 || ledger.Entries[0].RequestUUID != "u-replay" {
-		t.Fatalf("ledger: got %+v want the single seeded entry (no duplicate)", ledger.Entries)
+	auditRecord := loadLedger(t, c)
+	if len(auditRecord.Entries) != 1 || auditRecord.Entries[0].RequestUUID != "u-replay" {
+		t.Fatalf("audit record: got %+v want the single seeded entry (no duplicate)", auditRecord.Entries)
 	}
 	// The op-clear + Failed backstop still completes.
 	if len(rec.commits) != 1 || rec.commits[0].after.Phase != types.InstancePhaseFailed || rec.commits[0].after.Operation != nil {
@@ -901,7 +901,7 @@ func TestDispose_RelocationDirective_RequiredNodeAffinityDisposesTerminal(t *tes
 				t.Fatalf("outcome: got %v want %v", outcome, tc.wantOutcome)
 			}
 			if got := len(loadLedger(t, c).Entries); got != tc.wantEntries {
-				t.Errorf("ledger entries: got %d want %d", got, tc.wantEntries)
+				t.Errorf("record entries: got %d want %d", got, tc.wantEntries)
 			}
 			if len(rec.commits) != 1 || rec.commits[0].after.Phase != types.InstancePhaseFailed || rec.commits[0].after.Operation != nil {
 				t.Errorf("commit: got %+v want single Failed-no-op commit", rec.commits)
@@ -919,7 +919,7 @@ func TestDispose_RelocationDirective_RequiredNodeAffinityDisposesTerminal(t *tes
 // resolvable node at all. The revision serves on a sibling and the
 // failure is one a node can cause, so the gate alone keeps each attempt
 // off the relocation branch. All clear the Operation + stamp Failed with
-// NO RetryBlock and NO ledger entry.
+// NO RetryBlock and NO record entry.
 func TestDispose_Terminal(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	splitGang := []*corev1.Pod{
@@ -966,7 +966,7 @@ func TestDispose_Terminal(t *testing.T) {
 				t.Errorf("commit: got %+v want single Failed-no-op commit", rec.commits)
 			}
 			if got := len(loadLedger(t, c).Entries); got != 0 {
-				t.Errorf("ledger entries: got %d want 0 (terminal branch files nothing)", got)
+				t.Errorf("record entries: got %d want 0 (terminal branch files nothing)", got)
 			}
 			if len(rec.warns) != 1 {
 				t.Errorf("WarnInstanceFailed: got %+v want one call", rec.warns)
@@ -1206,19 +1206,19 @@ func TestExpireOperations_SinglePodNodeFaultRecordsDirective(t *testing.T) {
 	if len(rec.warns) != 1 {
 		t.Errorf("WarnInstanceFailed: got %+v want one call", rec.warns)
 	}
-	ledger := loadLedger(t, c)
-	if len(ledger.Entries) != 1 ||
-		ledger.Entries[0].Reason != audit.ReasonAutoRecover ||
-		ledger.Entries[0].Phase != audit.PhaseCompleted ||
-		ledger.Entries[0].Outcome != audit.OutcomeRelocateRecreate ||
-		ledger.Entries[0].FromNode != "node-a" {
-		t.Fatalf("ledger: got %+v want one terminal relocate-recreate AutoRecover directive for node-a", ledger.Entries)
+	auditRecord := loadLedger(t, c)
+	if len(auditRecord.Entries) != 1 ||
+		auditRecord.Entries[0].Reason != audit.ReasonAutoRecover ||
+		auditRecord.Entries[0].Phase != audit.PhaseCompleted ||
+		auditRecord.Entries[0].Outcome != audit.OutcomeRelocateRecreate ||
+		auditRecord.Entries[0].FromNode != "node-a" {
+		t.Fatalf("audit record: got %+v want one terminal relocate-recreate AutoRecover directive for node-a", auditRecord.Entries)
 	}
 }
 
 // TestExpireOperations_SinglePodCrashLoopRecordsNoDirective is the
 // crash-loop twin of the directive test above: the same served revision,
-// the same single node, and nothing is filed — no ledger row, no status
+// the same single node, and nothing is filed — no record row, no status
 // mirror, no AutoMigrationTriggered event — because a container that
 // keeps exiting is the workload's fault wherever it runs. The row goes
 // Failed with the crash named on it.
@@ -1254,8 +1254,8 @@ func TestExpireOperations_SinglePodCrashLoopRecordsNoDirective(t *testing.T) {
 	if insts[0].Phase != types.InstancePhaseFailed || insts[0].LastFailure == nil || insts[0].LastFailure.Reason != "CrashLoopBackOff" {
 		t.Errorf("instance: got %+v want Failed with the crash loop on LastFailure", insts[0])
 	}
-	if ledger := loadLedger(t, c); len(ledger.Entries) != 0 {
-		t.Fatalf("ledger: got %+v want no row (a crash loop steers nothing off its node)", ledger.Entries)
+	if auditRecord := loadLedger(t, c); len(auditRecord.Entries) != 0 {
+		t.Fatalf("audit record: got %+v want no row (a crash loop steers nothing off its node)", auditRecord.Entries)
 	}
 	if mirrored != 0 {
 		t.Errorf("AppendMigration calls: got %d want 0", mirrored)
@@ -1271,7 +1271,7 @@ func TestExpireOperations_SinglePodCrashLoopRecordsNoDirective(t *testing.T) {
 // TestExpireOperations_GangLeaderCrashLoopRecordsNoDirective: a gang
 // create whose members all sit on one host is the one gang shape the
 // relocation branch could steer, and a crash-looping leader is still not
-// a reason to. The pass disposes the attempt terminal with no ledger
+// a reason to. The pass disposes the attempt terminal with no record
 // row, the crash named on the row and the wave counted on the
 // revision's ladder, the same as the single-pod shape.
 func TestExpireOperations_GangLeaderCrashLoopRecordsNoDirective(t *testing.T) {
@@ -1309,8 +1309,8 @@ func TestExpireOperations_GangLeaderCrashLoopRecordsNoDirective(t *testing.T) {
 	if got := insts[0].LastFailure; got == nil || got.PodName != leader.Name || got.Reason != "CrashLoopBackOff" {
 		t.Errorf("LastFailure: got %+v want the crashing leader under CrashLoopBackOff", got)
 	}
-	if ledger := loadLedger(t, c); len(ledger.Entries) != 0 {
-		t.Fatalf("ledger: got %+v want no row (a gang's crash loop steers nothing off its host)", ledger.Entries)
+	if auditRecord := loadLedger(t, c); len(auditRecord.Entries) != 0 {
+		t.Fatalf("audit record: got %+v want no row (a gang's crash loop steers nothing off its host)", auditRecord.Entries)
 	}
 	if events := drainEvents(recorder); countEventsWithReason(events, types.EventReasonAutoMigrationTriggered) != 0 {
 		t.Errorf("events: got %v want no AutoMigrationTriggered", events)
@@ -1710,7 +1710,7 @@ func TestDispose_Terminal_NoRetryPolicyWritesNoBlock(t *testing.T) {
 
 // TestDispose_RelocationDirective_DoesNotCountOnTheLadder pins that one
 // wave counts once: an attempt the relocation branch claims is counted in
-// the relocation ledger alone and writes no block.
+// the relocation record alone and writes no block.
 func TestDispose_RelocationDirective_DoesNotCountOnTheLadder(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1730,7 +1730,7 @@ func TestDispose_RelocationDirective_DoesNotCountOnTheLadder(t *testing.T) {
 		t.Fatalf("a relocated wave must write no RetryBlock; got %+v", rec.blockCalls)
 	}
 	if got := len(loadLedger(t, c).Entries); got != 1 {
-		t.Fatalf("ledger entries: got %d want 1 (the relocation directive)", got)
+		t.Fatalf("record entries: got %d want 1 (the relocation directive)", got)
 	}
 }
 
@@ -1947,7 +1947,7 @@ func TestDispose_CrashLoopOnUnservedRevisionBlamesNoNode(t *testing.T) {
 				t.Fatalf("outcome: got %v want DeadlineDecisionTerminal (a revision nobody serves is the suspect, not the node)", outcome)
 			}
 			if got := len(loadLedger(t, c).Entries); got != 0 {
-				t.Errorf("ledger entries: got %d want none (no node blame for a revision that never served)", got)
+				t.Errorf("record entries: got %d want none (no node blame for a revision that never served)", got)
 			}
 			if mirrored != 0 {
 				t.Errorf("AppendMigration calls: got %d want 0", mirrored)
@@ -2039,9 +2039,9 @@ func TestDispose_CrashLoopOnServedRevisionTakesTheLadder(t *testing.T) {
 				if outcome != escalation.DeadlineDecisionTerminal {
 					t.Fatalf("outcome: got %v want DeadlineDecisionTerminal (a crash loop is the workload's failure, not the node's)", outcome)
 				}
-				ledger := loadLedger(t, c)
-				if len(ledger.Entries) != 0 || audit.CountAutoRecoverAttempts(ledger, "engine", row.Index) != 0 {
-					t.Fatalf("ledger: got %+v want no directive and an untouched relocation budget", ledger.Entries)
+				auditRecord := loadLedger(t, c)
+				if len(auditRecord.Entries) != 0 || audit.CountAutoRecoverAttempts(auditRecord, "engine", row.Index) != 0 {
+					t.Fatalf("audit record: got %+v want no directive and an untouched relocation budget", auditRecord.Entries)
 				}
 				if mirrored != 0 || directives != 0 {
 					t.Errorf("relocation side effects: mirrored=%d directives=%d want none", mirrored, directives)
@@ -2065,7 +2065,7 @@ func TestDispose_CrashLoopOnServedRevisionTakesTheLadder(t *testing.T) {
 
 // TestDispose_CrashLoopLadderHoldsWithNoRelocation walks a crash loop on
 // a served revision up the whole ladder: every wave disposes terminal,
-// the relocation ledger never gains a row and the budget is never
+// the relocation record never gains a row and the budget is never
 // spent, the waves count on the revision's block alone, and the bound
 // Holds the revision with one RetryHeld warning. No attempt number and
 // no ladder state earns the crash loop a node to be steered off.
@@ -2091,8 +2091,8 @@ func TestDispose_CrashLoopLadderHoldsWithNoRelocation(t *testing.T) {
 		if outcome != escalation.DeadlineDecisionTerminal {
 			t.Fatalf("wave %d: outcome got %v want DeadlineDecisionTerminal (a crash loop never relocates)", wave, outcome)
 		}
-		if ledger := loadLedger(t, c); len(ledger.Entries) != 0 || audit.CountAutoRecoverAttempts(ledger, "engine", 0) != 0 {
-			t.Fatalf("wave %d: ledger got %+v want no directive and an unspent budget", wave, ledger.Entries)
+		if auditRecord := loadLedger(t, c); len(auditRecord.Entries) != 0 || audit.CountAutoRecoverAttempts(auditRecord, "engine", 0) != 0 {
+			t.Fatalf("wave %d: audit record got %+v want no directive and an unspent budget", wave, auditRecord.Entries)
 		}
 		if len(*blocks) != 1 || (*blocks)[0].AttemptsStarted != wave || (*blocks)[0].Reason != "CrashLoopBackOff" {
 			t.Fatalf("wave %d: block got %+v want attempts=%d reason=CrashLoopBackOff", wave, *blocks, wave)
@@ -2171,8 +2171,8 @@ func TestDispose_GangLeaderCrashLoopBlamesNoNode(t *testing.T) {
 				if outcome != escalation.DeadlineDecisionTerminal {
 					t.Fatalf("outcome: got %v want DeadlineDecisionTerminal (a gang's crash loop is the workload's failure, not its host's)", outcome)
 				}
-				if ledger := loadLedger(t, c); len(ledger.Entries) != 0 {
-					t.Fatalf("ledger: got %+v want no directive", ledger.Entries)
+				if auditRecord := loadLedger(t, c); len(auditRecord.Entries) != 0 {
+					t.Fatalf("audit record: got %+v want no directive", auditRecord.Entries)
 				}
 				if mirrored != 0 {
 					t.Errorf("AppendMigration calls: got %d want 0", mirrored)
@@ -2231,9 +2231,9 @@ func TestDispose_NodeFaultStillRelocates(t *testing.T) {
 			if outcome != escalation.DeadlineDecisionRelocate {
 				t.Fatalf("outcome: got %v want DeadlineDecisionRelocate (a failure a node can cause, on a revision that serves)", outcome)
 			}
-			ledger := loadLedger(t, c)
-			if len(ledger.Entries) != 1 || ledger.Entries[0].FromNode != "node-a" || ledger.Entries[0].Revision != "rev-x" || ledger.Entries[0].Reason != audit.ReasonAutoRecover {
-				t.Fatalf("ledger: got %+v want one directive against node-a for rev-x", ledger.Entries)
+			auditRecord := loadLedger(t, c)
+			if len(auditRecord.Entries) != 1 || auditRecord.Entries[0].FromNode != "node-a" || auditRecord.Entries[0].Revision != "rev-x" || auditRecord.Entries[0].Reason != audit.ReasonAutoRecover {
+				t.Fatalf("audit record: got %+v want one directive against node-a for rev-x", auditRecord.Entries)
 			}
 			if mirrored != 1 {
 				t.Errorf("AppendMigration calls: got %d want 1", mirrored)
@@ -2274,7 +2274,7 @@ func podOnLostNode(name, node string, now time.Time) *corev1.Pod {
 }
 
 // TestDispose_CrashLoopLeavesARequestedMoveAlone: an operator's move of
-// another Instance is in flight in the ledger when this Instance's
+// another Instance is in flight in the record when this Instance's
 // attempt crash-loops on the served revision. The crash loop files
 // nothing: the request's row stays the only row and stays in flight, no
 // directive or status mirror is written for the crashing Instance, and
@@ -2294,7 +2294,7 @@ func TestDispose_CrashLoopLeavesARequestedMoveAlone(t *testing.T) {
 		StartedAt: t0.Add(-time.Minute).UTC().Format(time.RFC3339),
 	})
 	if err := audit.PersistLedgerForOwner(context.Background(), c, owner, corev1.SchemeGroupVersion.WithKind("ConfigMap"), seeded); err != nil {
-		t.Fatalf("seed ledger: %v", err)
+		t.Fatalf("seed the audit record: %v", err)
 	}
 
 	insts := []types.InstanceStatus{{
@@ -2315,15 +2315,15 @@ func TestDispose_CrashLoopLeavesARequestedMoveAlone(t *testing.T) {
 	if outcome != escalation.DeadlineDecisionTerminal {
 		t.Fatalf("outcome: got %v want DeadlineDecisionTerminal", outcome)
 	}
-	ledger := loadLedger(t, c)
-	if len(ledger.Entries) != 1 || ledger.Entries[0].RequestUUID != "u-request" {
-		t.Fatalf("ledger: got %+v want the request's row alone", ledger.Entries)
+	auditRecord := loadLedger(t, c)
+	if len(auditRecord.Entries) != 1 || auditRecord.Entries[0].RequestUUID != "u-request" {
+		t.Fatalf("audit record: got %+v want the request's row alone", auditRecord.Entries)
 	}
-	if !audit.HasInFlightMigrationForInstance(ledger, "engine", 1) {
-		t.Errorf("the requested move must still be in flight after the crash loop's disposition; ledger %+v", ledger.Entries)
+	if !audit.HasInFlightMigrationForInstance(auditRecord, "engine", 1) {
+		t.Errorf("the requested move must still be in flight after the crash loop's disposition; audit record %+v", auditRecord.Entries)
 	}
-	if audit.CountAutoRecoverAttempts(ledger, "engine", 0) != 0 || mirrored != 0 {
-		t.Errorf("crashing Instance: got %d directives and %d mirrored records want none", audit.CountAutoRecoverAttempts(ledger, "engine", 0), mirrored)
+	if audit.CountAutoRecoverAttempts(auditRecord, "engine", 0) != 0 || mirrored != 0 {
+		t.Errorf("crashing Instance: got %d directives and %d mirrored records want none", audit.CountAutoRecoverAttempts(auditRecord, "engine", 0), mirrored)
 	}
 	if events := drainEvents(recorder); countEventsWithReason(events, types.EventReasonAutoMigrationTriggered) != 0 {
 		t.Errorf("events: got %v want no AutoMigrationTriggered", events)
@@ -2354,7 +2354,7 @@ func TestDispose_UnschedulableRebuildReleasesNodeExclusion(t *testing.T) {
 		CompletedAt: t0.Add(-time.Hour).UTC().Format(time.RFC3339),
 	})
 	if err := audit.PersistLedgerForOwner(context.Background(), c, owner, corev1.SchemeGroupVersion.WithKind("ConfigMap"), seeded); err != nil {
-		t.Fatalf("seed ledger: %v", err)
+		t.Fatalf("seed the audit record: %v", err)
 	}
 	insts := []types.InstanceStatus{{
 		Index: 0, Phase: types.InstancePhaseCreating, RunningRevision: "rev-x",
@@ -2380,15 +2380,15 @@ func TestDispose_UnschedulableRebuildReleasesNodeExclusion(t *testing.T) {
 	if outcome != escalation.DeadlineDecisionTerminal {
 		t.Fatalf("outcome: got %v want DeadlineDecisionTerminal", outcome)
 	}
-	ledger := loadLedger(t, c)
-	if exclusions := audit.RecentAutoRecoverExclusions(ledger, "engine", 0, 3); len(exclusions) != 0 {
+	auditRecord := loadLedger(t, c)
+	if exclusions := audit.RecentAutoRecoverExclusions(auditRecord, "engine", 0, 3); len(exclusions) != 0 {
 		t.Errorf("exclusions after the release: got %v want none (the next rebuild must be free to land where there is room)", exclusions)
 	}
-	if got := audit.CountAutoRecoverAttempts(ledger, "engine", 0); got != 1 {
+	if got := audit.CountAutoRecoverAttempts(auditRecord, "engine", 0); got != 1 {
 		t.Errorf("relocation attempts after the release: got %d want 1 (a released directive still counts on the budget)", got)
 	}
-	if len(ledger.Entries) != 1 {
-		t.Errorf("ledger entries: got %d want 1 (no further directive)", len(ledger.Entries))
+	if len(auditRecord.Entries) != 1 {
+		t.Errorf("record entries: got %d want 1 (no further directive)", len(auditRecord.Entries))
 	}
 	if mirrored != 0 || len(*blocks) != 0 {
 		t.Errorf("side effects: got mirrored=%d blocks=%+v want none (no placement is neither a relocation nor the revision's fault)", mirrored, *blocks)
@@ -2407,7 +2407,7 @@ func TestDispose_UnschedulableRebuildReleasesNodeExclusion(t *testing.T) {
 	}
 
 	// A second pass over the same verdict has nothing left to release:
-	// no ledger write and no repeated event.
+	// no record write and no repeated event.
 	insts[0].Phase, insts[0].Operation = types.InstancePhaseCreating, &types.InstanceOperation{
 		Type: types.InstanceOperationCreate, TargetRevision: "rev-x", Waiting: types.WaitingReasonUnschedulable,
 	}
@@ -2652,7 +2652,7 @@ func TestDispose_HeldRevisionBlamesNoNode(t *testing.T) {
 					t.Fatalf("outcome: got %v want DeadlineDecisionTerminal (the ladder Held the revision, so the revision is the suspect, not the node)", outcome)
 				}
 				if got := len(loadLedger(t, c).Entries); got != 0 {
-					t.Errorf("ledger entries: got %d want none (no node blame for a revision the ladder Held)", got)
+					t.Errorf("record entries: got %d want none (no node blame for a revision the ladder Held)", got)
 				}
 				if mirrored != 0 {
 					t.Errorf("AppendMigration calls: got %d want 0", mirrored)

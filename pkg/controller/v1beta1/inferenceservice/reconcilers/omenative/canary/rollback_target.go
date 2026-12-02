@@ -81,6 +81,7 @@ func rollBackOnGateFailure(in ReconcileInputs, cs *v1beta1.CanaryStatus) *Result
 	}
 	cs.RolledBackRevisionHash = cs.CanaryRevisionHash
 	forceUndoneByRollback(cs)
+	cs.StepHold = nil
 	return reconcileRollback(in, cs)
 }
 

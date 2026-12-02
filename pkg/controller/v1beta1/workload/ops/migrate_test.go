@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -991,14 +993,20 @@ func (f *migFixture) drive(t *testing.T, uuid string, maxPasses int) {
 // RunningRevision and a serving pod.
 func newSinglePodMigFixture(t *testing.T) *migFixture {
 	t.Helper()
+	return newSinglePodMigFixtureWithLeaderSpec(t, &corev1.PodSpec{
+		Containers: []corev1.Container{{Name: "main", Image: "llama:v1"}},
+	})
+}
+
+// The running revision supplies the template for the replacement pod.
+func newSinglePodMigFixtureWithLeaderSpec(t *testing.T, leaderSpec *corev1.PodSpec) *migFixture {
+	t.Helper()
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
 	sourcePod := legacyPodForInstance(isvc, 0, true, true)
 	sourcePod.Spec.NodeName = "node-a"
 	c := legacyNewFakeClient(t, isvc, ir, sourcePod)
-	legacySeedRunningRevision(t, c, isvc, workload.ComponentEngine, 0, &corev1.PodSpec{
-		Containers: []corev1.Container{{Name: "main", Image: "llama:v1"}},
-	})
+	legacySeedRunningRevision(t, c, isvc, workload.ComponentEngine, 0, leaderSpec)
 	return &migFixture{
 		c: c, isvc: isvc, component: workload.ComponentEngine,
 		plan:           legacyComponentPlan(workload.UpdateStrategySurgeThenDrain, nil),
@@ -1174,6 +1182,24 @@ func newGangMigFixtureWithWorkerSpec(t *testing.T, workerSpec *corev1.PodSpec) *
 	}
 }
 
+func TestMoveNamesReplacementPodsWhileTheirContainersStart(t *testing.T) {
+	f := newGangMigFixture(t)
+	const uuid = "move"
+	f.records = []workload.MigrationRecord{mkMigRecord(uuid, 0, "node-b")}
+	for range 3 {
+		f.pass(t, uuid)
+	}
+	record := f.record(t, uuid)
+	if record.Phase != workload.MigrationPhaseSurgePending || !strings.Contains(record.Message, "0 of 3 replacement pods Available") {
+		t.Fatalf("while 3 replacement pods start, phase %s, message %q", record.Phase, record.Message)
+	}
+	for _, pod := range f.listPods(t) {
+		if pod.Labels[query.LabelInstanceIdx] == "1" && !strings.Contains(record.Message, pod.Name) {
+			t.Errorf("the wait omitted pod %s: %q", pod.Name, record.Message)
+		}
+	}
+}
+
 // TestMigrate_EntryLifecycle_SinglePod walks the full Manual chain for
 // a single-pod Instance: Accepted -> allocation (SurgeInstance +
 // SurgePending recorded, pair stamped, ledger Started upserted with the
@@ -1264,6 +1290,62 @@ func TestMigrate_EntryLifecycle_SinglePod(t *testing.T) {
 	// Terminal record is never picked again.
 	if picked := workload.NextManualMigration(f.records); picked != nil {
 		t.Errorf("completed record must not be re-selected; picked %q", picked.RequestUUID)
+	}
+}
+
+// A replacement leaving rotation must preserve the source's drain message.
+func TestMigrate_SurgeOutOfRotationMidDrain_KeepsTheDrainMessage(t *testing.T) {
+	f := newSinglePodMigFixture(t)
+	const uuid = "mig-drain-wait"
+	f.records = []workload.MigrationRecord{mkMigRecord(uuid, 0, "node-a")}
+	f.pass(t, uuid)
+	for i := 0; i < 10; i++ {
+		f.react(t)
+		f.pass(t, uuid)
+		if f.record(t, uuid).Phase == workload.MigrationPhaseDraining {
+			break
+		}
+	}
+	if rec := f.record(t, uuid); rec.Phase != workload.MigrationPhaseDraining || rec.Message != "source draining" {
+		t.Fatalf("setup: record = %+v, want Draining naming its drain", *rec)
+	}
+	slices := &discoveryv1.EndpointSliceList{}
+	if err := f.c.List(context.Background(), slices, client.InNamespace(f.isvc.Namespace)); err != nil {
+		t.Fatalf("list slices: %v", err)
+	}
+	for i := range slices.Items {
+		if err := f.c.Delete(context.Background(), &slices.Items[i]); err != nil {
+			t.Fatalf("delete slice: %v", err)
+		}
+	}
+	done, _ := f.pass(t, uuid)
+	if done {
+		t.Fatalf("the pass must wait on the replacement out of rotation, not finish")
+	}
+	if rec := f.record(t, uuid); rec.Phase != workload.MigrationPhaseDraining || rec.Message != "source draining" {
+		t.Errorf("record = %+v, want Draining still naming its drain", *rec)
+	}
+}
+
+func TestMigrationWaitKeepsTheCurrentDrainMessage(t *testing.T) {
+	f := newSinglePodMigFixture(t)
+	const uuid = "move"
+	f.records = []workload.MigrationRecord{mkMigRecord(uuid, 0, "node-a")}
+	f.pass(t, uuid)
+	f.react(t)
+	in := f.input(t)
+	if in.ObservedState.Migrations[0].Phase != workload.MigrationPhaseSurgePending {
+		t.Fatal("expected to observe the replacement starting")
+	}
+	record := f.record(t, uuid)
+	record.Phase, record.Message = workload.MigrationPhaseDraining, "source draining"
+	req := &audit.MigrationRequest{Instance: 0, FromNode: "node-a"}
+	_, _, err := Migrate(t.Context(), f.deps(), in, f.plan, f.target, 0, uuid, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved := f.record(t, uuid); saved.Phase != workload.MigrationPhaseDraining || saved.Message != "source draining" {
+		t.Errorf("current phase %s, message %q", saved.Phase, saved.Message)
 	}
 }
 
@@ -1940,6 +2022,164 @@ func TestMigrate_QueuedBatch_NotCapacityPoisoned_SerialCompletion(t *testing.T) 
 	}
 }
 
+func TestMigrate_TheLiveNodesCanOfferASecondWorkerPlacement(t *testing.T) {
+	source := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-b", Labels: map[string]string{corev1.LabelHostname: "worker-host"}}}
+	other := source.DeepCopy()
+	other.Name = "node-c"
+	template := &corev1.PodSpec{
+		Containers:   []corev1.Container{{Name: "worker", Image: "example.com/runtime:v1"}},
+		NodeSelector: source.Labels,
+	}
+	f := newGangMigFixtureWithWorkerSpec(t, template)
+	if err := f.c.Create(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	const uuid = "move-worker"
+	f.records = []workload.MigrationRecord{mkMigRecord(uuid, 0, source.Name)}
+	deps := f.deps()
+	deps.APIReader = fake.NewClientBuilder().WithScheme(f.c.Scheme()).WithObjects(source.DeepCopy(), other).Build()
+	m, err := newMigrationPass(deps, f.input(t), f.plan, f.target, 0, uuid, &audit.MigrationRequest{FromNode: source.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.history = &audit.Ledger{}
+	if stop, err := m.checkTemplatePlacement(t.Context(), nil, template); stop || err != nil {
+		t.Fatalf("second eligible node must allow the move, got stop=%v and error %v", stop, err)
+	}
+}
+
+func TestMigrate_RefusalNamesTheRuleWhenTwoNodesShareAHostname(t *testing.T) {
+	const node = "node-a"
+	const label = corev1.LabelHostname + "=" + node
+	hostTerm := corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+		Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{node},
+	}}}
+	nameTerm := namedWorkerPlacement(node)
+	both := namedWorkerPlacement(node, hostTerm.MatchExpressions...)
+	for _, tc := range []struct {
+		name     string
+		assigned string
+		onlyNode string
+		selector map[string]string
+		terms    []corev1.NodeSelectorTerm
+		want     string
+	}{
+		{name: "hostname selector", selector: map[string]string{corev1.LabelHostname: node}, want: "nodeSelector requires " + label},
+		{name: "empty affinity alternative", terms: []corev1.NodeSelectorTerm{hostTerm, {}}, want: "NodeAffinity requires " + label},
+		{name: "node name alternative", terms: []corev1.NodeSelectorTerm{hostTerm, nameTerm}, want: "node " + node + " or nodes with " + label},
+		{name: "both terms require the name", terms: []corev1.NodeSelectorTerm{nameTerm, both}, onlyNode: node, want: "requires node " + node},
+		{name: "both terms require the hostname", terms: []corev1.NodeSelectorTerm{both, hostTerm}, want: "NodeAffinity requires " + label},
+		{name: "assigned to the source", assigned: node, terms: []corev1.NodeSelectorTerm{nameTerm, hostTerm}, onlyNode: node, want: "requires node " + node},
+		{name: "replacement assigned to another node", assigned: "node-b", terms: []corev1.NodeSelectorTerm{nameTerm, hostTerm}, onlyNode: "node-b", want: "replacement pod's NodeAffinity requires " + label},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &corev1.PodSpec{
+				Containers:   []corev1.Container{{Name: "main", Image: "example.com/runtime:v1"}},
+				NodeName:     tc.assigned,
+				NodeSelector: tc.selector,
+			}
+			if tc.terms != nil {
+				spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: tc.terms},
+				}}
+			}
+			assertSharedHostnameRefusal(t, spec, node, tc.onlyNode, tc.want)
+		})
+	}
+}
+
+func assertSharedHostnameRefusal(t *testing.T, spec *corev1.PodSpec, hostname, onlyNode, want string) {
+	t.Helper()
+	var f *migFixture
+	if spec.NodeName == "" || spec.NodeName == hostname {
+		f = newSinglePodMigFixtureWithLeaderSpec(t, spec)
+	} else {
+		// The running pod stays on the source while the new revision assigns its replacement elsewhere.
+		f = newSinglePodMigFixture(t)
+		f.target = legacyEnsureTargetCR(t, f.c, f.isvc, spec)
+		f.desiredPodSpec = spec
+	}
+	f.recorder = record.NewFakeRecorder(16)
+	required := nodeaffinity.GetRequiredNodeAffinity(&corev1.Pod{Spec: *spec})
+	for _, name := range []string{hostname, "node-b"} {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{corev1.LabelHostname: hostname}}}
+		matched, err := required.Match(node)
+		allowed := matched && (spec.NodeName == "" || spec.NodeName == name)
+		wantAllowed := onlyNode == "" || onlyNode == name
+		if err != nil || allowed != wantAllowed {
+			t.Fatalf("placement on %s before the move: got %t, want %t, error %v", name, allowed, wantAllowed, err)
+		}
+		if err := f.c.Create(t.Context(), node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const request = "move-shared-hostname"
+	f.records = []workload.MigrationRecord{mkMigRecord(request, 0, hostname)}
+	if done, answered := f.pass(t, request); !done || !answered {
+		t.Fatalf("expected the move to close before creating a copy, got done=%t answered=%t", done, answered)
+	}
+	assertRecordFailed(t, f, request, want)
+	row := ledgerRow(t, f, request)
+	rec := f.record(t, request)
+	if row.Phase != audit.PhaseFailed || row.Outcome != rec.Message || rec.SurgeInstance != nil || len(f.listPods(t)) != 1 {
+		t.Errorf("expected one pod and the same refusal in both answers, got record %+v and audit entry %+v", rec, row)
+	}
+	warning := fmt.Sprintf("Warning %s OMENative migration uuid=%s rejected: %s", workload.EventReasonMigrationNodeAffinityConflict, request, rec.Message)
+	if got := recordedEvents(t, f); !slices.Contains(got, warning) {
+		t.Errorf("expected placement warning %q, got %q", warning, got)
+	}
+}
+
+func TestMigrate_NodeNameRequirementReportsTheNode(t *testing.T) {
+	const node = "node-a"
+	byName := &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{namedWorkerPlacement(node)}}
+	for _, tc := range []struct {
+		name string
+		spec corev1.PodSpec
+	}{
+		{"assigned node", corev1.PodSpec{NodeName: node}},
+		{"required node name", corev1.PodSpec{Affinity: &corev1.Affinity{
+			NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: byName},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.spec.Containers = []corev1.Container{{Name: "main", Image: "example.com/runtime:v1"}}
+			f := newSinglePodMigFixtureWithLeaderSpec(t, &tc.spec)
+			const request = "move-by-node-name"
+			f.records = []workload.MigrationRecord{mkMigRecord(request, 0, node)}
+			if done, answered := f.pass(t, request); !done || !answered {
+				t.Fatalf("expected a reply before creating a copy, got done=%v answered=%v", done, answered)
+			}
+			assertRecordFailed(t, f, request, "requires node "+node)
+			row := ledgerRow(t, f, request)
+			if row.Phase != audit.PhaseFailed || row.Outcome != f.record(t, request).Message {
+				t.Errorf("audit entry = %+v, want the same failure as the move record", row)
+			}
+		})
+	}
+}
+
+func TestMigrate_AWorkerThatRequiresTheSourceHostnameKeepsItsServingGang(t *testing.T) {
+	f := newGangMigFixtureWithWorkerSpec(t, &corev1.PodSpec{
+		Containers:   []corev1.Container{{Name: "worker", Image: "example.com/runtime:v1"}},
+		NodeSelector: map[string]string{corev1.LabelHostname: "worker-host"},
+	})
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-b", Labels: map[string]string{corev1.LabelHostname: "worker-host"}}}
+	if err := f.c.Create(t.Context(), node); err != nil {
+		t.Fatal(err)
+	}
+	const request = "move-worker"
+	f.records = []workload.MigrationRecord{mkMigRecord(request, 0, node.Name)}
+	done, accepted := f.pass(t, request)
+	if !done || !accepted {
+		t.Fatalf("expected a reply before creating a copy, got done=%v accepted=%v", done, accepted)
+	}
+	assertRecordFailed(t, f, request, "requires node")
+	if copy := findInstanceStatusOnIRForFixture(t, f, 1); copy != nil {
+		t.Fatalf("unexpected replacement instance: %+v", copy)
+	}
+}
+
 // TestMigrate_GangWorkerPinnedToFromNode_RejectedPreStamp pins the
 // fresh-path overlay pre-check on BOTH gang templates: a WORKER spec
 // whose hard NodeAffinity pins hostname=FromNode makes the surge
@@ -1983,6 +2223,44 @@ func TestMigrate_GangWorkerPinnedToFromNode_RejectedPreStamp(t *testing.T) {
 		if pod.Labels[query.LabelInstanceIdx] == "1" {
 			t.Errorf("no surge pod may exist after a pre-stamp rejection; found %s", pod.Name)
 		}
+	}
+}
+
+// The request and its audit entry tell the operator which hostname the leader requires.
+func TestMigrate_LeaderBoundToFromNode_RejectsNamingTheHostname(t *testing.T) {
+	f := newSinglePodMigFixtureWithLeaderSpec(t, &corev1.PodSpec{
+		Containers: []corev1.Container{{Name: "main", Image: "llama:v1"}},
+		Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+					MatchExpressions: []corev1.NodeSelectorRequirement{{
+						Key:      "kubernetes.io/hostname",
+						Operator: corev1.NodeSelectorOpIn,
+						Values:   []string{"node-a"},
+					}},
+				}},
+			},
+		}},
+	})
+	const uuid = "mig-leader-bound"
+	f.records = []workload.MigrationRecord{mkMigRecord(uuid, 0, "node-a")}
+
+	done, accepted := f.pass(t, uuid)
+	if !done || !accepted {
+		t.Fatalf("leader-bound move must be rejected terminally on the fresh pass: done=%v accepted=%v record=%+v",
+			done, accepted, *f.record(t, uuid))
+	}
+	assertRecordFailed(t, f, uuid, corev1.LabelHostname+"=node-a")
+	row := ledgerRow(t, f, uuid)
+	if row.Phase != audit.PhaseFailed || row.Outcome != f.record(t, uuid).Message {
+		t.Errorf("audit entry = %+v, want the same failure as the move record", row)
+	}
+	if s := findInstanceStatusOnIRForFixture(t, f, 1); s != nil {
+		t.Errorf("rejection must land before the copy exists; found copy status %+v", s)
+	}
+	src := findInstanceStatusOnIRForFixture(t, f, 0)
+	if src == nil || src.Phase != v1beta1.OMENativeInstanceReady || src.Operation != nil {
+		t.Errorf("source must be untouched (Ready, no op); got %+v", src)
 	}
 }
 
@@ -4523,12 +4801,12 @@ func TestMigrate_WedgedSourcePodLeavesTheMigrationDriving(t *testing.T) {
 }
 
 // TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval: once
-// the drive has deleted the source pods, a kubelet that does not remove
-// them past their own deadline parks the migration. The record keeps its
-// Draining phase and its serving surge, carries the reason once, and one
-// Warning names the pod; a pod still inside its own grace parks nothing.
-// The wait is tended, not abandoned: the same drive completes the move
-// as soon as the pod is gone.
+// the drive has deleted the source pods, a source pod that stays past
+// its own deadline parks the migration. The record keeps its Draining
+// phase and its serving surge, carries the reason once, and one Warning
+// names the pod and the finalizer that holds it; a pod still inside its
+// own grace parks nothing. The wait is tended, not abandoned: the same
+// drive completes the move as soon as the pod is gone.
 func TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	clk := f.withFakeClock()
@@ -4541,9 +4819,10 @@ func TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval(t *testing.T)
 	f.react(t) // drain settles — the tail is one delete away
 	recordedEvents(t, f)
 
-	// The source pod wedges Terminating (finalizer-pinned so the fake
-	// client keeps the object, as a dead node's kubelet would). The
-	// fixture clock is set inside the pod's own grace first.
+	// The source pod wedges Terminating with a finalizer on it, so the
+	// fake client keeps the object. The waiting record names the
+	// finalizer and says its owner must release it. The fixture clock is
+	// set inside the pod's own grace first.
 	srcPod := terminatingPod(t, f.c, migPodsForInstance(t, f, 0)[0])
 	clk.SetTime(srcPod.DeletionTimestamp.Add(-30 * time.Second))
 	before := f.record(t, uuid).Message
@@ -4569,7 +4848,7 @@ func TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval(t *testing.T)
 	if rec.Phase != workload.MigrationPhaseDraining {
 		t.Fatalf("a parked record keeps its phase; got %+v", *rec)
 	}
-	for _, want := range []string{"parked on source teardown", srcPod.Name, "no forceDelete policy"} {
+	for _, want := range []string{srcPod.Name, "past its deletion deadline", "Its finalizers are ome.io/test-hold", "Each controller must remove the finalizer it owns"} {
 		if !strings.Contains(rec.Message, want) {
 			t.Errorf("record message %q must name %q", rec.Message, want)
 		}
@@ -4585,7 +4864,7 @@ func TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval(t *testing.T)
 		t.Fatalf("the serving surge pod must survive the park")
 	}
 
-	// The kubelet finally removes the pod: the same drive completes.
+	// The controller releases its finalizer and the move can finish.
 	live := &corev1.Pod{}
 	if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(srcPod), live); err != nil {
 		t.Fatalf("re-read the parked source pod: %v", err)
@@ -4597,6 +4876,45 @@ func TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval(t *testing.T)
 	f.drive(t, uuid, 6)
 	if rec := f.record(t, uuid); rec.Phase != workload.MigrationPhaseCompleted {
 		t.Fatalf("the parked migration completes once its source pod is gone; got %+v", *rec)
+	}
+}
+
+func TestMigrationWarnsOnceForTheSamePodFinalizers(t *testing.T) {
+	f := newSinglePodMigFixture(t)
+	const move = "move-a"
+	f.records = []workload.MigrationRecord{{RequestUUID: move, Phase: workload.MigrationPhaseDraining}}
+	f.recorder = record.NewFakeRecorder(4)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-a", Finalizers: []string{"example.com/b", "example.com/a"}}}
+	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-b", Finalizers: []string{"example.com/other"}}}
+	report := func(pods ...*corev1.Pod) {
+		t.Helper()
+		if err := parkMigrationOnSourceTeardown(t.Context(), f.deps(), f.input(t), f.record(t, move), pods); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	order := slices.Clone(pod.Finalizers)
+	report(other, pod)
+	if !slices.Equal(pod.Finalizers, order) {
+		t.Fatalf("reporting changed the pod's finalizers from %v to %v", order, pod.Finalizers)
+	}
+	slices.Reverse(pod.Finalizers)
+	report(pod, other)
+	message := f.record(t, move).Message
+	want := "pod old-a is past its deletion deadline. Its finalizers are example.com/a, example.com/b. Each controller must remove the finalizer it owns"
+	if message != want {
+		t.Errorf("record reads %q, want %q", message, want)
+	}
+	if events := recordedEvents(t, f); len(events) != 1 || !strings.Contains(events[0], message) {
+		t.Errorf("the same two finalizers should raise one warning with the record text, got %v", events)
+	}
+
+	pod.Finalizers = []string{"example.com/b"}
+	report(pod, other)
+	message = f.record(t, move).Message
+	if events := recordedEvents(t, f); len(events) != 1 || !strings.Contains(events[0], message) ||
+		strings.Contains(message, "example.com/a") || !strings.Contains(message, "example.com/b") {
+		t.Errorf("one remaining controller should receive a new warning, got %q and %v", message, events)
 	}
 }
 
@@ -5284,18 +5602,10 @@ func TestMigrate_SurgeCreateWaitsOutTheExpectationsTTL(t *testing.T) {
 	}
 }
 
-// TestMigrate_FailedSurgeRowDrivesNothing: a surge row stamped Failed with
-// its Migrate pin kept, the shape the scheduler grace leaves, cannot pass
-// the pair confirmation, which requires the surge to read Creating and runs
-// ahead of every effect. The drive therefore issues no write for the pair:
-// a surge pod that comes up is not marked serving, a lost one is not
-// re-created whatever the expectations cache says, no create reaches the
-// apiserver for any refusal to answer, and both rows and the record stand
-// as they were until the record's deadline.
-func TestMigrate_FailedSurgeRowDrivesNothing(t *testing.T) {
+func migrationWaitingForPlacement(t *testing.T, uuid string) (*migFixture, *corev1.Pod) {
+	t.Helper()
 	f := newSinglePodMigFixture(t)
 	f.finalizeInstanceResources = func(context.Context, int32) (bool, error) { return true, nil }
-	const uuid = "mig-failed-surge-row"
 	f.records = []workload.MigrationRecord{mkMigRecord(uuid, 0, "node-a")}
 	surgePods := driveToSurgePods(t, f, uuid, 1)
 	if len(surgePods) != 1 {
@@ -5304,16 +5614,22 @@ func TestMigrate_FailedSurgeRowDrivesNothing(t *testing.T) {
 	ir := f.getIR(t)
 	surge := migrationStatusByIndex(t, ir, 1)
 	surge.Phase = v1beta1.OMENativeInstanceFailed
-	surge.LastFailure = &v1beta1.InstanceTermination{PodName: surgePods[0].Name, Reason: "Unschedulable", Time: metav1.Now()}
+	surge.LastFailure = &v1beta1.InstanceTermination{PodName: surgePods[0].Name, Reason: workload.WaitingReasonUnschedulable, Time: metav1.Now()}
 	if err := f.c.Status().Update(context.Background(), ir); err != nil {
 		t.Fatalf("seed Failed surge row: %v", err)
 	}
-	// The fixture's aggregator stand-in refreshes the pod counters; the
-	// snapshot the engine is held to is taken after it.
 	f.react(t)
+	return f, surgePods[0]
+}
+
+// While the failed replacement has no node, the move waits without starting or
+// routing pods. Losing the unplaced pod leaves both instances and the request intact.
+func TestMigrate_FailedSurgeRowDrivesNothing(t *testing.T) {
+	const uuid = "mig-failed-surge-row"
+	f, surgePod := migrationWaitingForPlacement(t, uuid)
 	before := f.getIR(t).Status.InstanceStatuses
 
-	t.Run("a surge pod that comes up is not marked serving", func(t *testing.T) {
+	t.Run("a surge pod with no node is not marked serving", func(t *testing.T) {
 		if done, accepted := f.pass(t, uuid); done || !accepted {
 			t.Fatalf("got done=%v accepted=%v, want in-flight", done, accepted)
 		}
@@ -5323,7 +5639,7 @@ func TestMigrate_FailedSurgeRowDrivesNothing(t *testing.T) {
 		}
 	})
 	t.Run("a lost surge pod is not re-created", func(t *testing.T) {
-		if err := f.c.Delete(context.Background(), surgePods[0]); err != nil {
+		if err := f.c.Delete(context.Background(), surgePod); err != nil {
 			t.Fatalf("delete surge pod: %v", err)
 		}
 		if done, accepted := f.pass(t, uuid); done || !accepted {
@@ -5340,6 +5656,62 @@ func TestMigrate_FailedSurgeRowDrivesNothing(t *testing.T) {
 	if rec := f.record(t, uuid); rec.Phase != workload.MigrationPhaseSurgePending {
 		t.Errorf("the record keeps its phase until its deadline; got %s", rec.Phase)
 	}
+}
+
+// A replacement can get a node after its placement grace period. The same move
+// then waits for readiness, drains the source and completes on the source's revision.
+func TestMigrate_FailedSurgeRowResumesOnceItsPodIsPlaced(t *testing.T) {
+	const uuid = "mig-failed-surge-placed"
+	f, surgePod := migrationWaitingForPlacement(t, uuid)
+	sourceRevision := migrationStatusByIndex(t, f.getIR(t), 0).RunningRevision
+	deadline := f.record(t, uuid).Deadline.DeepCopy()
+
+	t.Run("a pod with no node leaves the row as the grace left it", func(t *testing.T) {
+		if done, accepted := f.pass(t, uuid); done || !accepted {
+			t.Fatalf("got done=%v accepted=%v, want in-flight", done, accepted)
+		}
+		row := findInstanceStatusOnIRForFixture(t, f, 1)
+		if row == nil || row.Phase != v1beta1.OMENativeInstanceFailed || row.Operation == nil {
+			t.Fatalf("the surge row stays Failed with its Migrate operation while its pod has no node; got %+v", row)
+		}
+	})
+	t.Run("the placed pod returns the row to the live surge", func(t *testing.T) {
+		pods := migPodsForInstance(t, f, 1)
+		if len(pods) != 1 {
+			t.Fatalf("want one surge pod, got %d", len(pods))
+		}
+		pods[0].Spec.NodeName = "node-b"
+		if err := f.c.Update(context.Background(), pods[0]); err != nil {
+			t.Fatalf("bind surge pod: %v", err)
+		}
+		if done, accepted := f.pass(t, uuid); done || !accepted {
+			t.Fatalf("got done=%v accepted=%v, want in-flight", done, accepted)
+		}
+		row := findInstanceStatusOnIRForFixture(t, f, 1)
+		if row == nil || row.Phase != v1beta1.OMENativeInstanceCreating || row.Operation == nil || row.Operation.RequestUUID != uuid {
+			t.Fatalf("the placed surge returns to Creating with its Migrate operation; got %+v", row)
+		}
+		if row.LastFailure == nil || row.LastFailure.PodName != surgePod.Name || row.LastFailure.Reason != workload.WaitingReasonUnschedulable {
+			t.Errorf("want the placement failure for pod %s, got %+v", surgePod.Name, row.LastFailure)
+		}
+		if rec := f.record(t, uuid); rec.Phase != workload.MigrationPhaseSurgePending || !rec.Deadline.Equal(deadline) {
+			t.Errorf("want SurgePending until %v, got %s until %v", deadline, rec.Phase, rec.Deadline)
+		}
+	})
+	t.Run("the move completes on the placed surge", func(t *testing.T) {
+		f.react(t)
+		f.drive(t, uuid, 10)
+		if rec := f.record(t, uuid); rec.Phase != workload.MigrationPhaseCompleted || rec.CompletedAt == nil {
+			t.Fatalf("record must finish Completed; got %+v", *rec)
+		}
+		if src := findInstanceStatusOnIRForFixture(t, f, 0); src != nil {
+			t.Errorf("the source row is removed on completion; got %+v", src)
+		}
+		row := findInstanceStatusOnIRForFixture(t, f, 1)
+		if row == nil || row.Phase != v1beta1.OMENativeInstanceReady || row.RunningRevision != sourceRevision || row.Operation != nil {
+			t.Errorf("the surge is promoted Ready on the source's revision with no operation left; got %+v", row)
+		}
+	})
 }
 
 func TestRunMigrationPhases_StopsAtTheFirstPhaseThatEndsThePass(t *testing.T) {
@@ -5368,5 +5740,118 @@ func TestRunMigrationPhases_StopsAtTheFirstPhaseThatEndsThePass(t *testing.T) {
 	stopped, order, err = run(phase("fails", false, listFailed), phase("never", false, nil))
 	if !errors.Is(err, listFailed) || !stopped || order != "fails" {
 		t.Fatalf("a phase failed: stopped=%v err=%v ran=%q, want stopped=true the phase's error ran=fails", stopped, err, order)
+	}
+}
+
+func TestReplacementMessageDistinguishesPublishedCountsFromCurrentPods(t *testing.T) {
+	now := time.Now()
+	pods := []*corev1.Pod{surgeWaitNotReadyPod("worker", now)}
+	msg, _ := migrationSurgeWaitMessage(2, 1, pods, 0, now)
+	if msg != "last status reported 1 of 2 replacement pods Available; waiting on pod worker to be Ready" {
+		t.Errorf("after the available leader disappears: %q", msg)
+	}
+	pods = append(pods, surgeWaitReadyPod("leader", now))
+	msg, _ = migrationSurgeWaitMessage(2, 0, pods, 30, now)
+	if msg != "0 of 2 replacement pods Available; waiting on pod worker to be Ready and pod leader to be Available" {
+		t.Errorf("while the leader completes its ready time: %q", msg)
+	}
+}
+
+// surgeWaitReadyPod is a pod Ready since the given instant, for the
+// surge-wait message test.
+func surgeWaitReadyPod(name string, since time.Time) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{
+			{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(since)},
+		}},
+	}
+}
+
+// surgeWaitNotReadyPod is a pod whose Ready condition is False, for the
+// surge-wait message test.
+func surgeWaitNotReadyPod(name string, now time.Time) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{
+			{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(now)},
+		}},
+	}
+}
+
+// surgeWaitFailedPod is a Failed pod whose Ready condition still reads
+// True, for the surge-wait message test.
+func surgeWaitFailedPod(name string, since time.Time) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			Conditions: []corev1.PodCondition{
+				{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(since)},
+			},
+		},
+	}
+}
+
+// The message uses the published count and the names of the pods OME sees now.
+func TestMigrationSurgeWaitMessage_NamesThePodsThatHoldTheWait(t *testing.T) {
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	old, recent := now.Add(-time.Hour), now.Add(-5*time.Second)
+	leaving := surgeWaitReadyPod("pod-a", old)
+	leaving.DeletionTimestamp = &metav1.Time{Time: now}
+	cases := []struct {
+		name           string
+		publishedPods  int32
+		publishedAvail int32
+		pods           []*corev1.Pod
+		window         int32
+		want           string
+		wantNamed      bool
+	}{
+		{"no pod lives to name", 0, 0, nil, 0, "", false},
+		{"only a pod on its way out lives", 1, 0, []*corev1.Pod{leaving}, 0, "", false},
+		{
+			"one pod is not ready", 2, 0,
+			[]*corev1.Pod{surgeWaitReadyPod("pod-a", old), surgeWaitNotReadyPod("pod-b", now)}, 0,
+			"0 of 2 replacement pods Available; waiting on pod pod-b to be Ready", true,
+		},
+		{
+			"two pods are not ready", 0, 0,
+			[]*corev1.Pod{surgeWaitNotReadyPod("pod-b", now), surgeWaitNotReadyPod("pod-a", now)}, 0,
+			"0 of 2 replacement pods Available; waiting on pods pod-a, pod-b to be Ready", true,
+		},
+		{
+			"a failed pod reads as not ready whatever its conditions say", 1, 0,
+			[]*corev1.Pod{surgeWaitFailedPod("pod-a", old)}, 0,
+			"0 of 1 replacement pods Available; waiting on pod pod-a to be Ready", true,
+		},
+		{
+			"a ready pod sits inside the window", 2, 1,
+			[]*corev1.Pod{surgeWaitReadyPod("pod-a", old), surgeWaitReadyPod("pod-b", recent)}, 30,
+			"1 of 2 replacement pods Available; waiting on pod pod-b to be Available", true,
+		},
+		{
+			"the published count is full", 2, 2,
+			[]*corev1.Pod{surgeWaitReadyPod("pod-a", old), surgeWaitReadyPod("pod-b", old)}, 0,
+			"2 of 2 replacement pods Available; check the replacement's Service endpoints", true,
+		},
+		{
+			"the published count trails the pods", 2, 1,
+			[]*corev1.Pod{surgeWaitReadyPod("pod-a", old), surgeWaitReadyPod("pod-b", old)}, 0,
+			"1 of 2 replacement pods Available; waiting for all 2 replacement pods to be Available", true,
+		},
+		{
+			"a pod left after the publication", 2, 2,
+			[]*corev1.Pod{surgeWaitReadyPod("pod-a", old)}, 0,
+			"last status reported 2 of 2 replacement pods Available; the current pod list contains 1", true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := migrationSurgeWaitMessage(tc.publishedPods, tc.publishedAvail, tc.pods, tc.window, now)
+			if ok != tc.wantNamed || got != tc.want {
+				t.Errorf("message = (%q, %v), want (%q, %v)", got, ok, tc.want, tc.wantNamed)
+			}
+		})
 	}
 }

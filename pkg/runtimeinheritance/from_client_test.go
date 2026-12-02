@@ -50,7 +50,7 @@ func TestResolveClusterRuntime_TwoLevelMerge(t *testing.T) {
 	child := mkClusterRuntime("rt", "profile", corev1.EnvVar{Name: "FROM_CHILD", Value: "yes"})
 	c := fakeclient.New(t, fakeclient.WithObjects(profile, child))
 
-	spec, chain, err := ResolveClusterRuntime(context.Background(), c, "rt")
+	spec, chain, err := ResolveClusterRuntime(context.Background(), c, "rt", 5)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(chain).To(gomega.Equal([]string{"profile", "rt"}))
 	envByName := map[string]string{}
@@ -65,7 +65,7 @@ func TestResolveClusterRuntime_RuntimeMissing(t *testing.T) {
 	g := gomega.NewWithT(t)
 	c := fakeclient.New(t)
 
-	_, _, err := ResolveClusterRuntime(context.Background(), c, "ghost")
+	_, _, err := ResolveClusterRuntime(context.Background(), c, "ghost", 5)
 	g.Expect(err).To(gomega.HaveOccurred())
 	g.Expect(errors.Is(err, ErrParentNotFound)).To(gomega.BeTrue())
 }
@@ -75,7 +75,7 @@ func TestResolveClusterRuntime_ParentMissingReturnsTypedError(t *testing.T) {
 	child := mkClusterRuntime("rt", "ghost-parent")
 	c := fakeclient.New(t, fakeclient.WithObjects(child))
 
-	_, _, err := ResolveClusterRuntime(context.Background(), c, "rt")
+	_, _, err := ResolveClusterRuntime(context.Background(), c, "rt", 5)
 	g.Expect(err).To(gomega.HaveOccurred())
 	var pnf *ParentNotFoundError
 	g.Expect(errors.As(err, &pnf)).To(gomega.BeTrue())
@@ -88,7 +88,7 @@ func TestResolveNamespacedRuntime_SameNamespaceParent(t *testing.T) {
 	child := mkNamespacedRuntime("team", "rt", "ns-parent", corev1.EnvVar{Name: "FROM_CHILD", Value: "y"})
 	c := fakeclient.New(t, fakeclient.WithObjects(parent, child))
 
-	spec, chain, err := ResolveNamespacedRuntime(context.Background(), c, "team", "rt")
+	spec, chain, err := ResolveNamespacedRuntime(context.Background(), c, "team", "rt", 5)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(chain).To(gomega.Equal([]string{"ns-parent", "rt"}))
 	g.Expect(spec.Containers[0].Env).To(gomega.HaveLen(2))
@@ -100,7 +100,7 @@ func TestResolveNamespacedRuntime_FallsBackToCluster(t *testing.T) {
 	child := mkNamespacedRuntime("team", "rt", "infra")
 	c := fakeclient.New(t, fakeclient.WithObjects(clusterParent, child))
 
-	spec, chain, err := ResolveNamespacedRuntime(context.Background(), c, "team", "rt")
+	spec, chain, err := ResolveNamespacedRuntime(context.Background(), c, "team", "rt", 5)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(chain).To(gomega.Equal([]string{"infra", "rt"}))
 	g.Expect(spec.Containers[0].Env[0].Name).To(gomega.Equal("FROM_CLUSTER"))
@@ -113,7 +113,7 @@ func TestResolveNamespacedRuntime_NamespacedShadowsCluster(t *testing.T) {
 	child := mkNamespacedRuntime("team", "rt", "infra")
 	c := fakeclient.New(t, fakeclient.WithObjects(clusterParent, nsParent, child))
 
-	spec, _, err := ResolveNamespacedRuntime(context.Background(), c, "team", "rt")
+	spec, _, err := ResolveNamespacedRuntime(context.Background(), c, "team", "rt", 5)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(spec.Containers[0].Env[0].Name).To(gomega.Equal("FROM_NS"),
 		"namespaced parent must win when both scopes carry the same name")
@@ -126,7 +126,7 @@ func TestResolveNamespacedRuntime_CrossNamespaceRejected(t *testing.T) {
 	child := mkNamespacedRuntime("team", "rt", "shared")
 	c := fakeclient.New(t, fakeclient.WithObjects(alien, child))
 
-	_, _, err := ResolveNamespacedRuntime(context.Background(), c, "team", "rt")
+	_, _, err := ResolveNamespacedRuntime(context.Background(), c, "team", "rt", 5)
 	g.Expect(err).To(gomega.HaveOccurred())
 	var pnf *ParentNotFoundError
 	g.Expect(errors.As(err, &pnf)).To(gomega.BeTrue())

@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -320,7 +321,7 @@ func TestConsumeResetInstances_ParkedAttemptReadingUpdating_Reset(t *testing.T) 
 			events := drainEvents(rec)
 			g.Expect(eventsContaining(events, string(workloadtypes.EventReasonInstancesReset)+" ")).To(gomega.HaveLen(1))
 			g.Expect(eventsContaining(events, "5")).NotTo(gomega.BeEmpty())
-			g.Expect(eventsContaining(events, "5 (")).To(gomega.BeEmpty(), "the parked attempt must not be skipped")
+			g.Expect(eventsContaining(events, "5 (")).To(gomega.BeEmpty(), "the stopped attempt must not be skipped")
 		})
 	}
 	t.Run("still serving", func(t *testing.T) {
@@ -342,6 +343,55 @@ func TestConsumeResetInstances_ParkedAttemptReadingUpdating_Reset(t *testing.T) 
 		g.Expect(skips).To(gomega.HaveLen(1))
 		g.Expect(skips[0]).To(gomega.ContainSubstring("5 (still serving)"))
 	})
+}
+
+// A worker that disappears before the reset leaves one leader to delete.
+// Its watch notification must settle the only outstanding delete.
+func TestConsumeResetInstances_StoppedAttempt_LossAcrossTheResetIsReadOnce(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := t.Context()
+	seed := gangLossIR("example-engine", "default")
+	seed.Annotations[constants.ResetInstancesAnnotationKey] = "0"
+	row := parkedAttemptRow(0, v1beta1.OMENativeInstanceFailed)
+	leader := podForIR(seed, 0, string(v1beta1.RunnerNameLeader), 0, false, false)
+	worker := podForIR(seed, 0, string(v1beta1.RunnerNameWorker), 0, false, false)
+	row.LastFailure.PodName = worker.Name
+	seed.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{row}
+	for _, pod := range []*corev1.Pod{leader, worker} {
+		pod.Labels[query.LabelInstanceIncarnation] = intToLabel(row.Incarnation)
+	}
+
+	var writes int
+	var deleted []string
+	funcs := interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			deleted = append(deleted, obj.GetName())
+			return c.Delete(ctx, obj, opts...)
+		},
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			writes++
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	}
+	r, c, rec, ir := newResetFixture(t, seed, []*corev1.Pod{leader, worker}, &funcs)
+	before := instanceStatusAt(t, ir, 0)
+	g.Expect(c.Delete(ctx, worker)).To(gomega.Succeed())
+	requeue, err := r.consumeResetInstancesRequest(ctx, r.Log, ir, nil)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(requeue).To(gomega.BeFalse())
+
+	key := buildKey(ir)
+	g.Expect(deleted).To(gomega.Equal([]string{worker.Name, leader.Name}))
+	g.Expect(r.Expectations.Satisfied(key.Namespace, key.OwnerName, key.Component, 0)).To(gomega.BeFalse())
+	r.Expectations.ObservedDelete(key.Namespace, key.OwnerName, key.Component, 0)
+	g.Expect(r.Expectations.Satisfied(key.Namespace, key.OwnerName, key.Component, 0)).To(gomega.BeTrue())
+	g.Expect(writes).To(gomega.Equal(1))
+	assertInstanceReset(t, g, c, ir, 0, before)
+	assertResetAnnotationConsumed(t, g, c, ir)
+	events := drainEvents(rec)
+	g.Expect(eventsContaining(events, string(workloadtypes.EventReasonInstancesReset)+" ")).To(gomega.HaveLen(1))
+	g.Expect(eventsContaining(events, "instance(s) 0 ")).To(gomega.HaveLen(1))
+	g.Expect(eventsContaining(events, string(workloadtypes.EventReasonInstancesResetSkipped))).To(gomega.BeEmpty())
 }
 
 // verdictEndedRecreateRow is a gang's recreate the gang verdict ended on
@@ -778,4 +828,267 @@ func TestConsumeResetInstances_ParkedAndKeptCreate_RedeliveryIsNoOp(t *testing.T
 	for _, idx := range []string{"2", "5", "6"} {
 		g.Expect(skips[0]).To(gomega.ContainSubstring(idx + " (nothing to reset)"))
 	}
+}
+
+// resetTestOperation builds an InstanceOperation of the given type on the
+// given step for a resetCandidates row.
+func resetTestOperation(operationType v1beta1.InstanceOperationType, step string) *v1beta1.InstanceOperation {
+	return &v1beta1.InstanceOperation{ID: "reset-test-1", Type: operationType, Step: step}
+}
+
+// resetTestRow builds one InstanceStatuses entry for a resetCandidates row.
+func resetTestRow(index int32, phase v1beta1.OMENativeInstancePhase, operation *v1beta1.InstanceOperation) v1beta1.OMENativeInstanceStatus {
+	return v1beta1.OMENativeInstanceStatus{Index: index, Phase: phase, Operation: operation}
+}
+
+func activeResetTestRows() []v1beta1.OMENativeInstanceStatus {
+	return []v1beta1.OMENativeInstanceStatus{
+		resetTestRow(0, v1beta1.OMENativeInstanceCreating, resetTestOperation(v1beta1.InstanceOperationCreate, status.CreateStepCreatePods)),
+		resetTestRow(1, v1beta1.OMENativeInstanceRestarting, resetTestOperation(v1beta1.InstanceOperationRestart, workloadtypes.RestartStepDrain)),
+		resetTestRow(2, v1beta1.OMENativeInstanceUpdating, resetTestOperation(v1beta1.InstanceOperationUpdate, workloadtypes.UpdateStepDrain)),
+	}
+}
+
+// resetCandidatesCase is one lock row: the rows, the request, and the
+// expected answers.
+type resetCandidatesCase struct {
+	name           string
+	statuses       []v1beta1.OMENativeInstanceStatus
+	request        resetInstancesRequest
+	wantCandidates []int32
+	wantSkips      []resetSkip
+}
+
+// runResetCandidatesCases feeds every case through resetCandidates and
+// checks both answers.
+func runResetCandidatesCases(t *testing.T, cases []resetCandidatesCase) {
+	t.Helper()
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			ir := &v1beta1.InferenceReplica{Status: v1beta1.InferenceReplicaStatus{InstanceStatuses: row.statuses}}
+			gotCandidates, gotSkips := resetCandidates(ir, row.request)
+			g.Expect(gotCandidates).To(gomega.Equal(row.wantCandidates), "candidates must match")
+			g.Expect(gotSkips).To(gomega.Equal(row.wantSkips), "skips must match")
+		})
+	}
+}
+
+// TestResetCandidates_AllAdmitsFailedRows locks which rows "all" admits:
+// every Failed row and every Update attempt that ended while its pods
+// still lived, in index order, when the reset owns the kept attempt.
+func TestResetCandidates_AllAdmitsFailedRows(t *testing.T) {
+	runResetCandidatesCases(t, []resetCandidatesCase{
+		{
+			name: "all admits failed rows in ascending index order",
+			statuses: []v1beta1.OMENativeInstanceStatus{
+				resetTestRow(3, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationRestart, "Recreate")),
+				resetTestRow(1, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationCreate, "CreatePods")),
+				resetTestRow(2, v1beta1.OMENativeInstanceReady, nil),
+			},
+			request:        resetInstancesRequest{all: true},
+			wantCandidates: []int32{1, 3},
+		},
+		{
+			name:           "all admits a failed row with no operation",
+			statuses:       []v1beta1.OMENativeInstanceStatus{resetTestRow(1, v1beta1.OMENativeInstanceFailed, nil)},
+			request:        resetInstancesRequest{all: true},
+			wantCandidates: []int32{1},
+		},
+		{
+			name:           "all admits an update attempt that ended while its pods lived, reading failed",
+			statuses:       []v1beta1.OMENativeInstanceStatus{parkedAttemptRow(6, v1beta1.OMENativeInstanceFailed)},
+			request:        resetInstancesRequest{all: true},
+			wantCandidates: []int32{6},
+		},
+		{
+			name:           "all admits an update attempt that ended while its pods lived, reading updating",
+			statuses:       []v1beta1.OMENativeInstanceStatus{parkedAttemptRow(5, v1beta1.OMENativeInstanceUpdating)},
+			request:        resetInstancesRequest{all: true},
+			wantCandidates: []int32{5},
+		},
+		{
+			name:           "all admits a failed update attempt the ownership conflict ended",
+			statuses:       []v1beta1.OMENativeInstanceStatus{verdictEndedRecreateRow(6)},
+			request:        resetInstancesRequest{all: true},
+			wantCandidates: []int32{6},
+		},
+		{
+			name:           "all admits a ready row that keeps an update attempt that ended while its pods lived",
+			statuses:       []v1beta1.OMENativeInstanceStatus{parkedAttemptRow(0, v1beta1.OMENativeInstanceReady)},
+			request:        resetInstancesRequest{all: true},
+			wantCandidates: []int32{0},
+		},
+	})
+}
+
+// TestResetCandidates_AllSkipsOwnedAndOtherRows locks which rows "all"
+// leaves out: an attempt another owner continues, named, and every
+// other shape with no skip entry.
+func TestResetCandidates_AllSkipsOwnedAndOtherRows(t *testing.T) {
+	runResetCandidatesCases(t, []resetCandidatesCase{
+		{
+			name:      "all skips a failed row behind a live update attempt, naming the owner",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(3, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationUpdate, "WaitReady"))},
+			request:   resetInstancesRequest{all: true},
+			wantSkips: []resetSkip{{index: 3, reason: "owned by Update"}},
+		},
+		{
+			name:      "all skips a failed row behind a migrate attempt, naming the owner",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(3, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationMigrate, "WaitReady"))},
+			request:   resetInstancesRequest{all: true},
+			wantSkips: []resetSkip{{index: 3, reason: "owned by Migrate"}},
+		},
+		{
+			name:      "all skips a failed row behind a delete operation, naming the owner",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(3, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationDelete, "WaitReady"))},
+			request:   resetInstancesRequest{all: true},
+			wantSkips: []resetSkip{{index: 3, reason: "owned by Delete"}},
+		},
+		{
+			name:     "all omits instances that are still creating, restarting or updating",
+			statuses: activeResetTestRows(),
+			request:  resetInstancesRequest{all: true},
+		},
+		{
+			name: "all leaves other rows out with no skip entry",
+			statuses: []v1beta1.OMENativeInstanceStatus{
+				resetTestRow(0, v1beta1.OMENativeInstanceReady, nil),
+				resetTestRow(1, v1beta1.OMENativeInstanceUpdating, nil),
+				resetTestRow(2, v1beta1.OMENativeInstanceCreating, nil),
+				resetTestRow(3, v1beta1.OMENativeInstanceMigrating, nil),
+				resetTestRow(4, v1beta1.OMENativeInstanceDeleting, nil),
+				resetTestRow(5, v1beta1.OMENativeInstanceRestarting, nil),
+				resetTestRow(6, "", nil),
+				resetTestRow(7, v1beta1.OMENativeInstancePending, nil),
+			},
+			request: resetInstancesRequest{all: true},
+		},
+		{
+			name: "all orders skipped rows by ascending index",
+			statuses: []v1beta1.OMENativeInstanceStatus{
+				resetTestRow(7, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationUpdate, "WaitReady")),
+				resetTestRow(2, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationMigrate, "WaitReady")),
+			},
+			request:   resetInstancesRequest{all: true},
+			wantSkips: []resetSkip{{index: 2, reason: "owned by Migrate"}, {index: 7, reason: "owned by Update"}},
+		},
+		{
+			name:      "all skips a failed update attempt on the drain step with no conflict recorded",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(6, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationUpdate, workloadtypes.UpdateStepDrain))},
+			request:   resetInstancesRequest{all: true},
+			wantSkips: []resetSkip{{index: 6, reason: "owned by Update"}},
+		},
+		{
+			name:      "all leaves a migrate attempt on the waiting step out, naming the owner",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(2, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationMigrate, workloadtypes.UpdateStepParked))},
+			request:   resetInstancesRequest{all: true},
+			wantSkips: []resetSkip{{index: 2, reason: "owned by Migrate"}},
+		},
+	})
+}
+
+// TestResetCandidates_ListFollowsTheRequest locks the index list: the
+// request order is kept, and an unknown index and a row the request
+// cannot reach are skipped with the reason.
+func TestResetCandidates_ListFollowsTheRequest(t *testing.T) {
+	runResetCandidatesCases(t, []resetCandidatesCase{
+		{
+			name:     "a list reports the phase while each operation is still running",
+			statuses: activeResetTestRows(),
+			request:  resetInstancesRequest{indices: []int32{2, 0, 1}},
+			wantSkips: []resetSkip{
+				{index: 2, reason: "Phase=Updating"},
+				{index: 0, reason: "Phase=Creating"},
+				{index: 1, reason: "Phase=Restarting"},
+			},
+		},
+		{
+			name: "a list keeps the request order across resets and skips",
+			statuses: []v1beta1.OMENativeInstanceStatus{
+				resetTestRow(0, v1beta1.OMENativeInstanceReady, nil),
+				resetTestRow(1, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationRestart, "Recreate")),
+				resetTestRow(2, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationCreate, "CreatePods")),
+			},
+			request:        resetInstancesRequest{indices: []int32{2, 9, 0, 1}},
+			wantCandidates: []int32{2, 1},
+			wantSkips:      []resetSkip{{index: 9, reason: "no such instance"}, {index: 0, reason: "Phase=Ready"}},
+		},
+		{
+			name:      "a list skips an index with no row as no such instance",
+			statuses:  []v1beta1.OMENativeInstanceStatus{},
+			request:   resetInstancesRequest{indices: []int32{9}},
+			wantSkips: []resetSkip{{index: 9, reason: "no such instance"}},
+		},
+		{
+			name:      "a list skips a ready row with its phase",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(0, v1beta1.OMENativeInstanceReady, nil)},
+			request:   resetInstancesRequest{indices: []int32{0}},
+			wantSkips: []resetSkip{{index: 0, reason: "Phase=Ready"}},
+		},
+		{
+			name:      "a list skips an updating row with no ended attempt with its phase",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(2, v1beta1.OMENativeInstanceUpdating, nil)},
+			request:   resetInstancesRequest{indices: []int32{2}},
+			wantSkips: []resetSkip{{index: 2, reason: "Phase=Updating"}},
+		},
+		{
+			name:           "a list admits a failed row behind a restart attempt",
+			statuses:       []v1beta1.OMENativeInstanceStatus{resetTestRow(1, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationRestart, "Recreate"))},
+			request:        resetInstancesRequest{indices: []int32{1}},
+			wantCandidates: []int32{1},
+		},
+		{
+			name:           "a list admits a failed row with no operation",
+			statuses:       []v1beta1.OMENativeInstanceStatus{resetTestRow(1, v1beta1.OMENativeInstanceFailed, nil)},
+			request:        resetInstancesRequest{indices: []int32{1}},
+			wantCandidates: []int32{1},
+		},
+		{
+			name:      "a list skips a failed row behind a migrate attempt, naming the owner",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(3, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationMigrate, "WaitReady"))},
+			request:   resetInstancesRequest{indices: []int32{3}},
+			wantSkips: []resetSkip{{index: 3, reason: "owned by Migrate"}},
+		},
+		{
+			name:           "a list admits an update attempt that ended while its pods lived, reading updating",
+			statuses:       []v1beta1.OMENativeInstanceStatus{parkedAttemptRow(5, v1beta1.OMENativeInstanceUpdating)},
+			request:        resetInstancesRequest{indices: []int32{5}},
+			wantCandidates: []int32{5},
+		},
+	})
+}
+
+// TestResetCandidates_DegenerateShapes locks the degenerate shapes: an
+// empty request, no rows, two rows on one index, and a row with an
+// empty phase.
+func TestResetCandidates_DegenerateShapes(t *testing.T) {
+	runResetCandidatesCases(t, []resetCandidatesCase{
+		{
+			name:      "an empty list selects nothing and skips nothing",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(1, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationRestart, "Recreate"))},
+			request:   resetInstancesRequest{indices: []int32{}},
+			wantSkips: nil,
+		},
+		{
+			name:     "all over no rows selects nothing and skips nothing",
+			statuses: []v1beta1.OMENativeInstanceStatus{},
+			request:  resetInstancesRequest{all: true},
+		},
+		{
+			name: "two rows on one index read as the later row",
+			statuses: []v1beta1.OMENativeInstanceStatus{
+				resetTestRow(1, v1beta1.OMENativeInstanceReady, nil),
+				resetTestRow(1, v1beta1.OMENativeInstanceFailed, resetTestOperation(v1beta1.InstanceOperationRestart, "Recreate")),
+			},
+			request:        resetInstancesRequest{indices: []int32{1}},
+			wantCandidates: []int32{1},
+		},
+		{
+			name:      "a list skips a row with an empty phase, naming it",
+			statuses:  []v1beta1.OMENativeInstanceStatus{resetTestRow(4, "", nil)},
+			request:   resetInstancesRequest{indices: []int32{4}},
+			wantSkips: []resetSkip{{index: 4, reason: "Phase="}},
+		},
+	})
 }

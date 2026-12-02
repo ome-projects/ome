@@ -1941,3 +1941,212 @@ func TestServiceRefusal_SizeMismatchNoError(t *testing.T) {
 	assert.False(t, report.IsCompatible)
 	assert.NoError(t, report.serviceRefusal("rt", model))
 }
+
+// runtimeWithClasses keeps the requirements block present even for a nil or empty list.
+func runtimeWithClasses(classes []string) *v1beta1.ServingRuntimeSpec {
+	return &v1beta1.ServingRuntimeSpec{
+		AcceleratorRequirements: &v1beta1.AcceleratorRequirements{AcceleratorClasses: classes},
+	}
+}
+
+// isvcWithAnnotation sets the annotation key even when its value is empty.
+func isvcWithAnnotation(class string) *v1beta1.InferenceService {
+	return &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AcceleratorClassAnnotationKey: class}},
+	}
+}
+
+// isvcWithSelector sets the class pointer even when the name is empty.
+func isvcWithSelector(class string) *v1beta1.InferenceService {
+	return &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+		AcceleratorSelector: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr(class)},
+	}}
+}
+
+var compareAcceleratorClassCases = []struct {
+	name    string
+	runtime *v1beta1.ServingRuntimeSpec
+	isvc    *v1beta1.InferenceService
+	want    bool
+}{
+	{
+		name:    "missing service fits any runtime",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc:    nil,
+		want:    true,
+	},
+	{
+		name:    "service without classes fits runtime without requirements",
+		runtime: &v1beta1.ServingRuntimeSpec{},
+		isvc:    &v1beta1.InferenceService{},
+		want:    true,
+	},
+	{
+		name:    "service without classes fits runtime with empty class list",
+		runtime: runtimeWithClasses([]string{}),
+		isvc:    &v1beta1.InferenceService{},
+		want:    true,
+	},
+	{
+		name:    "service without classes fits runtime with classes",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc:    &v1beta1.InferenceService{},
+		want:    true,
+	},
+	{
+		name:    "annotation class listed by runtime fits",
+		runtime: runtimeWithClasses([]string{"class-a", "class-b"}),
+		isvc:    isvcWithAnnotation("class-a"),
+		want:    true,
+	},
+	{
+		name:    "annotation class missed by runtime is refused",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc:    isvcWithAnnotation("class-b"),
+		want:    false,
+	},
+	{
+		name:    "selector class listed by runtime fits",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc:    isvcWithSelector("class-a"),
+		want:    true,
+	},
+	{
+		name:    "selector class missed by runtime is refused",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc:    isvcWithSelector("class-b"),
+		want:    false,
+	},
+	{
+		name:    "listed top-level class still requires the engine override class",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+			AcceleratorSelector: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-a")},
+			Engine:              &v1beta1.EngineSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-b")}},
+		}},
+		want: false,
+	},
+	{
+		name:    "engine override class listed by runtime fits",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+			Engine: &v1beta1.EngineSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-a")}},
+		}},
+		want: true,
+	},
+	{
+		name:    "decoder override class missed by runtime is refused",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+			Decoder: &v1beta1.DecoderSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-b")}},
+		}},
+		want: false,
+	},
+	{
+		name:    "encoder override class missed by runtime is refused",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+			Encoder: &v1beta1.EncoderSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-b")}},
+		}},
+		want: false,
+	},
+	{
+		name:    "declared router adds no requirement",
+		runtime: runtimeWithClasses([]string{}),
+		isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+			Router: &v1beta1.RouterSpec{},
+		}},
+		want: true,
+	},
+	{
+		name:    "required class with runtime requirements missing is refused",
+		runtime: &v1beta1.ServingRuntimeSpec{},
+		isvc:    isvcWithSelector("class-a"),
+		want:    false,
+	},
+	{
+		name:    "required class with empty runtime class list is refused",
+		runtime: runtimeWithClasses([]string{}),
+		isvc:    isvcWithSelector("class-a"),
+		want:    false,
+	},
+	{
+		name:    "two classes from two sources both listed fit",
+		runtime: runtimeWithClasses([]string{"class-a", "class-b"}),
+		isvc: &v1beta1.InferenceService{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AcceleratorClassAnnotationKey: "class-a"}},
+			Spec: v1beta1.InferenceServiceSpec{
+				AcceleratorSelector: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-b")},
+			},
+		},
+		want: true,
+	},
+	{
+		name:    "listed annotation still requires the top-level selector class",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc: &v1beta1.InferenceService{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AcceleratorClassAnnotationKey: "class-a"}},
+			Spec: v1beta1.InferenceServiceSpec{
+				AcceleratorSelector: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-b")},
+			},
+		},
+		want: false,
+	},
+	{
+		name:    "two classes from two roles with one missed is refused",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+			Engine:  &v1beta1.EngineSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-a")}},
+			Decoder: &v1beta1.DecoderSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-b")}},
+		}},
+		want: false,
+	},
+	{
+		name:    "same class from two sources listed once fits",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc: &v1beta1.InferenceService{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{constants.AcceleratorClassAnnotationKey: "class-a"}},
+			Spec: v1beta1.InferenceServiceSpec{
+				AcceleratorSelector: &v1beta1.AcceleratorSelector{AcceleratorClass: ptr("class-a")},
+			},
+		},
+		want: true,
+	},
+	{
+		name:    "empty annotation value still counts as a requirement",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc:    isvcWithAnnotation(""),
+		want:    false,
+	},
+	{
+		name:    "selector naming an empty class still requires that class",
+		runtime: runtimeWithClasses([]string{"class-a"}),
+		isvc:    isvcWithSelector(""),
+		want:    false,
+	},
+	{
+		name:    "selector with no class adds no requirement",
+		runtime: runtimeWithClasses([]string{}),
+		isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+			AcceleratorSelector: &v1beta1.AcceleratorSelector{},
+		}},
+		want: true,
+	},
+	{
+		name:    "role override with no class adds no requirement",
+		runtime: runtimeWithClasses([]string{}),
+		isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+			Engine: &v1beta1.EngineSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{}},
+		}},
+		want: true,
+	},
+}
+
+func TestCompareAcceleratorClass(t *testing.T) {
+	matcher := &DefaultRuntimeMatcher{}
+	for _, testCase := range compareAcceleratorClassCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			assert.Equal(t, testCase.want, matcher.compareAcceleratorClass(testCase.runtime, testCase.isvc))
+		})
+	}
+}

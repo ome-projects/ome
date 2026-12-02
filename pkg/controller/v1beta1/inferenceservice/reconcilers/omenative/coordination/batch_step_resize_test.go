@@ -31,46 +31,9 @@ func (a resizeAnswer) check(t *testing.T, side string, allowed bool, gate v1beta
 	}
 }
 
-// TestEvaluateUpdateGate_KeepRatioReplansTheBatchesFromTheResizedCounts is
-// a resize between two batches of the reference roll under the ratio rule
-// with the decoder named first: 12 prefill beside 8 decode, both RecreatePod
-// at 10 percent and a tolerance of 10, the prefill side having served two
-// batches of two and the decode side two batches of one. The plan over 12:8
-// reads 2:1, 4:2, 5:3, 7:4, 8:5, 10:6, 11:7, 12:8, so before the resize the
-// prefill's next start waits for the third new decode and the decode's
-// third drain is admitted. Each side's count is read from its spec and the
-// plan is made again from both counts and both steps:
-//
-//   - the prefill side scaled up to 24 (12 Instances still being created):
-//     the step becomes 3 and the plan over 24:8 at 3 and 1 reads 3:1, 6:2,
-//     9:3 and so on, so the 4 started prefill are one full batch and one of
-//     the second; the prefill's next start opens the second batch, which the
-//     batch step admits since the second new decode serves, and the group's
-//     unavailability budget, 3 of 24 at 10 percent, holds it while the 12 new
-//     Instances come up, counted as unavailable; the decode's third drain
-//     waits for the second prefill batch to serve, 4 of 6;
-//   - the prefill side scaled down to 8 (4 old Instances not yet retired):
-//     the plan over 8:8 at 1 and 1 reads one of each per batch, the 4
-//     started prefill are four batches, and the prefill's next start waits
-//     for the decode's fourth, 2 of 4; the decode's third drain is admitted;
-//   - the decode side scaled down to 4 (4 old Instances not yet retired):
-//     the step stays 1 and the plan over 12:4 at 2 and 1 reads 2:1, 4:1,
-//     6:2, 8:3, 10:3, 12:4, so the 2 started decode are three batches and
-//     the 4 started prefill two; the prefill's next start opens its third
-//     batch, whose decode share already serves, so it is admitted and the
-//     picture heads for 6:2, half of each side; the decode's next drain waits
-//     for the third prefill batch to serve, 4 of 6;
-//   - the decode side scaled up to 16 (8 Instances still being created):
-//     the step becomes 2 and the plan over 12:16 at 2 and 2 reads 2:2, 4:4,
-//     5:6, 7:8, 8:10, 10:12, 11:14, 12:16, so the 2 started decode are one
-//     batch; the prefill's next start waits for the decode's second batch to
-//     serve, 2 of 4, and the decode's next drain opens that batch, which the
-//     unavailability budget, 2 of 16 at 10 percent, holds while the 8 new
-//     Instances come up.
-//
-// Under RollingUpdate the group reads ScalingDown throughout; under BlueGreen
-// the same picture reads Shifting.
+// A resize changes the size of each batch. The next drain still waits for its peer batch to serve.
 func TestEvaluateUpdateGate_KeepRatioReplansTheBatchesFromTheResizedCounts(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	rules := keepRatioDecoderFirst(10)
@@ -88,7 +51,7 @@ func TestEvaluateUpdateGate_KeepRatioReplansTheBatchesFromTheResizedCounts(t *te
 		{
 			name:   "prefill-scaled-up-to-24",
 			engine: batchMemberFixture{desired: 24, step: "10%", strategy: recreate, promoted: 4, creating: 12}, decoder: decoder,
-			prefill: resizeAnswer{v1beta1.RolloutHoldGateBudget, "unavailable budget 3 exhausted (current 12, in-flight 0, would become 13); counted as unavailable: Instances 12 to 23 still being created"},
+			prefill: resizeAnswer{},
 			decode:  resizeAnswer{v1beta1.RolloutHoldGateRatio, "decoder batch 3 waits for engine batch 2 to serve (4 of 6 serving)"},
 		},
 		{
@@ -105,7 +68,7 @@ func TestEvaluateUpdateGate_KeepRatioReplansTheBatchesFromTheResizedCounts(t *te
 			name:   "decode-scaled-up-to-16",
 			engine: engine, decoder: batchMemberFixture{desired: 16, step: "10%", strategy: recreate, promoted: 2, creating: 8},
 			prefill: resizeAnswer{v1beta1.RolloutHoldGateRatio, "engine batch 3 waits for decoder batch 2 to serve (2 of 4 serving)"},
-			decode:  resizeAnswer{v1beta1.RolloutHoldGateBudget, "unavailable budget 2 exhausted (current 8, in-flight 0, would become 9); counted as unavailable: Instances 8 to 15 still being created"},
+			decode:  resizeAnswer{},
 		},
 	}
 	for _, tc := range cases {
@@ -136,6 +99,7 @@ func TestEvaluateUpdateGate_KeepRatioReplansTheBatchesFromTheResizedCounts(t *te
 // 2 prefill before the resize, 3 once the prefill side is scaled to 24, and
 // 1 once it is scaled to 8.
 func TestEvaluateUpdateGate_KeepRatioReplansTheFirstBatchFromTheResizedCounts(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	rules := keepRatioDecoderFirst(10)

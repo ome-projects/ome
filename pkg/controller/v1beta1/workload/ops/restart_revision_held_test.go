@@ -168,6 +168,33 @@ func TestRestart_HeldRevisionBeforeTheFirstCreate_BuildsNoSet(t *testing.T) {
 // about the target, not the row's revision; and a roll target held on its
 // own is not followed, so the set is built on the row's revision.
 func TestRestart_HeldRevisionBeforeTheFirstCreate_StillBuilds(t *testing.T) {
+	t.Run("the pass just held the roll target so the repair builds the version it ran", func(t *testing.T) {
+		c, input, plan, warnings := heldRepairFixture(t, false, olderRevisionName, nil)
+		input.RetryHolds = make(map[string]int32)
+		input.RetryHoldCommitted(fixtureRevisionName(), 3, "runner exited")
+		runRepairPass(t, c, *input, plan, true)
+		assertBuilt(t, c, *warnings, 1, query.RevisionHashFromControllerRevisionName(olderRevisionName))
+	})
+	t.Run("a partially built gang waits out the pass that wrote the hold", func(t *testing.T) {
+		rev := fixtureRevisionName()
+		c, input, plan, warnings := heldRepairFixture(t, true, rev, nil)
+		leader := gangPod(input.OwnerObject.(*v1beta1.InferenceService), 0, workload.RunnerLeader, 0, 2, false, false)
+		leader.UID, leader.Status.Phase = "rebuilt-leader", corev1.PodRunning
+		if err := c.Create(t.Context(), leader); err != nil {
+			t.Fatal(err)
+		}
+		input.RetryHolds = make(map[string]int32)
+		input.RetryHoldCommitted(rev, 3, "runner exited")
+		runRepairPass(t, c, *input, plan, false)
+		pods := podsIn(t, c)
+		if len(pods) != 1 || pods[0].UID != leader.UID {
+			t.Fatalf("want only the original leader at the end of the pass, got %v", pods)
+		}
+		next := refreshInput(c, *input)
+		next.ObservedState.RetryBlocks = []workload.RetryBlock{heldRecord(rev)}
+		runRepairPass(t, c, next, plan, false)
+		assertBuilt(t, c, *warnings, 2, testRevisionHash)
+	})
 	t.Run("a record in backoff stops nothing: the set is built at the row's revision", func(t *testing.T) {
 		backoff := workload.RetryBlock{TargetRevision: fixtureRevisionName(), State: workload.RetryBlockBackoff, AttemptsStarted: 1, Reason: "Error", LastFailureAt: ptr.To(metav1.NewTime(heldRepairOpenedAt.Add(time.Minute)))}
 		c, input, plan, warnings := heldRepairFixture(t, false, fixtureRevisionName(), []workload.RetryBlock{backoff})

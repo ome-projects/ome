@@ -95,30 +95,60 @@ const KeyLifecycleInstanceReady = "InstanceReady"
 // The pod is re-read through reader (c when nil) on every attempt; a pod
 // gone or replaced under its name is an error.
 func AddNotReadyKey(ctx context.Context, c client.Client, reader client.Reader, pod *corev1.Pod, msg Message) error {
+	_, err := addNotReadyKeyWithChange(ctx, c, reader, pod, msg)
+	return err
+}
+
+type gateWrite struct {
+	written bool
+	drained bool
+}
+
+func addNotReadyKeyWithChange(ctx context.Context, c client.Client, reader client.Reader, pod *corev1.Pod, msg Message) (gateWrite, error) {
 	if pod == nil {
-		return fmt.Errorf("AddNotReadyKey: nil pod")
+		return gateWrite{}, fmt.Errorf("AddNotReadyKey: nil pod")
 	}
 	if reader == nil {
 		reader = c
 	}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	var change gateWrite
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh, gate, err := freshGate(ctx, reader, pod)
 		if err != nil {
 			return err
 		}
-		stored := corev1.PodCondition{}
-		if gate != nil {
-			stored = *gate
-		}
-		added, list, err := addMessage(stored.Message, msg)
-		if err != nil {
-			return fmt.Errorf("pod %s/%s: %w", fresh.Namespace, fresh.Name, err)
-		}
-		if !added && stored.Status == corev1.ConditionFalse {
-			return nil
-		}
-		return patchCondition(ctx, c, fresh, gateCondition(list, gate))
+		serving := fresh.DeletionTimestamp == nil && ReadyAndServing(fresh)
+		written, err := addNotReadyKey(ctx, c, fresh, gate, msg)
+		change = gateWrite{written: written, drained: written && serving}
+		return err
 	})
+	return change, err
+}
+
+// HoldStartingPod restores the lifecycle hold using the pod version the caller checked.
+// A conflict leaves the caller free to keep a pod that has since become Ready.
+func HoldStartingPod(ctx context.Context, c client.Client, pod *corev1.Pod) error {
+	if pod == nil || pod.ResourceVersion == "" || IsPodReady(pod) {
+		return fmt.Errorf("holding a starting pod requires an unready pod with a resource version")
+	}
+	_, err := addNotReadyKey(ctx, c, pod, findCondition(pod, ConditionType), Message{UserAgent: WriterLifecycle, Key: KeyLifecycleInstanceReady})
+	return err
+}
+
+func addNotReadyKey(ctx context.Context, c client.Client, pod *corev1.Pod, gate *corev1.PodCondition, msg Message) (bool, error) {
+	stored := corev1.PodCondition{}
+	if gate != nil {
+		stored = *gate
+	}
+	added, list, err := addMessage(stored.Message, msg)
+	if err != nil {
+		return false, fmt.Errorf("pod %s/%s: %w", pod.Namespace, pod.Name, err)
+	}
+	if !added && stored.Status == corev1.ConditionFalse {
+		return false, nil
+	}
+	err = patchCondition(ctx, c, pod, gateCondition(list, gate))
+	return err == nil, err
 }
 
 // RemoveNotReadyKey removes msg from the writers holding the pod and writes
@@ -288,13 +318,25 @@ func holdingWriters(pod *corev1.Pod) messageList {
 }
 
 // ReadyAndServing reports whether the pod serves: PodReady and the gate are
-// both True. The gate is read on its own because a drain moves it before
-// the kubelet folds it into PodReady; PodReady is read on its own because
-// the node lifecycle controller revokes it on a pod whose kubelet stopped
-// reporting, leaving the container statuses and the gate at their last
-// values. Until both agree the pod is in no Service's endpoints.
+// both True on a pod outside a terminal phase. The gate is read on its own
+// because a drain moves it before the kubelet folds it into PodReady;
+// PodReady is read on its own because the node lifecycle controller revokes
+// it on a pod whose kubelet stopped reporting, leaving the container
+// statuses and the gate at their last values. Until both agree the pod is
+// in no Service's endpoints. The phase is read on its own because a status
+// write that moves the phase alone leaves both conditions True: a Failed or
+// Succeeded pod runs no container again and serves nothing, whatever its
+// conditions read.
 func ReadyAndServing(pod *corev1.Pod) bool {
-	return IsPodReady(pod) && IsServing(pod)
+	return !inTerminalPhase(pod) && IsPodReady(pod) && IsServing(pod)
+}
+
+// inTerminalPhase reports a Failed or Succeeded pod: the kubelet runs no
+// container in it again, and its conditions keep the values of their last
+// write. They are the two phases query.IsTerminalPod reads; that package
+// imports this one, so the phases are named here as well.
+func inTerminalPhase(pod *corev1.Pod) bool {
+	return pod != nil && (pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded)
 }
 
 // IsContainersReady reports whether the kubelet's ContainersReady condition
@@ -317,15 +359,17 @@ func IsPodReady(pod *corev1.Pod) bool {
 // IsPodAvailable reports whether the pod is Available: PodReady is True and
 // its lastTransitionTime plus minReadySeconds is not after now (the
 // Deployment minReadySeconds rule). A window of zero or less makes
-// Available the same as Ready. The duration is how much longer the pod must
-// stay Ready before it is Available: 0 when it already is, when it is not
-// Ready, and when its Ready condition carries no lastTransitionTime (its age
-// cannot be proven, so no later instant makes it Available). The status
-// aggregator folds the smallest pending duration into its requeue; the
-// update strategies discard it, since an open update polls already.
+// Available the same as Ready. A pod in a terminal phase is never
+// Available, whatever its Ready condition reads. The duration is how much
+// longer the pod must stay Ready before it is Available: 0 when it already
+// is, when it is not Ready or is terminal, and when its Ready condition
+// carries no lastTransitionTime (its age cannot be proven, so no later
+// instant makes it Available). The status aggregator folds the smallest
+// pending duration into its requeue; the update strategies discard it,
+// since an open update polls already.
 func IsPodAvailable(pod *corev1.Pod, minReadySeconds int32, now time.Time) (bool, time.Duration) {
 	ready := findCondition(pod, corev1.PodReady)
-	if ready == nil || ready.Status != corev1.ConditionTrue {
+	if ready == nil || ready.Status != corev1.ConditionTrue || inTerminalPhase(pod) {
 		return false, 0
 	}
 	if minReadySeconds <= 0 {
@@ -357,6 +401,29 @@ func MarkPodServingWithChange(ctx context.Context, c client.Client, reader clien
 // pod leaves its Service's rotation through the kubelet's PodReady gate.
 func MarkPodNotServing(ctx context.Context, c client.Client, reader client.Reader, pod *corev1.Pod, userAgent, key string) error {
 	return AddNotReadyKey(ctx, c, reader, pod, Message{UserAgent: userAgent, Key: key})
+}
+
+// MarkPodNotServingWithChange reports whether this call wrote the serving condition.
+func MarkPodNotServingWithChange(ctx context.Context, c client.Client, reader client.Reader, pod *corev1.Pod, userAgent, key string) (bool, error) {
+	change, err := addNotReadyKeyWithChange(ctx, c, reader, pod, Message{UserAgent: userAgent, Key: key})
+	return change.written, err
+}
+
+// MarkPodNotServingAndReportDrain reports whether the pod served just before
+// this writer closed its gate. Another writer can already hold it closed.
+func MarkPodNotServingAndReportDrain(ctx context.Context, c client.Client, reader client.Reader, pod *corev1.Pod, userAgent, key string) (bool, error) {
+	change, err := addNotReadyKeyWithChange(ctx, c, reader, pod, Message{UserAgent: userAgent, Key: key})
+	return change.drained, err
+}
+
+// MarkPodNotServingAtVersion takes the pod out of service only if it is still
+// the version the caller selected for removal. A change requires a new decision.
+func MarkPodNotServingAtVersion(ctx context.Context, c client.Client, pod *corev1.Pod, msg Message) error {
+	if pod == nil || pod.ResourceVersion == "" {
+		return fmt.Errorf("taking a selected pod out of service requires its resource version")
+	}
+	_, err := addNotReadyKey(ctx, c, pod.DeepCopy(), findCondition(pod, ConditionType), msg)
+	return err
 }
 
 // patchCondition writes cond as the pod's gate with a strategic merge keyed

@@ -179,8 +179,8 @@ func TestResolveConfig_InlineProbeAndCapacityBlocks_ReplaceWholeOrInherit(t *tes
 				Method:           "HEAD",
 				AcceptStatuses:   []int32{204},
 				GateStatuses:     []int32{500, 503},
-				Period:           metav1.Duration{Duration: 2 * time.Minute},
-				Timeout:          metav1.Duration{Duration: 7 * time.Second},
+				Period:           &metav1.Duration{Duration: 2 * time.Minute},
+				Timeout:          &metav1.Duration{Duration: 7 * time.Second},
 				FailureThreshold: 4,
 				SuccessThreshold: 5,
 				AllFailedPolicy:  v1beta1.RoutingAllFailedPolicyDrain,
@@ -189,11 +189,11 @@ func TestResolveConfig_InlineProbeAndCapacityBlocks_ReplaceWholeOrInherit(t *tes
 				Path:    "/capacity",
 				Method:  "POST",
 				Format:  string(FormatReport),
-				Period:  metav1.Duration{Duration: 3 * time.Minute},
-				Timeout: metav1.Duration{Duration: 8 * time.Second},
+				Period:  &metav1.Duration{Duration: 3 * time.Minute},
+				Timeout: &metav1.Duration{Duration: 8 * time.Second},
 				Samples: 7,
 				Quorum:  3,
-				MaxAge:  metav1.Duration{Duration: 10 * time.Minute},
+				MaxAge:  &metav1.Duration{Duration: 10 * time.Minute},
 			},
 		}), nil)
 		require.NoError(t, err)
@@ -299,8 +299,8 @@ func TestResolveConfig_InvalidProbeOrOptionShape_FailsBeforeThePublisher(t *test
 			Method:           "GET",
 			AcceptStatuses:   []int32{200},
 			GateStatuses:     []int32{500},
-			Period:           metav1.Duration{Duration: time.Minute},
-			Timeout:          metav1.Duration{Duration: time.Second},
+			Period:           &metav1.Duration{Duration: time.Minute},
+			Timeout:          &metav1.Duration{Duration: time.Second},
 			FailureThreshold: 2,
 			SuccessThreshold: 2,
 			AllFailedPolicy:  v1beta1.RoutingAllFailedPolicyPreserveTraffic,
@@ -478,8 +478,8 @@ func TestResolveProbePolicy_InlineBlockOrDisabled_ReplacesOrClears(t *testing.T)
 	inline.Method = "HEAD"
 	inline.AcceptStatuses = []int32{201, 202}
 	inline.GateStatuses = []int32{502, 504}
-	inline.Period = metav1.Duration{Duration: 3 * time.Minute}
-	inline.Timeout = metav1.Duration{Duration: 9 * time.Second}
+	inline.Period = &metav1.Duration{Duration: 3 * time.Minute}
+	inline.Timeout = &metav1.Duration{Duration: 9 * time.Second}
 	inline.FailureThreshold = 4
 	inline.SuccessThreshold = 5
 	inline.AllFailedPolicy = v1beta1.RoutingAllFailedPolicyDrain
@@ -569,13 +569,13 @@ func TestResolveProbePolicy_PeriodBelowObserverMinimum_FailsNamingBoth(t *testin
 		"routing.probe.period (1m0s) must be at least routing.observer.minPeriod (2m0s)")
 
 	inline := validRoutingProbeSpec()
-	inline.Period = metav1.Duration{Duration: 90 * time.Second}
-	inline.Timeout = metav1.Duration{Duration: time.Second}
+	inline.Period = &metav1.Duration{Duration: 90 * time.Second}
+	inline.Timeout = &metav1.Duration{Duration: time.Second}
 	_, err = ResolveProbePolicy(global, routingISVCSpec(&v1beta1.RoutingSpec{Probe: inline}))
 	require.EqualError(t, err,
 		"spec.routing.probe.period (1m30s) must be at least routing.observer.minPeriod (2m0s)")
 
-	inline.Period = metav1.Duration{Duration: 2 * time.Minute}
+	inline.Period = &metav1.Duration{Duration: 2 * time.Minute}
 	got, err := ResolveProbePolicy(global, routingISVCSpec(&v1beta1.RoutingSpec{Probe: inline}))
 	require.NoError(t, err)
 	assert.True(t, got.IsEnabled())
@@ -718,11 +718,11 @@ func TestResolveCapacityPolicy_InlineBlockOrDisabled_ReplacesOrClears(t *testing
 	inline := validRoutingCapacitySpec()
 	inline.Path = "/deep-capacity"
 	inline.Method = "POST"
-	inline.Period = metav1.Duration{Duration: 3 * time.Minute}
-	inline.Timeout = metav1.Duration{Duration: 9 * time.Second}
+	inline.Period = &metav1.Duration{Duration: 3 * time.Minute}
+	inline.Timeout = &metav1.Duration{Duration: 9 * time.Second}
 	inline.Samples = 7
 	inline.Quorum = 3
-	inline.MaxAge = metav1.Duration{Duration: 10 * time.Minute}
+	inline.MaxAge = &metav1.Duration{Duration: 10 * time.Minute}
 
 	got, err := ResolveCapacityPolicy(global, routingISVCSpec(&v1beta1.RoutingSpec{Capacity: inline}))
 	require.NoError(t, err)
@@ -840,8 +840,8 @@ func TestResolveCapacityPolicy_PeriodOrSamplesOutsideObserverBounds_Fails(t *tes
 		require.EqualError(t, err,
 			"spec.routing.capacity.period (30s) must be at least routing.observer.minPeriod (1m0s)")
 
-		inline.Period = metav1.Duration{Duration: time.Minute}
-		inline.MaxAge = metav1.Duration{Duration: 2 * time.Minute}
+		inline.Period = &metav1.Duration{Duration: time.Minute}
+		inline.MaxAge = &metav1.Duration{Duration: 2 * time.Minute}
 		got, err := ResolveCapacityPolicy(global, routingISVCSpec(&v1beta1.RoutingSpec{Capacity: inline}))
 		require.NoError(t, err)
 		assert.True(t, got.IsEnabled())
@@ -1005,8 +1005,8 @@ func validRoutingProbeSpec() *v1beta1.RoutingProbeSpec {
 		Method:           "GET",
 		AcceptStatuses:   []int32{200},
 		GateStatuses:     []int32{500},
-		Period:           metav1.Duration{Duration: time.Minute},
-		Timeout:          metav1.Duration{Duration: time.Second},
+		Period:           &metav1.Duration{Duration: time.Minute},
+		Timeout:          &metav1.Duration{Duration: time.Second},
 		FailureThreshold: 2,
 		SuccessThreshold: 2,
 		AllFailedPolicy:  v1beta1.RoutingAllFailedPolicyPreserveTraffic,
@@ -1060,10 +1060,10 @@ func validRoutingCapacitySpec() *v1beta1.RoutingCapacitySpec {
 		Path:    "/capacity",
 		Method:  "GET",
 		Format:  string(FormatReport),
-		Period:  metav1.Duration{Duration: 30 * time.Second},
-		Timeout: metav1.Duration{Duration: 3 * time.Second},
+		Period:  &metav1.Duration{Duration: 30 * time.Second},
+		Timeout: &metav1.Duration{Duration: 3 * time.Second},
 		Samples: 10,
 		Quorum:  2,
-		MaxAge:  metav1.Duration{Duration: time.Minute},
+		MaxAge:  &metav1.Duration{Duration: time.Minute},
 	}
 }

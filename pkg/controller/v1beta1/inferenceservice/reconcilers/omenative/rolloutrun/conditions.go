@@ -3,6 +3,7 @@ package rolloutrun
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
@@ -13,6 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/rollout"
 	"sigs.k8s.io/ome/pkg/validation"
 )
 
@@ -54,6 +57,12 @@ func setPlanCondition(isvc *v1beta1.InferenceService, condType apis.ConditionTyp
 
 // setPlanReady writes the RolloutPlanReady condition.
 func setPlanReady(isvc *v1beta1.InferenceService, status corev1.ConditionStatus, reason, message string, now metav1.Time) bool {
+	if paused, _ := constants.RolloutPauseState(isvc.Annotations); paused && reason == v1beta1.RolloutPlanReasonPinned {
+		group := rollout.CanaryGroupFor(isvc, rollout.Policies{}, v1beta1.EngineComponent)
+		if group != nil && slices.Contains(group.Components, v1beta1.EngineComponent) && slices.Contains(group.Components, v1beta1.DecoderComponent) {
+			message += ". The rollout is paused. Pods may still start in a prefill and decode batch already under way."
+		}
+	}
 	return setPlanCondition(isvc, apis.ConditionType(v1beta1.RolloutPlanReadyCondition), status, reason, message, now)
 }
 

@@ -197,8 +197,9 @@ type TrafficMapSpec struct {
 	// CapacityMode identifies the capacity authority, even for an empty table.
 	// In Reported mode a table in which any entry carries a reported weight is
 	// published at once, and an earlier positive plan never replaces it. A table
-	// without one follows the same retained-positive rules as Ceiling. Unset
-	// means Ceiling.
+	// without one follows the same retained-positive rules as Ceiling. In
+	// StaticWeights mode each entry weighs its GuaranteedReplicas, and the table
+	// follows the Ceiling publication rules. Unset means Ceiling.
 	// +optional
 	CapacityMode RoutingCapacityMode `json:"capacityMode,omitempty"`
 
@@ -355,6 +356,16 @@ type TrafficMapCapacity struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	Reported *int32 `json:"reported,omitempty"`
+
+	// GuaranteedReplicas is the cluster's guaranteed replica count in
+	// StaticWeights mode: the sum of its engine and decoder shares of
+	// maxReplicas, zero when either gets none there. Weight is
+	// proportional to GuaranteedReplicas * Factor while Ready is positive.
+	// Unset in the other modes and on an entry that fell back to its replica
+	// count.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	GuaranteedReplicas *int32 `json:"guaranteedReplicas,omitempty"`
 
 	// FallbackReason explains why a configured endpoint capacity source did not
 	// produce a current observation, or why Reported mode did not apply a

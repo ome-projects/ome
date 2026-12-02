@@ -62,8 +62,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.BenchmarkJobList":                   schema_pkg_apis_ome_v1beta1_BenchmarkJobList(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.BenchmarkJobSpec":                   schema_pkg_apis_ome_v1beta1_BenchmarkJobSpec(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.BenchmarkJobStatus":                 schema_pkg_apis_ome_v1beta1_BenchmarkJobStatus(ref),
+		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryCapacityProgress":             schema_pkg_apis_ome_v1beta1_CanaryCapacityProgress(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryFailure":                      schema_pkg_apis_ome_v1beta1_CanaryFailure(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryForce":                        schema_pkg_apis_ome_v1beta1_CanaryForce(ref),
+		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryInstanceRange":                schema_pkg_apis_ome_v1beta1_CanaryInstanceRange(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryStatus":                       schema_pkg_apis_ome_v1beta1_CanaryStatus(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CandidateAllocationStatus":          schema_pkg_apis_ome_v1beta1_CandidateAllocationStatus(ref),
 		"sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CandidateAutoscalingStatus":         schema_pkg_apis_ome_v1beta1_CandidateAutoscalingStatus(ref),
@@ -3198,6 +3200,50 @@ func schema_pkg_apis_ome_v1beta1_BenchmarkJobStatus(ref common.ReferenceCallback
 	}
 }
 
+func schema_pkg_apis_ome_v1beta1_CanaryCapacityProgress(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CanaryCapacityProgress survives pod loss while a canary rolls out.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"lastReadyTime": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LastReadyTime is the latest time an instance first served its target version.",
+							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Time"),
+						},
+					},
+					"servedInstances": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ServedInstances groups consecutive indexes for each component into sorted ranges.",
+							Type:        []string{"object"},
+							AdditionalProperties: &spec.SchemaOrBool{
+								Allows: true,
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type: []string{"array"},
+										Items: &spec.SchemaOrArray{
+											Schema: &spec.Schema{
+												SchemaProps: spec.SchemaProps{
+													Default: map[string]interface{}{},
+													Ref:     ref("sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryInstanceRange"),
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"lastReadyTime", "servedInstances"},
+			},
+		},
+		Dependencies: []string{
+			"k8s.io/apimachinery/pkg/apis/meta/v1.Time", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryInstanceRange"},
+	}
+}
+
 func schema_pkg_apis_ome_v1beta1_CanaryFailure(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3207,7 +3253,7 @@ func schema_pkg_apis_ome_v1beta1_CanaryFailure(ref common.ReferenceCallback) com
 				Properties: map[string]spec.Schema{
 					"reason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reason names the gate that gave up, or the write that stopped the unit.",
+							Description: "Reason names the gate that gave up, the crash loop that stopped the step, or the write that stopped the unit.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -3291,6 +3337,34 @@ func schema_pkg_apis_ome_v1beta1_CanaryForce(ref common.ReferenceCallback) commo
 		},
 		Dependencies: []string{
 			"k8s.io/apimachinery/pkg/apis/meta/v1.Time"},
+	}
+}
+
+func schema_pkg_apis_ome_v1beta1_CanaryInstanceRange(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CanaryInstanceRange includes every instance index from First through Last.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"first": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"last": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+				},
+				Required: []string{"first", "last"},
+			},
+		},
 	}
 }
 
@@ -3415,8 +3489,14 @@ func schema_pkg_apis_ome_v1beta1_CanaryStatus(ref common.ReferenceCallback) comm
 					},
 					"capacityWaitSince": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CapacityWaitSince is when the current step's capacity gate became unmet. The ready timeout is measured from here and never from the step's soak anchor, so a long soak cannot spend the capacity budget and a capacity dip cannot restart the soak. Cleared once the step's capacity is met.",
+							Description: "CapacityWaitSince is when the current wait for canary capacity began. The wait ends when the step has enough serving instances.",
 							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Time"),
+						},
+					},
+					"capacityProgress": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CapacityProgress records which instances have served the target versions of this canary. A replacement at the same index counts only once.",
+							Ref:         ref("sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryCapacityProgress"),
 						},
 					},
 					"stableSideShortSince": {
@@ -3427,8 +3507,14 @@ func schema_pkg_apis_ome_v1beta1_CanaryStatus(ref common.ReferenceCallback) comm
 					},
 					"failed": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Failed records that the canary is parked at CurrentStep: the capacity gate stayed unmet past the ready timeout, analysis stayed inconclusive past the stall timeout, or a rollback found no stable revision to return to. While set the step machine does not run, the phase reads Failed and the stable revision keeps serving. A re-arm toward a new target clears any park. A rollback request clears a capacity-timeout or analysis park and drains the rejected revision; a park for a missing stable revision refuses the request and removes it, since the revert it asks for is the one that could not run.",
+							Description: "Failed records why the rollout stopped at CurrentStep and when it stopped. Each component's traffic status shows which revisions receive requests. Resume, push a new revision, or roll back if the stable revision is available.",
 							Ref:         ref("sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryFailure"),
+						},
+					},
+					"stepHold": {
+						SchemaProps: spec.SchemaProps{
+							Description: "StepHold names the replica budget and unavailable instances that prevent a canary step from starting. Since records when the step first saw the hold. A capacity timeout keeps the explanation.",
+							Ref:         ref("sigs.k8s.io/ome/pkg/apis/ome/v1beta1.RolloutHold"),
 						},
 					},
 					"forced": {
@@ -3442,7 +3528,7 @@ func schema_pkg_apis_ome_v1beta1_CanaryStatus(ref common.ReferenceCallback) comm
 			},
 		},
 		Dependencies: []string{
-			"k8s.io/apimachinery/pkg/apis/meta/v1.Time", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.AnalysisMetricResult", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryFailure", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryForce"},
+			"k8s.io/apimachinery/pkg/apis/meta/v1.Time", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.AnalysisMetricResult", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryCapacityProgress", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryFailure", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.CanaryForce", "sigs.k8s.io/ome/pkg/apis/ome/v1beta1.RolloutHold"},
 	}
 }
 
@@ -7375,7 +7461,7 @@ func schema_pkg_apis_ome_v1beta1_GroupCanary(ref common.ReferenceCallback) commo
 					},
 					"readyTimeout": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ReadyTimeout bounds how long a step's capacity gate may stay unsatisfied before the canary is marked Failed (stable keeps serving — no traffic has shifted). Unset falls back to the operator-configured default (the rollout block of the operator's ConfigMap); the ome.io/rollout-ready-timeout annotation still overrides both.",
+							Description: "ReadyTimeout bounds the wait for another instance to first serve the new version. The operator's rollout configuration supplies the default. The ome.io/rollout-ready-timeout annotation overrides both.",
 							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Duration"),
 						},
 					},
@@ -7812,14 +7898,14 @@ func schema_pkg_apis_ome_v1beta1_InferenceReplicaSpec(ref common.ReferenceCallba
 					},
 					"paused": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Paused, when true, stops the InferenceReplica controller from initiating fleet changes: Update, Create, and Migration operations are neither started nor advanced. The component's RestartPolicy keeps repairing existing Instances at their current revision unless PauseMode is Freeze. In-flight operations resume on unpause.",
+							Description: "Paused holds scale-up, new migrations and the next rollout batch. Pods may still start on either side of a prefill and decode batch already under way. An operation in progress can finish its current step. Scale-down can still release capacity.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},
 					"pauseMode": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PauseMode selects how much of the lifecycle Paused suspends. Only meaningful while Paused is true.\n  - \"Recover\" (default when empty): fleet changes are suspended;\n    the RestartPolicy continues to repair existing Instances at\n    the revision they already run.\n  - \"Freeze\": every lifecycle operation is suspended, including\n    Instance repair. Only kubelet-level container restarts and\n    deliberate replica reduction (scale-down) remain active.\nStatus stays truthful in every depth: a Ready Instance whose pods are all gone (and whose RestartPolicy will not repair it) is demoted to Pending without running any recovery operation.",
+							Description: "PauseMode controls repairs while Paused is true. Recover, the default, allows the RestartPolicy to repair Instances at their running revision. Freeze holds new repairs and lets each repair in progress finish its step. Both modes report an Instance as Pending when all its pods are gone and no repair will run.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -8304,7 +8390,7 @@ func schema_pkg_apis_ome_v1beta1_InferenceServiceSpec(ref common.ReferenceCallba
 					},
 					"ttlSecondsAfterCreation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "TTLSecondsAfterCreation limits how long this InferenceService lives. Once that many seconds have passed since its creationTimestamp, the controller deletes it, and garbage collection removes everything it owns. Unset means it lives until deleted. The deadline is computed from creationTimestamp on every reconcile, so changing or clearing the field moves or cancels it. Placement member copies ignore it; the source InferenceService's TTL governs them.",
+							Description: "TTLSecondsAfterCreation limits how long this InferenceService lives. Once that many seconds have passed since its creationTimestamp, the controller deletes it, and garbage collection removes everything it owns. The API requires at least 1 second. A lifetime above 9,223,372,036 seconds never expires. An unset, zero or negative value also has no deadline. Changing or clearing the field moves or cancels the deadline measured from creationTimestamp. Placement member copies follow the source InferenceService's lifetime.",
 							Type:        []string{"integer"},
 							Format:      "int64",
 						},
@@ -14013,6 +14099,13 @@ func schema_pkg_apis_ome_v1beta1_RolloutRunTarget(ref common.ReferenceCallback) 
 							Format:      "",
 						},
 					},
+					"startsBeforeRun": {
+						SchemaProps: spec.SchemaProps{
+							Description: "StartsBeforeRun counts the Instances already on the target when this group's target changed. For an unchanged member it also counts attempts its previous rollout already started.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
 				Required: []string{"component"},
 			},
@@ -14764,12 +14857,12 @@ func schema_pkg_apis_ome_v1beta1_RoutingCapacitySpec(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RoutingCapacitySpec configures polling each serving home for its current servable capacity.",
+				Description: "RoutingCapacitySpec configures polling each serving home for its current servable capacity, or selects StaticWeights, which polls nothing.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"mode": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Mode selects a replica ceiling or an authoritative reported weight. Unset preserves Ceiling. In Reported mode a home's accepted report is its capacity in replicas, neither capped by its replica count nor scaled by its capacity factor. A positive report applies only while placement status shows a ready replica in that cluster. A home without an applied report keeps its replica-based weight.",
+							Description: "Mode selects a replica ceiling, an authoritative reported weight, or a static weight from each cluster's guaranteed replicas. Unset preserves Ceiling. In Reported mode a home's accepted report is its capacity in replicas, neither capped by its replica count nor scaled by its capacity factor. A positive report applies only while placement status shows a ready replica in that cluster. A home without an applied report keeps its replica-based weight. In StaticWeights mode a cluster weighs its guaranteed replicas, the sum of its engine and decoder shares of maxReplicas, times its capacity factor while placement status shows a ready replica there. StaticWeights sets no poll fields.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -16790,6 +16883,13 @@ func schema_pkg_apis_ome_v1beta1_TrafficMapCapacity(ref common.ReferenceCallback
 							Format:      "int32",
 						},
 					},
+					"guaranteedReplicas": {
+						SchemaProps: spec.SchemaProps{
+							Description: "GuaranteedReplicas is the cluster's guaranteed replica count in StaticWeights mode: the sum of its engine and decoder shares of maxReplicas, zero when either gets none there. Weight is proportional to GuaranteedReplicas * Factor while Ready is positive. Unset in the other modes and on an entry that fell back to its replica count.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 					"fallbackReason": {
 						SchemaProps: spec.SchemaProps{
 							Description: "FallbackReason explains why a configured endpoint capacity source did not produce a current observation, or why Reported mode did not apply a positive one: placement status shows no ready replica. The entry keeps its replica-based weight, except that after a failed poll Reported mode uses a fresh cached report while a replica is ready. Empty means the latest result was usable or polling is disabled.",
@@ -17211,7 +17311,7 @@ func schema_pkg_apis_ome_v1beta1_TrafficMapSpec(ref common.ReferenceCallback) co
 					},
 					"capacityMode": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CapacityMode identifies the capacity authority, even for an empty table. In Reported mode a table in which any entry carries a reported weight is published at once, and an earlier positive plan never replaces it. A table without one follows the same retained-positive rules as Ceiling. Unset means Ceiling.",
+							Description: "CapacityMode identifies the capacity authority, even for an empty table. In Reported mode a table in which any entry carries a reported weight is published at once, and an earlier positive plan never replaces it. A table without one follows the same retained-positive rules as Ceiling. In StaticWeights mode each entry weighs its GuaranteedReplicas, and the table follows the Ceiling publication rules. Unset means Ceiling.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

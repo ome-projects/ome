@@ -9,6 +9,7 @@ import (
 )
 
 func TestBuildTrafficTargets_FillsPerRevisionServiceName(t *testing.T) {
+	t.Parallel()
 	got := BuildTrafficTargets("llama", v1beta1.EngineComponent, []RevisionWeight{
 		{RevisionHash: "newhash", Percent: 25, Tag: "latest", LatestRevision: true},
 		{RevisionHash: "oldhash", Percent: 75, Tag: "prev"},
@@ -23,6 +24,7 @@ func TestBuildTrafficTargets_FillsPerRevisionServiceName(t *testing.T) {
 }
 
 func TestBuildTrafficTargets_SkipsZeroOrEmpty(t *testing.T) {
+	t.Parallel()
 	got := BuildTrafficTargets("llama", v1beta1.EngineComponent, []RevisionWeight{
 		{RevisionHash: "", Percent: 25},
 		{RevisionHash: "hash", Percent: 0},
@@ -37,6 +39,7 @@ func TestBuildTrafficTargets_SkipsZeroOrEmpty(t *testing.T) {
 }
 
 func TestSortedWeights_DescendingByPercent(t *testing.T) {
+	t.Parallel()
 	in := []RevisionWeight{
 		{RevisionHash: "a", Percent: 25},
 		{RevisionHash: "b", Percent: 75},
@@ -52,6 +55,7 @@ func TestSortedWeights_DescendingByPercent(t *testing.T) {
 }
 
 func TestNormalizeWeights_AbsorbsResidualOnMax(t *testing.T) {
+	t.Parallel()
 	in := []RevisionWeight{
 		{RevisionHash: "big", Percent: 70},
 		{RevisionHash: "small", Percent: 29},
@@ -66,6 +70,7 @@ func TestNormalizeWeights_AbsorbsResidualOnMax(t *testing.T) {
 }
 
 func TestNormalizeWeights_NoOpWhenSumIs100(t *testing.T) {
+	t.Parallel()
 	in := []RevisionWeight{
 		{RevisionHash: "a", Percent: 60},
 		{RevisionHash: "b", Percent: 40},
@@ -77,6 +82,7 @@ func TestNormalizeWeights_NoOpWhenSumIs100(t *testing.T) {
 }
 
 func TestNormalizeWeights_ZeroSumLeavesAsIs(t *testing.T) {
+	t.Parallel()
 	in := []RevisionWeight{
 		{RevisionHash: "a", Percent: 0},
 		{RevisionHash: "b", Percent: 0},
@@ -88,6 +94,7 @@ func TestNormalizeWeights_ZeroSumLeavesAsIs(t *testing.T) {
 }
 
 func TestComputeWeightsFromPods_SingleRevisionIs100(t *testing.T) {
+	t.Parallel()
 	got := ComputeWeightsFromPods(map[string]int32{"hash1": 3}, 3, "hash1")
 	if len(got) != 1 {
 		t.Fatalf("got %d entries want 1", len(got))
@@ -101,6 +108,7 @@ func TestComputeWeightsFromPods_SingleRevisionIs100(t *testing.T) {
 }
 
 func TestComputeWeightsFromPods_MultiRevisionApportions(t *testing.T) {
+	t.Parallel()
 	got := ComputeWeightsFromPods(map[string]int32{
 		"oldhash": 3,
 		"newhash": 1,
@@ -121,6 +129,7 @@ func TestComputeWeightsFromPods_MultiRevisionApportions(t *testing.T) {
 }
 
 func TestComputeWeightsFromPods_TagsLatestAndPrev(t *testing.T) {
+	t.Parallel()
 	got := ComputeWeightsFromPods(map[string]int32{
 		"oldhash": 3,
 		"newhash": 1,
@@ -140,6 +149,7 @@ func TestComputeWeightsFromPods_TagsLatestAndPrev(t *testing.T) {
 // With no latest hash to compare against, every revision would read "prev",
 // which misleads more than an absent tag.
 func TestComputeWeightsFromPods_NoLatestHashLeavesTagEmpty(t *testing.T) {
+	t.Parallel()
 	got := ComputeWeightsFromPods(map[string]int32{"a": 1, "b": 1}, 2, "")
 	for _, w := range got {
 		if w.Tag != "" {
@@ -149,6 +159,7 @@ func TestComputeWeightsFromPods_NoLatestHashLeavesTagEmpty(t *testing.T) {
 }
 
 func TestComputeWeightsFromPods_ZeroTotalReturnsNil(t *testing.T) {
+	t.Parallel()
 	got := ComputeWeightsFromPods(map[string]int32{}, 0, "")
 	if got != nil {
 		t.Errorf("zero total: got %+v want nil", got)
@@ -156,6 +167,7 @@ func TestComputeWeightsFromPods_ZeroTotalReturnsNil(t *testing.T) {
 }
 
 func TestComputeWeightsFromPods_NormalizesRoundoff(t *testing.T) {
+	t.Parallel()
 	// 3 revisions at 1 pod each, total 3: 1/3 = 33% each → sum 99.
 	// NormalizeWeights bumps the largest entry by 1 to land on 100.
 	got := ComputeWeightsFromPods(map[string]int32{
@@ -173,6 +185,7 @@ func TestComputeWeightsFromPods_NormalizesRoundoff(t *testing.T) {
 }
 
 func TestTrafficDiffersMeaningfully_LenMismatch(t *testing.T) {
+	t.Parallel()
 	desired := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100}}
 	if !TrafficDiffersMeaningfully(desired, nil) {
 		t.Errorf("different length: should report diff")
@@ -180,6 +193,7 @@ func TestTrafficDiffersMeaningfully_LenMismatch(t *testing.T) {
 }
 
 func TestTrafficDiffersMeaningfully_PercentMismatch(t *testing.T) {
+	t.Parallel()
 	desired := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100}}
 	observed := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 99}}
 	if !TrafficDiffersMeaningfully(desired, observed) {
@@ -188,6 +202,7 @@ func TestTrafficDiffersMeaningfully_PercentMismatch(t *testing.T) {
 }
 
 func TestTrafficDiffersMeaningfully_SetEqualityIgnoresOrder(t *testing.T) {
+	t.Parallel()
 	desired := []v1beta1.ComponentTrafficTarget{
 		{RevisionName: "a", Percent: 25},
 		{RevisionName: "b", Percent: 75},
@@ -202,6 +217,7 @@ func TestTrafficDiffersMeaningfully_SetEqualityIgnoresOrder(t *testing.T) {
 }
 
 func TestTrafficDiffersMeaningfully_TagDriftIgnored(t *testing.T) {
+	t.Parallel()
 	desired := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, Tag: "latest"}}
 	observed := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, Tag: ""}}
 	if TrafficDiffersMeaningfully(desired, observed) {
@@ -222,6 +238,7 @@ func TestTrafficDiffersMeaningfully_TagDriftIgnored(t *testing.T) {
 // and consumed by downstream HTTPRoute reconcilers) and MUST trigger a
 // write.
 func TestTrafficDiffersMeaningfully_LatestRevisionChangeReportsDiff(t *testing.T) {
+	t.Parallel()
 	desired := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, LatestRevision: true}}
 	observed := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, LatestRevision: false}}
 	if !TrafficDiffersMeaningfully(desired, observed) {
@@ -239,6 +256,7 @@ func TestTrafficDiffersMeaningfully_LatestRevisionChangeReportsDiff(t *testing.T
 // observed (most reconciles), the no-op short-circuit still kicks in
 // and the writer skips the apiserver round-trip.
 func TestTrafficDiffersMeaningfully_LatestRevisionSameNoDiff(t *testing.T) {
+	t.Parallel()
 	desired := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, LatestRevision: true}}
 	observed := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, LatestRevision: true}}
 	if TrafficDiffersMeaningfully(desired, observed) {
@@ -256,6 +274,7 @@ func TestTrafficDiffersMeaningfully_LatestRevisionSameNoDiff(t *testing.T) {
 // recomputed weights become 78/22 — a 2-point swing on each revision. With a
 // deadband of 5, the write is suppressed (no churn).
 func TestTrafficWithinDeadband_BlipSuppressed(t *testing.T) {
+	t.Parallel()
 	observed := []v1beta1.ComponentTrafficTarget{
 		{RevisionName: "a", Percent: 80, LatestRevision: true},
 		{RevisionName: "b", Percent: 20},
@@ -278,6 +297,7 @@ func TestTrafficWithinDeadband_BlipSuppressed(t *testing.T) {
 // correctness: a real ratio shift that moves a revision by >= deadband is NOT
 // suppressed, so weights converge to the true distribution.
 func TestTrafficWithinDeadband_SustainedChangeConverges(t *testing.T) {
+	t.Parallel()
 	observed := []v1beta1.ComponentTrafficTarget{
 		{RevisionName: "a", Percent: 80, LatestRevision: true},
 		{RevisionName: "b", Percent: 20},
@@ -295,6 +315,7 @@ func TestTrafficWithinDeadband_SustainedChangeConverges(t *testing.T) {
 // contract: deadband <= 0 (absent config) restores the exact prior
 // write-on-any-diff behavior — TrafficWithinDeadband never suppresses.
 func TestTrafficWithinDeadband_ZeroDisablesTheDeadband(t *testing.T) {
+	t.Parallel()
 	observed := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 80}, {RevisionName: "b", Percent: 20}}
 	desired := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 79}, {RevisionName: "b", Percent: 21}}
 	if TrafficWithinDeadband(desired, observed, 0) {
@@ -308,6 +329,7 @@ func TestTrafficWithinDeadband_ZeroDisablesTheDeadband(t *testing.T) {
 // TestTrafficWithinDeadband_RevisionSetChangeNotSuppressed: a revision
 // appearing or disappearing is a real topology change, never jitter.
 func TestTrafficWithinDeadband_RevisionSetChangeNotSuppressed(t *testing.T) {
+	t.Parallel()
 	observed := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, LatestRevision: true}}
 	// New revision "b" appears; lengths differ.
 	desiredAppear := []v1beta1.ComponentTrafficTarget{
@@ -332,6 +354,7 @@ func TestTrafficWithinDeadband_RevisionSetChangeNotSuppressed(t *testing.T) {
 // at 95/5 forever. A revision arriving at 100 (or leaving to 0) is terminal
 // convergence, never jitter, so the write must proceed.
 func TestTrafficWithinDeadband_TerminalConvergenceNotSuppressed(t *testing.T) {
+	t.Parallel()
 	observed := []v1beta1.ComponentTrafficTarget{
 		{RevisionName: "a", Percent: 95, LatestRevision: true},
 		{RevisionName: "b", Percent: 5},
@@ -351,6 +374,7 @@ func TestTrafficWithinDeadband_TerminalConvergenceNotSuppressed(t *testing.T) {
 // flag change is operator-visible and consumed by HTTPRoute reconcilers, so it
 // must write even when the percents are within the deadband.
 func TestTrafficWithinDeadband_LatestRevisionChangeNotSuppressed(t *testing.T) {
+	t.Parallel()
 	observed := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, LatestRevision: false}}
 	desired := []v1beta1.ComponentTrafficTarget{{RevisionName: "a", Percent: 100, LatestRevision: true}}
 	if TrafficWithinDeadband(desired, observed, 5) {
@@ -364,6 +388,7 @@ func TestTrafficWithinDeadband_LatestRevisionChangeNotSuppressed(t *testing.T) {
 // is +listMapKey=revisionName, so a duplicate makes the apiserver reject every
 // subsequent status write for the ISVC.
 func TestBuildTrafficTargets_MergesSameRevision(t *testing.T) {
+	t.Parallel()
 	got := BuildTrafficTargets("llama", v1beta1.RouterComponent, []RevisionWeight{
 		{RevisionHash: "samehash", Percent: 10, Tag: "canary", LatestRevision: true, PairingProtocol: "p1"},
 		{RevisionHash: "samehash", Percent: 90, Tag: "stable"},
@@ -380,6 +405,7 @@ func TestBuildTrafficTargets_MergesSameRevision(t *testing.T) {
 // order the weights arrive in (SortedWeights puts the larger percent first, so
 // the stable entry leads whenever the canary weight is under 50).
 func TestBuildTrafficTargets_MergeKeepsLatestIdentityWhenStableLeads(t *testing.T) {
+	t.Parallel()
 	got := BuildTrafficTargets("llama", v1beta1.RouterComponent, []RevisionWeight{
 		{RevisionHash: "samehash", Percent: 90, Tag: "stable"},
 		{RevisionHash: "samehash", Percent: 10, Tag: "canary", LatestRevision: true, PairingProtocol: "p1"},
@@ -394,6 +420,7 @@ func TestBuildTrafficTargets_MergeKeepsLatestIdentityWhenStableLeads(t *testing.
 
 // Distinct revisions must still produce distinct targets.
 func TestBuildTrafficTargets_DoesNotMergeDistinctRevisions(t *testing.T) {
+	t.Parallel()
 	got := BuildTrafficTargets("llama", v1beta1.RouterComponent, []RevisionWeight{
 		{RevisionHash: "a", Percent: 10, Tag: "canary", LatestRevision: true},
 		{RevisionHash: "b", Percent: 90, Tag: "stable"},
@@ -404,6 +431,7 @@ func TestBuildTrafficTargets_DoesNotMergeDistinctRevisions(t *testing.T) {
 }
 
 func TestRecordRolledOutRevision(t *testing.T) {
+	t.Parallel()
 	cs := v1beta1.ComponentStatusSpec{}
 	if RecordRolledOutRevision(&cs, "svc", v1beta1.EngineComponent, "", "") {
 		t.Fatal("no revision writes nothing")
@@ -430,6 +458,7 @@ func TestRecordRolledOutRevision(t *testing.T) {
 }
 
 func TestSetLatestReadyRevision(t *testing.T) {
+	t.Parallel()
 	cs := v1beta1.ComponentStatusSpec{}
 	if SetLatestReadyRevision(&cs, "svc", v1beta1.EngineComponent, "") || cs.LatestReadyRevision != "" {
 		t.Fatalf("no revision writes nothing: %+v", cs)

@@ -21,24 +21,41 @@ the caller.
 The versioned input layout contains:
 
 - `plan.json`: destination identifier, `omeRevision`, `managerNamespace`,
-  `managerRole` (empty or `control-plane`).
+  `managerRole` (empty or `control-plane`). Quota checks also require
+  `quotaValidation.maxTreeDepth`, matching the selected quota manager.
+  Zero disables the depth bound; an absent value is a setup error.
 - `baseline.yaml`, `proposed.yaml`: InferenceService, ServingRuntime,
   ClusterServingRuntime, BaseModel, ClusterBaseModel, RolloutPolicy and
-  AutoscalerPolicy.
-  `proposed.yaml` may also hold WorkloadClusters, which are stored before
-  the probes so a control plane plans Split services against them.
-- `catalog.yaml`: models, runtimes and policies provided by the selected charts.
+  AutoscalerPolicy, WorkloadCluster and AcceleratorQuota.
+- `catalog.yaml`: model, runtime, policy and quota dependencies provided by
+  the selected charts and caller.
 - `configmap.yaml`: the selected `inferenceservice-config` ConfigMap.
 - `config/crd/full/*.yaml`: installed OME schemas.
 - `config/webhook/manifests.yaml`: selected validating and mutating webhook configurations.
 
 [manifest_validation.go](manifest_validation.go) loads retained baseline resources
 and chart defaults into the private API with runtime preset mutation enabled,
-before validating webhooks start. Policies precede models and runtimes, and parent
-runtimes precede services. Validated dependencies
+before validating webhooks start. Registrations and parent quotas precede their
+consumers; policies precede models and runtimes, and parent runtimes precede
+services. Validated dependencies
 are stored only in the private API. CREATE/UPDATE dry runs must leave stored
 service objects unchanged. A read-only manager identity and checks for workload
 objects guard the isolated environment.
+
+Each proposed WorkloadCluster receives its own strict schema CREATE/UPDATE
+probe and report row. Accepted registrations are stored privately before
+control-plane service probes, so the Split planner reads the proposed inventory.
+Invalid registration fields appear as resource denials instead of failing catalog
+setup. Registration probes expect no semantic webhook.
+
+Quota probes require the selected quota-manager validating webhook configuration
+and the AcceleratorQuota CRD. The runner serves the quota manager's existing
+validator at its own local admission path with the same read-only identity.
+That path does not reach the ordinary OME manager. The validator reads the supplied
+quota tree, including unchanged dependencies, and rejects newly introduced parent,
+cycle and budget violations. The reserved root name is the AcceleratorQuota API
+identity; the caller supplies the selected manager's depth bound. No quota
+controllers or workload controllers run.
 
 The ServingRuntime and ClusterServingRuntime preset mutators fill missing engine,
 decoder and router settings when a runtime sets `ome.io/engine`. Explicit runtime
@@ -63,9 +80,11 @@ routing, because webhook-only startup does not initialize those controllers.
 per-resource allow/reject decisions, webhook calls, dry-run state and object
 immutability. Invalid proposed resources exit nonzero. Setup failures write
 logs. The caller decides whether failures block deployment or remain advisory.
-Clients can pass `--require-kinds RolloutPolicy,AutoscalerPolicy` to reject a
+Clients can pass `--require-kinds WorkloadCluster,AcceleratorQuota` to reject a
 binary that cannot probe those kinds. Policy probes require their webhook trace;
 a chart without that policy webhook does not establish semantic coverage.
+Quota requests require their canonical quota webhook trace. Missing additional
+schemas, quota configuration or a selected quota webhook fail setup explicitly.
 
 File names in this input/output layout and webhook paths are protocol
 identifiers. Addresses, limits, identity names and executable paths are caller

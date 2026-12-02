@@ -308,10 +308,16 @@ func TestValidateRatioDrainFeasibility_GroupShapes_RefusesDrainsPastTwiceToleran
 			spec: ratioSpec(&ratioMemberShape{6, "", false}, &ratioMemberShape{2, "", false}, nil, ptr.To[int32](20)),
 		},
 		{
-			name: "a RecreatePod decoder with no replica fields beside an in-place single-pod engine is sized at the API default of one and rejected",
-			spec: ratioSpec(&ratioMemberShape{6, inPlace, false}, &ratioMemberShape{0, recreate, false}, nil, ptr.To[int32](20)),
+			name:               "a RecreatePod decoder with no replica fields beside an in-place single-pod engine is sized at the configured minimum of one and rejected",
+			spec:               ratioSpec(&ratioMemberShape{6, inPlace, false}, &ratioMemberShape{0, recreate, false}, nil, ptr.To[int32](20)),
+			defaultMinReplicas: ptr.To(1),
 			wantSubstrings: []string{"the decoder rolls drain-first (RecreatePod)", "single replica", "nothing serving",
 				ReasonRatioDrainInfeasible},
+		},
+		{
+			name:           "a decoder with no bounds cannot drain its only replica",
+			spec:           ratioSpec(&ratioMemberShape{6, inPlace, false}, &ratioMemberShape{0, recreate, false}, nil, ptr.To[int32](20)),
+			wantSubstrings: []string{"single replica", ReasonRatioDrainInfeasible},
 		},
 		{
 			name: "a RecreatePod decoder with no replica fields beside a SurgeThenDrain engine: sized at one, the batch step paces, admitted",
@@ -535,5 +541,40 @@ func TestBatchStepGoverns_OperatorFill_ResolvesAnUndeclaredStrategy(t *testing.T
 				t.Fatalf("batchStepGoverns = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// Draining one decoder changes the ratio at every replica count.
+func TestValidateRatioDrainFeasibility_ToleranceZero_WaysOutOmitAddingReplicas(t *testing.T) {
+	recreate := v1beta1.UpdateStrategyRecreatePod
+	inPlace := v1beta1.UpdateStrategyInPlaceIfPossible
+	pair := func(decoders int, tolerance int32) *v1beta1.InferenceServiceSpec {
+		return ratioSpec(&ratioMemberShape{12, inPlace, false}, &ratioMemberShape{decoders, recreate, false}, nil, ptr.To(tolerance))
+	}
+	err := ValidateRatioDrainFeasibility(pair(8, 0), RatioDrainDefaults{})
+	if err == nil {
+		t.Fatal("12 engines in place beside 8 RecreatePod decoders at a tolerance of zero must be refused")
+	}
+	for _, want := range []string{"widen maintainRatio.tolerance to at least 8", "give the decoder the SurgeThenDrain update strategy",
+		"give the engine a SurgeThenDrain or RecreatePod update strategy", ReasonRatioDrainInfeasible} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal must name %q, got %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "add decoder replicas") {
+		t.Fatalf("a band of zero width admits no drain at any count, so adding replicas is no way out: %v", err)
+	}
+	for n := 9; n <= 64; n++ {
+		if ValidateRatioDrainFeasibility(pair(n, 0), RatioDrainDefaults{}) == nil {
+			t.Fatalf("%d decoders are admitted at a tolerance of zero, so adding replicas was a way out after all", n)
+		}
+	}
+	err = ValidateRatioDrainFeasibility(pair(1, 0), RatioDrainDefaults{})
+	if err == nil || strings.Contains(err.Error(), "add decoder replicas") {
+		t.Fatalf("the single-replica refusal names no replica count at a tolerance of zero either, got %v", err)
+	}
+	err = ValidateRatioDrainFeasibility(pair(8, 1), RatioDrainDefaults{})
+	if err == nil || !strings.Contains(err.Error(), "add decoder replicas") {
+		t.Fatalf("at a tolerance of one, 51 decoders beside 12 engines would be admitted, so adding replicas is named, got %v", err)
 	}
 }

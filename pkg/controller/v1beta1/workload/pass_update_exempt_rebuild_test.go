@@ -22,7 +22,7 @@ type heldGate struct {
 	open  bool
 }
 
-func (g *heldGate) answer(string, workloadtypes.UpdateStrategyType, int32, int32) (bool, workloadtypes.RolloutHoldGate, string) {
+func (g *heldGate) answer(int32, string, workloadtypes.UpdateStrategyType, workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
 	if g.open {
 		return true, "", ""
 	}

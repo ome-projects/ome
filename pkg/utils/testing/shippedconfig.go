@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	gotesting "testing"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
@@ -63,6 +64,16 @@ func ShippedChartValue(path string, out any) error {
 		return err
 	}
 	return json.Unmarshal(data, out)
+}
+
+// ShippedPodOnlyAnnotationPrefixes reads the chart defaults so tests exercise the same list as an installation.
+func ShippedPodOnlyAnnotationPrefixes(t gotesting.TB) []string {
+	t.Helper()
+	var prefixes []string
+	if err := ShippedChartValue("ome.controller.podOnlyAnnotationPrefixes", &prefixes); err != nil {
+		t.Fatalf("read the shipped pod-only annotation prefixes: %v", err)
+	}
+	return prefixes
 }
 
 // moduleRoot is the nearest ancestor of the working directory whose go.mod

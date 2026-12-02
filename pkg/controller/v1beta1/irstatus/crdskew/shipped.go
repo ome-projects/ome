@@ -102,10 +102,17 @@ func childShape(earlier []Shape, index *int) (*Shape, error) {
 }
 
 // shippedKinds maps every kind to its root shape; a root index outside the
-// node list is refused.
+// node list is refused. The kinds are read in sorted order, so two reads of
+// a file with several broken kinds name the same kind first.
 func shippedKinds(kinds map[string]int, shapes []Shape) (Shipped, error) {
 	shipped := make(Shipped, len(kinds))
-	for kind, index := range kinds {
+	names := make([]string, 0, len(kinds))
+	for kind := range kinds {
+		names = append(names, kind)
+	}
+	sort.Strings(names)
+	for _, kind := range names {
+		index := kinds[kind]
 		if index < 0 || index >= len(shapes) {
 			return nil, fmt.Errorf("shipped schema kind %s names node %d of %d", kind, index, len(shapes))
 		}

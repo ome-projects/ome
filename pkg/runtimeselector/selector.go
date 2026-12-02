@@ -25,7 +25,7 @@ func New(client client.Client) Selector {
 func NewWithConfig(config *Config) Selector {
 	return &defaultSelector{
 		config:  config,
-		fetcher: NewDefaultRuntimeFetcher(config.Client),
+		fetcher: NewDefaultRuntimeFetcherWithInheritDepth(config.Client, config.InheritMaxDepth),
 		matcher: NewDefaultRuntimeMatcher(config),
 		scorer:  NewDefaultRuntimeScorer(config),
 	}
@@ -106,7 +106,11 @@ func (s *defaultSelector) evaluateRuntimes(ctx context.Context, model *v1beta1.B
 		cluster:    len(collection.ClusterRuntimes),
 	}
 	var namespaceMatches, clusterMatches []RuntimeMatch
-	collection.forEach(func(name string, spec *v1beta1.ServingRuntimeSpec, isCluster bool) {
+	collection.forEach(ctx, s.config.InheritMaxDepth, func(name string, spec *v1beta1.ServingRuntimeSpec, isCluster bool, err error) {
+		if err != nil {
+			result.excluded[name] = err
+			return
+		}
 		match, report := s.evaluateRuntime(ctx, spec, model, isvc, name, isCluster)
 		switch {
 		case match != nil && isCluster:

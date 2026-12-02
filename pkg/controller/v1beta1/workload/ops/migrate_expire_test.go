@@ -9,7 +9,9 @@ package ops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -140,8 +143,10 @@ func TestMigrateExpiry_GangWedgeRegression(t *testing.T) {
 	if rec.Phase != workload.MigrationPhaseFailed || rec.CompletedAt == nil {
 		t.Fatalf("record must close Failed with CompletedAt; got %+v", *rec)
 	}
-	if !strings.Contains(rec.Message, "SurgePending") || !strings.Contains(rec.Message, "surge pods never became ready") {
-		t.Errorf("record Message must name the SurgePending blocker; got %q", rec.Message)
+	wantBlocker := "deadline exceeded in phase SurgePending: 0 of 3 replacement pods Available; " +
+		"waiting on pods llama-70b-engine-1-leader-0, llama-70b-engine-1-worker-0, llama-70b-engine-1-worker-1 to be Ready"
+	if rec.Message != wantBlocker {
+		t.Errorf("record Message must name the SurgePending blocker with its waiting pods; got %q, want %q", rec.Message, wantBlocker)
 	}
 	// Source: op cleared, phase restored from observation (its 3 pods
 	// are live + runtime-ready — it served throughout the wedge).
@@ -291,7 +296,7 @@ func TestMigrateExpiry_SourcePodsDead_SourceFailed(t *testing.T) {
 	if src == nil || src.Phase != v1beta1.OMENativeInstanceFailed || src.Operation != nil {
 		t.Fatalf("dead source must restore to Failed with the op cleared; got %+v", src)
 	}
-	if src.LastFailure == nil || !strings.Contains(src.LastFailure.Message, "source pods unhealthy") {
+	if src.LastFailure == nil || src.LastFailure.Reason != "MigrationExpired" || src.LastFailure.Message != "migration expired; source pods unhealthy" {
 		t.Errorf("source LastFailure must name the unhealthy observation; got %+v", src.LastFailure)
 	}
 	if err := f.c.Get(context.Background(), types.NamespacedName{Namespace: f.isvc.Namespace, Name: srcPodName}, srcPod); err != nil {
@@ -1356,5 +1361,902 @@ func TestHasExpiredMigrationCandidate_FiltersTriggerPhaseAndDeadline(t *testing.
 				t.Fatalf("HasExpiredMigrationCandidate = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+type migrationCompletionCalls struct {
+	calls          []string
+	rejectAt       int
+	refusal        error
+	changeRevision bool
+}
+
+// attempt records each call up to the failure selected by the test.
+func (c *migrationCompletionCalls) attempt(action string) error {
+	c.calls = append(c.calls, action)
+	if len(c.calls) == c.rejectAt {
+		return c.refusal
+	}
+	return nil
+}
+
+// watchSource lets the replacement change version while OME finishes the source's resources.
+func (c *migrationCompletionCalls) watchSource(f *migFixture, input *workload.ReconcileInput) {
+	input.ApplyInstanceMutationsWithRetryBlock = func(ctx context.Context, mutations []workload.InstanceMutation, revision string, update func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+		action := "check status"
+		if mutations[0].Remove {
+			action = "remove source status"
+		}
+		if err := c.attempt(action); err != nil {
+			return err
+		}
+		return f.applyInstanceMutationsWithRetryBlock(ctx, mutations, revision, update)
+	}
+	input.FinalizeInstanceResources = func(ctx context.Context, index int32) (bool, error) {
+		if err := c.attempt(fmt.Sprintf("finalize source %d", index)); err != nil {
+			return false, err
+		}
+		if c.changeRevision {
+			return true, f.mutateInstance()(ctx, 1, func(replacement *workload.InstanceStatus) bool {
+				replacement.RunningRevision = "another-revision"
+				return true
+			})
+		}
+		return true, nil
+	}
+}
+
+// watchCompletion records the audit and status writes in the order the controller requests them.
+func (c *migrationCompletionCalls) watchCompletion(f *migFixture, input *workload.ReconcileInput, deps *workload.Deps) {
+	deps.Client = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.attempt("read audit"); err != nil {
+				return err
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := c.attempt("write audit"); err != nil {
+				return err
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+	write := input.MutateMigration
+	input.MutateMigration = func(ctx context.Context, request string, mutate func(*workload.MigrationRecord) bool) error {
+		if err := c.attempt("write " + request); err != nil {
+			return err
+		}
+		return write(ctx, request, mutate)
+	}
+}
+
+type migrationCompletionCase struct {
+	name           string
+	rejectAt       int
+	errorText      string
+	changeRevision bool
+}
+
+// TestExpiredMigrationCompletionOrder checks what OME can report after each read and write.
+func TestExpiredMigrationCompletionOrder(t *testing.T) {
+	cases := []migrationCompletionCase{
+		{name: "the first read fails before cleanup", rejectAt: 1, errorText: "confirm completed migration pair: refused"},
+		{name: "source cleanup fails before the second check", rejectAt: 3, errorText: "finalize completed migration source: refused"},
+		{name: "the read after cleanup fails", rejectAt: 5, errorText: "recheck completed migration pair: refused"},
+		{name: "the replacement changes version during cleanup", changeRevision: true},
+		{name: "a refused audit write leaves the record open", rejectAt: 7},
+		{name: "a refused record write keeps the completed audit entry", rejectAt: 8, errorText: "refused"},
+		{name: "a ready replacement can complete before the record says draining"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, test.check)
+	}
+}
+
+// check runs one expired request with a promoted replacement and an absent source.
+func (test migrationCompletionCase) check(t *testing.T) {
+	f := newSinglePodMigFixture(t)
+	seedMigrationCompletionTailWindow(t, f, true, nil)
+	f.recorder = record.NewFakeRecorder(4)
+	replacement := int32(1)
+	request := mkMigRecordWithDeadline("move", 0, "node-a", time.Now().Add(-time.Minute))
+	request.SurgeInstance, request.Phase = &replacement, workload.MigrationPhaseSurgePending
+	f.records = []workload.MigrationRecord{request}
+	input, deps := f.input(t), f.deps()
+	calls := migrationCompletionCalls{rejectAt: test.rejectAt, refusal: errors.New("refused"), changeRevision: test.changeRevision}
+	calls.watchSource(f, &input)
+	calls.watchCompletion(f, &input, &deps)
+
+	closed, err := expireMigrationRecord(t.Context(), deps, input, f.plan, &input.ObservedState.Migrations[0])
+	if (err != nil) != (test.rejectAt > 0) || err != nil && !errors.Is(err, calls.refusal) {
+		t.Fatalf("closed = %t, error = %v", closed, err)
+	}
+	if test.errorText != "" && err.Error() != test.errorText {
+		t.Errorf("error = %q, want %q", err, test.errorText)
+	}
+	test.checkResult(t, f, calls.calls, closed)
+}
+
+// checkResult checks the last call, both saved records and the event the operator receives.
+func (test migrationCompletionCase) checkResult(t *testing.T, f *migFixture, calls []string, closed bool) {
+	t.Helper()
+	order := []string{"check status", "check status", "finalize source 0", "remove source status", "check status", "read audit", "write audit", "write move"}
+	if test.rejectAt > 0 {
+		order = order[:test.rejectAt]
+	} else if test.changeRevision {
+		order = order[:5]
+	}
+	if diff := cmp.Diff(order, calls); diff != "" {
+		t.Errorf("calls (-want +got)\n%s", diff)
+	}
+	wantClosed := test.rejectAt == 0 && !test.changeRevision
+	record := f.record(t, "move")
+	if closed != wantClosed || (record.CompletedAt != nil) != wantClosed {
+		t.Fatalf("closed = %t, record = %+v, want closed = %t", closed, record, wantClosed)
+	}
+	var events []string
+	if wantClosed {
+		events = []string{"Normal MigrationCompleted OMENative migration uuid=move complete: component=engine instance=0 -> instance=1 (record closed at expiry after the completion tail)"}
+		if record.Phase != workload.MigrationPhaseCompleted || record.Message != "migrated to instance=1" {
+			t.Errorf("completed record = %+v", record)
+		}
+	} else if record.Phase != workload.MigrationPhaseSurgePending || record.Message != "" {
+		t.Errorf("open record = %+v", record)
+	}
+	if diff := cmp.Diff(events, recordedEvents(t, f)); diff != "" {
+		t.Errorf("events (-want +got)\n%s", diff)
+	}
+	checkExpiryCompletionHistory(t, f, wantClosed || test.rejectAt == 8)
+}
+
+// checkExpiryCompletionHistory checks whether the audit write succeeded before the request closed.
+func checkExpiryCompletionHistory(t *testing.T, f *migFixture, wantEntry bool) {
+	t.Helper()
+	history, err := audit.LoadLedgerForOwner(t.Context(), f.c, f.isvc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wantEntry {
+		if len(history.Entries) != 0 {
+			t.Fatalf("unexpected audit entries %+v", history.Entries)
+		}
+		return
+	}
+	entry := ledgerRow(t, f, "move")
+	if len(history.Entries) != 1 || entry.Phase != audit.PhaseCompleted || entry.Outcome != "migrated" {
+		t.Errorf("completion history = %+v", history.Entries)
+	}
+}
+
+// TestExpiredMigrationWithoutAWindowTakesTheReadyTimeout checks the deadline of a move that waited
+// for a roll and recorded no window of its own: it runs for the plan's ready timeout from now.
+func TestExpiredMigrationWithoutAWindowTakesTheReadyTimeout(t *testing.T) {
+	f := newSinglePodMigFixture(t)
+	clock := f.withFakeClock()
+	f.plan.InstanceReadyTimeout = 45 * time.Minute
+	request := mkMigRecordWithDeadline("move", 0, "node-a", clock.Now().Add(-time.Hour))
+	request.StartedAt, request.Message = request.Deadline, migrationWaitsForRollMessage("")
+	f.records = []workload.MigrationRecord{request}
+	input := f.input(t)
+
+	closed, err := expireMigrationRecord(t.Context(), f.deps(), input, f.plan, &input.ObservedState.Migrations[0])
+	if closed || err != nil {
+		t.Fatalf("closed = %t, error = %v", closed, err)
+	}
+	want := clock.Now().Add(45 * time.Minute)
+	if saved := f.record(t, "move"); saved.Message != "" || !saved.Deadline.Time.Equal(want) {
+		t.Errorf("saved request = %+v, want no message and the deadline %s", *saved, want)
+	}
+}
+
+func TestExpiredMoveCanAlreadyBeInRotation(t *testing.T) {
+	f := newMultiInstanceMigFixture(t, 2)
+	const index = int32(1)
+	replacement := legacyPodForInstance(f.isvc, index, true, true)
+	legacyFoldServingIntoPodReady(t, f.c, replacement, time.Now().Add(-time.Hour))
+	f.react(t)
+	in := f.input(t)
+	count, available := workload.AdapterPublished(in.ObservedState.Instance(index))
+	service := drainServiceForPod(in, f.plan, replacement)
+	routed, err := drain.IsPodInRotation(t.Context(), f.c, f.isvc.Namespace, service, replacement)
+	if err != nil || !routed || count != 1 || available != 1 {
+		t.Fatalf("replacement routed %t, available %d of %d, error %v", routed, available, count, err)
+	}
+	move := mkMigRecordWithDeadline("move", 0, "node-a", time.Now().Add(-time.Minute))
+	idx := index
+	move.SurgeInstance, move.Phase = &idx, workload.MigrationPhaseSurgePending
+	f.records = []workload.MigrationRecord{move}
+	if closed := f.expire(t); closed != 1 {
+		t.Fatalf("closed %d moves, want 1", closed)
+	}
+	msg := f.record(t, "move").Message
+	if !strings.Contains(msg, "1 of 1 replacement pods Available") || strings.Contains(msg, "waiting for the replacement to enter rotation") {
+		t.Errorf("the replacement is already in rotation: %q", msg)
+	}
+	if outcome := ledgerRow(t, f, "move").Outcome; outcome != "move expired while waiting for the replacement" {
+		t.Errorf("history for one available replacement in its Service reports %q", outcome)
+	}
+}
+
+type migrationWarningCase struct {
+	name             string
+	source           int32
+	replacement      *int32
+	replacementPhase workload.InstancePhase
+	phase            workload.MigrationPhase
+	lastWait         string
+	wantCause        string
+	wantSuffix       string
+}
+
+func TestMoveHistoryFitsWhenManyReplacementPodsMissTheirDeadline(t *testing.T) {
+	f := newGangMigFixture(t)
+	clock := f.withFakeClock()
+	f.plan.Instances[0].Runners[1].Size = 255
+	f.records = []workload.MigrationRecord{mkMigRecordWithDeadline("move", 0, "node-b", clock.Now().Add(time.Minute))}
+	f.pass(t, "move")
+	f.pass(t, "move")
+	clock.Step(time.Minute + time.Second)
+	if closed := f.expire(t); closed != 1 {
+		t.Fatalf("closed %d moves, want 1", closed)
+	}
+	msg := f.record(t, "move").Message
+	lastWorker := query.PodName(f.isvc.Name, f.component, 1, "worker", 254)
+	if !strings.Contains(msg, "0 of 256 replacement pods Available") || !strings.Contains(msg, lastWorker) {
+		t.Fatalf("the expiry omitted part of the 256-pod group: %s", msg)
+	}
+	entry := ledgerRow(t, f, "move")
+	history := &audit.Ledger{}
+	for i := range 200 {
+		entry.RequestUUID = fmt.Sprintf("move-%d", i)
+		history.UpsertEntry(entry)
+	}
+	raw, err := json.Marshal(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("200 completed moves use %d bytes", len(raw))
+	if len(raw) > corev1.MaxSecretSize {
+		t.Fatalf("the move history needs %d bytes in a ConfigMap limited to %d", len(raw), corev1.MaxSecretSize)
+	}
+}
+
+// TestExpiredMigrationWarningNamesItsReplacement checks the saved reason and both warning formats.
+func TestExpiredMigrationWarningNamesItsReplacement(t *testing.T) {
+	first, second, missing, unallocated := int32(0), int32(1), int32(2), int32(-1)
+	const pending = "deadline exceeded in phase SurgePending: surge pods never became ready"
+	const pendingPod0 = "deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod llama-70b-engine-0-default-0 to be Ready"
+	const pendingPod1 = "deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod llama-70b-engine-1-default-0 to be Ready"
+	const accepted = "deadline exceeded in phase Accepted: surge never allocated"
+	cases := []migrationWarningCase{
+		{"both instances still exist", 0, &second, workload.InstancePhaseReady, workload.MigrationPhaseSurgePending, "", pendingPod1, ". OME will remove replacement instance 1. Check its pod events before requesting another move."},
+		{"both instances are absent", 3, &missing, "", workload.MigrationPhaseSurgePending, "", pending, ". OME will remove replacement instance 2. Check its pod events before requesting another move."},
+		{"the replacement is still starting", 3, &first, workload.InstancePhaseCreating, workload.MigrationPhaseSurgePending, "", pendingPod0, ". OME will remove replacement instance 0. Check its pod events before requesting another move."},
+		{"an allocated move ignores an old roll wait", 1, &first, workload.InstancePhaseReady, workload.MigrationPhaseSurgePending, "waiting for the roll", pendingPod0, ". OME will remove replacement instance 0. Check its pod events before requesting another move."},
+		{"a negative index has no replacement", 0, &unallocated, "", workload.MigrationPhaseAccepted, "", accepted, ""},
+		{"a missing index has no replacement", 0, nil, "", workload.MigrationPhaseAccepted, "", accepted, ""},
+	}
+	for _, test := range cases {
+		t.Run(test.name, test.check)
+	}
+}
+
+// check runs expiry with the selected source and replacement and checks the recorded failure.
+func (test migrationWarningCase) check(t *testing.T) {
+	f := newMultiInstanceMigFixture(t, 2)
+	f.recorder = record.NewFakeRecorder(4)
+	request := mkMigRecordWithDeadline("move", test.source, "node-a", time.Now().Add(-time.Minute))
+	request.SurgeInstance, request.Phase, request.Message = test.replacement, test.phase, test.lastWait
+	f.records = []workload.MigrationRecord{request}
+	input := f.input(t)
+	if test.replacementPhase != "" {
+		input.ObservedState.Instance(*test.replacement).Phase = test.replacementPhase
+	}
+	closed, err := expireMigrationRecord(t.Context(), f.deps(), input, f.plan, &input.ObservedState.Migrations[0])
+	if !closed || err != nil {
+		t.Fatalf("closed = %t, error = %v", closed, err)
+	}
+	if saved := f.record(t, "move"); saved.Phase != workload.MigrationPhaseFailed || saved.Message != test.wantCause || saved.CompletedAt == nil {
+		t.Errorf("expired record = %+v, want Failed with %q", saved, test.wantCause)
+	}
+	want := []string{"Warning MigrationExpired OMENative migration uuid=move expired: " + test.wantCause + test.wantSuffix}
+	if diff := cmp.Diff(want, recordedEvents(t, f)); diff != "" {
+		t.Errorf("warnings (-want +got)\n%s", diff)
+	}
+}
+
+func TestDueMovesCloseWhenTheReplacementListFails(t *testing.T) {
+	f := newGangMigFixture(t)
+	clock := f.withFakeClock()
+	deadline := clock.Now().Add(time.Minute)
+	f.records = []workload.MigrationRecord{mkMigRecordWithDeadline("moving", 0, "node-b", deadline)}
+	f.pass(t, "moving")
+	f.pass(t, "moving")
+	f.records = append(f.records, mkMigRecordWithDeadline("queued", 0, "node-b", deadline))
+	clock.Step(time.Minute + time.Second)
+	deps := f.deps()
+	replacementRead := false
+	deps.APIReader = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			selector := (&client.ListOptions{}).ApplyOptions(opts).LabelSelector
+			if _, pods := list.(*corev1.PodList); pods && selector != nil {
+				if index, ok := selector.RequiresExactMatch(query.LabelInstanceIdx); ok && index == "1" {
+					replacementRead = true
+					return errors.New("replacement list unavailable")
+				}
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	n, err := ExpireMigrations(t.Context(), deps, f.input(t), f.plan)
+	if err != nil || n != 2 || !replacementRead {
+		t.Fatalf("closed %d of 2 due moves, replacement read %t, error %v", n, replacementRead, err)
+	}
+	if record := f.record(t, "moving"); record.Phase != workload.MigrationPhaseFailed ||
+		!strings.Contains(record.Message, "could not read the replacement pods") {
+		t.Errorf("expired move has phase %s and message %q", record.Phase, record.Message)
+	}
+}
+
+type migrationExpiryErrorCase struct {
+	name        string
+	phase       workload.MigrationPhase
+	replacement *int32
+	message     string
+	wantError   string
+}
+
+// TestExpiredMigrationReturnsTheReadOrWriteError checks that a failed attempt leaves the request open.
+func TestExpiredMigrationReturnsTheReadOrWriteError(t *testing.T) {
+	replacement := int32(1)
+	cases := []migrationExpiryErrorCase{
+		{"restarting the deadline fails", workload.MigrationPhaseAccepted, nil, "waiting for the roll", "refused"},
+		{"reading the draining source fails", workload.MigrationPhaseDraining, &replacement, "", "list source pods: refused"},
+		{"closing the failed record fails", workload.MigrationPhaseAccepted, nil, "", "refused"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, test.check)
+	}
+}
+
+// check refuses a read or write and verifies that no event reports the move as finished.
+func (test migrationExpiryErrorCase) check(t *testing.T) {
+	f := newSinglePodMigFixture(t)
+	f.recorder = record.NewFakeRecorder(4)
+	request := mkMigRecordWithDeadline("move", 0, "node-a", time.Now().Add(-time.Minute))
+	request.SurgeInstance, request.Phase, request.Message = test.replacement, test.phase, test.message
+	f.records = []workload.MigrationRecord{request}
+	input, deps := f.input(t), f.deps()
+	refusal := errors.New("refused")
+	input.MutateMigration = func(context.Context, string, func(*workload.MigrationRecord) bool) error { return refusal }
+	deps.APIReader = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error { return refusal },
+	})
+	closed, err := expireMigrationRecord(t.Context(), deps, input, f.plan, &input.ObservedState.Migrations[0])
+	if closed || !errors.Is(err, refusal) || err.Error() != test.wantError {
+		t.Fatalf("closed = %t, error = %v, want %q", closed, err, test.wantError)
+	}
+	if diff := cmp.Diff(request, *f.record(t, "move")); diff != "" {
+		t.Errorf("record (-want +got)\n%s", diff)
+	}
+	if events := recordedEvents(t, f); len(events) != 0 {
+		t.Errorf("unexpected events %v", events)
+	}
+}
+
+// migrationEventRecipients keeps the object that each event is sent to.
+type migrationEventRecipients struct {
+	*record.FakeRecorder
+	recipients []runtime.Object
+}
+
+// Eventf notes the receiving object before the recorder formats the event.
+func (r *migrationEventRecipients) Eventf(object runtime.Object, eventType, reason, format string, arguments ...any) {
+	r.recipients = append(r.recipients, object)
+	r.FakeRecorder.Eventf(object, eventType, reason, format, arguments...)
+}
+
+type migrationEventRecipientCase struct {
+	name        string
+	replacement *int32
+	promoted    bool
+	wantEvent   string
+}
+
+// TestExpiredMigrationEventsGoToTheParentService checks who receives each expiry event when a replica owns the pods.
+func TestExpiredMigrationEventsGoToTheParentService(t *testing.T) {
+	replacement := int32(1)
+	cases := []migrationEventRecipientCase{
+		{"the move completed", &replacement, true, "Normal MigrationCompleted "},
+		{"the move expired with a replacement", &replacement, false, "Warning MigrationExpired "},
+		{"the move expired without a replacement", nil, false, "Warning MigrationExpired "},
+	}
+	for _, test := range cases {
+		t.Run(test.name, test.check)
+	}
+}
+
+// check runs one expired request whose owner is the replica and whose event target is the parent service.
+func (test migrationEventRecipientCase) check(t *testing.T) {
+	f := newSinglePodMigFixture(t)
+	if test.promoted {
+		seedMigrationCompletionTailWindow(t, f, true, nil)
+	}
+	request := mkMigRecordWithDeadline("move", 0, "node-a", time.Now().Add(-time.Minute))
+	request.SurgeInstance = test.replacement
+	if test.replacement != nil {
+		request.Phase = workload.MigrationPhaseSurgePending
+	}
+	f.records = []workload.MigrationRecord{request}
+	input, deps := f.input(t), f.deps()
+	input.OwnerObject, input.OwnerGVK = f.getIR(t), v1beta1.SchemeGroupVersion.WithKind("InferenceReplica")
+	input.LedgerOwner, input.LedgerOwnerGVK = f.isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService")
+	input.EventTarget = f.isvc
+	events := &migrationEventRecipients{FakeRecorder: record.NewFakeRecorder(4)}
+	deps.Recorder = events
+
+	closed, err := expireMigrationRecord(t.Context(), deps, input, f.plan, &input.ObservedState.Migrations[0])
+	if !closed || err != nil {
+		t.Fatalf("closed = %t, error = %v", closed, err)
+	}
+	if len(events.recipients) != 1 || events.recipients[0] != runtime.Object(f.isvc) {
+		t.Fatalf("event recipients = %v, want only the service %s", events.recipients, f.isvc.Name)
+	}
+	if event := <-events.Events; !strings.HasPrefix(event, test.wantEvent) {
+		t.Errorf("event = %q, want it to start with %q", event, test.wantEvent)
+	}
+}
+
+// migrationTailReadyCase is one return path of migrationTailReady: the
+// fixture drives a move to Draining with the drain settled, the row
+// mutates that state, and the check calls the function directly.
+type migrationTailReadyCase struct {
+	name      string
+	policy    *workload.ForceDeletePolicy
+	setup     func(t *testing.T, f *migFixture, clk *clocktesting.FakeClock)
+	tweak     func(*workload.ReconcileInput)
+	failReads string
+	wantReady bool
+	wantError string
+}
+
+// TestMigrationTailReady locks every return path of migrationTailReady:
+// the ready states, the waiting states, and the exact error of each
+// failed read. The record-level tests above hold the same rules through
+// ExpireMigrations; these rows hold the function itself.
+func TestMigrationTailReady(t *testing.T) {
+	cases := append(migrationTailReadyCases(), migrationCannotFinishCases()...)
+	cases = append(cases, migrationTailErrorCases()...)
+	for _, test := range cases {
+		t.Run(test.name, test.check)
+	}
+}
+
+// migrationTailReadyCases holds the states where the tail may close.
+func migrationTailReadyCases() []migrationTailReadyCase {
+	policy := tailForceDeletePolicy()
+	return []migrationTailReadyCase{
+		{name: "a drained source with a serving surge is ready", wantReady: true},
+		{name: "no source pods is ready without asking the surge", setup: tailSetupSourceGoneSurgeBroken, failReads: "surge-pods", wantReady: true},
+		{name: "a source grazing the deadline within the slack stays ready", policy: policy, setup: tailSetupWithinSlack, wantReady: true},
+		{name: "a source past its deadline with no policy stays ready", setup: tailSetupPastSlackNoPolicy, wantReady: true},
+		{name: "a policy with no terminating pod stays ready", policy: policy, wantReady: true},
+		{name: "a source pod with no routed service is skipped", setup: tailSetupStripSourceHash, wantReady: true},
+	}
+}
+
+// migrationCannotFinishCases lists the reasons an overdue move cannot finish.
+func migrationCannotFinishCases() []migrationTailReadyCase {
+	policy := tailForceDeletePolicy()
+	return []migrationTailReadyCase{
+		{name: "an unready replacement ends the check before the endpoint read", setup: tailSetupBrokenSurge, failReads: "surge-slices", wantReady: false},
+		{name: "a replacement with no pods cannot finish the move", setup: tailSetupDeleteSurgePods, wantReady: false},
+		{name: "a replacement outside traffic cannot finish the move", setup: tailSetupSurgeOutOfRotation, wantReady: false},
+		{name: "the move needs all published replacement pods available", tweak: tailSurgeShortAvailable, wantReady: false},
+		{name: "the move needs a published replacement pod", tweak: tailSurgeNoPublished, wantReady: false},
+		{name: "a source still receiving traffic prevents completion", setup: tailSetupSourceStillRouted, wantReady: false},
+		{name: "a source beyond the configured deletion allowance prevents completion", policy: policy, setup: tailSetupPastSlack, wantReady: false},
+		{name: "the deletion allowance ends the check before the drain read", policy: policy, setup: tailSetupPastSlackRelabeled, failReads: "source-slices", wantReady: false},
+		{name: "a replacement outside traffic ends the check before the drain read", setup: tailSetupGatesFailingDrainFailing, failReads: "source-slices", wantReady: false},
+	}
+}
+
+// migrationTailErrorCases holds the failed reads and their exact errors.
+func migrationTailErrorCases() []migrationTailReadyCase {
+	return []migrationTailReadyCase{
+		{name: "a failed source list reports the source read", failReads: "source-pods", wantError: "source-list"},
+		{name: "failed reads name the source first", failReads: "all-pods", wantError: "source-list"},
+		{name: "a failed surge list reports the surge read", failReads: "surge-pods", wantError: "surge-list"},
+		{name: "a failed rotation read names the surge pod", failReads: "surge-slices", wantError: "rotation"},
+		{name: "a failed drain read names the source pod", setup: tailSetupRelabelSourceHash, failReads: "source-slices", wantError: "drain"},
+	}
+}
+
+// check drives the fixture to a settled Draining state, applies the
+// row's mutation, and compares the function's answer and error text.
+func (test migrationTailReadyCase) check(t *testing.T) {
+	t.Helper()
+	f := newSinglePodMigFixture(t)
+	clk := f.withFakeClock()
+	f.forceDelete = test.policy
+	const uuid = "mig-tail-lock"
+	f.records = []workload.MigrationRecord{
+		mkMigRecordWithDeadline(uuid, 0, "node-a", clk.Now().Add(30*time.Minute)),
+	}
+	driveToDrainingDrainIncomplete(t, f, uuid)
+	f.react(t)
+	if test.setup != nil {
+		test.setup(t, f, clk)
+	}
+	input := f.input(t)
+	if test.tweak != nil {
+		test.tweak(&input)
+	}
+	refusal := errors.New("refused")
+	deps := test.readerWithRefusal(t, f, refusal)
+	ready, err := migrationTailReady(context.Background(), deps, input, f.plan, 0, 1)
+	if ready != test.wantReady {
+		t.Fatalf("%s: ready = %v, want %v (error %v)", test.name, ready, test.wantReady, err)
+	}
+	if test.wantError == "" {
+		if err != nil {
+			t.Fatalf("%s: error = %v, want none", test.name, err)
+		}
+		return
+	}
+	want := expectedMigrationReadError(t, f, test.wantError)
+	if !errors.Is(err, refusal) || err.Error() != want {
+		t.Fatalf("%s: error = %v, want %q wrapping the refused read", test.name, err, want)
+	}
+}
+
+// tailForceDeletePolicy is the Terminating-pod escalation the past-deadline rows run
+// under: five minutes past a pod's deletion deadline it counts as past its deadline.
+func tailForceDeletePolicy() *workload.ForceDeletePolicy {
+	return &workload.ForceDeletePolicy{OverdueSlack: 5 * time.Minute, NodeUnreachableThreshold: time.Minute}
+}
+
+// tailSetupSourceGoneSurgeBroken deletes the source pods and breaks the
+// surge, so only the no-source-pods rule can report ready.
+func tailSetupSourceGoneSurgeBroken(t *testing.T, f *migFixture, clock *clocktesting.FakeClock) {
+	t.Helper()
+	tailDeleteInstancePods(t, f, 0)
+	tailSetupBrokenSurge(t, f, clock)
+}
+
+// tailSetupBrokenSurge breaks the surge pod's containers.
+func tailSetupBrokenSurge(t *testing.T, f *migFixture, _ *clocktesting.FakeClock) {
+	t.Helper()
+	for _, pod := range migPodsForInstance(t, f, 1) {
+		wedgePod(t, f, pod, "CrashLoopBackOff")
+	}
+}
+
+// tailSetupDeleteSurgePods removes every surge pod.
+func tailSetupDeleteSurgePods(t *testing.T, f *migFixture, _ *clocktesting.FakeClock) {
+	t.Helper()
+	tailDeleteInstancePods(t, f, 1)
+}
+
+// tailSetupSurgeOutOfRotation marks the surge endpoint not ready while
+// the surge pod itself stays runtime ready.
+func tailSetupSurgeOutOfRotation(t *testing.T, f *migFixture, _ *clocktesting.FakeClock) {
+	t.Helper()
+	pods := migPodsForInstance(t, f, 1)
+	tailFlipEndpointReady(t, f, pods[0].Name, false)
+}
+
+// tailSetupSourceStillRouted marks the source endpoint ready again, as
+// before the endpoint controller settles the drain.
+func tailSetupSourceStillRouted(t *testing.T, f *migFixture, _ *clocktesting.FakeClock) {
+	t.Helper()
+	pods := migPodsForInstance(t, f, 0)
+	tailFlipEndpointReady(t, f, pods[0].Name, true)
+}
+
+// tailSetupPastSlack leaves the source pod Terminating far past
+// its deletion deadline plus the policy's slack.
+func tailSetupPastSlack(t *testing.T, f *migFixture, clk *clocktesting.FakeClock) {
+	t.Helper()
+	tailHoldSourceTerminating(t, f)
+	clk.Step(31 * time.Minute)
+}
+
+// tailSetupPastSlackRelabeled leaves the source pod Terminating
+// past the slack and moves it onto its own routed service, so the
+// past-slack check answers before the drain read runs.
+func tailSetupPastSlackRelabeled(t *testing.T, f *migFixture, clk *clocktesting.FakeClock) {
+	t.Helper()
+	tailSetupRelabelSourceHash(t, f, clk)
+	tailSetupPastSlack(t, f, clk)
+}
+
+// tailSetupWithinSlack leaves the source pod Terminating just
+// past its deletion deadline, inside the policy's slack.
+func tailSetupWithinSlack(t *testing.T, f *migFixture, clk *clocktesting.FakeClock) {
+	t.Helper()
+	tailHoldSourceTerminating(t, f)
+	clk.Step(2 * time.Minute)
+}
+
+// tailSetupPastSlackNoPolicy leaves the source pod Terminating with no
+// policy configured: the past-slack check must not fire.
+func tailSetupPastSlackNoPolicy(t *testing.T, f *migFixture, clk *clocktesting.FakeClock) {
+	t.Helper()
+	tailHoldSourceTerminating(t, f)
+	clk.Step(6 * time.Hour)
+}
+
+// tailSetupGatesFailingDrainFailing marks the surge endpoint not ready
+// and moves the source pod onto its own routed service, so the surge
+// gates answer before the drain read runs.
+func tailSetupGatesFailingDrainFailing(t *testing.T, f *migFixture, clk *clocktesting.FakeClock) {
+	t.Helper()
+	tailSetupRelabelSourceHash(t, f, clk)
+	tailSetupSurgeOutOfRotation(t, f, clk)
+}
+
+// tailSetupStripSourceHash removes the source pod's revision label, so
+// it has no routed service and the drain loop must skip it.
+func tailSetupStripSourceHash(t *testing.T, f *migFixture, _ *clocktesting.FakeClock) {
+	t.Helper()
+	pods := migPodsForInstance(t, f, 0)
+	delete(pods[0].Labels, query.LabelRevisionHash)
+	if err := f.c.Update(context.Background(), pods[0]); err != nil {
+		t.Fatalf("strip source pod hash label: %v", err)
+	}
+}
+
+// tailSetupRelabelSourceHash moves the source pod onto its own routed
+// service, so the drain read can fail while rotation still passes.
+func tailSetupRelabelSourceHash(t *testing.T, f *migFixture, _ *clocktesting.FakeClock) {
+	t.Helper()
+	pods := migPodsForInstance(t, f, 0)
+	pods[0].Labels[query.LabelRevisionHash] = "tailfailhash"
+	if err := f.c.Update(context.Background(), pods[0]); err != nil {
+		t.Fatalf("relabel source pod hash: %v", err)
+	}
+}
+
+// tailSurgeShortAvailable publishes the surge short of its count.
+func tailSurgeShortAvailable(input *workload.ReconcileInput) {
+	for i := range input.ObservedState.InstanceStatuses {
+		if input.ObservedState.InstanceStatuses[i].Index == 1 {
+			input.ObservedState.InstanceStatuses[i].AvailablePodCount = 0
+		}
+	}
+}
+
+// tailSurgeNoPublished publishes the surge with no pods at all.
+func tailSurgeNoPublished(input *workload.ReconcileInput) {
+	for i := range input.ObservedState.InstanceStatuses {
+		if input.ObservedState.InstanceStatuses[i].Index == 1 {
+			input.ObservedState.InstanceStatuses[i].PodCount = 0
+			input.ObservedState.InstanceStatuses[i].AvailablePodCount = 0
+		}
+	}
+}
+
+// tailDeleteInstancePods removes every live pod of one instance from
+// the fake apiserver.
+func tailDeleteInstancePods(t *testing.T, f *migFixture, idx int32) {
+	t.Helper()
+	for _, pod := range migPodsForInstance(t, f, idx) {
+		if err := f.c.Delete(context.Background(), pod); err != nil {
+			t.Fatalf("delete instance %d pod %s: %v", idx, pod.Name, err)
+		}
+	}
+}
+
+// tailHoldSourceTerminating holds the source pod with a finalizer and
+// deletes it, so the fake client keeps it Terminating the way a kubelet that stopped reporting would.
+func tailHoldSourceTerminating(t *testing.T, f *migFixture) {
+	t.Helper()
+	srcPodName := query.PodName(f.isvc.Name, f.component, 0, "default", 0)
+	srcPod := &corev1.Pod{}
+	key := types.NamespacedName{Namespace: f.isvc.Namespace, Name: srcPodName}
+	if err := f.c.Get(context.Background(), key, srcPod); err != nil {
+		t.Fatalf("get source pod: %v", err)
+	}
+	srcPod.Finalizers = append(srcPod.Finalizers, "test.ome.io/block")
+	if err := f.c.Update(context.Background(), srcPod); err != nil {
+		t.Fatalf("hold source pod: %v", err)
+	}
+	if err := f.c.Delete(context.Background(), srcPod); err != nil {
+		t.Fatalf("delete source pod: %v", err)
+	}
+}
+
+// tailFlipEndpointReady rewrites the Ready flag of the endpoint that
+// names one pod.
+func tailFlipEndpointReady(t *testing.T, f *migFixture, podName string, ready bool) {
+	t.Helper()
+	ctx := context.Background()
+	slices := &discoveryv1.EndpointSliceList{}
+	if err := f.c.List(ctx, slices, client.InNamespace(f.isvc.Namespace)); err != nil {
+		t.Fatalf("list slices: %v", err)
+	}
+	for i := range slices.Items {
+		for j := range slices.Items[i].Endpoints {
+			if ref := slices.Items[i].Endpoints[j].TargetRef; ref != nil && ref.Name == podName {
+				slices.Items[i].Endpoints[j].Conditions.Ready = &ready
+				if err := f.c.Update(ctx, &slices.Items[i]); err != nil {
+					t.Fatalf("update slice: %v", err)
+				}
+				return
+			}
+		}
+	}
+	t.Fatalf("no endpoint names pod %s", podName)
+}
+
+// readerWithRefusal fails the test if OME attempts a read the row expects it to skip.
+func (test migrationTailReadyCase) readerWithRefusal(t *testing.T, f *migFixture, refusal error) workload.Deps {
+	t.Helper()
+	deps := f.deps()
+	if test.failReads == "" {
+		return deps
+	}
+	surgeSvc, sourceSvc := tailLiveServices(t, f)
+	deps.APIReader = interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, inner client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if !tailRefuseList(list, opts, test.failReads, surgeSvc, sourceSvc) {
+				return inner.List(ctx, list, opts...)
+			}
+			if test.wantError == "" {
+				t.Errorf("unexpected %s read", test.failReads)
+			}
+			return refusal
+		},
+	})
+	return deps
+}
+
+// tailLiveServices names the routed services of the live surge and
+// source pods, read from their revision labels.
+func tailLiveServices(t *testing.T, f *migFixture) (surgeSvc, sourceSvc string) {
+	t.Helper()
+	if pods := migPodsForInstance(t, f, 1); len(pods) > 0 {
+		surgeSvc = query.PerRevisionServiceName(f.isvc.Name, f.component, pods[0].Labels[query.LabelRevisionHash])
+	}
+	if pods := migPodsForInstance(t, f, 0); len(pods) > 0 {
+		sourceSvc = query.PerRevisionServiceName(f.isvc.Name, f.component, pods[0].Labels[query.LabelRevisionHash])
+	}
+	return surgeSvc, sourceSvc
+}
+
+// tailRefuseList reports whether one list call is the row's refused
+// read, matched on the call's label selector.
+func tailRefuseList(list client.ObjectList, opts []client.ListOption, failReads, surgeSvc, sourceSvc string) bool {
+	applied := &client.ListOptions{}
+	for _, opt := range opts {
+		opt.ApplyToList(applied)
+	}
+	selector := ""
+	if applied.LabelSelector != nil {
+		selector = applied.LabelSelector.String()
+	}
+	switch list.(type) {
+	case *corev1.PodList:
+		return tailRefusePodList(selector, failReads)
+	case *discoveryv1.EndpointSliceList:
+		return tailRefuseSliceList(selector, failReads, surgeSvc, sourceSvc)
+	default:
+		return false
+	}
+}
+
+// tailRefusePodList matches a pod list against the refused instance.
+func tailRefusePodList(selector, failReads string) bool {
+	switch failReads {
+	case "all-pods":
+		return true
+	case "source-pods":
+		return strings.Contains(selector, query.LabelInstanceIdx+"=0")
+	case "surge-pods":
+		return strings.Contains(selector, query.LabelInstanceIdx+"=1")
+	default:
+		return false
+	}
+}
+
+// tailRefuseSliceList matches a slice list against the refused service.
+func tailRefuseSliceList(selector, failReads, surgeSvc, sourceSvc string) bool {
+	switch failReads {
+	case "surge-slices":
+		return surgeSvc != "" && strings.Contains(selector, "="+surgeSvc)
+	case "source-slices":
+		return sourceSvc != "" && strings.Contains(selector, "="+sourceSvc)
+	default:
+		return false
+	}
+}
+
+// expectedMigrationReadError builds the row's exact error text from the live pods
+// and services.
+func expectedMigrationReadError(t *testing.T, f *migFixture, kind string) string {
+	t.Helper()
+	surgeSvc, sourceSvc := tailLiveServices(t, f)
+	switch kind {
+	case "source-list":
+		return "list source pods: refused"
+	case "surge-list":
+		return "list surge pods: refused"
+	case "rotation":
+		pods := migPodsForInstance(t, f, 1)
+		return fmt.Sprintf("check rotation on surge pod %s: list EndpointSlices for service %s/%s: refused",
+			pods[0].Name, f.isvc.Namespace, surgeSvc)
+	case "drain":
+		pods := migPodsForInstance(t, f, 0)
+		return fmt.Sprintf("check drain on source pod %s: list EndpointSlices for service %s/%s: refused",
+			pods[0].Name, f.isvc.Namespace, sourceSvc)
+	default:
+		t.Fatalf("unknown error kind %q", kind)
+		return ""
+	}
+}
+
+// Both halves of this move have one leader and two workers. The leader can serve
+// while a worker's readiness or deletion prevents the move from finishing.
+func TestMigrationChecksEveryPodAtExpiry(t *testing.T) {
+	t.Run("a replacement worker loses readiness", func(t *testing.T) {
+		fixture, _ := drainingMigrationWithWorkers(t)
+		worker := secondMigrationWorker(t, fixture, 1)
+		wedgePod(t, fixture, worker, "CrashLoopBackOff")
+		requireMigrationCompletionDecision(t, fixture, false)
+	})
+	t.Run("a source worker exceeds its deletion allowance", func(t *testing.T) {
+		fixture, clock := drainingMigrationWithWorkers(t)
+		worker := secondMigrationWorker(t, fixture, 0)
+		worker.Finalizers = append(worker.Finalizers, "example.com/hold")
+		if err := fixture.c.Update(t.Context(), worker); err != nil {
+			t.Fatal(err)
+		}
+		if err := fixture.c.Delete(t.Context(), worker); err != nil {
+			t.Fatal(err)
+		}
+		deleting := secondMigrationWorker(t, fixture, 0)
+		if deleting.DeletionTimestamp == nil {
+			t.Fatal("the source worker must be terminating")
+		}
+		deadline := query.DeletionDeadline(deleting, fixture.input(t).DesiredSpec.Lifecycle)
+		clock.SetTime(deadline.Add(fixture.forceDelete.OverdueSlack))
+		requireMigrationCompletionDecision(t, fixture, true)
+		clock.Step(time.Nanosecond)
+		requireMigrationCompletionDecision(t, fixture, false)
+	})
+}
+
+func drainingMigrationWithWorkers(t *testing.T) (*migFixture, *clocktesting.FakeClock) {
+	t.Helper()
+	fixture := newGangMigFixture(t)
+	clock := fixture.withFakeClock()
+	fixture.forceDelete = &workload.ForceDeletePolicy{OverdueSlack: 5 * time.Minute}
+	const request = "move-workers"
+	fixture.records = []workload.MigrationRecord{
+		mkMigRecordWithDeadline(request, 0, "node-b", clock.Now().Add(30*time.Minute)),
+	}
+	driveToDrainingDrainIncomplete(t, fixture, request)
+	fixture.react(t)
+	requireMigrationCompletionDecision(t, fixture, true)
+	return fixture, clock
+}
+
+func secondMigrationWorker(t *testing.T, fixture *migFixture, instance int32) *corev1.Pod {
+	t.Helper()
+	name := query.PodName(fixture.isvc.Name, fixture.component, instance, workload.RunnerWorker, 1)
+	pod := &corev1.Pod{}
+	if err := fixture.c.Get(t.Context(), client.ObjectKey{Namespace: fixture.isvc.Namespace, Name: name}, pod); err != nil {
+		t.Fatal(err)
+	}
+	return pod
+}
+
+func requireMigrationCompletionDecision(t *testing.T, fixture *migFixture, wantReady bool) {
+	t.Helper()
+	ready, err := migrationTailReady(t.Context(), fixture.deps(), fixture.input(t), fixture.plan, 0, 1)
+	if err != nil || ready != wantReady {
+		t.Fatalf("migration ready to finish = %t, want %t (error %v)", ready, wantReady, err)
 	}
 }

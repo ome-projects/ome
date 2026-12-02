@@ -1538,7 +1538,7 @@ func TestEscalation_UnschedulableDrainHoldsThenFailsPastGrace(t *testing.T) {
 // hold arm end to end: an Instance holds a node exclusion for the
 // revision it is rebuilding, the rebuild outlasts the grace with no
 // placement, and the pass releases the exclusion through the disposition
-// — the ledger projects nothing for it, the budget it spent stays spent,
+// — the record projects nothing for it, the budget it spent stays spent,
 // and one Normal event names the freed node — before the row goes
 // Failed with the scheduler's verdict and no RetryBlock.
 func TestEscalation_UnschedulablePastGraceReleasesTheExclusion(t *testing.T) {
@@ -1555,7 +1555,7 @@ func TestEscalation_UnschedulablePastGraceReleasesTheExclusion(t *testing.T) {
 		CompletedAt: now.Add(-time.Hour).UTC().Format(time.RFC3339),
 	})
 	if err := audit.PersistLedgerForOwner(context.Background(), c, owner, corev1.SchemeGroupVersion.WithKind("ConfigMap"), seeded); err != nil {
-		t.Fatalf("seed ledger: %v", err)
+		t.Fatalf("seed the audit record: %v", err)
 	}
 	insts := creatingInstance(now.Add(30 * time.Minute))
 	insts[0].Operation.TargetRevision = "own-engine-newhash"
@@ -1574,11 +1574,11 @@ func TestEscalation_UnschedulablePastGraceReleasesTheExclusion(t *testing.T) {
 		t.Fatalf("escalation pass: %v", err)
 	}
 
-	ledger := loadLedger(t, c)
-	if exclusions := audit.RecentAutoRecoverExclusions(ledger, "engine", 0, 3); len(exclusions) != 0 {
+	auditRecord := loadLedger(t, c)
+	if exclusions := audit.RecentAutoRecoverExclusions(auditRecord, "engine", 0, 3); len(exclusions) != 0 {
 		t.Errorf("exclusions: got %v want none after the release", exclusions)
 	}
-	if got := audit.CountAutoRecoverAttempts(ledger, "engine", 0); got != 1 {
+	if got := audit.CountAutoRecoverAttempts(auditRecord, "engine", 0); got != 1 {
 		t.Errorf("budget: got %d want 1 (the released directive still counts)", got)
 	}
 	if events := drainEvents(recorder); countEventsWithReason(events, types.EventReasonNodeExclusionReleased) != 1 {

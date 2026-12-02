@@ -183,6 +183,7 @@ func expectHold(t *testing.T, allowed bool, gate v1beta1.RolloutHoldGate, reason
 // own batch, and the other side keeps waiting on it with the Instance
 // named.
 func TestEvaluateUpdateGate_FirstSideHoldsWhateverPhaseTheGroupReads(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	ru, bg := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
 	type picture struct {
@@ -324,6 +325,7 @@ func TestEvaluateUpdateGate_FirstSideHoldsWhateverPhaseTheGroupReads(t *testing.
 // pod was lost before it served is an attempt still open, and the engine
 // waits on it as on any start.
 func TestEvaluateUpdateGate_BatchStepReadsALostPodInsideABatch(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	ru := v1beta1.CoordinationPolicyRollingUpdate
 	budgetHold := "unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); counted as unavailable: Instance 0 being rebuilt"
@@ -422,6 +424,7 @@ func TestEvaluateUpdateGate_BatchStepReadsALostPodInsideABatch(t *testing.T) {
 // phase the pass computes from the same replicas does not move on any of
 // the edits.
 func TestEvaluateUpdateGate_AMemberBudgetEditedMidBatchResizesTheStep(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	ru := v1beta1.CoordinationPolicyRollingUpdate
 	quarter := map[v1beta1.UpdateStrategyType]batchGroupFixture{
@@ -513,6 +516,7 @@ func TestEvaluateUpdateGate_AMemberBudgetEditedMidBatchResizesTheStep(t *testing
 // the step the batch step counts in and nothing the phase reads, so the
 // phase is the same under each.
 func TestComputeTransition_AMemberBudgetIsNoFactOfThePhase(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	ru, bg, seq := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen, v1beta1.CoordinationPolicySequential
 	recreate := v1beta1.UpdateStrategyRecreatePod

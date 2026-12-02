@@ -3,6 +3,7 @@ package placement
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workloadcluster"
 	"sigs.k8s.io/ome/pkg/placement/capacity"
 	"sigs.k8s.io/ome/pkg/placement/protocol"
+	"sigs.k8s.io/ome/pkg/placement/resolution"
 	quotacapacity "sigs.k8s.io/ome/pkg/quota/capacity"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
@@ -114,21 +116,68 @@ func (f *capacityProviderFixture) syncFleet(t *testing.T) {
 
 func TestReadSplitCapacity(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		edit    func(*testing.T, *capacityProviderFixture)
-		wantErr bool
+		name         string
+		edit         func(*testing.T, *capacityProviderFixture)
+		wantErr      bool
+		wantErrText  string
+		wantErrExact string
+		want         map[string]int64
 	}{
 		{name: "empty members with heterogeneous demand"},
 		{name: "readiness does not change the hardware ratio", edit: func(_ *testing.T, f *capacityProviderFixture) {
 			f.clusters[1].Status.Conditions[0].Status = metav1.ConditionFalse
 		}},
-		{name: "missing configuration", edit: func(_ *testing.T, f *capacityProviderFixture) { f.r.Capacity = nil }, wantErr: true},
-		{name: "unknown member registration", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clusters[1].UID = "replacement" }, wantErr: true},
-		{name: "duplicate registration", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clusters = append(f.clusters, f.clusters[0]) }, wantErr: true},
+		{name: "deleting member is skipped", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			f.clusters[2].DeletionTimestamp = ptr.To(metav1.NewTime(f.clock.Now()))
+		}, want: map[string]int64{"member-a": 8, "member-b": 4}},
+		{name: "unmatched member is skipped", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			f.source.Spec.Placement.ClusterAffinity = testAffinity("tier=hot")
+			f.clusters[0].Labels = map[string]string{"tier": "hot"}
+			f.clusters[1].Labels = map[string]string{"tier": "hot"}
+		}, want: map[string]int64{"member-a": 8, "member-b": 4}},
+		{name: "empty cluster list returns empty reading", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			f.clusters = nil
+		}, want: map[string]int64{}},
+		{name: "all members deleting returns empty reading", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			for i := range f.clusters {
+				f.clusters[i].DeletionTimestamp = ptr.To(metav1.NewTime(f.clock.Now()))
+			}
+		}, want: map[string]int64{}},
+		{name: "missing configuration", edit: func(_ *testing.T, f *capacityProviderFixture) { f.r.Capacity = nil }, wantErr: true,
+			wantErrExact: "capacity placement requires root name and positive freshness, stability, and refresh durations"},
+		{name: "missing configuration with empty cluster list", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			f.r.Capacity, f.clusters = nil, nil
+		}, wantErr: true,
+			wantErrExact: "capacity placement requires root name and positive freshness, stability, and refresh durations"},
+		{name: "refresh interval reaches maximum report age", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			f.r.Capacity.RefreshInterval = f.r.Capacity.MaxAge
+		}, wantErr: true, wantErrExact: "capacity refresh interval must be shorter than maximum report age"},
+		{name: "invalid cluster affinity", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			f.source.Spec.Placement.ClusterAffinity = testAffinity("===")
+		}, wantErr: true, wantErrText: "capacity placement requires valid cluster affinity"},
+		{name: "missing placement block", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			f.source.Spec.Placement = nil
+		}, wantErr: true, wantErrText: "capacity placement requires valid cluster affinity"},
+		{name: "rollout group without staged policy", edit: func(_ *testing.T, f *capacityProviderFixture) {
+			f.source.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{PolicyRef: &v1beta1.RolloutPolicyRef{Name: "unstaged"}}}}
+		}, wantErr: true, wantErrText: "with no resolved body staged"},
+		{name: "unknown member registration", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clusters[1].UID = "replacement" }, wantErr: true,
+			wantErrText: `cluster "member-b" demand`},
+		{name: "member without registration identity", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clusters[1].UID = "" }, wantErr: true,
+			wantErrText: "planned placement requires a direct reader and cluster UID"},
+		{name: "member without capacity root", edit: func(t *testing.T, f *capacityProviderFixture) {
+			root := &v1beta1.AcceleratorQuota{ObjectMeta: metav1.ObjectMeta{Name: providerConfig().RootName}}
+			if err := f.workers["member-b"].Delete(t.Context(), root); err != nil {
+				t.Fatal(err)
+			}
+		}, wantErr: true, wantErrText: `cluster "member-b" demand`},
+		{name: "duplicate registration", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clusters = append(f.clusters, f.clusters[0]) }, wantErr: true,
+			wantErrText: `duplicate capacity registration "member-a"`},
 		{name: "unsupported member backend", edit: func(_ *testing.T, f *capacityProviderFixture) {
 			f.source.Spec.DeploymentMode = ptr.To(constants.RawDeployment)
-		}, wantErr: true},
-		{name: "stale hardware", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clock.Step(providerConfig().MaxAge) }, wantErr: true},
+		}, wantErr: true, wantErrText: `cluster "member-a" demand`},
+		{name: "stale hardware", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clock.Step(providerConfig().MaxAge) }, wantErr: true,
+			wantErrText: "capacity unknown"},
 		{name: "report version mismatch", edit: func(t *testing.T, f *capacityProviderFixture) {
 			root := &v1beta1.AcceleratorQuota{}
 			if err := f.workers["member-b"].Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
@@ -138,12 +187,12 @@ func TestReadSplitCapacity(t *testing.T) {
 			if err := f.workers["member-b"].Update(t.Context(), root); err != nil {
 				t.Fatal(err)
 			}
-		}, wantErr: true},
+		}, wantErr: true, wantErrExact: `cluster "member-b": fleet hardware and member demand refer to different source reports`},
 		{name: "local collision", edit: func(t *testing.T, f *capacityProviderFixture) {
 			if err := f.workers["member-b"].Create(t.Context(), &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: f.source.Name, Namespace: f.source.Namespace}}); err != nil {
 				t.Fatal(err)
 			}
-		}, wantErr: true},
+		}, wantErr: true, wantErrText: "capacity member is not an identified live derived service"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newCapacityProviderFixture(t)
@@ -159,6 +208,12 @@ func TestReadSplitCapacity(t *testing.T) {
 				if diff := cmp.Diff(map[string]capacity.Sample(nil), got); diff != "" {
 					t.Fatal(diff)
 				}
+				if tt.wantErrText != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrText)) {
+					t.Fatalf("error %v does not contain %q", err, tt.wantErrText)
+				}
+				if tt.wantErrExact != "" && (err == nil || err.Error() != tt.wantErrExact) {
+					t.Fatalf("error %v is not exactly %q", err, tt.wantErrExact)
+				}
 			} else {
 				weights := map[string]int64{}
 				for name, sample := range got {
@@ -170,7 +225,11 @@ func TestReadSplitCapacity(t *testing.T) {
 						t.Fatal(diff)
 					}
 				}
-				if diff := cmp.Diff(map[string]int64{"member-a": 8, "member-b": 4, "member-c": 0}, weights); diff != "" {
+				want := tt.want
+				if want == nil {
+					want = map[string]int64{"member-a": 8, "member-b": 4, "member-c": 0}
+				}
+				if diff := cmp.Diff(want, weights); diff != "" {
 					t.Fatal(diff)
 				}
 			}
@@ -209,10 +268,19 @@ func configureContractApplication(t *testing.T, source *v1beta1.InferenceService
 }
 
 func TestCapacityProviderRejectsChangesDuringRead(t *testing.T) {
-	for _, change := range []string{"runtime", "registration", "source read error"} {
+	for _, tt := range []struct {
+		change      string
+		wantErrText string
+	}{
+		{change: "runtime", wantErrText: "capacity inputs changed"},
+		{change: "registration", wantErrText: "capacity inputs changed"},
+		{change: "source read error", wantErrText: "read fleet capacity"},
+	} {
+		change := tt.change
 		t.Run(change, func(t *testing.T) {
 			f := newCapacityProviderFixture(t)
-			f.r.APIReader = fakeclient.Wrap(t, f.r.Client.(client.WithWatch), fakeclient.WithInterceptors(interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			registrationReads := fakeclient.CountingVerb(fakeclient.Get).OnKind(&v1beta1.WorkloadCluster{})
+			f.r.APIReader = fakeclient.Wrap(t, f.r.Client.(client.WithWatch), registrationReads, fakeclient.WithInterceptors(interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if err := cl.Get(ctx, key, obj, opts...); err != nil {
 					return err
 				}
@@ -242,8 +310,59 @@ func TestCapacityProviderRejectsChangesDuringRead(t *testing.T) {
 			if err == nil {
 				t.Fatal("unverified inputs returned capacity")
 			}
+			if change == "runtime" && registrationReads.Count() != len(f.clusters) {
+				t.Fatalf("read %d registrations for %d members after a runtime changed", registrationReads.Count(), len(f.clusters))
+			}
+			if !strings.Contains(err.Error(), tt.wantErrText) {
+				t.Fatalf("error %v does not contain %q", err, tt.wantErrText)
+			}
 			if diff := cmp.Diff(map[string]capacity.Sample(nil), got); diff != "" {
 				t.Fatal(diff)
+			}
+		})
+	}
+}
+
+func TestMatchCapacityReport(t *testing.T) {
+	report := func() (*resolution.ResolvedDemand, capacity.Sample) {
+		demand := &resolution.ResolvedDemand{
+			Report:   metav1.ObjectMeta{UID: "report-uid", ResourceVersion: "7"},
+			Contract: &v1beta1.PlacementDemandContract{Fingerprint: "demand-fingerprint"},
+		}
+		sample := capacity.Sample{
+			DemandFingerprint: "demand-fingerprint",
+			Pools:             []capacity.Evidence{{ReportUID: "report-uid", ReportResourceVersion: "7"}},
+		}
+		return demand, sample
+	}
+	for _, tt := range []struct {
+		name        string
+		edit        func(*resolution.ResolvedDemand, *capacity.Sample)
+		wantErrText string
+	}{
+		{name: "matching report passes", edit: func(*resolution.ResolvedDemand, *capacity.Sample) {}},
+		{name: "fingerprint mismatch fails", edit: func(_ *resolution.ResolvedDemand, sample *capacity.Sample) {
+			sample.DemandFingerprint = "other-fingerprint"
+		}, wantErrText: "hardware sample and member demand do not share a fingerprint"},
+		{name: "empty pools fail", edit: func(_ *resolution.ResolvedDemand, sample *capacity.Sample) {
+			sample.Pools = nil
+		}, wantErrText: "hardware sample and member demand do not share a fingerprint"},
+		{name: "report identity mismatch fails", edit: func(_ *resolution.ResolvedDemand, sample *capacity.Sample) {
+			sample.Pools[0].ReportUID = "other-report"
+		}, wantErrText: "fleet hardware and member demand refer to different source reports"},
+		{name: "report version mismatch fails", edit: func(_ *resolution.ResolvedDemand, sample *capacity.Sample) {
+			sample.Pools[0].ReportResourceVersion = "8"
+		}, wantErrText: "fleet hardware and member demand refer to different source reports"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			demand, sample := report()
+			tt.edit(demand, &sample)
+			err := matchCapacityReport(sample, demand)
+			if tt.wantErrText == "" && err != nil {
+				t.Fatalf("matching report refused: %v", err)
+			}
+			if tt.wantErrText != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrText)) {
+				t.Fatalf("error %v does not contain %q", err, tt.wantErrText)
 			}
 		})
 	}

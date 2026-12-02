@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/constants"
@@ -292,8 +295,7 @@ func instanceLostGangMember(input workload.ReconcileInput, plan workload.Compone
 // paces a Create.
 func rebuildRetryBlockDenies(input workload.ReconcileInput, s *workload.InstanceStatus) bool {
 	if rev := s.RunningRevision; rev != "" {
-		b := workload.FindRetryBlock(input.ObservedState.RetryBlocks, rev)
-		return b != nil && b.State == workload.RetryBlockHeld
+		return revisionHeld(input, rev)
 	}
 	rev := s.TargetRevision
 	if rev == "" {
@@ -323,11 +325,13 @@ func restartDrainKey(idx int32, incarnation int64) string {
 // comes of age under the force-delete policy. Not safe for concurrent
 // use.
 type RestartBatch struct {
-	drainer *drain.Batcher
+	drainer       *drain.Batcher
+	newRetryHolds map[string]metav1.Time
 	// policyBoundaryAt is the earliest moment a node under a pod of a
 	// rebuilt set, left in place this pass, comes of age under the
 	// force-delete policy; zero while no repair of the pass waits on one.
 	policyBoundaryAt time.Time
+	drains           map[int32]RestartDrain
 }
 
 // PolicyBoundaryIn reports how long after now the earliest node under a
@@ -348,11 +352,47 @@ func (b *RestartBatch) notePolicyBoundary(at time.Time) {
 	b.policyBoundaryAt = earlierTime(b.policyBoundaryAt, at)
 }
 
+// RestartDrain counts which of the target pods seen by the planner had
+// their serving gate closed by this restart.
+type RestartDrain struct {
+	Index            int32
+	Closed, Observed int
+}
+
+func (b *RestartBatch) recordDrain(drain RestartDrain) {
+	if b == nil {
+		return
+	}
+	if b.drains == nil {
+		b.drains = make(map[int32]RestartDrain)
+	}
+	b.drains[drain.Index] = drain
+}
+
+// PodDrains lists the restart's gate changes by Instance index.
+func (b *RestartBatch) PodDrains() []RestartDrain {
+	var drains []RestartDrain
+	for _, idx := range b.OutOfTraffic() {
+		drains = append(drains, b.drains[idx])
+	}
+	return drains
+}
+
+// OutOfTraffic lists the Instances whose observed target set falls below
+// its required count when the restart's own gate closures are applied.
+func (b *RestartBatch) OutOfTraffic() []int32 {
+	if b == nil || len(b.drains) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(b.drains))
+}
+
 // NewRestartBatch returns the pass-scoped Restart executor. Callers should
 // reuse one batch for every selected Instance in the pass.
 func NewRestartBatch(deps workload.Deps, input workload.ReconcileInput) *RestartBatch {
 	return &RestartBatch{
-		drainer: drain.NewBatcher(deps.Reader(), input.Key.Namespace),
+		drainer:       drain.NewBatcher(deps.Reader(), input.Key.Namespace),
+		newRetryHolds: make(map[string]metav1.Time),
 	}
 }
 
@@ -414,7 +454,9 @@ func (b *RestartBatch) Advance(ctx context.Context, deps workload.Deps, input wo
 	if b == nil || b.drainer == nil {
 		return false, fmt.Errorf("Restart: nil restart batch")
 	}
+	input.NewRetryHolds = b.newRetryHolds
 	repair := b.newInstanceRepair(deps, input, plan, inst, target, reason, pods)
+	defer repair.reportTrafficChange()
 	if settled, err := repair.settleCrashLoop(ctx); settled || err != nil {
 		return settled, err
 	}
@@ -456,7 +498,8 @@ type instanceRepair struct {
 	// selected the row on this read and the repair acts on the same one:
 	// the informer can lag the kubelet's report of the death whose only
 	// copy the drain deletes, and one read keeps the pass to one Pod List.
-	pods []*corev1.Pod
+	pods    []*corev1.Pod
+	drained map[types.UID]bool
 	// row is the row as the pass read it, before any write. A phase that
 	// needs the row after the attempt's writes reads it again.
 	row *workload.InstanceStatus
@@ -586,20 +629,24 @@ func (r *instanceRepair) openAttempt(ctx context.Context) (bool, error) {
 		}
 		retryRevision = rev
 	}
-	incarnation, err := status.StampRestarting(ctx, r.input, r.inst.Index, r.reason, r.plan.InstanceReadyTimeout, r.failureToRecord())
+	incarnation, err := status.StartRepairFromPods(ctx, r.input, r.inst.Index, r.reason, r.plan.InstanceReadyTimeout, r.failureToRecord(), retryRevision, r.lostPodRevision)
 	if err != nil {
 		return false, fmt.Errorf("patch status Restarting (instance=%d): %w", r.inst.Index, err)
 	}
 	r.incarnation = incarnation
-	if retryRevision != "" {
-		if err := status.RetryBlockAttemptStarted(ctx, r.input, retryRevision); err != nil {
-			return false, fmt.Errorf("Restart: start retry ladder attempt (instance=%d): %w", r.inst.Index, err)
-		}
-	}
 	workload.RecordWarning(r.deps.Recorder, workload.EventTarget(r.input), workload.EventReasonRestartTriggered,
 		"OMENative %s restart triggered: %s (incarnation=%d)",
 		workload.InstanceKey(r.input.Key.Component, r.inst.Index), r.reason, incarnation)
 	return false, nil
+}
+
+// The set number in live status identifies the pods to replace, including when a status write must retry.
+func (r *instanceRepair) lostPodRevision(nextSet int64) string {
+	old, _, unknown := query.PartitionPodsByIncarnation(r.pods, nextSet)
+	if len(unknown) > 0 {
+		return ""
+	}
+	return revisionPodsRan(r.input, r.plan, old)
 }
 
 // resumeAttempt goes on with the attempt an earlier pass opened, at the
@@ -733,10 +780,34 @@ func (r *instanceRepair) recordRevisionTheLostPodsRan(ctx context.Context) (bool
 	if rev == "" || rev == rebuildRevision(r.row) || recordsCurrentRevision(r.input, r.row) {
 		return false, nil
 	}
-	if err := status.StampRestartRevision(ctx, r.input, r.inst.Index, rev); err != nil {
+	if err := status.RecordLostPodRevision(ctx, r.input, r.inst.Index, rev); err != nil {
 		return false, fmt.Errorf("Restart: record the revision the lost pods ran (instance=%d): %w", r.inst.Index, err)
 	}
 	return false, nil
+}
+
+func (r *instanceRepair) recordDrainedPod(pod *corev1.Pod) {
+	if r.drained == nil {
+		r.drained = make(map[types.UID]bool)
+	}
+	r.drained[pod.UID] = true
+}
+
+// Report a drain only when the successful writes cost the target version a
+// required pod. An older worker can leave while the target still serves.
+func (r *instanceRepair) reportTrafficChange() {
+	if len(r.drained) == 0 || r.target == nil {
+		return
+	}
+	required := r.plan.TotalPodsFor(r.inst, r.target.Name)
+	pods := rolledSetPods(r.target.Name, r.pods)
+	if !query.PodSetReadyAndServing(pods, required) {
+		return
+	}
+	remaining := slices.DeleteFunc(slices.Clone(pods), func(pod *corev1.Pod) bool { return r.drained[pod.UID] })
+	if !query.PodSetReadyAndServing(remaining, required) {
+		r.batch.recordDrain(RestartDrain{Index: r.inst.Index, Closed: len(pods) - len(remaining), Observed: len(pods)})
+	}
 }
 
 // drainOldSet takes the old set out of traffic and stops the pass until
@@ -769,11 +840,15 @@ func (r *instanceRepair) drainOldSet(ctx context.Context) (bool, error) {
 		if !podreadiness.IsServing(pod) {
 			continue
 		}
-		if err := podreadiness.MarkPodNotServing(ctx, r.deps.Client, r.deps.Reader(), pod, podreadiness.WriterRestartDrain, restartDrainKey(r.inst.Index, r.incarnation)); err != nil {
+		drained, err := podreadiness.MarkPodNotServingAndReportDrain(ctx, r.deps.Client, r.deps.Reader(), pod, podreadiness.WriterRestartDrain, restartDrainKey(r.inst.Index, r.incarnation))
+		if err != nil {
 			if apierrors.IsNotFound(err) || errors.Is(err, podreadiness.ErrPodIdentityChanged) {
 				return true, nil
 			}
 			return false, fmt.Errorf("mark not serving (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, err)
+		}
+		if drained {
+			r.recordDrainedPod(pod)
 		}
 	}
 	drained, err := r.oldSetDrained(ctx)
@@ -936,8 +1011,8 @@ func (r *instanceRepair) stopIfRevisionHeld(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	rev := rebuildRevision(r.input.ObservedState.Instance(r.inst.Index))
-	block := workload.FindRetryBlock(r.input.ObservedState.RetryBlocks, rev)
-	if block == nil || block.State != workload.RetryBlockHeld || !heldSinceTheRepairOpened(block, r.row) {
+	attempts, held := r.heldDuringRepair(rev)
+	if !held {
 		return false, nil
 	}
 	if err := status.StampFailed(ctx, r.input, r.inst.Index, nil); err != nil {
@@ -953,9 +1028,20 @@ func (r *instanceRepair) stopIfRevisionHeld(ctx context.Context) (bool, error) {
 			podName, reason = r.row.LastFailure.PodName, r.row.LastFailure.Reason
 		}
 		r.input.WarnInstanceFailed(r.inst.Index, podName,
-			fmt.Sprintf("%s: revision %s held after %d failed attempts, so the repair builds no set on it", reason, rev, block.AttemptsStarted))
+			fmt.Sprintf("%s: revision %s held after %d failed attempts, so the repair builds no set on it", reason, rev, attempts))
 	}
 	return true, nil
+}
+
+func (r *instanceRepair) heldDuringRepair(revision string) (int32, bool) {
+	if attempts, held := r.input.RetryHolds[revision]; held {
+		return attempts, true
+	}
+	block := workload.FindRetryBlock(r.input.ObservedState.RetryBlocks, revision)
+	if block == nil || block.State != workload.RetryBlockHeld || !heldSinceTheRepairOpened(block, r.row) {
+		return 0, false
+	}
+	return block.AttemptsStarted, true
 }
 
 // heldSinceTheRepairOpened reports whether the record's last counted
@@ -1332,11 +1418,7 @@ func RepairYieldsToTarget(input workload.ReconcileInput, plan workload.Component
 // revision a rebuild, a refill or a move renders, not by the rule that
 // leaves a row to the roll (RepairYieldsToTarget).
 func rollTargetOpen(input workload.ReconcileInput, plan workload.ComponentPlan, target *appsv1.ControllerRevision) bool {
-	if target == nil || plan.Paused {
-		return false
-	}
-	block := workload.FindRetryBlock(input.ObservedState.RetryBlocks, target.Name)
-	return block == nil || block.State != workload.RetryBlockHeld
+	return target != nil && !plan.Paused && !revisionHeld(input, target.Name)
 }
 
 // planGateAdmits reports whether the plan gate admits a start on the roll
@@ -2004,17 +2086,21 @@ func readCrashLadder(input workload.ReconcileInput, s *workload.InstanceStatus, 
 	rev := s.RunningRevision
 	now := input.Now()
 	cur := workload.FindRetryBlock(input.ObservedState.RetryBlocks, rev)
-	// A revision whose ladder holds admits no rebuild of its sets, inside
-	// the window or after it: a restart on it is the hold's to park once
-	// the set is out of serving.
-	heldRevision := cur != nil && cur.State == workload.RetryBlockHeld
-	remembered := crashRemembered(s)
-	if !remembered && !heldRevision && !firstRestartInsideWindow(input, s, crash.pod) {
-		return nil
-	}
 	block := workload.RetryBlock{TargetRevision: rev}
 	if cur != nil {
 		block = *cur
+	}
+	if attempts, held := input.RetryHolds[rev]; held {
+		block.State = workload.RetryBlockHeld
+		block.AttemptsStarted = attempts
+	}
+	// A revision whose ladder holds admits no rebuild of its sets, inside
+	// the window or after it: a restart on it is the hold's to park once
+	// the set is out of serving.
+	heldRevision := block.State == workload.RetryBlockHeld
+	remembered := crashRemembered(s)
+	if !remembered && !heldRevision && !firstRestartInsideWindow(input, s, crash.pod) {
+		return nil
 	}
 	l := &crashLoopLadder{rev: rev, crash: crash, remember: !remembered}
 	counts := false
@@ -2376,6 +2462,9 @@ func crashLoopParkServes(s *workload.InstanceStatus, expected int32, pods []*cor
 
 // revisionHeld reports whether rev's retry ladder holds.
 func revisionHeld(input workload.ReconcileInput, rev string) bool {
+	if input.RetryHolds[rev] > 0 {
+		return true
+	}
 	block := workload.FindRetryBlock(input.ObservedState.RetryBlocks, rev)
 	return block != nil && block.State == workload.RetryBlockHeld
 }

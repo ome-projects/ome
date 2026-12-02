@@ -28,6 +28,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -63,6 +64,7 @@ import (
 	rolloutpolicycontroller "sigs.k8s.io/ome/pkg/controller/v1beta1/rolloutpolicy"
 	v1beta1runtimerevisioncontroller "sigs.k8s.io/ome/pkg/controller/v1beta1/runtimerevision"
 	v1beta1servingruntimecontroller "sigs.k8s.io/ome/pkg/controller/v1beta1/servingruntime"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceadmission"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/leaderelection"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
@@ -96,6 +98,38 @@ var (
 	scheme   = runtime.NewScheme()
 	setupLog = ctrl.Log.WithName("setup")
 )
+
+// setupSliceAdmissionCheck runs the controllers that answer the configured
+// Kueue AdmissionChecks for TPU slice provisioning: one marks the checks
+// Active, the other answers Ready for workloads whose pods need no slice.
+// They run only when the slice config names a controller and the
+// AdmissionCheck CRD is installed.
+func setupSliceAdmissionCheck(mgr ctrl.Manager, cfg *rest.Config, sliceConfig *controllerconfig.TPUSliceProvisioningConfig) error {
+	if sliceConfig == nil || sliceConfig.AdmissionCheck == nil {
+		return nil
+	}
+	found, err := utils.IsCrdAvailable(cfg, kueuev1beta2.SchemeGroupVersion.String(), "AdmissionCheck")
+	if err != nil {
+		return fmt.Errorf("probe for the Kueue AdmissionCheck CRD: %w", err)
+	}
+	name := sliceConfig.AdmissionCheck.ControllerName
+	if !found {
+		setupLog.Info("TPU slice admission check configured, but the Kueue AdmissionCheck CRD is not installed; "+
+			"no AdmissionCheck is answered", "controllerName", name)
+		return nil
+	}
+	setupLog.Info("Setting up the TPU slice admission check controller", "controllerName", name)
+	if err := (&sliceadmission.AdmissionCheckReconciler{Client: mgr.GetClient(), ControllerName: name}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return (&sliceadmission.NoSliceReconciler{
+		Client:     mgr.GetClient(),
+		APIReader:  mgr.GetAPIReader(),
+		Checks:     sliceadmission.Checks{ControllerName: name, Reader: mgr.GetCache()},
+		SliceLabel: sliceConfig.NodeLabels.Slice,
+		Clock:      clock.RealClock{},
+	}).SetupWithManager(mgr)
+}
 
 // registerOptionalScheme attempts to register a scheme if its CRD is available
 func registerOptionalScheme(cfg *rest.Config, s *runtime.Scheme, groupVersion schema.GroupVersion, kind string, addToScheme func(*runtime.Scheme) error) error {
@@ -380,10 +414,11 @@ type startup struct {
 	eventRecorderSettings controllerconfig.EventRecorderSettings
 	eventBroadcaster      record.EventBroadcaster
 
-	deployConfig   *controllerconfig.DeployConfig
-	podBatchSizes  controllerconfig.PodBatchSizes
-	ingressConfig  *controllerconfig.IngressConfig
-	omeAgentConfig *controllerconfig.OmeAgentConfig
+	deployConfig    *controllerconfig.DeployConfig
+	inheritMaxDepth int
+	podBatchSizes   controllerconfig.PodBatchSizes
+	ingressConfig   *controllerconfig.IngressConfig
+	omeAgentConfig  *controllerconfig.OmeAgentConfig
 	// tpuSliceConfig is nil when nothing in this process provisions or checks
 	// TPU slices.
 	tpuSliceConfig *controllerconfig.TPUSliceProvisioningConfig
@@ -433,6 +468,7 @@ func (s *startup) run() bool {
 		s.createManager,
 		s.registerPodIndex,
 		s.loadDeployConfig,
+		s.loadServingRuntimeConfig,
 		s.loadLifecycleScaleConfig,
 		s.loadIngressConfig,
 		s.loadOmeAgentConfig,
@@ -473,7 +509,7 @@ func (s *startup) webhookOnlySteps() []startupStep {
 		s.validateWebhookOnlyOptions,
 		s.configureAPIClient, s.createClientset, s.configureInstanceStatusDecoding,
 		s.disableHTTP2UnlessEnabled, s.createManager, s.registerPodIndex,
-		s.loadDeployConfig, s.loadIngressConfig,
+		s.loadDeployConfig, s.loadServingRuntimeConfig, s.loadIngressConfig,
 		s.registerOptionalSchemes, s.selectTrafficTranslator, s.resolveMultiClusterRole,
 		s.probePolicyCRDs, s.loadRolloutPlanCap, s.loadRatioToleranceDefault,
 		s.loadTPUSliceConfig, s.buildRuntimeSelector,
@@ -732,6 +768,15 @@ func (s *startup) loadDeployConfig() bool {
 	return true
 }
 
+func (s *startup) loadServingRuntimeConfig() bool {
+	config, err := controllerconfig.NewServingRuntimeConfig(s.clientSet)
+	if err != nil {
+		return stop(err, "Failed to load runtime inheritance settings")
+	}
+	s.inheritMaxDepth = config.InheritMaxDepth
+	return true
+}
+
 // loadLifecycleScaleConfig reads the pod batch sizes the InferenceReplica
 // controller scales and repairs with.
 func (s *startup) loadLifecycleScaleConfig() bool {
@@ -918,6 +963,7 @@ func (s *startup) setupInferenceServiceController() bool {
 		Recorder:                  s.controllerRecorder(s.eventBroadcaster),
 		InstanceStatusDecoder:     s.instanceStatusDecoder,
 		CRDSchema:                 s.crdSchema,
+		InheritMaxDepth:           s.inheritMaxDepth,
 		TrafficReconciler:         s.trafficReconciler,
 		MaxConcurrentReconciles:   s.options.isvcMaxConcurrentReconciles,
 		ConfigCacheTTL:            s.options.configCacheTTL,
@@ -1103,9 +1149,10 @@ func (s *startup) setupServingRuntimeControllers() bool {
 	}
 	setupLog.Info("Setting up ServingRuntime inheritance controller")
 	if err := (&v1beta1servingruntimecontroller.InheritanceReconciler{
-		Client:   s.mgr.GetClient(),
-		Log:      ctrl.Log.WithName("ServingRuntimeInheritance"),
-		Recorder: s.controllerRecorder(s.newRecordingBroadcaster()),
+		InheritMaxDepth: s.inheritMaxDepth,
+		Client:          s.mgr.GetClient(),
+		Log:             ctrl.Log.WithName("ServingRuntimeInheritance"),
+		Recorder:        s.controllerRecorder(s.newRecordingBroadcaster()),
 	}).SetupWithManager(s.mgr); err != nil {
 		return stop(err, "Failed to create ServingRuntime inheritance controller")
 	}
@@ -1129,6 +1176,7 @@ func (s *startup) setupServingRuntimeControllers() bool {
 // with.
 func (s *startup) buildRuntimeSelector() bool {
 	config := runtimeselector.NewConfig(s.mgr.GetClient())
+	config.InheritMaxDepth = s.inheritMaxDepth
 	s.runtimeSelector = runtimeselector.NewWithConfig(config)
 	return true
 }
@@ -1166,6 +1214,9 @@ func (s *startup) setupInferenceReplicaController() bool {
 	}).SetupWithManager(s.mgr)
 	if err != nil {
 		return stop(err, "Failed to create InferenceReplica controller")
+	}
+	if err := setupSliceAdmissionCheck(s.mgr, s.cfg, s.tpuSliceConfig); err != nil {
+		return stop(err, "Failed to set up the TPU slice admission check")
 	}
 	return true
 }
@@ -1218,11 +1269,11 @@ func (s *startup) registerPodAndRuntimeWebhooks() bool {
 	})
 	setupLog.Info("Registering cluster serving runtime validator webhook to the webhook server")
 	hookServer.Register("/validate-ome-io-v1beta1-clusterservingruntime", &webhook.Admission{
-		Handler: &servingruntime.ClusterServingRuntimeValidator{Client: s.mgr.GetAPIReader(), Decoder: decoder},
+		Handler: &servingruntime.ClusterServingRuntimeValidator{Client: s.mgr.GetAPIReader(), Decoder: decoder, InheritMaxDepth: s.inheritMaxDepth},
 	})
 	setupLog.Info("Registering serving runtime validator webhook to the webhook server")
 	hookServer.Register("/validate-ome-io-v1beta1-servingruntime", &webhook.Admission{
-		Handler: &servingruntime.ServingRuntimeValidator{Client: s.mgr.GetAPIReader(), Decoder: decoder},
+		Handler: &servingruntime.ServingRuntimeValidator{Client: s.mgr.GetAPIReader(), Decoder: decoder, InheritMaxDepth: s.inheritMaxDepth},
 	})
 	setupLog.Info("Registering serving runtime engine-preset mutator webhooks to the webhook server")
 	hookServer.Register("/mutate-ome-io-v1beta1-servingruntime-preset", &webhook.Admission{
@@ -1279,10 +1330,11 @@ func (s *startup) registerInferenceReplicaWebhook() bool {
 	}
 	setupLog.Info("Registering InferenceReplica validator webhook to the webhook server")
 	validator := &inferencereplicawebhook.Validator{
-		Decoder:     s.admissionDecoder(),
-		Reader:      s.mgr.GetAPIReader(),
-		Clientset:   s.clientSet,
-		ConfigCache: controllerconfig.NewConfigCache(s.options.configCacheTTL),
+		InheritMaxDepth: s.inheritMaxDepth,
+		Decoder:         s.admissionDecoder(),
+		Reader:          s.mgr.GetAPIReader(),
+		Clientset:       s.clientSet,
+		ConfigCache:     controllerconfig.NewConfigCache(s.options.configCacheTTL),
 	}
 	if s.tpuSliceConfig != nil {
 		sliceFound, err := utils.IsCrdAvailable(s.cfg, gke.GroupVersion.String(), gke.Kind)

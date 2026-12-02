@@ -135,6 +135,7 @@ func (f *fakeReplicator) Replicate(objects []common.ReplicationObject) error {
 func ociToOCIConfig(source SourceStruct, target TargetStruct) *Config {
 	return &Config{
 		AnotherLogger:        testingPkg.SetupMockLogger(),
+		Transfer:             testTransfer(),
 		LocalPath:            "/tmp/replica",
 		DownloadSizeLimitGB:  10,
 		EnableSizeLimitCheck: true,
@@ -453,6 +454,7 @@ func TestNewReplicaAgent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			tt.config.Transfer = testTransfer()
 			agent, err := NewReplicaAgent(tt.config)
 
 			if tt.expectError {
@@ -1721,6 +1723,7 @@ func newTestAgentForCompletionMarker(t *testing.T) (*ReplicaAgent, func()) {
 			DownloadSizeLimitGB:        100,
 			EnableSizeLimitCheck:       true,
 			TargetArtifactReuseAllowed: true,
+			Transfer:                   testTransfer(),
 			Source: SourceStruct{
 				StorageURIStr: "pvc://source-pvc/source-model",
 				PVCFileSystem: afero.NewOsFs().(*afero.OsFs),

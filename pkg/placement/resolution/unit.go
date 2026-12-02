@@ -142,7 +142,13 @@ func newMemberRendering(ctx context.Context, rt *Runtime, desired *v1beta1.Infer
 	if err := render.Prepare(resolved, service.Spec.DeploymentMode, config.deploy); err != nil {
 		return memberRendering{}, err
 	}
-	inputs := render.Inputs{Service: service, Client: rt.reads, Runtimes: runtimeselector.New(rt.reads), Accelerators: acceleratorclassselector.New(rt.reads), Config: config.settings, Log: logr.Discard()}
+	settings, err := controllerconfig.ParseServingRuntimeConfig(config.configMap)
+	if err != nil {
+		return memberRendering{}, err
+	}
+	selectorConfig := runtimeselector.NewConfig(rt.reads)
+	selectorConfig.InheritMaxDepth = settings.InheritMaxDepth
+	inputs := render.Inputs{Service: service, Client: rt.reads, Runtimes: runtimeselector.NewWithConfig(selectorConfig), Accelerators: acceleratorclassselector.New(rt.reads), Config: config.settings, Log: logr.Discard()}
 	overlays, err := render.ResolveOverlays(ctx, inputs)
 	if err != nil {
 		return memberRendering{}, err

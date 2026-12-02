@@ -2,6 +2,7 @@ package capacity
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -184,6 +186,10 @@ func TestMeasureUnitRejectsUnresolvedDemand(t *testing.T) {
 	}{
 		{name: "rendering identity missing", wantError: "rendering inputs", mutate: func(u *ReplicaUnit, _ *[]string) { u.InputFingerprint = "" }},
 		{name: "components absent", wantError: "component pod sets", mutate: func(u *ReplicaUnit, _ *[]string) { u.Engine = nil }},
+		{name: "missing rendering identity precedes missing resources", wantError: "resolved rendering inputs and component pod sets are required", mutate: func(unit *ReplicaUnit, resources *[]string) {
+			unit.InputFingerprint = ""
+			*resources = nil
+		}},
 		{name: "unconfigured accelerators", wantError: "must be configured", mutate: func(_ *ReplicaUnit, r *[]string) { *r = nil }},
 		{name: "native resource configuration", wantError: "not an extended resource", mutate: func(_ *ReplicaUnit, r *[]string) { *r = []string{"cpu"} }},
 		{name: "invalid resource configuration", wantError: "not an extended resource", mutate: func(_ *ReplicaUnit, r *[]string) { *r = []string{"bad name/gpu"} }},
@@ -260,6 +266,28 @@ func TestMeasureUnitRejectsUnresolvedDemand(t *testing.T) {
 		}},
 		{name: "no positive demand", wantError: "no positive accelerator demand", mutate: func(u *ReplicaUnit, _ *[]string) {
 			u.Engine[0].Spec.Containers[0] = gpuContainer("runner", "0")
+		}},
+		{name: "cpu-only unit has no demand", wantError: "no positive accelerator demand", mutate: func(u *ReplicaUnit, _ *[]string) {
+			u.Engine[0].Spec.Containers[0] = demandContainer("runner", map[string]string{"cpu": "500m", "memory": "2Gi"})
+		}},
+		{name: "negative decoder multiplicity", wantError: "multiplicity", mutate: func(u *ReplicaUnit, _ *[]string) {
+			u.Decoder = []PodSet{demandSet("primary", 1, gpuContainer("runner", "4"))}
+			u.Units = map[v1beta1.ComponentType]int64{v1beta1.DecoderComponent: -1}
+		}},
+		{name: "negative multiplicity without pod sets", wantError: "multiplicity", mutate: func(u *ReplicaUnit, _ *[]string) {
+			u.Units = map[v1beta1.ComponentType]int64{v1beta1.DecoderComponent: -1}
+		}},
+		{name: "pod count exceeds replica unit range", wantError: "count exceeds int64", mutate: func(u *ReplicaUnit, _ *[]string) {
+			u.Units = map[v1beta1.ComponentType]int64{v1beta1.EngineComponent: 2}
+			u.Engine[0].Count = math.MaxInt64
+		}},
+		{name: "engine fault reports before decoder fault", wantError: "engine pod set", mutate: func(u *ReplicaUnit, _ *[]string) {
+			u.Engine[0].Name = ""
+			u.Decoder = []PodSet{{Name: "primary", Count: 1}}
+		}},
+		{name: "broken configuration reports before broken unit", wantError: "not an extended resource", mutate: func(u *ReplicaUnit, r *[]string) {
+			u.Engine[0].Name = ""
+			*r = []string{"cpu"}
 		}},
 		{name: "incomplete decoder rejects whole unit", wantError: "decoder pod set", mutate: func(u *ReplicaUnit, _ *[]string) {
 			u.Decoder = []PodSet{{Name: "primary", Count: 1}}
@@ -381,6 +409,21 @@ func TestMeasureUnitFingerprint(t *testing.T) {
 // fixture so a source without a decoder keeps its demand contract digest.
 const engineOnlyUnitFingerprint = "b06961b5a53a96a6fde49b092f252d045b3fbfff57fa07b92a0d0fc66f02da87"
 
+func TestMeasureUnitReportsFingerprintError(t *testing.T) {
+	unit := demandUnit()
+	unit.Engine[0].Spec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+		TCPSocket: &corev1.TCPSocketAction{Port: intstr.IntOrString{Type: -1}},
+	}}
+	got, err := MeasureUnit(unit, []string{demandGPU})
+	var cause *json.MarshalerError
+	if !errors.As(err, &cause) || err.Error() != "fingerprint replica demand: "+cause.Error() {
+		t.Fatalf("expected a replica demand fingerprint error wrapping the JSON error, got %v", err)
+	}
+	if diff := cmp.Diff(UnitDemand{}, got); diff != "" {
+		t.Fatalf("partial result (-want +got):\n%s", diff)
+	}
+}
+
 func TestMeasureUnitFingerprintIsStable(t *testing.T) {
 	got, err := MeasureUnit(demandUnit(), []string{demandGPU, demandTPU})
 	if err != nil {
@@ -429,6 +472,14 @@ func TestMeasureUnitRatio(t *testing.T) {
 			return unit
 		}, units: map[v1beta1.ComponentType]int64{v1beta1.DecoderComponent: 2},
 			want: []pod{{v1beta1.DecoderComponent, "primary", 2, "8"}}, primaryUnits: 2},
+		{name: "zero multiplicity on absent engine lets decoder lead", unit: func() ReplicaUnit {
+			unit := pdUnit()
+			unit.Engine = nil
+			return unit
+		}, units: map[v1beta1.ComponentType]int64{v1beta1.EngineComponent: 0, v1beta1.DecoderComponent: 2},
+			want: []pod{{v1beta1.DecoderComponent, "primary", 2, "8"}}, primaryUnits: 2},
+		{name: "router multiplicity is ignored", unit: demandUnit, units: map[v1beta1.ComponentType]int64{v1beta1.RouterComponent: -1},
+			want: []pod{{v1beta1.EngineComponent, "primary", 1, "2"}}, primaryUnits: 1, sameAsPlain: true},
 		{name: "negative multiplicity", unit: pdUnit, units: map[v1beta1.ComponentType]int64{v1beta1.EngineComponent: -1}, wantErr: "multiplicity"},
 		{name: "zero primary multiplicity", unit: pdUnit, units: map[v1beta1.ComponentType]int64{v1beta1.EngineComponent: 0, v1beta1.DecoderComponent: 1}, wantErr: "multiplicity"},
 		{name: "unit without any component", unit: pdUnit, units: map[v1beta1.ComponentType]int64{v1beta1.EngineComponent: 0, v1beta1.DecoderComponent: 0}, wantErr: "multiplicity"},

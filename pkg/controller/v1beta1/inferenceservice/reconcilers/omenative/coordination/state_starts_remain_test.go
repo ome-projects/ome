@@ -6,6 +6,7 @@ import "testing"
 // applies per member: a roll in flight with an Instance beyond the partition
 // not yet on the target.
 func TestComponentObservation_StartsRemain(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		obs  ComponentObservation

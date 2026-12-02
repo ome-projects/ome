@@ -3,6 +3,8 @@ package holds
 import (
 	"context"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -62,6 +64,11 @@ func admissionEvidence(s types.InstanceStatus) *types.InstanceTermination {
 // The evidence keeps the moment the wait began: re-recording an
 // unchanged wait with a moving message is write-free.
 func RecordAdmissionRefusal(ctx context.Context, input types.ReconcileInput, plan types.ComponentPlan, idx int32, podName, message string) (entered bool, err error) {
+	return RecordPodWriteRefusal(ctx, input, plan, idx, podName, message, nil)
+}
+
+// RecordPodWriteRefusal also records which request an in-place update must retry.
+func RecordPodWriteRefusal(ctx context.Context, input types.ReconcileInput, plan types.ComponentPlan, idx int32, podName, message string, podWrite *metav1.Condition) (entered bool, err error) {
 	var observed types.InstanceStatus
 	if row := input.ObservedState.Instance(idx); row != nil {
 		observed = *row
@@ -72,7 +79,7 @@ func RecordAdmissionRefusal(ctx context.Context, input types.ReconcileInput, pla
 		Message: message,
 		Time:    heldSince(observed, types.RejectionReasonAdmissionUnavailable, input.Now()),
 	}
-	entered, _, err = mark(ctx, input, plan, idx, admissionHold, evidence, nil)
+	entered, _, err = markWithPodWrite(ctx, input, plan, idx, admissionHold, evidence, nil, podWrite)
 	return entered, err
 }
 

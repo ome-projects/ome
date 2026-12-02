@@ -5,6 +5,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/runtimerevision"
 )
 
 // runtimeWalk is a service whose engine renders the runtime it names and
@@ -72,6 +77,30 @@ func runText(t *testing.T, text string) string {
 	return trace
 }
 
+func TestRuntimeSchedulerIdentifiesTheRecordedAndLiveSpecs(t *testing.T) {
+	const scheduler = "example-scheduler"
+	walk := strings.Replace(recordedWalk, "autoSync: false", "autoSync: false, schedulerName: "+scheduler, 1)
+	trace := runText(t, walk)
+	hash := func(image string) string {
+		spec := &v1beta1.ServingRuntimeSpec{}
+		spec.SchedulerName = scheduler
+		for _, c := range v1beta1.RoleTypes() {
+			spec.Containers = append(spec.Containers, corev1.Container{Name: string(c), Image: image})
+		}
+		_, short, err := runtimerevision.Hash(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return short
+	}
+	recorded := func(short string) string {
+		return runtimerevision.Name(runtimerevision.KindClusterServingRuntime, "", defaultRuntimeName, short)
+	}
+	first := hash("registry.example.com/runtime:v1")
+	second := hash("registry.example.com/runtime:v2")
+	wantLines(t, trace, "recorded="+recorded(first)+" live="+second, "recorded="+recorded(second))
+}
+
 func wantLines(t *testing.T, trace string, lines ...string) {
 	t.Helper()
 	for _, want := range lines {
@@ -116,6 +145,8 @@ func TestRuntimeEditMovesTheTemplateAndNotTheServiceGeneration(t *testing.T) {
 // An edit of one piece of the runtime reaches the Component that renders
 // that piece; a piece no Component renders moves no template at all.
 func TestRuntimeEditOnOnePieceMovesOneTemplate(t *testing.T) {
+	t.Run("only the decoder probe changes", checkDecoderProbeWithUnchangedEngine)
+	t.Run("gang with a rendered environment", checkRuntimeEditBesideGang)
 	both := strings.Replace(runtimeWalk, "decoder: {replicas: 2, image: registry.example.com/decoder:v1}", "decoder: {replicas: 2}", 1)
 	engineOnly := strings.Replace(both, "replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}",
 		"replica.targetBumped[runtime]: {component: engine, image: registry.example.com/runtime:v2}", 1)
@@ -131,6 +162,93 @@ func TestRuntimeEditOnOnePieceMovesOneTemplate(t *testing.T) {
 	trace = runText(t, ownImage)
 	wantLines(t, trace, "tick=2 apply replica.targetBumped[runtime] image=registry.example.com/runtime:v2 pieces=decoder templates=[] generation=1")
 	wantNoLines(t, trace, "ir patch", "tick=3 run outcome=opened")
+}
+
+func checkRuntimeEditBesideGang(t *testing.T) {
+	const initial = `scenario: edit-one-runtime-image
+cells: [run/example-cell]
+initial:
+  service:
+    runtime: {image: example.com/runtime:v1}
+    components:
+      engine: {replicas: 2, workers: 1, env: [{name: SERVICE, value: '{{.Name}}'}]}
+      decoder: {replicas: 1}
+timeline:
+  - tick: 1
+  - tick: 2
+    events:
+`
+	const decoder = "      - replica.targetBumped[runtime]: {component: decoder, image: example.com/runtime:v2}\n"
+	const rollback = "      - member.rollback: {component: engine}\n"
+	const noEdit = "targets its current revision already"
+	wantLines(t, runText(t, initial+decoder), "pieces=decoder templates=[decoder]")
+	checkGangRefusal(t, initial+decoder+rollback, noEdit)
+
+	fixed := strings.Replace(initial, "workers: 1,", "workers: 1, image: example.com/engine:v1,", 1)
+	engine := strings.Replace(decoder, "component: decoder", "component: engine", 1)
+	wantLines(t, runText(t, fixed+engine), "pieces=engine templates=[]")
+	checkGangRefusal(t, fixed+engine+rollback, noEdit)
+
+	recorded := strings.Replace(initial, "runtime: {", "runtime: {autoSync: false, ", 1)
+	drift := strings.Replace(decoder, "replica.targetBumped[runtime]", "runtime.drifted", 1)
+	const sync = "  - tick: 3\n    events:\n      - runtime.synced[annotation]: {}\n"
+	checkGangRefusal(t, recorded+drift+sync+rollback, noEdit)
+}
+
+// The service projects the runtime environment before the replica publishes its new revision.
+func TestRuntimeEnvEditMovesTheTemplateAndNotTheServiceGeneration(t *testing.T) {
+	edit := "replica.targetBumped[runtime]: {image: registry.example.com/runtime:v1, env: [{name: TEST_REV, value: v2}]}"
+	args := strings.Replace(runtimeWalk, "replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}", edit, 1)
+	trace := runText(t, args)
+	wantLines(t, trace,
+		"tick=2 apply replica.targetBumped[runtime] image=registry.example.com/runtime:v1 pieces=all templates=[decoder engine] env=[TEST_REV:v2] generation=1",
+		"tick=2 pass cache=live generation=1",
+		"tick=2 ir patch name=svc-a-engine stage=project",
+		"tick=2 ir patch name=svc-a-decoder stage=project",
+		"tick=2 run outcome=none",
+		"tick=3 run outcome=opened",
+	)
+	wantNoLines(t, trace,
+		"parentGen=1→2",
+	)
+}
+
+// Each role inherits only the runtime variables its service leaves open.
+func TestRuntimeEnvEditOnOnePieceMovesOneTemplate(t *testing.T) {
+	both := strings.Replace(runtimeWalk, "decoder: {replicas: 2, image: registry.example.com/decoder:v1}", "decoder: {replicas: 2}", 1)
+	engineOnly := strings.Replace(both, "replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}",
+		"replica.targetBumped[runtime]: {component: engine, image: registry.example.com/runtime:v1, env: [{name: TEST_REV, value: v2}]}", 1)
+	trace := runText(t, engineOnly)
+	wantLines(t, trace,
+		"tick=2 apply replica.targetBumped[runtime] image=registry.example.com/runtime:v1 pieces=engine templates=[engine] env=[TEST_REV:v2] generation=1",
+		"tick=2 ir patch name=svc-a-engine stage=project",
+	)
+	wantNoLines(t, trace, "ir patch name=svc-a-decoder")
+
+	ownEnv := strings.Replace(runtimeWalk, "engine: {replicas: 2}", "engine: {replicas: 2, env: [{name: TEST_REV, value: service}]}", 1)
+	ownEnv = strings.Replace(ownEnv, "replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}",
+		"replica.targetBumped[runtime]: {image: registry.example.com/runtime:v1, env: [{name: TEST_REV, value: v2}]}", 1)
+	trace = runText(t, ownEnv)
+	wantLines(t, trace,
+		"tick=2 apply replica.targetBumped[runtime] image=registry.example.com/runtime:v1 pieces=all templates=[decoder] env=[TEST_REV:v2] generation=1",
+		"tick=3 run outcome=opened",
+	)
+	wantNoLines(t, trace, "ir patch name=svc-a-engine")
+}
+
+// Writing the same image and environment leaves the runtime unchanged.
+func TestRuntimeEnvEditThatChangesNoTemplateIsAResync(t *testing.T) {
+	same := strings.Replace(runtimeWalk, "runtime: {image: registry.example.com/runtime:v1}",
+		"runtime: {image: registry.example.com/runtime:v1, env: [{name: TEST_REV, value: v1}]}", 1)
+	same = strings.Replace(same, "replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}",
+		"replica.targetBumped[runtime]: {image: registry.example.com/runtime:v1, env: [{name: TEST_REV, value: v1}]}", 1)
+	s, err := Parse([]byte(same), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(context.Background(), s, Options{}); err == nil || !strings.Contains(err.Error(), "an edit that changes no template is a resync") {
+		t.Fatalf("error = %v, want one refusing the edit as a resync", err)
+	}
 }
 
 // While the live runtime differs from the recorded revision a service
@@ -210,6 +328,12 @@ func TestRuntimeEventsRefuseWhatTheyCannotMean(t *testing.T) {
 		"a refusal with no reason": {
 			text: strings.Replace(runtimeWalk, edit, "runtime.editRefused: {image: registry.example.com/runtime:v2}", 1),
 			want: "needs the reason",
+		},
+		"the service supplies the edited variable": {
+			text: strings.Replace(strings.Replace(runtimeWalk, "engine: {replicas: 2}",
+				"engine: {replicas: 2, env: [{name: LOCAL, value: own}]}", 1), edit,
+				"replica.targetBumped[runtime]: {component: engine, env: [{name: LOCAL, value: shared}]}", 1),
+			want: "an edit that changes no template is a resync",
 		},
 		"a protocol on a runtime edit": {
 			text: strings.Replace(runtimeWalk, edit, "replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2, protocol: nixl}", 1),
@@ -340,4 +464,25 @@ func firstValue(have, field, key string) string {
 		return have
 	}
 	return strings.TrimPrefix(field, key)
+}
+
+func checkDecoderProbeWithUnchangedEngine(t *testing.T) {
+	t.Helper()
+	const edit = `  - tick: 2
+    events:
+      - spec.templateAnnotations:
+          annotations: {engine: {release: same}}
+          readinessProbes: {decoder: {exec: {command: ['true']}}}
+`
+	seed := strings.Replace(runtimeGang, "restartPolicy: None}", "restartPolicy: None, annotations: {release: same}, env: [{name: SERVICE, value: '{{.Name}}'}]}\n      decoder: {replicas: 1}", 1)
+	views := recreateViews(t, seed+edit+"  - tick: 3\n")
+	for _, c := range []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent} {
+		before := views[0].Replicas[c]
+		after := views[2].Replicas[c]
+		changed := before.Status.UpdateRevision != after.Status.UpdateRevision
+		if changed != (c == v1beta1.DecoderComponent) {
+			t.Errorf("the decoder probe changed the %s revision from %s to %s", c, before.Status.UpdateRevision, after.Status.UpdateRevision)
+		}
+	}
+	checkGangRefusal(t, seed+edit+"      - member.rollback: {component: engine}\n", "targets its current revision already")
 }

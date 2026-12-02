@@ -213,7 +213,7 @@ func ratioDrainFeasible(groupIdx int, m ratioMember, members []ratioMember, tole
 	if m.replicas == 1 {
 		return fmt.Errorf("spec.rollout.groups[%d]: the %s rolls drain-first (%s) in a maintainRatio group with a single replica, so its only drain leaves it with nothing serving, which the ratio check refuses, and the rollout would park for good; %s (%s)",
 			groupIdx, m.component, m.drainFirst,
-			waysOut(fmt.Sprintf("give the %s the SurgeThenDrain update strategy", m.component), fmt.Sprintf("add %s replicas", m.component), batchStepWayOut(members)),
+			waysOut(fmt.Sprintf("give the %s the SurgeThenDrain update strategy", m.component), moreReplicas(m, tolerancePercent), batchStepWayOut(members)),
 			ReasonRatioDrainInfeasible)
 	}
 	band := 2 * float64(tolerancePercent) / 100.0
@@ -231,10 +231,18 @@ func ratioDrainFeasible(groupIdx int, m ratioMember, members []ratioMember, tole
 			m.component, m.unit, m.component, projected, p.component, p.replicas, offPoints,
 			2*tolerancePercent, tolerancePercent,
 			waysOut(fmt.Sprintf("widen maintainRatio.tolerance to at least %d", ratioToleranceNeeded(m.replicas, p.replicas, projected, p.replicas)),
-				fmt.Sprintf("give the %s the SurgeThenDrain update strategy", m.component), fmt.Sprintf("add %s replicas", m.component), batchStepWayOut(members)),
+				fmt.Sprintf("give the %s the SurgeThenDrain update strategy", m.component), moreReplicas(m, tolerancePercent), batchStepWayOut(members)),
 			ReasonRatioDrainInfeasible)
 	}
 	return nil
+}
+
+// Adding replicas can make a drain fit only when the tolerance allows the ratio to change.
+func moreReplicas(m ratioMember, tolerancePercent int32) string {
+	if tolerancePercent <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("add %s replicas", m.component)
 }
 
 // ratioWithinBand is the runtime ratio check's pairwise test on one pair:
@@ -287,12 +295,8 @@ func ratioToleranceNeeded(origA, origB, projA, projB int32) int32 {
 	return 100
 }
 
-// componentReplicaBasis is the replica count the rollout sizes a Component
-// at: minReplicas when set and positive, else maxReplicas when set, else the
-// count the reconciler projects for a Component that sets neither. That
-// projection fills an unset minReplicas from the configured default before
-// it reads the field, and reads a still-unset or non-positive field as the
-// API default of one. Zero only for a Component the spec does not declare.
+// A declared role with no bounds runs the replica API's implicit single instance.
+// A role the service does not declare contributes no instances to the ratio.
 func componentReplicaBasis(spec *v1beta1.InferenceServiceSpec, c v1beta1.ComponentType, defaultMinReplicas *int) int32 {
 	role := declaredRoles(spec).find(c)
 	if role == nil {
@@ -308,7 +312,7 @@ func componentReplicaBasis(spec *v1beta1.InferenceServiceSpec, c v1beta1.Compone
 	if defaultMinReplicas != nil && *defaultMinReplicas > 0 {
 		return int32(*defaultMinReplicas)
 	}
-	return int32(constants.DefaultMinReplicas)
+	return constants.InferenceReplicaCountWhenUnset
 }
 
 // surgeStrategy reports whether the strategy brings new pods up before any

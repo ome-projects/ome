@@ -2,10 +2,12 @@ package runtimeselector
 
 import (
 	"context"
+	"maps"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/runtimeinheritance"
 )
 
 // Runtime kind names accepted by GetRuntime's kind argument. They mirror
@@ -78,16 +80,41 @@ type RuntimeCollection struct {
 	ClusterRuntimes   []v1beta1.ClusterServingRuntime
 }
 
-// forEach invokes fn for every runtime in the collection, namespace-scoped
-// first then cluster-scoped. isCluster reports the scope of the current item.
-func (c *RuntimeCollection) forEach(fn func(name string, spec *v1beta1.ServingRuntimeSpec, isCluster bool)) {
+type catalogParents map[string]*runtimeinheritance.RuntimeRef
+
+func (p catalogParents) fetch(_ context.Context, name string) (*runtimeinheritance.RuntimeRef, error) {
+	if ref := p[name]; ref != nil {
+		return ref, nil
+	}
+	return nil, runtimeinheritance.ErrParentNotFound
+}
+
+// forEach resolves parents from the two lists used to rank the candidates.
+// Namespaced candidates see local parents first. Cluster candidates see only cluster parents.
+func (c *RuntimeCollection) forEach(ctx context.Context, depth int, visit func(string, *v1beta1.ServingRuntimeSpec, bool, error)) {
+	cluster := make(catalogParents, len(c.ClusterRuntimes))
+	for i := range c.ClusterRuntimes {
+		ref := runtimeinheritance.ClusterRuntimeRef(&c.ClusterRuntimes[i])
+		cluster[ref.Name] = ref
+	}
+	local := maps.Clone(cluster)
 	for i := range c.NamespaceRuntimes {
-		rt := &c.NamespaceRuntimes[i]
-		fn(rt.Name, &rt.Spec, false)
+		ref := runtimeinheritance.NamespacedRuntimeRef(&c.NamespaceRuntimes[i])
+		local[ref.Name] = ref
+	}
+	resolve := func(ref *runtimeinheritance.RuntimeRef, parents catalogParents, isCluster bool) {
+		if ref.ParentName == "" {
+			visit(ref.Name, ref.Spec, isCluster, nil)
+			return
+		}
+		spec, _, err := runtimeinheritance.Resolve(ctx, ref, parents.fetch, depth)
+		visit(ref.Name, spec, isCluster, err)
+	}
+	for i := range c.NamespaceRuntimes {
+		resolve(local[c.NamespaceRuntimes[i].Name], local, false)
 	}
 	for i := range c.ClusterRuntimes {
-		rt := &c.ClusterRuntimes[i]
-		fn(rt.Name, &rt.Spec, true)
+		resolve(cluster[c.ClusterRuntimes[i].Name], cluster, true)
 	}
 }
 
@@ -149,6 +176,9 @@ type Config struct {
 	// format matches outweigh framework matches at equal priority.
 	ModelFormatWeight    int64
 	ModelFrameworkWeight int64
+
+	// InheritMaxDepth limits the length of a runtime's inheritance chain.
+	InheritMaxDepth int
 
 	// ModelCacheProvider is the cluster-configured cache provider name; only
 	// runtimes whose formats list this provider are eligible for sharded

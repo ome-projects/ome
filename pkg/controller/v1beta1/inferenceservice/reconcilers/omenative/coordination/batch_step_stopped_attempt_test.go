@@ -7,23 +7,10 @@ import (
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
-// TestEvaluateUpdateGate_AStoppedAttemptIsEndedOnlyWhileItsRecordStands:
-// the escalation stops a recreate or in-place attempt whose pod set still
-// runs and keeps it on the row at the step it records for that, and the
-// failure counts on the side's retry record. The batch step reads such an attempt as
-// every other ended attempt: settled for its peers while a record for the
-// target stands (Backoff, RetryInProgress or Held), and still to start
-// once the record is gone, as the operator's release of a Held record or a
-// promote on the same side that pruned it leaves it. With no record the
-// side's next pass starts the attempt again at once, so a peer keeps
-// waiting on the batch with the Instance and its last failure named, and
-// the side's own next start, that attempt, asks as the batch it belongs to
-// and is admitted. The pictures: 6 prefill at 3 beside 2 decode at 1 under
-// RecreatePod and as in-place gangs, and 12 prefill beside 8 decode at 10
-// percent with the decoder named to move first, before and after the
-// release. A surge attempt is never stopped this way, since its operation
-// is cleared instead, so no surging picture is asked.
+// A stopped update can keep its pods while the retry schedule waits. A fresh
+// start on the other side still needs this instance to reach the new version.
 func TestEvaluateUpdateGate_AStoppedAttemptIsEndedOnlyWhileItsRecordStands(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	for _, tc := range stoppedAttemptCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,12 +90,14 @@ func stoppedAttemptCases() []stoppedAttemptCase {
 	}
 	return []stoppedAttemptCase{
 		{
-			name: "the record stands in backoff: the stopped prefill attempt settles its batch and the decoder goes on", group: "3",
+			name: "the decoder waits for the stopped prefill to retry", group: "3",
 			engine: six(batchMemberFixture{promoted: 2, stopped: 1, backoff: 1}), decoder: two(batchMemberFixture{promoted: 1}), comp: dec, mechanism: workloadtypes.UpdateStrategyRecreatePod,
+			wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed)",
 		},
 		{
-			name: "the record is Held and no side is named: the stopped prefill attempt settles its batch as before", group: "3",
+			name: "the decoder waits for the held prefill", group: "3",
 			engine: six(batchMemberFixture{promoted: 2, stopped: 1, held: 3}), decoder: two(batchMemberFixture{promoted: 1}), comp: dec, mechanism: workloadtypes.UpdateStrategyRecreatePod,
+			wantGate: v1beta1.RolloutHoldGateHeld, wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed). The engine is held (update to svc-engine-target held after 3 failed attempt(s): the image cannot be pulled). Deploy a corrected revision. To retry this revision, fix the cause and set ome.io/release-held-revision=svc-engine-target on the engine InferenceReplica.",
 		},
 		{
 			name: "the record gone after a promote pruned it: the decoder's second batch waits on the stopped Instance by name", group: "3",
@@ -125,8 +114,9 @@ func stoppedAttemptCases() []stoppedAttemptCase {
 			wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving; engine Instance 2 ImagePullBackOff, starts again)",
 		},
 		{
-			name: "an in-place gang stopped over its serving pods, the record in backoff: the decoder goes on", group: "3",
+			name: "the decoder waits for the stopped prefill gang to retry", group: "3",
 			engine: sixGangs(batchMemberFixture{promoted: 2, parked: 1, backoff: 1}), decoder: twoGangs(batchMemberFixture{promoted: 1}), comp: dec, mechanism: workloadtypes.UpdateStrategyRecreatePod,
+			wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed)",
 		},
 		{
 			name:   "the decoder named first, its stopped attempt under a Held record: the prefill's first start reads Held",

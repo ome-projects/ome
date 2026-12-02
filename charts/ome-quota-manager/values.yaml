@@ -242,6 +242,22 @@ quotaManager:
     # its own and they will fight. Empty uses the component name.
     fieldManager: ""
 
+    # admissionChecks are the Kueue AdmissionChecks every rendered ClusterQueue
+    # lists. Kueue admits a workload on the queue only once each listed check
+    # answers Ready, so a check whose controller is not running holds every
+    # workload on every queue. Each entry is {name, onFlavors}: onFlavors limits
+    # the check to workloads assigned one of those ResourceFlavors, and an
+    # entry without it runs the check for every workload. At most 8 entries,
+    # since a Kueue Workload holds at most 8 check states.
+    #
+    # Empty lists no check, and the applied ClusterQueues carry no admission
+    # check strategy. Changing this needs a restart of this Deployment.
+    # Example:
+    #   admissionChecks:
+    #   - name: tpu-slices
+    #     onFlavors: [tpu-flavor]
+    admissionChecks: []
+
   # The cluster's DNS domain ("cluster.local" on most clusters). The webhook
   # serving certificate covers the fully qualified
   # <service>.<namespace>.svc.<clusterDomain> name under both certificate

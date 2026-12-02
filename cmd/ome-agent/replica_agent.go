@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/ome/pkg/afero"
 	"sigs.k8s.io/ome/pkg/logging"
 	"sigs.k8s.io/ome/pkg/ociobjectstore"
+	"sigs.k8s.io/ome/pkg/utils/storage"
 )
 
 // The replica command's storage providers: the source and target object stores
@@ -95,4 +96,9 @@ func provideTargetPVCFileSystem(v *viper.Viper) *afero.OsFs {
 		return nil
 	}
 	return afero.NewOsFs().(*afero.OsFs)
+}
+
+func replicaNeedsHub(v *viper.Viper) bool {
+	source, err := storage.GetStorageType(v.GetString("source.storage_uri"))
+	return err == nil && source == storage.StorageTypeHuggingFace
 }

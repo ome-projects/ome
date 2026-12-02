@@ -219,6 +219,60 @@ func TestExplainListsIncompatibleRuntimeWithReason(t *testing.T) {
 	assert.Equal(t, "Yes", accepted[2])
 }
 
+// The operator's selector grades a runtime merged with its inherit-from chain
+// and skips one whose chain does not resolve. Explain shows the same verdicts,
+// and names the chain as the cause without printing the annotation's value.
+func TestExplainGradesRuntimesMergedWithTheirInheritFromChain(t *testing.T) {
+	format := "safetensors"
+	model := &v1beta1.ClusterBaseModel{
+		ObjectMeta: metav1.ObjectMeta{Name: "llama-70b"},
+		Spec:       v1beta1.BaseModelSpec{ModelFormat: v1beta1.ModelFormat{Name: format}},
+	}
+	base := namespacedRuntime("team-a", "srt-base", format)
+	child := withRuntimeParent(v1beta1.ServingRuntime{
+		ObjectMeta: metav1.ObjectMeta{Name: "srt-child", Namespace: "team-a"},
+	}, "srt-base")
+	off := namespacedRuntime("team-a", "srt-off", format)
+	off.Spec.Disabled = ptr(true)
+	offChild := withRuntimeParent(namespacedRuntime("team-a", "srt-off-kid", format), "srt-off")
+	orphan := withRuntimeParent(namespacedRuntime("team-a", "srt-orphan", format), "private-missing-parent")
+	loopA := withRuntimeParent(namespacedRuntime("team-a", "srt-loop-a", format), "srt-loop-b")
+	loopB := withRuntimeParent(namespacedRuntime("team-a", "srt-loop-b", format), "srt-loop-a")
+	// srt-base, srt-child and four more make a chain of six: one more than the CLI checks.
+	objects := []ctrlclient.Object{model, &base, &child, &off, &offChild, &orphan, &loopA, &loopB}
+	for _, link := range [][2]string{
+		{"srt-deep-3", "srt-child"}, {"srt-deep-4", "srt-deep-3"},
+		{"srt-deep-5", "srt-deep-4"}, {"srt-deep-6", "srt-deep-5"},
+	} {
+		deep := withRuntimeParent(namespacedRuntime("team-a", link[0], format), link[1])
+		objects = append(objects, &deep)
+	}
+	ctrl := ctrlfake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(objects...).Build()
+	f := factory.Static{
+		OME:     omefake.NewSimpleClientset(model),
+		Runtime: withRuntimeListMetadata(ctrl),
+		NS:      "team-a",
+	}
+	out, err := execute(t, f, "explain", "--model", "llama-70b")
+	require.NoError(t, err)
+
+	assert.Equal(t, "Yes", row(t, out, "srt-base")[2])
+	assert.Equal(t, "Yes", row(t, out, "srt-child")[2], "srt-child takes its only format from its parent")
+	assert.Equal(t, "Yes", row(t, out, "srt-deep-5")[2], "a chain of five runtimes is within the limit")
+	// The table wraps a long reason over the lines below its row.
+	flat := strings.Join(strings.Fields(out), " ")
+	for name, reason := range map[string]string{
+		"srt-off-kid": "runtime is disabled",
+		"srt-orphan":  "inherit-from parent does not exist, so automatic selection skips it",
+		"srt-loop-a":  "inherit-from chain is a cycle, so automatic selection skips it",
+		"srt-loop-b":  "inherit-from chain is a cycle, so automatic selection skips it",
+		"srt-deep-6":  "inherit-from chain is longer than 5 runtimes, so automatic selection skips it",
+	} {
+		assert.Contains(t, flat, name+" Namespaced No - - "+reason, "output:\n%s", out)
+	}
+	assert.NotContains(t, out, "private-missing-parent")
+}
+
 // TestExplainPrefersNamespacedBaseModel exercises resolveTarget's precedence:
 // a namespaced BaseModel must win over a ClusterBaseModel of the same name.
 func TestExplainPrefersNamespacedBaseModel(t *testing.T) {

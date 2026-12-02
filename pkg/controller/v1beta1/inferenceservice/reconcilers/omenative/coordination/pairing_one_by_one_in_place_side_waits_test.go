@@ -41,6 +41,7 @@ import (
 // may leave. A side named first is ordered by the batch step, and that
 // reading does not move.
 func TestPairingGates_SecondChangeOnOneByOneWithNoSideNamedFirst_PrefillWaitsForTheDecoderToSurge(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	inPlace, surge := v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategySurgeThenDrain
 	patch, surgeStart := workloadtypes.UpdateStrategyInPlaceIfPossible, workloadtypes.UpdateStrategySurgeThenDrain
@@ -181,6 +182,7 @@ func TestPairingGates_SecondChangeOnOneByOneWithNoSideNamedFirst_PrefillWaitsFor
 // that both take their pod out of rotation at once have no such order:
 // either side's first move is admitted, as before.
 func TestPairingGates_OneByOneWithNoSideNamedFirst_TheSideThatKeepsItsPodMovesFirst(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	isvc := pairingISVC("pair-v2")
 	noSideFirst := GroupDefaults{}

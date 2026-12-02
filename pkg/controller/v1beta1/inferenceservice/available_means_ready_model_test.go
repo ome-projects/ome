@@ -183,6 +183,8 @@ type availableWorld struct {
 	// took no serving Instance out of a side still rolling while the
 	// cluster kept one of its Instances from serving.
 	listedShort, insideWindow, waitedBeside int
+	// A routed leader can still serve while its moved worker is on a stopped node.
+	waitedBesideStoppedWorker bool
 }
 
 // availableState is the model's bookkeeping a snapshot carries.
@@ -924,6 +926,17 @@ func (a *availableWorld) unreadyPastGrace(side *availableSide) int32 {
 	return n
 }
 
+func (side *availableSide) hasStoppedMovedWorker() bool {
+	for idx := range side.serving {
+		for _, pod := range side.byIdx[idx] {
+			if pod.moved && !pod.routed && pod.stopped && !pod.ready && !pod.deleting {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // readTaken holds the controllers to the budget when they take a serving
 // Instance out. Under a drain-first strategy the Instances that serve
 // stay within the budget of the count, whoever took the others down, with
@@ -944,6 +957,7 @@ func (a *availableWorld) readTaken(c v1beta1.ComponentType, now *availableSide) 
 		if a.brokenByTheCluster(now) > 0 {
 			a.waitedBeside++
 		}
+		a.waitedBesideStoppedWorker = a.waitedBesideStoppedWorker || now.hasStoppedMovedWorker()
 		return
 	}
 	budget := a.budgetOf(count)
@@ -1414,14 +1428,10 @@ var knownAvailableClasses = map[string]string{
 	"roll-goes-on-beside-an-instance-unready-past-the-grace":                 availableKnownUnreadyPastTheGrace,
 	"roll-goes-on-beside-a-gang-whose-worker-is-unready-past-the-grace":      availableKnownUnreadyPastTheGrace + "; a gang with such a worker still takes traffic through its leader, and the roll takes the next gang out beside it",
 	"roll-waits-beside-an-unready-pod":                                       "a roll in a group counts every Instance that does not serve against the group's budget, whatever took it down, and an in-place attempt on a pod that never passes its probe again stays open until its deadline; the roll waits, and the hold or the open attempt names the Instance",
-	"roll-takes-a-serving-instance-out-past-the-budget":                      availableKnownMovedPodOnAStoppedNode,
-	"roll-takes-a-gang-out-beside-a-moved-gang-short-of-a-worker":            availableKnownMovedPodOnAStoppedNode,
 	"roll-takes-a-gang-out-beside-a-gang-it-has-not-moved-short-of-a-worker": availableKnownUnmovedGangShortOfAWorker,
 	"replica-reads-every-instance-ready-while-one-serves-nothing":            availableKnownReadyCountsStaleContainers,
 	"replica-reads-ready-below-its-serving-minimum":                          availableKnownReadyCountsStaleContainers,
 }
-
-const availableKnownMovedPodOnAStoppedNode = "the roll's own budget reads an Instance it already moved by its containers' readiness and the serving gate (ops.RolledInstanceNotServing over query.PodSetFullyServing), which a stopped kubelet leaves at their last values, so the Instance holds no slot while Ready is False on its pod, and the roll takes the next serving Instance out; an Instance the roll has not moved is read by its pod's Ready condition and holds its slot (held by TestAvailableMeansReady_ANodeStopsUnderAPodTheRollAlreadyMoved)"
 
 const availableKnownUnmovedGangShortOfAWorker = "the roll's own budget reads an Instance it has not moved by its routed pod alone (ops.InstanceNotServingOutsideRoll), so a gang that serves through its leader holds no slot however its workers stand, and the roll takes the next gang out beside it until, after the pod grace, it starts on that gang itself; a rollout group does not stop it, since with no side named first both sides start each batch together; this model leaves open whether such a gang should hold a slot (held by TestAvailableMeansReady_AGangShortOfAWorkerHoldsNoSlotBeforeTheRollMovesIt)"
 
@@ -1680,18 +1690,8 @@ func TestAvailableMeansReady_ARollTakesNoServingPodOutBesideOneWhoseProbeFails(t
 	})
 }
 
-// TestAvailableMeansReady_ANodeStopsUnderAPodTheRollAlreadyMoved: 12 prefill
-// and 8 decode pods under RecreatePod, one decode pod allowed down. The
-// roll has moved one decode pod onto version 2 when the kubelet under it
-// stops. The node lifecycle controller sets Ready to False on the pod and
-// leaves its containers' readiness and the serving gate as they were. The
-// roll reads the moved Instance by those two, so it holds no slot, and the
-// roll takes the next serving pod out: 6 of 8 decode pods serve against a
-// budget of one. The same stop under a pod the roll has not moved holds
-// the slot, and the roll waits. On 4 decode gangs of one leader and one
-// worker, one gang allowed down, the kubelet stops under the worker of a
-// gang the roll has moved, and the roll takes the next gang out beside
-// it: 2 of 4 gangs are whole.
+// A moved decoder whose node stops holds the one allowed outage. A gang counts as down
+// when its worker loses Ready, even while its leader still serves.
 func TestAvailableMeansReady_ANodeStopsUnderAPodTheRollAlreadyMoved(t *testing.T) {
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	t.Run("single_pods", func(t *testing.T) {
@@ -1700,8 +1700,9 @@ func TestAvailableMeansReady_ANodeStopsUnderAPodTheRollAlreadyMoved(t *testing.T
 		a.runAt(t, snaps, availableProbe{kind: availableKubeletStopsUnderOnePod, moment: atRotating, target: availableDecodeOld})
 		a.failOnClass(t, "roll-takes-a-serving-instance-out-past-the-budget", "the roll took a serving pod out beside a pod it has not moved whose kubelet stopped")
 		a.runAt(t, snaps, availableProbe{kind: availableKubeletStopsUnderOnePod, moment: atRotating, target: availableDecodeNew})
-		if a.classes["roll-takes-a-serving-instance-out-past-the-budget"] == 0 {
-			t.Fatalf("the picture moved: the roll took no serving pod out beside the moved pod whose kubelet stopped\n%s", strings.Join(a.trace, "\n"))
+		a.failOnClass(t, "roll-takes-a-serving-instance-out-past-the-budget", "the roll took a serving pod out beside a pod it had moved whose kubelet stopped")
+		if a.waitedBeside == 0 {
+			t.Fatalf("the picture moved: no pass left the rolling side alone while the kubelet under a pod of it was stopped")
 		}
 		if got := a.classes["complete"]; got != 2 {
 			t.Fatalf("%d of 2 rolls ended complete: %v", got, a.classes)
@@ -1711,8 +1712,9 @@ func TestAvailableMeansReady_ANodeStopsUnderAPodTheRollAlreadyMoved(t *testing.T
 		t.Parallel()
 		a, snaps := availableLockWorld(t, availableConfigOf(4, 4, 2, recreate, recreate, false, 0))
 		a.runAt(t, snaps, availableProbe{kind: availableKubeletStopsUnderOnePod, moment: atRotating, target: availableDecodeWorkerNew})
-		if a.classes["roll-takes-a-gang-out-beside-a-moved-gang-short-of-a-worker"] == 0 {
-			t.Fatalf("the picture moved: the roll took no gang out beside the moved gang whose worker's kubelet stopped\n%s", strings.Join(a.trace, "\n"))
+		a.failOnClass(t, "roll-takes-a-gang-out-beside-a-moved-gang-short-of-a-worker", "the roll took a gang out beside a gang it had moved whose worker's kubelet stopped")
+		if !a.waitedBesideStoppedWorker {
+			t.Fatalf("the picture moved: no pass left the rolling side alone while the kubelet under a worker of a moved gang was stopped")
 		}
 		if got := a.classes["complete"]; got != 1 {
 			t.Fatalf("%d of 1 roll ended complete: %v", got, a.classes)

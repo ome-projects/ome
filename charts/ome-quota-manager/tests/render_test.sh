@@ -236,6 +236,35 @@ if grep -Fq 'resources: ["acceleratorquotas/finalizers"]' <<<"${materializing}";
   fail "granted the finalizers subresource, which governs blockOwnerDeletion and is not what a finalizer needs"
 fi
 
+# Each materialize.admissionChecks entry becomes one --cluster-queue-admission-check
+# arg, so every ClusterQueue the manager writes lists that check. onFlavors limits
+# a check to those ResourceFlavors.
+checks="$(render --set quotaManager.mode=workload \
+  --set 'quotaManager.materialize.enrolledNamespaces={ml-serving}' \
+  --set 'quotaManager.materialize.admissionChecks[0].name=slice-check' \
+  --set 'quotaManager.materialize.admissionChecks[0].onFlavors={tpu-a,tpu-b}' \
+  --set 'quotaManager.materialize.admissionChecks[1].name=other-check')"
+grep -Fq -- '"--cluster-queue-admission-check=slice-check=tpu-a,tpu-b"' <<<"${checks}" ||
+  fail "an admission check with flavors did not render as name=flavors"
+grep -Fq -- '"--cluster-queue-admission-check=other-check"' <<<"${checks}" ||
+  fail "an admission check without flavors did not render as a bare name"
+[[ "$(grep -c -- '--cluster-queue-admission-check=' <<<"${checks}")" -eq 2 ]] ||
+  fail "two admission checks did not render exactly two args"
+if grep -Fq -- '--cluster-queue-admission-check' <<<"${materializing}"; then
+  fail "an empty admission check list still rendered an arg"
+fi
+# The checks ride on materialization: with it off no ClusterQueue is written.
+unmaterialized="$(render --set quotaManager.mode=workload \
+  --set 'quotaManager.materialize.admissionChecks[0].name=slice-check')"
+if grep -Fq -- '--cluster-queue-admission-check' <<<"${unmaterialized}"; then
+  fail "an admission check rendered without materialization"
+fi
+if render --set quotaManager.mode=workload \
+  --set 'quotaManager.materialize.enrolledNamespaces={ml-serving}' \
+  --set 'quotaManager.materialize.admissionChecks[0].onFlavors={tpu-a}' >/dev/null 2>&1; then
+  fail "an admission check without a name rendered instead of failing"
+fi
+
 # No enrolled namespace is the default, and it must render no materialization at
 # all rather than a queue that selects nothing.
 for unwanted in 'resources: ["cohorts", "clusterqueues", "localqueues"]' '--cover-resources' \

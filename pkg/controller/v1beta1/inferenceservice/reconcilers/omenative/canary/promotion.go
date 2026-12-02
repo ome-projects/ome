@@ -165,6 +165,91 @@ func shouldAdvanceAuto(cs *v1beta1.CanaryStatus, step v1beta1.RolloutGroupStep, 
 	return !now.Before(laterOf(cs.StepEnteredTime.Time, restartedAt).Add(step.Pause.Duration.Duration))
 }
 
+// A timed step needs its requested number of serving instances on each member.
+func missingTimedTarget(in ReconcileInputs, step v1beta1.RolloutGroupStep) bool {
+	if readyCanaryCapacity(in) < stepStagedCount(step, in.DesiredReplicas) {
+		return true
+	}
+	for _, member := range in.Secondaries {
+		if member.retargeted() && member.ReadyCanaryCapacity < stepStagedCount(step, member.DesiredReplicas) {
+			return true
+		}
+	}
+	return false
+}
+
+func timedPodCheck(in *ReconcileInputs, cs *v1beta1.CanaryStatus, step v1beta1.RolloutGroupStep) bool {
+	return in.LiveCanaryState != nil && step.Pause != nil && step.Pause.Duration != nil &&
+		!stepIsAnalysis(step) && !shouldAdvanceManual(in.ISVC, cs)
+}
+
+func readTimedPods(ctx context.Context, in *ReconcileInputs, cs *v1beta1.CanaryStatus) error {
+	if err := in.LiveCanaryState(ctx, in); err != nil {
+		return fmt.Errorf("could not read pods before advancing canary step %d. OME will retry (%w)", cs.CurrentStep, err)
+	}
+	return nil
+}
+
+// A timed final step uses one pod read for traffic, the capacity timeout and the release of the stable instances.
+func observeTimedDrain(ctx context.Context, in *ReconcileInputs, cs *v1beta1.CanaryStatus, plan *v1beta1.GroupCanary) (bool, error) {
+	if int(cs.CurrentStep) != len(plan.Steps)-1 || cs.ObservedTrafficWeight != 100 || in.Crash != nil ||
+		in.AdoptedRun || cs.PreStepHold {
+		return false, nil
+	}
+	step := plan.Steps[cs.CurrentStep]
+	if !timedPodCheck(in, cs, step) {
+		return false, nil
+	}
+	short := !in.SecondaryCapacityReady || missingTimedTarget(*in, step)
+	checkRecovery := cs.CapacityWaitSince != nil && !short
+	checkTraffic := drainTrafficNeedsPods(*in, cs, short)
+	opening := in.ISVC.Status.Components[in.Component].RolloutPhase != v1beta1.RolloutPhasePromoting
+	checkTimer := (opening || (!short && drainElapsed(cs, plan, in.Now))) && shouldAdvanceAuto(cs, step, in.CanaryRestartedAt, in.Now)
+	if !checkRecovery && !checkTraffic && !checkTimer {
+		return false, nil
+	}
+	if err := readTimedPods(ctx, in, cs); err != nil {
+		return false, err
+	}
+	in.LiveCanaryState = nil
+	return missingTimedTarget(*in, step), nil
+}
+
+// Check the pods when the replica and pod cache disagree about a loss, or traffic could return to the new version.
+func drainTrafficNeedsPods(in ReconcileInputs, cs *v1beta1.CanaryStatus, short bool) bool {
+	if !canaryPathServes(in) {
+		return !short
+	}
+	if short && cs.CapacityWaitSince == nil {
+		return true
+	}
+	for _, side := range unitSides(in, in.CanaryRevisionHash, in.StableRevisionHash) {
+		if side.target != "" && side.target != side.stable && !namesAlone(in.ISVC, side.component, side.target) {
+			return true
+		}
+	}
+	return false
+}
+
+// The traffic split and the decision to advance must use the same pods.
+func confirmTimedAdvance(ctx context.Context, in *ReconcileInputs, cs *v1beta1.CanaryStatus, step v1beta1.RolloutGroupStep, partition int32, requireCapacity bool) (*Result, bool, error) {
+	if !timedPodCheck(in, cs, step) {
+		return nil, false, nil
+	}
+	if err := readTimedPods(ctx, in, cs); err != nil {
+		return nil, false, err
+	}
+	if in.Crash != nil {
+		return parkOnCrash(*in, cs), true, nil
+	}
+	holdGroupTraffic(*in)
+	if (requireCapacity && missingTimedTarget(*in, step)) || !shouldAdvanceAuto(cs, step, in.CanaryRestartedAt, in.Now) {
+		setPhase(in.ISVC, in.Component, v1beta1.RolloutPhasePaused)
+		return (&Result{Active: true, Partition: partition}).wake(stepWake(*in, step)), true, nil
+	}
+	return nil, false, nil
+}
+
 // stepDecision is the verdict for whether a gated step may move. Manual and Auto
 // produce only decHold/decAdvance; Analysis — the only policy that can retreat
 // without an operator — can also produce decRollback or decFailed.
@@ -346,6 +431,10 @@ func consumeSample(in ReconcileInputs, cs *v1beta1.CanaryStatus, step v1beta1.Ro
 		return decHold
 	}
 	res := unitResult(in.Component, samples)
+	// Keep a passing sample available for the first pass that can advance this step.
+	if in.AdoptedRun && res.Outcome == analysis.Pass {
+		return decHold
+	}
 	cs.LastEvaluationTime = &metav1.Time{Time: at}
 	cs.MetricResults = toStatusMetricResults(res.Metrics, at)
 	dec := decHold
@@ -366,7 +455,7 @@ func consumeSample(in ReconcileInputs, cs *v1beta1.CanaryStatus, step v1beta1.Ro
 			dec = decAdvance
 		}
 	default: // analysis.Inconclusive
-		timeout := resolveReadyTimeout(in, effectiveCanaryPlan(in))
+		timeout := ReadyTimeout(in.ISVC, effectiveCanaryPlan(in), in.DefaultReadyTimeout)
 		if a.OnInconclusive != nil && *a.OnInconclusive == v1beta1.OnInconclusiveRollback {
 			dec = decRollback
 			cause = fmt.Sprintf("the sample could not be read and onInconclusive is %s", *a.OnInconclusive)
@@ -493,6 +582,7 @@ func advanceStep(in ReconcileInputs, take func(string)) {
 	cs.CurrentStep++
 	cs.StepEnteredTime = &metav1.Time{Time: in.Now}
 	cs.CapacityWaitSince = nil
+	cs.StepHold = nil
 	// The next step is staging until its own gate is met. Projecting Pending
 	// here is what tells a later capacity loss apart from the step's initial
 	// wait: a split that served and then dipped keeps its phase, a step that

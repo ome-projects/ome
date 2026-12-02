@@ -19,6 +19,7 @@ import (
 // gate about a start of it. The pass writes the group Surging with
 // surgeHeldByRatio off and records no RatioSkewRejected.
 func TestReconcile_AMemberThatKeepsItsTemplateIsNeverHeldByTheRatio(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	for _, tc := range []struct {

@@ -1,7 +1,9 @@
 package kueue
 
 import (
+	"encoding/json"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -778,5 +780,73 @@ func TestRenderZeroShare(t *testing.T) {
 	}
 	if got.BorrowingLimit == nil || !got.BorrowingLimit.IsZero() {
 		t.Errorf("borrowingLimit = %v, want 0", got.BorrowingLimit)
+	}
+}
+
+// Every ClusterQueue lists the configured admission checks, in the order
+// configured, so Kueue holds each workload until every check answers Ready.
+func TestRenderClusterQueueListsAdmissionChecks(t *testing.T) {
+	quotas := []v1beta1.AcceleratorQuota{
+		aq("root", "", v1beta1.AcceleratorQuotaRoleCohort),
+		aq("team-a", "root", v1beta1.AcceleratorQuotaRoleClusterQueue, budget("google.com/tpu", "tpu-a", "16")),
+		aq("team-b", "root", v1beta1.AcceleratorQuotaRoleClusterQueue),
+	}
+	opts := testOptions()
+	opts.AdmissionChecks = []AdmissionCheckRule{
+		{Name: "slice-check", OnFlavors: []string{"tpu-a"}},
+		{Name: "other-check"},
+	}
+	plan := backend.Plan{Write: []*tree.Node{nodeFor(t, quotas, "team-a"), nodeFor(t, quotas, "team-b")}}
+	got := Render(plan, flavorSet("tpu-a"), opts)
+
+	type rule struct {
+		Name      string
+		OnFlavors []string
+	}
+	want := []rule{{Name: "slice-check", OnFlavors: []string{"tpu-a"}}, {Name: "other-check"}}
+	if len(got.ClusterQueues) != 2 {
+		t.Fatalf("Render() emitted %d ClusterQueues, want 2", len(got.ClusterQueues))
+	}
+	for _, cq := range got.ClusterQueues {
+		if cq.Spec == nil || cq.Spec.AdmissionChecksStrategy == nil {
+			t.Fatalf("ClusterQueue %s lists no admission checks", *cq.Name)
+		}
+		var rules []rule
+		for _, r := range cq.Spec.AdmissionChecksStrategy.AdmissionChecks {
+			out := rule{Name: string(*r.Name)}
+			for _, f := range r.OnFlavors {
+				out.OnFlavors = append(out.OnFlavors, string(f))
+			}
+			rules = append(rules, out)
+		}
+		if diff := cmp.Diff(want, rules); diff != "" {
+			t.Errorf("ClusterQueue %s admission checks (-want +got):\n%s", *cq.Name, diff)
+		}
+	}
+}
+
+// Without rules the ClusterQueue carries no strategy at all, so an install
+// that lists no checks applies an object without that field and its field owner
+// claims no field it does not set.
+func TestRenderClusterQueueOmitsStrategyWhenNoRules(t *testing.T) {
+	quotas := []v1beta1.AcceleratorQuota{
+		aq("root", "", v1beta1.AcceleratorQuotaRoleCohort),
+		aq("team-a", "root", v1beta1.AcceleratorQuotaRoleClusterQueue, budget("google.com/tpu", "tpu-a", "16")),
+	}
+	for _, rules := range [][]AdmissionCheckRule{nil, {}} {
+		opts := testOptions()
+		opts.AdmissionChecks = rules
+		got := Render(backend.Plan{Write: []*tree.Node{nodeFor(t, quotas, "team-a")}}, flavorSet("tpu-a"), opts)
+		cq := got.ClusterQueues[0]
+		if cq.Spec.AdmissionChecksStrategy != nil {
+			t.Errorf("rules %#v: ClusterQueue carries an admission check strategy %+v, want none", rules, cq.Spec.AdmissionChecksStrategy)
+		}
+		raw, err := json.Marshal(cq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "admissionChecksStrategy") {
+			t.Errorf("rules %#v: applied ClusterQueue names admissionChecksStrategy: %s", rules, raw)
+		}
 	}
 }

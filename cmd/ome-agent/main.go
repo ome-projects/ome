@@ -41,7 +41,7 @@ var commands = []command{
 		long:  "OME Agent Object Storage Replica Agent is dedicated for replicate model weight across regions and/or tenancies.",
 		modules: []fx.Option{
 			afero.Module, logging.Module, logging.ModuleNamed("another_log"),
-			OCIOSDataStoreListProvider(), PVCFileSystemProviders(), xet.Module, replica.Module,
+			OCIOSDataStoreListProvider(), PVCFileSystemProviders(), xet.ModuleWhen(replicaNeedsHub), replica.Module,
 		},
 		runs: fxBuilt[*replica.ReplicaAgent](),
 	},

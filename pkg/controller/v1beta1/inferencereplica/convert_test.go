@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadstatus "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/render"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -1649,10 +1650,8 @@ func TestRetryClosuresReReadThroughLiveReader(t *testing.T) {
 	})
 }
 
-// pinRun pins the ISVC's current spec.rollout as its active run: the update
-// gates fail closed for grouped Components without one, so every gate fixture
-// models the production state where the run layer has already pinned.
-func pinRun(isvc *v1beta1.InferenceService) *v1beta1.InferenceService {
+// withRecordedRun records the plan that the update gates require for a group.
+func withRecordedRun(isvc *v1beta1.InferenceService) *v1beta1.InferenceService {
 	if isvc.Spec.Rollout == nil {
 		return isvc
 	}
@@ -1681,7 +1680,7 @@ func pinRun(isvc *v1beta1.InferenceService) *v1beta1.InferenceService {
 // vs converged (stamp ≠ 2 ⇒ projection lag, the moment-of-bump signal
 // observeSequentialComponentsForGate keys on).
 func mkSequentialParent() *v1beta1.InferenceService {
-	return pinRun(&v1beta1.InferenceService{
+	return withRecordedRun(&v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{Name: "llama", Namespace: "default", Generation: 2},
 		Spec: v1beta1.InferenceServiceSpec{
 			Rollout: &v1beta1.RolloutSpec{
@@ -1767,7 +1766,7 @@ func TestWireCoordinationGates_WiresSequentialGate(t *testing.T) {
 	g.Expect(input.DrainHolds).NotTo(gomega.BeNil(),
 		"a held drain must have a collector, or the gate holds without a RolloutHold")
 
-	allowed, gate, reason := input.UpdateGate("", workloadtypes.UpdateStrategySurgeThenDrain, 0, 0)
+	allowed, gate, reason := input.UpdateGate(0, "", workloadtypes.UpdateStrategySurgeThenDrain, workloadtypes.InFlightStarts{})
 	g.Expect(allowed).To(gomega.BeFalse(),
 		"engine must be denied while decoder (first in Sequential Order) is in flight")
 	g.Expect(reason).To(gomega.ContainSubstring("Sequential waiting on decoder"))
@@ -1803,7 +1802,7 @@ func TestWireCoordinationGates_SequentialReleasesActiveComponent(t *testing.T) {
 	r.wireCoordinationGates(context.Background(), &input, engineIR, parent, coordination.GroupDefaults{}, specTargetRevision(engineIR))
 	g.Expect(input.UpdateGate).NotTo(gomega.BeNil())
 
-	allowed, _, _ := input.UpdateGate("", workloadtypes.UpdateStrategySurgeThenDrain, 0, 0)
+	allowed, _, _ := input.UpdateGate(0, "", workloadtypes.UpdateStrategySurgeThenDrain, workloadtypes.InFlightStarts{})
 	g.Expect(allowed).To(gomega.BeTrue(),
 		"engine is the active Sequential Component once decoder converged; it must be allowed")
 }
@@ -1829,7 +1828,7 @@ func TestWireCoordinationGates_WiresPlanGate(t *testing.T) {
 	g.Expect(gate).To(gomega.Equal(workloadtypes.RolloutHoldGate(v1beta1.RolloutHoldGatePlan)))
 	g.Expect(reason).To(gomega.ContainSubstring("not pinned"))
 
-	pinRun(parent)
+	withRecordedRun(parent)
 	allowed, _, _ = input.PlanGate()
 	g.Expect(allowed).To(gomega.BeTrue(), "a pinned run admits the start to the capacity gates")
 }
@@ -1895,7 +1894,7 @@ func TestBuildReconcileInput_WiresMigrationWhenParentSet(t *testing.T) {
 // whatever the caller stamps — modeling the lagged irprojector rollup the
 // gate reads for PEER Components.
 func mkRatioParent(tol int32, engServing, decServing int32) *v1beta1.InferenceService {
-	return pinRun(&v1beta1.InferenceService{
+	return withRecordedRun(&v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{Name: "llama", Namespace: "default", Generation: 1},
 		Spec: v1beta1.InferenceServiceSpec{
 			Rollout: &v1beta1.RolloutSpec{
@@ -1951,7 +1950,7 @@ func withRouterPeer(parent *v1beta1.InferenceService) *v1beta1.InferenceService 
 	}
 	parent.Status.Components[rtr] = parent.Status.Components[dec]
 	delete(parent.Status.Components, dec)
-	return pinRun(parent)
+	return withRecordedRun(parent)
 }
 
 // peerIR returns a sibling IR (e.g. the router) with the given fresh
@@ -2011,7 +2010,7 @@ func TestWireCoordinationGates_GateReadsFreshPeerStatus(t *testing.T) {
 	r.wireCoordinationGates(context.Background(), &input, engineIR, parent, coordination.GroupDefaults{}, specTargetRevision(engineIR))
 	g.Expect(input.UpdateGate).NotTo(gomega.BeNil())
 
-	allowed, gate, reason := input.UpdateGate("", workloadtypes.UpdateStrategySurgeThenDrain, 0, 0)
+	allowed, gate, reason := input.UpdateGate(0, "", workloadtypes.UpdateStrategySurgeThenDrain, workloadtypes.InFlightStarts{})
 	g.Expect(allowed).To(gomega.BeFalse(),
 		"engine must be held while the router is genuinely behind (fresh router serving 3/4 → "+
 			"engine surge 5/3 = 1.667 out of band); got allowed — the gate read the stale parent "+
@@ -2043,7 +2042,7 @@ func TestWireCoordinationGates_GateFreshPeerReleasesWhenBalanced(t *testing.T) {
 	r.wireCoordinationGates(context.Background(), &input, engineIR, parent, coordination.GroupDefaults{}, specTargetRevision(engineIR))
 	g.Expect(input.UpdateGate).NotTo(gomega.BeNil())
 
-	allowed, _, reason := input.UpdateGate("", workloadtypes.UpdateStrategySurgeThenDrain, 0, 0)
+	allowed, _, reason := input.UpdateGate(0, "", workloadtypes.UpdateStrategySurgeThenDrain, workloadtypes.InFlightStarts{})
 	g.Expect(allowed).To(gomega.BeTrue(),
 		"engine surge must be allowed once the router's FRESH status is balanced (4/4 → engine 5/4 = "+
 			"1.25 in band), even though the parent projection lags at 3/4: "+reason)
@@ -2077,15 +2076,15 @@ func TestWireCoordinationGates_RatioRecoveryFromZeroStartsUpToTheRecordedSurgeBu
 	r.wireCoordinationGates(context.Background(), &input, engineIR, parent, coordination.GroupDefaults{}, specTargetRevision(engineIR))
 	g.Expect(input.UpdateGate).NotTo(gomega.BeNil())
 
-	allowed, _, reason := input.UpdateGate("", workloadtypes.UpdateStrategySurgeThenDrain, 0, 0)
+	allowed, _, reason := input.UpdateGate(0, "", workloadtypes.UpdateStrategySurgeThenDrain, workloadtypes.InFlightStarts{})
 	g.Expect(allowed).To(gomega.BeTrue(),
 		"positive authoritative shape at 0:0 serving must admit one recovery bootstrap: "+reason)
 
-	allowed, _, reason = input.UpdateGate("", workloadtypes.UpdateStrategySurgeThenDrain, 1, 0)
+	allowed, _, reason = input.UpdateGate(0, "", workloadtypes.UpdateStrategySurgeThenDrain, workloadtypes.InFlightStarts{Surge: 1})
 	g.Expect(allowed).To(gomega.BeTrue(),
 		"a second recovery surge in the same pass is admitted under a recorded surge budget of 4: "+reason)
 
-	allowed, gate, reason := input.UpdateGate("", workloadtypes.UpdateStrategySurgeThenDrain, 4, 0)
+	allowed, gate, reason := input.UpdateGate(0, "", workloadtypes.UpdateStrategySurgeThenDrain, workloadtypes.InFlightStarts{Surge: 4})
 	g.Expect(allowed).To(gomega.BeFalse(), "a fifth surge in the same pass exceeds the recorded budget of 4: "+reason)
 	g.Expect(gate).To(gomega.Equal(workloadtypes.RolloutHoldGateBudget))
 }
@@ -2127,7 +2126,7 @@ func TestWireCoordinationGates_SequentialGateReadsFreshPeerStatus(t *testing.T) 
 	r.wireCoordinationGates(context.Background(), &input, engineIR, parent, coordination.GroupDefaults{}, specTargetRevision(engineIR))
 	g.Expect(input.UpdateGate).NotTo(gomega.BeNil())
 
-	allowed, _, reason := input.UpdateGate("", workloadtypes.UpdateStrategySurgeThenDrain, 0, 0)
+	allowed, _, reason := input.UpdateGate(0, "", workloadtypes.UpdateStrategySurgeThenDrain, workloadtypes.InFlightStarts{})
 	g.Expect(allowed).To(gomega.BeFalse(),
 		"engine must wait while the decoder is genuinely still rolling (fresh decoder IR has "+
 			"UpdateRevision != CurrentRevision); got allowed — the gate read the stale parent "+
@@ -2153,6 +2152,35 @@ func TestBuildReconcileInput_ThreadsGangSchedulingAvailable(t *testing.T) {
 	r.GangSchedulingAvailable = false
 	g.Expect(r.buildReconcileInput(context.Background(), engineIR, engineIR.Spec.Runners, nil, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{}).DesiredSpec.GangSchedulingAvailable).To(gomega.BeFalse(),
 		"flag false ⇒ DesiredSpec false ⇒ EnsurePodGroups skips (CRD absent / degradation surface)")
+}
+
+func TestBuildReconcileInput_RoutingServiceExpected(t *testing.T) {
+	r, _ := newReconciler(t)
+	for _, tc := range []struct {
+		name      string
+		hasParent bool
+		hasPort   bool
+	}{
+		{"projected replica with a serving port", true, true},
+		{"standalone replica with a serving port", false, true},
+		{"projected replica without a serving port", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ir := baselineIR("engine", "default", 1)
+			if !tc.hasParent {
+				ir.Spec.ParentRef = nil
+			}
+			ctr := &ir.Spec.Runners[0].Template.Spec.Containers[0]
+			ctr.Ports = nil
+			if tc.hasPort {
+				ctr.Ports = []corev1.ContainerPort{{ContainerPort: 8080}}
+			}
+			input := r.buildReconcileInput(t.Context(), ir, ir.Spec.Runners, nil, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{})
+			if want := tc.hasParent && tc.hasPort; input.RequireRoutedEndpoint != want {
+				t.Fatalf("routing Service required = %t, want %t", input.RequireRoutedEndpoint, want)
+			}
+		})
+	}
 }
 
 func TestBuildReconcileInput_ParentPauseAnnotationIsAuthoritative(t *testing.T) {
@@ -2280,13 +2308,13 @@ func TestWireCoordinationGates_GateUsesFreshIRStatus(t *testing.T) {
 			},
 		},
 	}
-	pinRun(parent)
+	withRecordedRun(parent)
 
 	input := r.buildReconcileInput(context.Background(), engineIR, engineIR.Spec.Runners, parent, nil, nil, lifecycleSettings{}, 0, coordination.GroupDefaults{})
 	r.wireCoordinationGates(context.Background(), &input, engineIR, parent, coordination.GroupDefaults{}, specTargetRevision(engineIR))
 	g.Expect(input.UpdateGate).NotTo(gomega.BeNil())
 
-	allowed, _, reason := input.UpdateGate("", workloadtypes.UpdateStrategyRecreatePod, 0, 0)
+	allowed, _, reason := input.UpdateGate(0, "", workloadtypes.UpdateStrategyRecreatePod, workloadtypes.InFlightStarts{})
 	g.Expect(allowed).To(gomega.BeFalse(),
 		"with the IR's fresh status (engine serving 3/4 = one pod already out), the "+
 			"RatioBalanced tiebreaker must refuse a second drain; got allowed — the gate "+
@@ -3053,7 +3081,7 @@ func TestPlacementSurgeGate(t *testing.T) {
 				t.Fatalf("nil gate = %t, want %t", input.UpdateGate == nil, tt.wantNil)
 			}
 			if input.UpdateGate != nil {
-				allowed, gate, reason := input.UpdateGate("", tt.strategy, 0, 0)
+				allowed, gate, reason := input.UpdateGate(0, "", tt.strategy, workloadtypes.InFlightStarts{})
 				if diff := cmp.Diff(tt.wantAllow, allowed); diff != "" {
 					t.Errorf("allowed (-want +got):\n%s; reason: %s", diff, reason)
 				}
@@ -3813,8 +3841,246 @@ func TestWireCoordinationGates_ListsTheComponentsPodsOncePerPass(t *testing.T) {
 	g.Expect(input.UpdateGate).NotTo(gomega.BeNil())
 	listsBefore := podLists.Count()
 	for consult := 0; consult < 3; consult++ {
-		allowed, gate, reason := input.UpdateGate("", workloadtypes.UpdateStrategyRecreatePod, 0, 0)
+		allowed, gate, reason := input.UpdateGate(0, "", workloadtypes.UpdateStrategyRecreatePod, workloadtypes.InFlightStarts{})
 		g.Expect(allowed).To(gomega.BeTrue(), "consult %d held under %q: %s", consult, gate, reason)
 	}
 	g.Expect(podLists.Count()-listsBefore).To(gomega.Equal(1), "three consults of the gate in one pass must list the Component's pods once")
+}
+
+// The first gang is already rebuilding. A missing worker in another gang uses
+// the second slot even while the replica still reports four serving gangs.
+func TestGroupBudgetCountsAMissingWorkerAlongsideAStartedGang(t *testing.T) {
+	for _, tc := range groupBudgetMissingWorkerCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			runGroupBudgetMissingWorkerCase(t, tc)
+		})
+	}
+}
+
+// A groupBudgetMissingWorkerCase stages four gangs with the first one
+// rebuilding and asks whether the group budget holds another drain.
+type groupBudgetMissingWorkerCase struct {
+	name             string
+	missing          bool
+	failed           bool
+	running          string
+	oldPodsGone      bool
+	newLeader        string
+	newSize          int32
+	requestedWorkers int32
+	secondWorker     bool
+	hold             bool
+}
+
+func groupBudgetMissingWorkerCases() []groupBudgetMissingWorkerCase {
+	return []groupBudgetMissingWorkerCase{
+		{name: "all other gangs serve"},
+		{name: "one worker disappeared", missing: true, hold: true},
+		{name: "only a worker on the new version remains", running: "engine-v1", oldPodsGone: true, hold: true},
+		{name: "replacement members on different versions", running: "engine-v1", oldPodsGone: true, newLeader: "v3", newSize: 2, hold: true},
+		{name: "replacement members on the same version", running: "engine-v1", oldPodsGone: true, newLeader: "v2", newSize: 2},
+		{name: "replacement members still need a second worker", running: "engine-v1", oldPodsGone: true, newLeader: "v2", newSize: 3, hold: true},
+		{name: "one replacement worker after adding a second worker to the spec", running: "engine-v1", oldPodsGone: true, newLeader: "v2", newSize: 3, requestedWorkers: 2, hold: true},
+		{name: "both replacement workers after adding a second worker to the spec", running: "engine-v1", oldPodsGone: true, newLeader: "v2", newSize: 3, requestedWorkers: 2, secondWorker: true},
+		{name: "a worker from another revision remains", missing: true, running: "engine-v1", hold: true},
+		{name: "a complete gang beside a worker from another revision", running: "engine-v1"},
+		{name: "one worker failed with its ready condition set", failed: true, hold: true},
+	}
+}
+
+// runGroupBudgetMissingWorkerCase stages one case and checks the gate's
+// answer: a hold refuses the drain and names the gang, a free slot allows it.
+func runGroupBudgetMissingWorkerCase(t *testing.T, tc groupBudgetMissingWorkerCase) {
+	t.Helper()
+	ir := peerIR(v1beta1.EngineComponent, 4, 4)
+	ir.Spec.Runners = []v1beta1.Runner{
+		{Name: v1beta1.RunnerNameLeader, Size: 1},
+		{Name: v1beta1.RunnerNameWorker, Size: max(tc.requestedWorkers, 1)},
+	}
+	objects := append([]client.Object{ir}, groupBudgetMissingWorkerPods(ir, tc)...)
+	if tc.running != "" {
+		objects = append(objects, replacementMembersAtIndexThree(ir, tc.newLeader, tc.newSize, tc.secondWorker)...)
+	}
+	ir.Status.InstanceStatuses[0].Phase = v1beta1.OMENativeInstanceUpdating
+	ir.Status.InstanceStatuses[0].Operation = &v1beta1.InstanceOperation{
+		ID: "first", Type: v1beta1.InstanceOperationUpdate, Step: workloadtypes.UpdateStepDrain,
+	}
+	allowed, gate, reason := nextDrainWithTwoOutagesAllowed(t, ir, objects, tc.running, tc.requestedWorkers)
+	g := gomega.NewWithT(t)
+	if tc.hold {
+		g.Expect(allowed).To(gomega.BeFalse(), "another drain would take three of four gangs out of service")
+		g.Expect(gate).To(gomega.Equal(workloadtypes.RolloutHoldGateBudget))
+		g.Expect(reason).To(gomega.ContainSubstring("current 1, in-flight 1, would become 3"))
+		g.Expect(reason).To(gomega.ContainSubstring("Instance 3"))
+		if tc.requestedWorkers > 0 {
+			g.Expect(reason).NotTo(gomega.ContainSubstring("not serving"), "both unaffected gangs still serve at their recorded size")
+		}
+		return
+	}
+	g.Expect(allowed).To(gomega.BeTrue(), "one slot is free: "+reason)
+}
+
+// groupBudgetMissingWorkerPods builds the serving pods of every gang and
+// records each gang's ready row, leaving out what the case takes away.
+func groupBudgetMissingWorkerPods(ir *v1beta1.InferenceReplica, tc groupBudgetMissingWorkerCase) []client.Object {
+	var objects []client.Object
+	for i := int32(0); i < 4; i++ {
+		ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+			Index: i, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: tc.running,
+			PodCount: 2, ServingPodCount: 2,
+		})
+		if i == 3 && tc.oldPodsGone {
+			continue
+		}
+		leader := podForIR(ir, i, "leader", 0, true, true)
+		worker := podForIR(ir, i, "worker", 0, true, true)
+		if tc.running != "" {
+			hash := query.RevisionFromName(tc.running).Hash()
+			leader.Labels[query.LabelRevisionHash] = hash
+			worker.Labels[query.LabelRevisionHash] = hash
+		}
+		objects = append(objects, leader)
+		if i == 3 && tc.missing {
+			continue
+		}
+		if i == 3 && tc.failed {
+			worker.Status.Phase = corev1.PodFailed
+		}
+		objects = append(objects, worker)
+	}
+	return objects
+}
+
+func nextDrainWithTwoOutagesAllowed(t *testing.T, ir *v1beta1.InferenceReplica, objects []client.Object, running string, requestedWorkers int32) (bool, workloadtypes.RolloutHoldGate, string) {
+	t.Helper()
+	parent := mkRatioParent(25, 4, 4)
+	group := &parent.Spec.Rollout.Groups[0]
+	group.Components = []v1beta1.ComponentType{v1beta1.EngineComponent}
+	group.MaintainRatio = nil
+	group.RollingUpdate.MaxUnavailable = ptr.To(intstr.FromInt32(2))
+	target := specTargetRevision(ir)
+	if requestedWorkers > 0 {
+		target.Name = ir.Name + "-v2"
+		target.Annotations = map[string]string{query.AnnotationWorkerSize: fmt.Sprint(requestedWorkers)}
+		older := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{
+			Name: running, Namespace: ir.Namespace, Annotations: map[string]string{query.AnnotationWorkerSize: "1"},
+		}}
+		objects = append(objects, older, target)
+	}
+	r, _ := newReconciler(t, objects...)
+	pass := replicaPass{ir: ir, reconciler: r, rollTarget: target}
+	pass.input.ObservedState = observedFromIR(ir)
+	r.wireCoordinationGates(t.Context(), &pass.input, ir, withRecordedRun(parent), coordination.GroupDefaults{}, target)
+	if _, err := pass.readRevisionContracts(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	starts := workloadtypes.InFlightStarts{Unavailable: 1, Instances: []int32{0}}
+	return pass.input.UpdateGate(0, "", workloadtypes.UpdateStrategyRecreatePod, starts)
+}
+
+func replacementMembersAtIndexThree(ir *v1beta1.InferenceReplica, leaderVersion string, size int32, secondWorker bool) []client.Object {
+	if leaderVersion == "" {
+		worker := podForIR(ir, 3, "worker", 1, false, false)
+		worker.Labels[query.LabelRevisionHash] = "v2"
+		return []client.Object{worker}
+	}
+	member := func(role string, index int32, version string) *corev1.Pod {
+		pod := podForIR(ir, 3, role, index, true, true)
+		pod.Labels[query.LabelRevisionHash] = version
+		pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: query.InstancePodCountEnv, Value: fmt.Sprint(size)}}
+		return pod
+	}
+	pods := []client.Object{member("leader", 0, leaderVersion), member("worker", 0, "v2")}
+	if secondWorker {
+		pods = append(pods, member("worker", 1, "v2"))
+	}
+	return pods
+}
+
+// Gang 0 can drain while gang 1 serves. If gang 1 loses its worker,
+// a spec edit cannot free its slot during the pass.
+func TestGroupBudgetKeepsTheTargetSizeAcrossASpecEdit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		hasWorker bool
+		onePod    bool
+	}{
+		{name: "missing worker"},
+		{name: "serving worker", hasWorker: true},
+		{name: "one pod requested with a missing worker", onePod: true},
+		{name: "one pod requested with a serving worker", hasWorker: true, onePod: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pass := budgetPassWithTwoGangSizes(t, tc.hasWorker)
+			g := gomega.NewWithT(t)
+			check := func(step string) {
+				t.Helper()
+				allowed, gate, reason := pass.input.UpdateGate(0, pass.ir.Status.CurrentRevision, workloadtypes.UpdateStrategyRecreatePod, workloadtypes.InFlightStarts{})
+				t.Logf("%s: allowed=%t gate=%s reason=%s", step, allowed, gate, reason)
+				g.Expect(allowed).To(gomega.Equal(tc.hasWorker), step)
+				if !tc.hasWorker {
+					g.Expect(gate).To(gomega.Equal(workloadtypes.RolloutHoldGateBudget))
+					g.Expect(reason).To(gomega.ContainSubstring("current 1, in-flight 0, would become 2"))
+					g.Expect(reason).To(gomega.ContainSubstring("Instance 1 is missing a gang member"))
+				}
+			}
+			check("before edit")
+			live := &v1beta1.InferenceReplica{}
+			g.Expect(pass.reconciler.Client.Get(t.Context(), client.ObjectKeyFromObject(pass.ir), live)).To(gomega.Succeed())
+			if tc.onePod {
+				live.Spec.Runners = render.Runners(render.Templates{Primary: &live.Spec.Runners[0].Template.Spec}, nil)
+				live.Generation++
+			} else {
+				setGangWidth(live, 2)
+			}
+			g.Expect(pass.reconciler.Client.Update(t.Context(), live)).To(gomega.Succeed())
+			check("after edit")
+		})
+	}
+}
+
+func budgetPassWithTwoGangSizes(t *testing.T, hasWorker bool) *replicaPass {
+	t.Helper()
+	ir := peerIR(v1beta1.EngineComponent, 2, 2)
+	template := ir.Spec.Runners[0].Template
+	ir.Spec.Runners = []v1beta1.Runner{
+		{Name: v1beta1.RunnerNameLeader, Size: 1, Template: template},
+		{Name: v1beta1.RunnerNameWorker, Size: 1, Template: template},
+	}
+	target := targetRevisionNameFor(t, ir)
+	previous := seedControllerRevision(ir, "v1", 1)
+	previous.Annotations = map[string]string{query.AnnotationWorkerSize: "2"}
+	objects := seedReadyGang(ir, previous.Name, 2)
+	ir.Status.UpdateRevision = target
+	ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+		Index: 1, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: target, PodCount: 2, ServingPodCount: 2,
+	})
+	leader := podForIR(ir, 1, "leader", 0, true, true)
+	leader.Labels[query.LabelRevisionHash] = query.RevisionFromName(target).Hash()
+	objects = append(objects, ir, previous, leader)
+	if hasWorker {
+		worker := podForIR(ir, 1, "worker", 0, true, true)
+		worker.Labels[query.LabelRevisionHash] = leader.Labels[query.LabelRevisionHash]
+		objects = append(objects, worker)
+	}
+	r, _ := newReconciler(t, objects...)
+	parent := mkRatioParent(25, 2, 2)
+	group := &parent.Spec.Rollout.Groups[0]
+	group.Components = []v1beta1.ComponentType{v1beta1.EngineComponent}
+	group.MaintainRatio = nil
+	group.RollingUpdate.MaxUnavailable = ptr.To(intstr.FromInt32(1))
+	pass := &replicaPass{ir: ir, parent: withRecordedRun(parent), reconciler: r, runners: ir.Spec.Runners}
+	g := gomega.NewWithT(t)
+	_, err := pass.buildEngineInput(t.Context())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	_, err = pass.ensureSpecRevision(t.Context())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	_, err = pass.resolveRollbackTarget(t.Context())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(pass.rollTarget.Name).To(gomega.Equal(target))
+	_, err = pass.wireCoordinationGates(t.Context())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	_, err = pass.readRevisionContracts(t.Context())
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	return pass
 }

@@ -497,7 +497,7 @@ func recordRelocationDirective(ctx context.Context, deps types.Deps, input types
 	owner, ownerGVK := input.AuditOwner()
 	auditRecord, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
 	if err != nil {
-		return false, fmt.Errorf("load audit ledger (instance=%d): %w", inst.Index, err)
+		return false, fmt.Errorf("load audit record (instance=%d): %w", inst.Index, err)
 	}
 	directive := relocationDirective{
 		component: string(input.Key.Component), instance: inst.Index,
@@ -516,7 +516,7 @@ func recordRelocationDirective(ctx context.Context, deps types.Deps, input types
 	record := relocationRecord{relocationDirective: directive, attempt: attempts + 1, requestUUID: uuid.NewString(), at: metav1.NewTime(input.Now())}
 	auditRecord.UpsertEntry(record.entry())
 	if err := audit.PersistLedgerForOwner(ctx, deps.Client, owner, ownerGVK, auditRecord); err != nil {
-		return false, fmt.Errorf("persist audit ledger (instance=%d): %w", inst.Index, err)
+		return false, fmt.Errorf("persist audit record (instance=%d): %w", inst.Index, err)
 	}
 	record.mirror(ctx, input)
 	record.publish(deps, input)
@@ -593,7 +593,7 @@ func (r relocationRecord) mirror(ctx context.Context, input types.ReconcileInput
 		CompletedAt:    &completedAt,
 	})
 	if err != nil {
-		logf.FromContext(ctx).V(1).Info("relocation status-record mirror failed; ledger remains authoritative",
+		logf.FromContext(ctx).V(1).Info("relocation status-record mirror failed; the audit record stays authoritative",
 			"uuid", r.requestUUID, "instance", r.instance, "error", err.Error())
 	}
 }
@@ -622,17 +622,17 @@ func releaseNodeExclusions(ctx context.Context, deps types.Deps, input types.Rec
 	if deps.Client == nil || owner == nil || revision == "" {
 		return nil
 	}
-	ledger, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
+	auditRecord, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
 	if err != nil {
-		return fmt.Errorf("load audit ledger (instance=%d): %w", inst.Index, err)
+		return fmt.Errorf("load audit record (instance=%d): %w", inst.Index, err)
 	}
 	component := string(input.Key.Component)
-	released := audit.ReleaseAutoRecoverExclusions(ledger, component, inst.Index, revision)
+	released := audit.ReleaseAutoRecoverExclusions(auditRecord, component, inst.Index, revision)
 	if len(released) == 0 {
 		return nil
 	}
-	if err := audit.PersistLedgerForOwner(ctx, deps.Client, owner, ownerGVK, ledger); err != nil {
-		return fmt.Errorf("persist audit ledger (instance=%d): %w", inst.Index, err)
+	if err := audit.PersistLedgerForOwner(ctx, deps.Client, owner, ownerGVK, auditRecord); err != nil {
+		return fmt.Errorf("persist audit record (instance=%d): %w", inst.Index, err)
 	}
 	types.RecordNormal(deps.Recorder, types.EventTarget(input), types.EventReasonNodeExclusionReleased,
 		"OMENative component=%s instance=%d node exclusion released for revision %s: no other node had room for the rebuild; it may land on %s again",

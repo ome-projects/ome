@@ -7,11 +7,13 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/rollout"
 )
@@ -1268,4 +1270,208 @@ func TestAMissingReplicaOfAMemberStillInTheModeKeepsTheRunOpen(t *testing.T) {
 		t.Fatalf("outcome = %+v lastRun = %+v, want the run kept with no decision", out, isvc.Status.Rollout.LastRun)
 	}
 	requireSameRun(t, isvc, id)
+}
+
+// Two engines reached version 2 before version 3 was requested. The next run can roll back to version 2.
+func TestAPushOverAFinishedCanaryClosesItCompletedAndOpensWithThePromotedStable(t *testing.T) {
+	const thirdRev = "llm-a-engine-cccccccc"
+	isvc := isvcFixture(inlineCanary())
+	setEngineUnit(isvc, v1beta1.RolloutPhasePromoting, &v1beta1.CanaryStatus{
+		CanaryRevisionHash:    hashOf(t, newRev),
+		StableRevisionHash:    hashOf(t, oldRev),
+		CurrentStep:           2,
+		ObservedTrafficWeight: 100,
+	})
+	isvc.Status.Rollout = &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{
+		RunID:           "llm-a-run",
+		TargetRevisions: []v1beta1.RolloutRunTarget{{Component: v1beta1.EngineComponent, Revision: hashOf(t, newRev), StableRevision: hashOf(t, oldRev)}},
+		Plan:            v1beta1.RolloutRunPlan{Groups: []v1beta1.RolloutRunGroup{{Group: isvc.Spec.Rollout.Groups[0]}}},
+	}}
+	ir := twoEnginesServingAtPush()
+
+	t.Run("compact replica status", func(t *testing.T) {
+		service, replica := isvc.DeepCopy(), ir.DeepCopy()
+		bound := uint64(len(replica.Status.InstanceStatuses))
+		columns, err := irstatus.EncodeColumns(replica.Status.InstanceStatuses, bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoding := v1beta1.InstanceStatusEncodingColumnarV2
+		replica.Status.InstanceStatusEncoding = &encoding
+		replica.Status.InstanceStatusColumns = columns
+		replica.Status.InstanceStatuses = nil
+		out, _ := passWith(t, service, func(in *Inputs) {
+			in.Reader = irstatus.NewReader(in.Reader, irstatus.NewDecoder(bound))
+		}, replica)
+		if out.Opened || !out.StateChanged || service.Status.Rollout.LastRun == nil || service.Status.Rollout.LastRun.Outcome != v1beta1.RolloutRunCompleted {
+			t.Fatalf("both engines serve version 2: %+v", service.Status.Rollout)
+		}
+	})
+
+	short := ir.DeepCopy()
+	short.Status.InstanceStatuses[0].ServingPodCount = 0
+	pending := isvc.DeepCopy()
+	if out := pass(t, pending, short); !out.Opened || pending.Status.Rollout.LastRun.Outcome != v1beta1.RolloutRunSuperseded {
+		t.Fatalf("one serving engine out of two cannot complete the canary: %+v", pending.Status.Rollout)
+	}
+	other := isvc.DeepCopy()
+	other.Status.Components[v1beta1.EngineComponent].Canary.TargetID = "another-target"
+	if out := pass(t, other, ir.DeepCopy()); !out.Opened || other.Status.Rollout.LastRun.Outcome != v1beta1.RolloutRunSuperseded {
+		t.Fatalf("a final step from another target cannot complete this run: %+v", out)
+	}
+	out := pass(t, isvc, ir)
+	if !out.StateChanged || out.Opened || v1beta1.RolloutRunActive(isvc) {
+		t.Fatalf("the push over the finished roll must close the run and open nothing this pass: %+v active=%v", out, v1beta1.RolloutRunActive(isvc))
+	}
+	if last := isvc.Status.Rollout.LastRun; last == nil || last.Outcome != v1beta1.RolloutRunCompleted {
+		t.Fatalf("lastRun = %+v, want Completed", last)
+	}
+
+	// The executor lands the cutover in the same pass: the unit reads Stable.
+	engine := isvc.Status.Components[v1beta1.EngineComponent]
+	engine.RolloutPhase = v1beta1.RolloutPhaseStable
+	isvc.Status.Components[v1beta1.EngineComponent] = engine
+	out = pass(t, isvc, ir)
+	if !out.Opened || out.Adopted || !v1beta1.RolloutRunActive(isvc) {
+		t.Fatalf("the next pass must open a fresh run toward the new target: %+v", out)
+	}
+	requireTarget(t, isvc.Status.Rollout.ActiveRun.TargetRevisions, v1beta1.EngineComponent, hashOf(t, thirdRev), hashOf(t, newRev))
+}
+
+func TestCanaryWaitsForAConcurrentReplicaScale(t *testing.T) {
+	t.Run("with a template hash", func(t *testing.T) {
+		checkCanaryDuringReplicaScale(t, withTemplateHash(twoEnginesServingAtPush(), "templates-3", "templates-3"))
+	})
+	t.Run("without a template hash", func(t *testing.T) {
+		checkCanaryDuringReplicaScale(t, twoEnginesServingAtPush())
+	})
+}
+
+func checkCanaryDuringReplicaScale(t *testing.T, replica *v1beta1.InferenceReplica) {
+	t.Helper()
+	engine := v1beta1.EngineComponent
+	target := v1beta1.RolloutRunTarget{Component: engine, Revision: hashOf(t, newRev), StableRevision: hashOf(t, oldRev)}
+	isvc := finishedCanaryRun(t, inlineCanary(), engine, newRev, target)
+	record := isvc.Status.Components[engine].Canary
+	record.StableRevisionHash = target.StableRevision
+	setEngineUnit(isvc, v1beta1.RolloutPhasePromoting, record)
+
+	var scaled *v1beta1.InferenceReplica
+	resize := editEngineAfterRead(func(ir *v1beta1.InferenceReplica) {
+		one := int32(1)
+		ir.Spec.Replicas = &one
+		ir.Generation++
+		scaled = ir.DeepCopy()
+	})
+	in := testInputs(t, isvc, replica)
+	resize(&in)
+	out, err := Reconcile(t.Context(), in)
+	if scaled == nil {
+		t.Fatal("the autoscaler did not change the replica")
+	}
+	if out.Opened {
+		t.Fatalf("two engines still serve version 2, but the run closed as %s and the next run opened with %+v",
+			isvc.Status.Rollout.LastRun.Outcome, requirePinned(t, isvc).TargetRevisions)
+	}
+	if !apierrors.IsConflict(err) || out.StateChanged || isvc.Status.Rollout.LastRun != nil {
+		t.Fatalf("expected a retry with the run still open, got outcome %+v and error %v", out, err)
+	}
+
+	out = pass(t, isvc, scaled)
+	if out.Opened {
+		t.Fatalf("version 3 opened before the replica reported the scale from 2 engines to 1, with targets %+v",
+			requirePinned(t, isvc).TargetRevisions)
+	}
+	if out.RequeueAfter <= 0 || out.StateChanged || isvc.Status.Rollout.LastRun != nil {
+		t.Fatalf("expected the version 2 run to wait for the serving count, got %+v", out)
+	}
+
+	scaled.Status.ObservedGeneration = scaled.Generation
+	scaled.Status.Replicas = 1
+	scaled.Status.InstanceStatuses = scaled.Status.InstanceStatuses[:1]
+	if out := pass(t, isvc, scaled); out.FinishedCanary == nil {
+		t.Fatalf("one engine serves the requested one on version 2, got %+v", out)
+	}
+	requireClosed(t, isvc, v1beta1.RolloutRunCompleted)
+	setEngineUnit(isvc, v1beta1.RolloutPhaseStable, record)
+	if out := pass(t, isvc, scaled); !out.Opened {
+		t.Fatalf("expected version 3 to start after the cutover, got %+v", out)
+	}
+	requireTarget(t, requirePinned(t, isvc).TargetRevisions, engine, hashOf(t, thirdRev), target.Revision)
+}
+
+func TestAPushAfterTheEngineCutoverWithAnIdleRouter(t *testing.T) {
+	engine := v1beta1.EngineComponent
+	router := v1beta1.RouterComponent
+	engineGroup := inlineCanary()
+	isvc := finishedCanaryRun(t, engineGroup, engine, newRev,
+		v1beta1.RolloutRunTarget{Component: engine, Revision: hashOf(t, newRev), StableRevision: hashOf(t, oldRev)},
+		v1beta1.RolloutRunTarget{Component: router, Revision: "dddddddd", StableRevision: "dddddddd"})
+	routerGroup := inlineCanary()
+	routerGroup.Components = []v1beta1.ComponentType{router}
+	isvc.Spec.Router = &v1beta1.RouterSpec{}
+	concurrent := v1beta1.RolloutGroupOrderingConcurrent
+	isvc.Spec.Rollout.GroupOrdering = &concurrent
+	isvc.Spec.Rollout.Groups = append(isvc.Spec.Rollout.Groups, routerGroup)
+	run := isvc.Status.Rollout.ActiveRun
+	run.Plan.Groups = append(run.Plan.Groups, v1beta1.RolloutRunGroup{Group: routerGroup})
+	engineIR := divergedIR(newRev, thirdRev)
+	routerIR := updatedIR("llm-a-router", "llm-a-router-dddddddd", "llm-a-router-dddddddd", 1)
+
+	if out := pass(t, isvc, engineIR, routerIR); out.Opened || isvc.Status.Rollout.LastRun == nil || isvc.Status.Rollout.LastRun.Outcome != v1beta1.RolloutRunCompleted {
+		t.Fatalf("two engines finished version 2 while the router stayed on version 1: %+v", isvc.Status.Rollout)
+	}
+	if out := pass(t, isvc, engineIR, routerIR); !out.Opened || out.Adopted {
+		t.Fatalf("expected a new run for version 3, got %+v", out)
+	}
+	requireTarget(t, isvc.Status.Rollout.ActiveRun.TargetRevisions, engine, hashOf(t, thirdRev), hashOf(t, newRev))
+}
+
+// A recovered run also closes as Completed when every engine has reached its recorded version.
+func TestAnAdoptedRunOverAFinishedRollClosesCompletedOnAPush(t *testing.T) {
+	const thirdRev = "llm-a-engine-cccccccc"
+	isvc := isvcFixture(inlineCanary())
+	setEngineUnit(isvc, v1beta1.RolloutPhasePromoting, &v1beta1.CanaryStatus{
+		CanaryRevisionHash:    hashOf(t, newRev),
+		StableRevisionHash:    hashOf(t, oldRev),
+		CurrentStep:           1,
+		ObservedTrafficWeight: 100,
+	})
+	draining := namedIR("llm-a-engine", oldRev, newRev)
+	draining.Status.Replicas, draining.Status.UpdatedReplicas = 2, 1
+	if out := pass(t, isvc, draining); !out.Opened || !out.Adopted {
+		t.Fatalf("the unit at its last step was not adopted: %+v", out)
+	}
+
+	// The replica finishes version 2 as the next push arrives.
+	cs := isvc.Status.Components[v1beta1.EngineComponent].Canary
+	cs.CurrentStep = 2
+	promoted := twoEnginesServingAtPush()
+	out := pass(t, isvc, promoted)
+	if !out.StateChanged || out.Opened || v1beta1.RolloutRunActive(isvc) {
+		t.Fatalf("the push over the finished roll must close the adopted run and open nothing this pass: %+v active=%v", out, v1beta1.RolloutRunActive(isvc))
+	}
+	if last := isvc.Status.Rollout.LastRun; last == nil || last.Outcome != v1beta1.RolloutRunCompleted {
+		t.Fatalf("lastRun = %+v, want Completed", last)
+	}
+	engine := isvc.Status.Components[v1beta1.EngineComponent]
+	engine.RolloutPhase = v1beta1.RolloutPhaseStable
+	isvc.Status.Components[v1beta1.EngineComponent] = engine
+	if out := pass(t, isvc, promoted); !out.Opened || out.Adopted {
+		t.Fatalf("the next pass must open a fresh run toward the new target: %+v", out)
+	}
+	requireTarget(t, isvc.Status.Rollout.ActiveRun.TargetRevisions, v1beta1.EngineComponent, hashOf(t, thirdRev), hashOf(t, newRev))
+}
+
+func twoEnginesServingAtPush() *v1beta1.InferenceReplica {
+	ir := divergedIR(newRev, thirdRev)
+	desired := ir.Status.Replicas
+	ir.Spec.Replicas = &desired
+	for i := int32(0); i < desired; i++ {
+		ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+			Index: i, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: newRev,
+			PodCount: 1, ReadyPodCount: 1, ServingPodCount: 1,
+		})
+	}
+	return ir
 }

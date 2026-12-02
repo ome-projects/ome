@@ -182,7 +182,13 @@ func TestValidateCreate_RatioDrainFeasibility(t *testing.T) {
 			defaultTolerance: ptr.To[int32](20),
 		},
 		{
-			name:    "a RecreatePod decoder with no replica fields beside an in-place single-pod engine is sized at one and refused",
+			name:               "a RecreatePod decoder with no replica fields beside an in-place single-pod engine is sized at the configured minimum of one and refused",
+			isvc:               withoutDecoderReplicas(inPlaceEngineRatioGroupISVC(6, 2, ptr.To[int32](50))),
+			defaultMinReplicas: ptr.To(1),
+			wantErr:            true,
+		},
+		{
+			name:    "a decoder with no bounds cannot drain its only replica",
 			isvc:    withoutDecoderReplicas(inPlaceEngineRatioGroupISVC(6, 2, ptr.To[int32](50))),
 			wantErr: true,
 		},

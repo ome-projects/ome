@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -552,44 +553,11 @@ func TestProberReconcile_TwoServicesWithOwnPolicies_KeepsStateAndPeriodsApart(t 
 func TestProberReconcile_PersistedProbeState_ResumesOnlyOnExactIdentity(t *testing.T) {
 	config := testProbeConfig()
 	policy := testProbePolicy(t, config)
-	lastProbeTime := metav1.NewTime(testProbeNow)
-	controller := true
-	mustURL := func(t *testing.T, raw string) *apis.URL {
-		t.Helper()
-		parsed, err := apis.ParseURL(raw)
-		if err != nil {
-			t.Fatalf("ParseURL(%q) error = %v", raw, err)
-		}
-		return parsed
-	}
-	base := &v1beta1.TrafficMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testMap.Name,
-			Namespace: testMap.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: v1beta1.SchemeGroupVersion.String(),
-				Kind:       "InferenceService",
-				Name:       testMap.Name,
-				UID:        testOwnerUID,
-				Controller: &controller,
-			}},
-		},
-		Spec: v1beta1.TrafficMapSpec{
-			Service: testMap.Name,
-			Entries: []v1beta1.TrafficMapEntry{{
-				Cluster:  "cluster-a",
-				Endpoint: mustURL(t, "https://service.example.com/root/"),
-				Probe: &v1beta1.TrafficMapProbe{
-					PolicyDigest:        policy.PolicyDigest,
-					Result:              v1beta1.ProbeResultPassing,
-					Gated:               true,
-					LastProbeTime:       &lastProbeTime,
-					ConsecutiveFailures: 0,
-					Message:             "partial recovery",
-				},
-			}},
-		},
-	}
+	base := newPersistedProbeMap(t, policy.PolicyDigest)
+	probe := base.Spec.Entries[0].Probe
+	probe.Result = v1beta1.ProbeResultPassing
+	probe.ConsecutiveFailures = 0
+	probe.Message = "partial recovery"
 	target := testProbeTarget("https://SERVICE.example.com/root", policy.PolicyDigest)
 
 	t.Run("exact identity resumes deadline and resets unpersisted success count", func(t *testing.T) {
@@ -667,7 +635,9 @@ func TestProberReconcile_PersistedProbeState_ResumesOnlyOnExactIdentity(t *testi
 		{name: "not controller owned", mutate: func(tm *v1beta1.TrafficMap) { tm.OwnerReferences[0].Controller = nil }},
 		{name: "map mismatch", mutate: func(tm *v1beta1.TrafficMap) { tm.Name = "other-map" }},
 		{name: "cluster mismatch", mutate: func(tm *v1beta1.TrafficMap) { tm.Spec.Entries[0].Cluster = "cluster-b" }},
-		{name: "endpoint mismatch", mutate: func(tm *v1beta1.TrafficMap) { tm.Spec.Entries[0].Endpoint = mustURL(t, "https://other.example.com") }},
+		{name: "endpoint mismatch", mutate: func(storedMap *v1beta1.TrafficMap) {
+			storedMap.Spec.Entries[0].Endpoint = mustAPISURL(t, "https://other.example.com")
+		}},
 		{name: "policy digest mismatch", mutate: func(tm *v1beta1.TrafficMap) {
 			tm.Spec.Entries[0].Probe.PolicyDigest = "sha256:" + strings.Repeat("0", 64)
 		}},
@@ -763,6 +733,168 @@ func TestProber_ForgottenProbeFinishesLate_ResultIsIgnored(t *testing.T) {
 	}
 	if reachable := prober.Reachable(target); reachable == nil || !*reachable {
 		t.Fatalf("Reachable() after late failure = %v, want retained true", reachable)
+	}
+}
+
+// Only the outstanding probe for this exact target and generation may change its record.
+func TestProberRecordRejectsUnscheduledResults(t *testing.T) {
+	identity := identityForTarget(testProbeTarget("https://service.example.com", "policy"))
+	other := identity
+	other.OwnerUID = "another-owner"
+	for _, row := range []struct {
+		name       string
+		identity   probeIdentity
+		inFlight   bool
+		generation uint64
+	}{
+		{"another owner has a probe in progress", other, true, 2},
+		{"the same probe has already finished", identity, false, 2},
+		{"an earlier probe finishes during the next probe", identity, true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := targetProbeState{identity: identity, inFlight: row.inFlight, generation: 2, lastMessage: "waiting"}
+			state := before
+			prober := Prober{state: map[probeIdentity]*targetProbeState{identity: &state}}
+			if prober.record(row.identity, row.generation, ProbeOutcomeFail, "late result", testProbeNow) {
+				t.Fatal("record accepted this result")
+			}
+			if len(prober.state) != 1 || prober.state[identity] == nil || *prober.state[identity] != before {
+				t.Fatalf("record changed the stored probe, got %+v, want %+v", prober.state[identity], before)
+			}
+		})
+	}
+}
+
+// A canceled submission may reach the target after its replacement probe starts.
+func TestProberCancellationKeepsTheNextProbe(t *testing.T) {
+	clk := clocktesting.NewFakeClock(testProbeNow)
+	prober := newTestProber(t, NewObserverClient(), clk, 1, 1, testProbeResponseBytes)
+	policy := testProbePolicy(t, testProbeConfig())
+	target := testProbeTarget("https://service.example.com", policy.PolicyDigest)
+	request := testProbeRequest(policy, target)
+	first := prober.prepare(request, request.Targets)
+	prober.Forget(request.Map)
+	next := prober.prepare(request, request.Targets)
+	if len(first) != 1 || len(next) != 1 {
+		t.Fatalf("scheduled %d probes before forgetting the target and %d after, want one each", len(first), len(next))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := prober.submitProbes(ctx, request, first); err == nil {
+		t.Fatal("the canceled submission succeeded")
+	}
+	if !prober.record(next[0].identity, next[0].generation, ProbeOutcomePass, "reachable", clk.Now()) {
+		t.Fatal("the earlier cancellation prevented the next probe from recording its result")
+	}
+	if delay := prober.nextDelay(request.OwnerUID, request.Map, request.Targets, clk.Now()); delay != policy.Probe.Period {
+		t.Fatalf("next probe in %s, want %s", delay, policy.Probe.Period)
+	}
+}
+
+type probeRecordCase struct {
+	name   string
+	before targetProbeState
+	result ProbeOutcome
+	want   targetProbeState
+}
+
+// Both sides of a probe observation use the same target, schedule and policy.
+func probeStateForRecord(history targetProbeState, successThreshold int) targetProbeState {
+	history.identity = identityForTarget(testProbeTarget("https://service.example.com", "policy"))
+	history.generation = 2
+	history.nextProbeTime = testProbeNow.Add(time.Minute)
+	history.failureThreshold = 2
+	history.successThreshold = successThreshold
+	return history
+}
+
+// Each accepted outcome finishes one observation and leaves the next probe its expected history.
+func (row probeRecordCase) check(t *testing.T, successThreshold int) {
+	t.Helper()
+	t.Run(row.name, func(t *testing.T) {
+		state := probeStateForRecord(row.before, successThreshold)
+		state.inFlight = true
+		state.observed = state.hasConclusiveResult
+		if state.observed {
+			state.lastMessage = "earlier observation"
+			state.lastProbeTime = testProbeNow.Add(-time.Second)
+		}
+		prober := Prober{state: map[probeIdentity]*targetProbeState{state.identity: &state}}
+		want := probeStateForRecord(row.want, successThreshold)
+		want.observed = true
+		want.lastMessage = "latest observation"
+		want.lastProbeTime = testProbeNow
+		if !prober.record(state.identity, state.generation, row.result, want.lastMessage, want.lastProbeTime) {
+			t.Fatal("record refused the current probe")
+		}
+		if got := prober.state[want.identity]; got == nil || *got != want {
+			t.Fatalf("record stored %+v, want %+v", got, want)
+		}
+	})
+}
+
+// A conclusive failure counts toward stopping traffic, even when the target is already gated.
+func failedProbeHistory(failures int, gated bool) targetProbeState {
+	return targetProbeState{
+		lastResult: v1beta1.ProbeResultFailing, hasConclusiveResult: true,
+		consecutiveFailures: failures, gated: gated,
+	}
+}
+
+// A conclusive pass counts toward restoring traffic while the target is gated.
+func passingProbeHistory(passes int, gated bool) targetProbeState {
+	return targetProbeState{
+		lastResult: v1beta1.ProbeResultPassing, hasConclusiveResult: true,
+		consecutivePasses: passes, gated: gated,
+	}
+}
+
+// Each outcome determines what the next probe knows about reachability.
+func TestProberRecordUpdatesProbeHistory(t *testing.T) {
+	first := targetProbeState{lastResult: v1beta1.ProbeResultUnknown}
+	passing := passingProbeHistory(0, false)
+	failing := failedProbeHistory(1, false)
+	gated := failedProbeHistory(2, true)
+	recovering := passingProbeHistory(1, true)
+	uncertain := recovering
+	uncertain.lastResult = v1beta1.ProbeResultUnknown
+	uncertainFailure := failing
+	uncertainFailure.lastResult = v1beta1.ProbeResultUnknown
+	for _, row := range []probeRecordCase{
+		{"first probe is inconclusive", first, ProbeOutcomeInconclusive, first},
+		{"first failure allows traffic", first, ProbeOutcomeFail, failing},
+		{"first pass allows traffic", first, ProbeOutcomePass, passing},
+		{"second failure stops traffic", failing, ProbeOutcomeFail, gated},
+		{"failures above the threshold stop traffic", failedProbeHistory(2, false), ProbeOutcomeFail, failedProbeHistory(3, true)},
+		{"a failure interrupts recovery", recovering, ProbeOutcomeFail, failedProbeHistory(1, true)},
+		{"a pass clears the failures", failing, ProbeOutcomePass, passing},
+		{"a repeated pass keeps traffic flowing", passing, ProbeOutcomePass, passing},
+		{"a reachable target clears its pass count", passingProbeHistory(1, false), ProbeOutcomePass, passing},
+		{"one pass starts recovery", gated, ProbeOutcomePass, recovering},
+		{"the second pass restores traffic", recovering, ProbeOutcomePass, passing},
+		{"passes above the threshold restore traffic", passingProbeHistory(2, true), ProbeOutcomePass, passing},
+		{"an inconclusive result preserves recovery", recovering, ProbeOutcomeInconclusive, uncertain},
+		{"an inconclusive result preserves failures", failing, ProbeOutcomeInconclusive, uncertainFailure},
+		{"an unrecognized outcome preserves the last result", recovering, ProbeOutcome(-1), recovering},
+	} {
+		row.check(t, 2)
+	}
+}
+
+// The published failure count fits in a signed 32-bit integer, and both counts stop at that limit.
+func TestProberRecordLimitsProbeCounts(t *testing.T) {
+	const limit = math.MaxInt32
+	for _, row := range []probeRecordCase{
+		{"failures can reach the limit", failedProbeHistory(limit-1, true), ProbeOutcomeFail, failedProbeHistory(limit, true)},
+		{"failures stay at the limit", failedProbeHistory(limit, true), ProbeOutcomeFail, failedProbeHistory(limit, true)},
+		{"passes can reach the recovery threshold at the limit", passingProbeHistory(limit-1, true), ProbeOutcomePass, passingProbeHistory(0, false)},
+	} {
+		row.check(t, limit)
+	}
+	if math.MaxInt > limit {
+		atLimit := passingProbeHistory(limit, true)
+		probeRecordCase{"passes stay at the limit below a larger threshold", atLimit, ProbeOutcomePass, atLimit}.check(t, math.MaxInt)
 	}
 }
 
@@ -877,9 +1009,9 @@ func TestProberReconcile_RequestMissingAnIdentityField_ReturnsError(t *testing.T
 		t.Run(tt.name, func(t *testing.T) {
 			request := testProbeRequest(policy, validTarget)
 			tt.mutate(&request)
-			_, err := prober.Reconcile(context.Background(), request)
-			if err == nil || err.Error() != tt.wantErr {
-				t.Fatalf("Reconcile() error = %v, want %q", err, tt.wantErr)
+			delay, err := prober.Reconcile(context.Background(), request)
+			if err == nil || err.Error() != tt.wantErr || delay != 0 {
+				t.Fatalf("Reconcile() = (%s, %v), want (0, %q)", delay, err, tt.wantErr)
 			}
 		})
 	}
@@ -1173,9 +1305,9 @@ func TestProberReconcile_NilContextWrongDigestOrInvalidConfiguration_RefusesTheP
 		t.Run(tt.name, func(t *testing.T) {
 			prober := newTestProber(t, NewObserverClient(), clocktesting.NewFakeClock(testProbeNow), 1, 1, testProbeResponseBytes)
 			request := testProbeRequest(tt.policy, testProbeTarget("https://service.example.com", tt.policy.PolicyDigest))
-			_, err := prober.Reconcile(tt.ctx, request)
-			if err == nil || err.Error() != tt.wantErr {
-				t.Fatalf("Reconcile() error = %v, want %q", err, tt.wantErr)
+			delay, err := prober.Reconcile(tt.ctx, request)
+			if err == nil || err.Error() != tt.wantErr || delay != 0 {
+				t.Fatalf("Reconcile() = (%s, %v), want (0, %q)", delay, err, tt.wantErr)
 			}
 		})
 	}
@@ -1291,4 +1423,232 @@ func TestProberReconcile_ContextEndsWhileAProbeIsQueued_NextPassProbesItAgain(t 
 	if prober.Provenance(targets[1]) == nil {
 		t.Fatal("Provenance(cluster-b) = nil after the next pass")
 	}
+}
+
+// A request that expires against a slow server is a failed probe, not a
+// pass error: the pass records it toward the failure threshold, reports
+// nothing, and comes back at the probe period.
+func TestProberReconcile_RequestExpiresAgainstASlowServer_CountsTowardTheFailureThreshold(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		time.Sleep(600 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	config := testProbeConfig()
+	config.Timeout = 100 * time.Millisecond
+	policy := testProbePolicy(t, config)
+	target := testProbeTarget(server.URL, policy.PolicyDigest)
+	request := testProbeRequest(policy, target)
+
+	clk := clocktesting.NewFakeClock(testProbeNow)
+	prober := newTestProber(t, NewObserverClient(), clk, 1, 1, testProbeResponseBytes)
+
+	for want := 1; want <= config.FailureThreshold; want++ {
+		delay, err := prober.Reconcile(context.Background(), request)
+		if err != nil {
+			t.Fatalf("pass %d Reconcile() error = %v, want nil", want, err)
+		}
+		if delay != config.Period {
+			t.Fatalf("pass %d Reconcile() delay = %s, want %s", want, delay, config.Period)
+		}
+		probe := prober.Provenance(target)
+		if probe == nil {
+			t.Fatalf("pass %d Provenance() = nil, want the recorded failure", want)
+		}
+		if probe.Result != v1beta1.ProbeResultFailing || probe.ConsecutiveFailures != int32(want) {
+			t.Fatalf("pass %d probe = %s with %d failures, want failing with %d", want, probe.Result, probe.ConsecutiveFailures, want)
+		}
+		if !strings.Contains(probe.Message, "context deadline exceeded") {
+			t.Fatalf("pass %d probe message = %q, want the expired request", want, probe.Message)
+		}
+		wantReachable := want < config.FailureThreshold
+		if diff := cmp.Diff(&wantReachable, prober.Reachable(target)); diff != "" {
+			t.Fatalf("pass %d Reachable() (-want +got):\n%s", want, diff)
+		}
+		clk.Step(config.Period)
+	}
+	if got := requests.Load(); got != int32(config.FailureThreshold) {
+		t.Fatalf("server requests = %d, want %d", got, config.FailureThreshold)
+	}
+}
+
+type persistedProbeCase struct {
+	name           string
+	nilMap         bool
+	mutateMap      func(*v1beta1.TrafficMap)
+	mutateIdentity func(*probeIdentity)
+	wantIndex      int
+}
+
+func newPersistedProbeMap(t *testing.T, digest string) *v1beta1.TrafficMap {
+	t.Helper()
+	controller := true
+	lastProbe := metav1.NewTime(testProbeNow)
+	return &v1beta1.TrafficMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testMap.Name,
+			Namespace: testMap.Namespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: v1beta1.SchemeGroupVersion.String(),
+				Kind:       "InferenceService",
+				Name:       testMap.Name,
+				UID:        testOwnerUID,
+				Controller: &controller,
+			}},
+		},
+		Spec: v1beta1.TrafficMapSpec{
+			Service: testMap.Name,
+			Entries: []v1beta1.TrafficMapEntry{{
+				Cluster:  "cluster-a",
+				Endpoint: mustAPISURL(t, "https://service.example.com/root/"),
+				Probe: &v1beta1.TrafficMapProbe{
+					PolicyDigest:        digest,
+					Result:              v1beta1.ProbeResultFailing,
+					Gated:               true,
+					ConsecutiveFailures: 2,
+					Message:             "HTTP 503",
+					LastProbeTime:       &lastProbe,
+				},
+			}},
+		},
+	}
+}
+
+func newPersistedProbeIdentity(digest string) probeIdentity {
+	return probeIdentity{
+		OwnerUID:     testOwnerUID,
+		Map:          testMap,
+		Cluster:      "cluster-a",
+		Endpoint:     "https://service.example.com/root",
+		PolicyDigest: digest,
+	}
+}
+
+func checkPersistedProbeCases(t *testing.T, digest string, cases []persistedProbeCase) {
+	t.Helper()
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var persisted *v1beta1.TrafficMap
+			if !testCase.nilMap {
+				persisted = newPersistedProbeMap(t, digest)
+				if testCase.mutateMap != nil {
+					testCase.mutateMap(persisted)
+				}
+			}
+			identity := newPersistedProbeIdentity(digest)
+			if testCase.mutateIdentity != nil {
+				testCase.mutateIdentity(&identity)
+			}
+			before := persisted.DeepCopy()
+			var want *v1beta1.TrafficMapProbe
+			if testCase.wantIndex >= 0 {
+				want = before.Spec.Entries[testCase.wantIndex].Probe
+			}
+			got := persistedProbe(persisted, identity)
+			if difference := cmp.Diff(want, got); difference != "" {
+				t.Fatalf("persistedProbe() (-want +got):\n%s", difference)
+			}
+			if difference := cmp.Diff(before, persisted); difference != "" {
+				t.Fatalf("stored map changed (-before +after):\n%s", difference)
+			}
+		})
+	}
+}
+
+func TestPersistedProbe_MapOrOwnerMismatch_ReturnsNothing(t *testing.T) {
+	policy := testProbePolicy(t, testProbeConfig())
+	checkPersistedProbeCases(t, policy.PolicyDigest, []persistedProbeCase{
+		{name: "no stored map returns nothing", nilMap: true, wantIndex: -1},
+		{name: "another namespace returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.Namespace = "team-b" }, wantIndex: -1},
+		{name: "another map name returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.Name = "other-map" }, wantIndex: -1},
+		{name: "map without an owner returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.OwnerReferences = nil }, wantIndex: -1},
+		{name: "map owned by another service returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.OwnerReferences[0].UID = "other-owner" }, wantIndex: -1},
+		{name: "map whose service differs returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.Spec.Service = "other-map" }, wantIndex: -1},
+		{name: "map not owned by its controller returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.OwnerReferences[0].Controller = nil }, wantIndex: -1},
+		{name: "another owner identity returns nothing", mutateIdentity: func(identity *probeIdentity) { identity.OwnerUID = "other-owner" }, wantIndex: -1},
+		{name: "another map identity returns nothing", mutateIdentity: func(identity *probeIdentity) { identity.Map.Name = "other-map" }, wantIndex: -1},
+		{name: "unowned map with empty owner identity returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			storedMap.OwnerReferences = nil
+		}, mutateIdentity: func(identity *probeIdentity) { identity.OwnerUID = "" }, wantIndex: -1},
+	})
+}
+
+func TestPersistedProbe_EntryMismatch_ReturnsNothing(t *testing.T) {
+	policy := testProbePolicy(t, testProbeConfig())
+	checkPersistedProbeCases(t, policy.PolicyDigest, []persistedProbeCase{
+		{name: "stored map without entries returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.Spec.Entries = nil }, wantIndex: -1},
+		{name: "another cluster returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.Spec.Entries[0].Cluster = "cluster-b" }, wantIndex: -1},
+		{name: "missing endpoint returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.Spec.Entries[0].Endpoint = nil }, wantIndex: -1},
+		{name: "missing probe returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) { storedMap.Spec.Entries[0].Probe = nil }, wantIndex: -1},
+		{name: "another policy digest returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			storedMap.Spec.Entries[0].Probe.PolicyDigest = "sha256:" + strings.Repeat("0", 64)
+		}, wantIndex: -1},
+		{name: "endpoint outside canonical form returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			storedMap.Spec.Entries[0].Endpoint = mustAPISURL(t, "relative/path")
+		}, wantIndex: -1},
+		{name: "endpoint for another target returns nothing", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			storedMap.Spec.Entries[0].Endpoint = mustAPISURL(t, "https://other.example.com")
+		}, wantIndex: -1},
+		{name: "endpoint paths differing only in case return nothing", mutateIdentity: func(identity *probeIdentity) {
+			identity.Endpoint = "https://service.example.com/Root"
+		}, wantIndex: -1},
+		{name: "identity spelling outside canonical form returns nothing", mutateIdentity: func(identity *probeIdentity) {
+			identity.Endpoint = "https://SERVICE.example.com/root/"
+		}, wantIndex: -1},
+	})
+}
+
+// The caller schedules the next probe after it reads the stored result.
+func TestPersistedProbe_ExactIdentity_ReturnsStoredResult(t *testing.T) {
+	policy := testProbePolicy(t, testProbeConfig())
+	checkPersistedProbeCases(t, policy.PolicyDigest, []persistedProbeCase{
+		{name: "exact identity returns the stored result", wantIndex: 0},
+		{name: "stored result without a probe time still returns", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			storedMap.Spec.Entries[0].Probe.LastProbeTime = nil
+		}, wantIndex: 0},
+		{name: "old stored result still returns", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			old := metav1.NewTime(testProbeNow.Add(-30 * 24 * time.Hour))
+			storedMap.Spec.Entries[0].Probe.LastProbeTime = &old
+		}, wantIndex: 0},
+		{name: "same endpoint in another spelling still returns", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			storedMap.Spec.Entries[0].Endpoint = mustAPISURL(t, "https://service.example.com/root#section")
+		}, wantIndex: 0},
+		{name: "two matching entries return the first probe", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			second := storedMap.Spec.Entries[0].DeepCopy()
+			second.Probe.Result = v1beta1.ProbeResultPassing
+			second.Probe.Gated = false
+			second.Probe.ConsecutiveFailures = 0
+			second.Probe.Message = "HTTP 200"
+			storedMap.Spec.Entries = append(storedMap.Spec.Entries, *second)
+		}, wantIndex: 0},
+		{name: "matching second entry returns after skipping the first", mutateMap: func(storedMap *v1beta1.TrafficMap) {
+			other := v1beta1.TrafficMapEntry{
+				Cluster:  "cluster-b",
+				Endpoint: mustAPISURL(t, "https://other.example.com"),
+				Probe: &v1beta1.TrafficMapProbe{
+					PolicyDigest: policy.PolicyDigest,
+					Result:       v1beta1.ProbeResultPassing,
+				},
+			}
+			storedMap.Spec.Entries = append([]v1beta1.TrafficMapEntry{other}, storedMap.Spec.Entries...)
+		}, wantIndex: 1},
+	})
+	t.Run("returned result is a copy of the stored entry", func(t *testing.T) {
+		persisted := newPersistedProbeMap(t, policy.PolicyDigest)
+		identity := newPersistedProbeIdentity(policy.PolicyDigest)
+		want := persisted.Spec.Entries[0].Probe.DeepCopy()
+		got := persistedProbe(persisted, identity)
+		if got == nil || got.LastProbeTime == nil {
+			t.Fatal("expected a stored result with a probe time")
+		}
+		got.Message = "changed by the caller"
+		got.LastProbeTime.Time = got.LastProbeTime.Add(time.Hour)
+		again := persistedProbe(persisted, identity)
+		if difference := cmp.Diff(want, again); difference != "" {
+			t.Fatalf("second persistedProbe() (-want +got):\n%s", difference)
+		}
+	})
 }

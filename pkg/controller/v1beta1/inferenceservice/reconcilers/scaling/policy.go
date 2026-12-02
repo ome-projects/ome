@@ -69,9 +69,10 @@ type Bounds struct {
 }
 
 // FollowerBounds reads a follower's bounds from its component spec: the same
-// minimum the autoscaler path uses, and a maximum only when one is declared.
-func FollowerBounds(c *v1beta1.ComponentExtensionSpec) Bounds {
-	bounds := Bounds{Min: autoscaler.EffectiveComponentBounds(c).Min}
+// minimum the autoscaler path uses (the spec's, else the deploy block's
+// default), and a maximum only when one is declared.
+func FollowerBounds(c *v1beta1.ComponentExtensionSpec, defaults autoscaler.Defaults) Bounds {
+	bounds := Bounds{Min: autoscaler.EffectiveComponentBounds(c, defaults).Min}
 	if c != nil && c.MaxReplicas > 0 {
 		bounds.Max = ptr.To(max(int32(c.MaxReplicas), bounds.Min))
 	}
@@ -93,7 +94,10 @@ type Count struct {
 // ratio's answer raised to the follower's minimum and, only when the follower
 // declares one, lowered to its maximum.
 func Target(anchor int32, milli int64, bounds Bounds) (Count, error) {
-	if anchor < 0 || milli <= 0 || milli > 1_000_000 || bounds.Min < 1 || (bounds.Max != nil && *bounds.Max < bounds.Min) {
+	if bounds.Min < 1 {
+		return Count{}, fmt.Errorf("the follower has no minimum replica count: set minReplicas on it or deploy.replicas.defaultMinReplicas in inferenceservice-config")
+	}
+	if anchor < 0 || milli <= 0 || milli > 1_000_000 || (bounds.Max != nil && *bounds.Max < bounds.Min) {
 		return Count{}, fmt.Errorf("invalid scaling bounds or ratio")
 	}
 	if int64(anchor) > (math.MaxInt64-999)/milli {

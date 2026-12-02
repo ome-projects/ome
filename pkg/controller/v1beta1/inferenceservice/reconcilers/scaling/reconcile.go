@@ -31,6 +31,7 @@ type Targets struct {
 	source     string
 	components map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec
 	modes      map[v1beta1.ComponentType]constants.DeploymentModeType
+	defaults   autoscaler.Defaults
 	replicas   map[v1beta1.ComponentType]int32
 	// released are the Components that stopped following; see released.go.
 	released map[v1beta1.ComponentType]releasedFollower
@@ -43,10 +44,10 @@ type Targets struct {
 func ResolveTargets(ctx context.Context, reader client.Reader, isvc *v1beta1.InferenceService,
 	policy *v1beta1.ScalingPolicy, source string,
 	components map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec,
-	modes map[v1beta1.ComponentType]constants.DeploymentModeType) (*Targets, error) {
-	targets := &Targets{policy: policy, source: source, components: components, modes: modes,
+	modes map[v1beta1.ComponentType]constants.DeploymentModeType, defaults autoscaler.Defaults) (*Targets, error) {
+	targets := &Targets{policy: policy, source: source, components: components, modes: modes, defaults: defaults,
 		replicas: map[v1beta1.ComponentType]int32{}}
-	released, err := releasedFollowers(ctx, reader, isvc, policy, components, modes)
+	released, err := releasedFollowers(ctx, reader, isvc, policy, components, modes, defaults)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +55,7 @@ func ResolveTargets(ctx context.Context, reader client.Reader, isvc *v1beta1.Inf
 	if policy == nil {
 		return targets, nil
 	}
-	seen, err := observe(ctx, reader, isvc, policy, components, modes)
+	seen, err := observe(ctx, reader, isvc, policy, components, modes, defaults)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +133,7 @@ func readProjectedReplica(ctx context.Context, reader client.Reader, isvc *v1bet
 
 func observe(ctx context.Context, reader client.Reader, isvc *v1beta1.InferenceService,
 	policy *v1beta1.ScalingPolicy, components map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec,
-	modes map[v1beta1.ComponentType]constants.DeploymentModeType) (*observation, error) {
+	modes map[v1beta1.ComponentType]constants.DeploymentModeType, defaults autoscaler.Defaults) (*observation, error) {
 	seen := &observation{}
 	hold := func(ready bool, reason, message string) (*observation, error) {
 		seen.hold = &condition{ready: ready, reason: reason, message: message}
@@ -202,7 +203,7 @@ func observe(ctx context.Context, reader client.Reader, isvc *v1beta1.InferenceS
 		if ratio.MilliValue() <= 0 || ratio.MilliValue() > 1_000_000 || ratio.Sign() <= 0 {
 			return hold(false, "InvalidPolicy", "follower ratio is outside the supported range")
 		}
-		count, err := Target(seen.anchorDesired, ratio.MilliValue(), FollowerBounds(components[component]))
+		count, err := Target(seen.anchorDesired, ratio.MilliValue(), FollowerBounds(components[component], defaults))
 		if err != nil {
 			return hold(false, "InvalidPolicy", err.Error())
 		}
@@ -259,7 +260,7 @@ func Reconcile(ctx context.Context, reader client.Reader, recorder record.EventR
 		return nil
 	}
 	policy := targets.policy
-	seen, err := observe(ctx, reader, isvc, policy, targets.components, targets.modes)
+	seen, err := observe(ctx, reader, isvc, policy, targets.components, targets.modes, targets.defaults)
 	if err != nil {
 		return err
 	}
@@ -276,7 +277,7 @@ func Reconcile(ctx context.Context, reader client.Reader, recorder record.EventR
 			status.AnchorDesired = previous.AnchorDesired
 			held := heldFollowers(previous, policy)
 			status.Followers = append(status.Followers, held...)
-			message = withNotes(message+"; "+heldCountsNote, standingNotes(previous, held, policy, targets.components))
+			message = withNotes(message+"; "+heldCountsNote, standingNotes(previous, held, policy, targets.components, targets.defaults))
 		}
 		status.Followers = append(status.Followers, releasedEntries...)
 		setCondition(seen.hold.ready, seen.hold.reason, withNotes(message, releasedNotes))
@@ -312,7 +313,7 @@ func Reconcile(ctx context.Context, reader client.Reader, recorder record.EventR
 				recorder.Event(isvc, corev1.EventTypeWarning, "ScalingTargetClamped", note)
 			}
 		}
-		if FollowerBounds(targets.components[f.component]).Max == nil && !anchorHasMaximum {
+		if FollowerBounds(targets.components[f.component], targets.defaults).Max == nil && !anchorHasMaximum {
 			note := unboundedNote(f.component, seen.anchor)
 			notes = append(notes, note)
 			if recorder != nil && !previousMessageContains(previous, note) {
@@ -394,10 +395,11 @@ func heldFollowers(previous *v1beta1.ScalingPolicyStatus, policy *v1beta1.Scalin
 // pass, the notes its Ready message carried that the current spec still
 // supports, so a hold keeps reporting them.
 func standingNotes(previous *v1beta1.ScalingPolicyStatus, held []v1beta1.FollowerScalingStatus,
-	policy *v1beta1.ScalingPolicy, components map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec) []string {
+	policy *v1beta1.ScalingPolicy, components map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec,
+	defaults autoscaler.Defaults) []string {
 	var notes []string
 	for _, old := range held {
-		bounds := FollowerBounds(components[old.Component])
+		bounds := FollowerBounds(components[old.Component], defaults)
 		if ratio, ok := policy.Proportional.Ratios[old.Component]; ok && old.Clamped {
 			if count, err := Target(previous.AnchorDesired, ratio.MilliValue(), bounds); err == nil && count.Bound != "" {
 				if note := clampNote(old.Component, count); previousMessageContains(previous, note) {

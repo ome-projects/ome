@@ -12,6 +12,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	testingutils "sigs.k8s.io/ome/pkg/utils/testing"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -176,7 +177,7 @@ func TestBuildServiceFiltersAnnotations(t *testing.T) {
 
 	for name, scenario := range scenarios {
 		t.Run(name, func(t *testing.T) {
-			service := buildService(scenario.componentMeta, nil, podSpec, nil)
+			service := buildService(scenario.componentMeta, nil, podSpec, nil, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
 
 			// Check that expected annotations are present
 			for key, expectedValue := range scenario.expectedAnnotations {
@@ -221,7 +222,7 @@ func TestBuildServicePreservesOtherMetadata(t *testing.T) {
 		}},
 	}
 
-	service := buildService(componentMeta, nil, podSpec, nil)
+	service := buildService(componentMeta, nil, podSpec, nil, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
 
 	// Name and Namespace should be preserved
 	if service.Name != "test-service" {
@@ -268,7 +269,7 @@ func TestBuildServiceWithNilAnnotations(t *testing.T) {
 	}
 
 	// Should not panic with nil annotations
-	service := buildService(componentMeta, nil, podSpec, nil)
+	service := buildService(componentMeta, nil, podSpec, nil, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
 
 	if service == nil {
 		t.Error("Expected service to be created, got nil")
@@ -291,7 +292,7 @@ func TestBuildServiceWithEmptyAnnotations(t *testing.T) {
 		}},
 	}
 
-	service := buildService(componentMeta, nil, podSpec, nil)
+	service := buildService(componentMeta, nil, podSpec, nil, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
 
 	if service == nil {
 		t.Fatal("Expected service to be created, got nil")
@@ -317,7 +318,7 @@ func TestBuildServiceSetsConfiguredPortAppProtocols(t *testing.T) {
 		},
 	}
 
-	service := buildService(metav1.ObjectMeta{Name: "test-service"}, componentExt, podSpec, nil)
+	service := buildService(metav1.ObjectMeta{Name: "test-service"}, componentExt, podSpec, nil, nil)
 
 	if got := service.Spec.Ports[0].AppProtocol; got == nil || *got != "kubernetes.io/h2c" {
 		t.Errorf("http appProtocol: got %v, want kubernetes.io/h2c", got)
@@ -356,8 +357,7 @@ func TestServiceReconcilerAddsAppProtocolToExistingService(t *testing.T) {
 		metav1.ObjectMeta{Name: "test-service", Namespace: "default"},
 		componentExt,
 		podSpec,
-		nil,
-	)
+		nil, nil)
 
 	if _, err := reconciler.Reconcile(); err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -436,7 +436,7 @@ func TestServiceReconciler_OMENativeShape(t *testing.T) {
 	componentExt := &v1beta1.ComponentExtensionSpec{
 		ServicePortAppProtocols: map[string]string{"http": "kubernetes.io/h2c"},
 	}
-	sr := NewServiceReconciler(c, c.Scheme(), componentMeta, componentExt, podSpec, selector)
+	sr := NewServiceReconciler(c, c.Scheme(), componentMeta, componentExt, podSpec, selector, nil)
 	if _, err := sr.Reconcile(); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}

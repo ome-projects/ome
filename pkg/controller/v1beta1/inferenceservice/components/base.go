@@ -75,6 +75,7 @@ type BaseComponentFields struct {
 	CoordinatorFollower    bool
 	CoordinatorTarget      *int32
 	FollowerReleased       bool
+	AutoscalerDefaults     autoscaler.Defaults
 }
 
 // newBaseComponentFields is the ONE place BaseComponentFields is
@@ -112,6 +113,7 @@ func newBaseComponentFields(deps *ComponentDeps, in ComponentInputs, loggerName 
 		CoordinatorFollower:       in.CoordinatorFollower,
 		CoordinatorTarget:         in.CoordinatorTarget,
 		FollowerReleased:          in.FollowerReleased,
+		AutoscalerDefaults:        deps.AutoscalerDefaults,
 	}
 }
 
@@ -139,7 +141,7 @@ type ComponentAutoscaling struct {
 // the reconcile must keep succeeding (degraded, not an error), or one missing
 // shared policy object would stall every other concern on every consumer.
 func resolveComponentAutoscaling(ctx context.Context, b *BaseComponentFields, isvc *v1beta1.InferenceService, componentType v1beta1.ComponentType, componentExt *v1beta1.ComponentExtensionSpec) (ComponentAutoscaling, error) {
-	bounds := autoscaler.EffectiveComponentBounds(componentExt)
+	bounds := autoscaler.EffectiveComponentBounds(componentExt, b.AutoscalerDefaults)
 	outcome, err := b.PolicyResolver.Resolve(ctx, isvc, componentType, bounds)
 	if err != nil {
 		return ComponentAutoscaling{}, err
@@ -243,6 +245,7 @@ func dispatchIRAutoscaler(ctx context.Context, b *BaseComponentFields, isvc *v1b
 		IR:                 ir,
 		ResolvedAutoscaler: dispatchBlock,
 		ComponentExt:       componentExt,
+		Defaults:           b.AutoscalerDefaults,
 	})
 	if autoscaler.IsTransitionPending(err) {
 		b.Log.Info("Autoscaler switch in progress", "inferenceService", isvc.Name, "namespace", isvc.Namespace, "inferenceReplica", ir.Name, "reason", transitionPendingReason(err), "detail", err.Error())
@@ -270,7 +273,7 @@ func resolveRawComponentAutoscaling(ctx context.Context, b *BaseComponentFields,
 	// Raw-specific bounds: a declared min of 0 stays 0 (legal with typed
 	// KEDA on Raw dispatch), so rendered {{ .MinReplicas }} literals match
 	// the bounds rawMinMaxReplicas will stamp on the scaler.
-	bounds := autoscaler.RawEffectiveComponentBounds(componentExt)
+	bounds := autoscaler.RawEffectiveComponentBounds(componentExt, b.AutoscalerDefaults)
 	outcome, err := b.PolicyResolver.Resolve(ctx, isvc, componentType, bounds)
 	if err != nil {
 		return autoscaler.RawResolved{}, err
@@ -382,9 +385,9 @@ func writeComponentAutoscalerStatus(b *BaseComponentFields, isvc *v1beta1.Infere
 	if ref != nil && policySupported {
 		// Same bounds arithmetic as the dispatch path per mode, so the
 		// status-side resolved digest always matches the dispatched render.
-		bounds := autoscaler.EffectiveComponentBounds(componentExt)
+		bounds := autoscaler.EffectiveComponentBounds(componentExt, b.AutoscalerDefaults)
 		if b.DeploymentMode == constants.RawDeployment {
-			bounds = autoscaler.RawEffectiveComponentBounds(componentExt)
+			bounds = autoscaler.RawEffectiveComponentBounds(componentExt, b.AutoscalerDefaults)
 		}
 		outcome, err = b.PolicyResolver.Resolve(context.Background(), isvc, componentType, bounds)
 		if err != nil {
@@ -657,7 +660,7 @@ func reconcileStableService(
 ) error {
 	componentMeta := objectMeta.DeepCopy()
 	componentMeta.OwnerReferences = []metav1.OwnerReference{isvcControllerRef(isvc)}
-	sr := service.NewServiceReconciler(b.Client, b.Scheme, *componentMeta, componentExt, podSpec, selector)
+	sr := service.NewServiceReconciler(b.Client, b.Scheme, *componentMeta, componentExt, podSpec, selector, b.InferenceServiceConfig.PodOnlyPrefixes())
 	if _, err := sr.Reconcile(); err != nil {
 		return errors.Wrap(err, "stable service")
 	}

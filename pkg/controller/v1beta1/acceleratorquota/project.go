@@ -294,81 +294,73 @@ func missing(registered, connected []string) []string {
 	return out
 }
 
-// projectOnto applies one member's copy of the tree, then removes the copies
-// that no longer belong there.
-func (r *Reconciler) projectOnto(ctx context.Context, built *tree.Tree,
-	cluster string, allowances []projection.Allowance, held sets.Set[string],
-	view fleetView,
+// projectOnto writes the quotas assigned to one member before it removes obsolete copies.
+func (reconciler *Reconciler) projectOnto(requestContext context.Context, built *tree.Tree,
+	cluster string, allowances []projection.Allowance, held sets.Set[string], view fleetView,
 ) error {
-	remote, ok := r.Project.Clusters.ClientFor(cluster)
-	if !ok {
-		// Connected() said it was there and ClientFor disagrees, which means it
-		// dropped between the two. The next pass sees the newer state.
+	member, present := reconciler.Project.Clusters.ClientFor(cluster)
+	if !present {
+		// A member can disconnect after the hub lists the available clients.
 		return nil
 	}
+	recordAssignedShares(view, cluster, allowances)
+	copies, failure := projection.For(built, cluster, allowances, projection.Options{Origin: reconciler.Project.Origin})
+	if failure != nil {
+		return fmt.Errorf("rendering: %w", failure)
+	}
+	failures := reconciler.applyCopies(requestContext, member, cluster, copies, view)
 
-	// The hub's half of the record: what it decided this member should have.
-	// Kept even when the apply below fails, because "assigned 40 and could not
-	// write it" is a different report from "assigned nothing".
-	for _, a := range allowances {
-		nominal := a.Nominal.DeepCopy()
-		name, flavor := a.ResourceName, a.ResourceFlavor
-		view.observe(a.Node, cluster, budgetKey(name, flavor), func(b *clusterBudget) {
-			b.resourceName, b.resourceFlavor = name, flavor
-			b.nominal = nominal
+	// One listing supplies both the member's status and the copies eligible for removal.
+	live, failure := reconciler.projectionsOn(requestContext, member, cluster)
+	if failure != nil {
+		return errors.Join(append(failures, failure)...)
+	}
+	reconciler.readBack(cluster, live, view)
+	if failure := reconciler.sweepMember(requestContext, member, cluster, live, keepOn(copies, held)); failure != nil {
+		failures = append(failures, failure)
+	}
+	return errors.Join(failures...)
+}
+
+// recordAssignedShares keeps the hub's allocation even when the member refuses the write.
+func recordAssignedShares(view fleetView, cluster string, allowances []projection.Allowance) {
+	for _, allowance := range allowances {
+		nominal := allowance.Nominal.DeepCopy()
+		name, flavor := allowance.ResourceName, allowance.ResourceFlavor
+		view.observe(allowance.Node, cluster, budgetKey(name, flavor), func(budget *clusterBudget) {
+			budget.resourceName, budget.resourceFlavor = name, flavor
+			budget.nominal = nominal
 		})
 	}
+}
 
-	objects, err := projection.For(built, cluster, allowances, projection.Options{Origin: r.Project.Origin})
-	if err != nil {
-		return fmt.Errorf("rendering: %w", err)
-	}
-
-	var errs []error
-	for _, obj := range objects {
-		if err := setKind(obj, r.Scheme); err != nil {
-			errs = append(errs, err)
+// applyCopies records each write's outcome and continues after a member refuses a copy.
+func (reconciler *Reconciler) applyCopies(requestContext context.Context, member client.Client,
+	cluster string, copies []*v1beta1.AcceleratorQuota, view fleetView,
+) []error {
+	var failures []error
+	for _, quota := range copies {
+		if failure := setKind(quota, reconciler.Scheme); failure != nil {
+			failures = append(failures, failure)
 			continue
 		}
-		// Force ownership because this projector is the declared author of a
-		// projection: the copy exists only because it wrote it, so a field some
-		// other manager has taken over is drift to correct rather than a claim
-		// to respect. That is the opposite of the materializer's stance towards
-		// hand-authored Kueue objects, which it refuses to adopt.
-		if err := remote.Patch(ctx, obj, client.Apply,
-			client.FieldOwner(r.Project.FieldManager), client.ForceOwnership); err != nil {
-			errs = append(errs, fmt.Errorf("applying %s: %w", obj.Name, err))
-			view.note(obj.Name, cluster, func(st *clusterState) { st.message = err.Error() })
+		// The hub owns its copies and restores their fields if another writer changes them.
+		if failure := member.Patch(requestContext, quota, client.Apply,
+			client.FieldOwner(reconciler.Project.FieldManager), client.ForceOwnership); failure != nil {
+			failures = append(failures, fmt.Errorf("applying %s: %w", quota.Name, failure))
+			view.note(quota.Name, cluster, func(state *clusterState) { state.message = failure.Error() })
 			continue
 		}
-		// Applied, which is not the same as materialized: the member has the
-		// revision, and its own controller renders it on its own schedule. The
-		// gap between these two numbers is exactly that lag.
-		applied := sourceGenerationOf(obj)
+		// The member has received this generation. Its controller reports separately when it enforces it.
+		generation := sourceGenerationOf(quota)
 		now := metav1.Now()
-		view.note(obj.Name, cluster, func(st *clusterState) {
-			st.appliedGeneration = applied
-			st.appliedTime = &now
-			st.message = ""
+		view.note(quota.Name, cluster, func(state *clusterState) {
+			state.appliedGeneration = generation
+			state.appliedTime = &now
+			state.message = ""
 		})
 	}
-
-	// One read, two uses. The sweep needs every copy this plane owns here, and
-	// so does the read-back -- listing twice would double the cost of a pass for
-	// nothing, and could see two different states.
-	live, err := r.projectionsOn(ctx, remote, cluster)
-	if err != nil {
-		return errors.Join(append(errs, err)...)
-	}
-	r.readBack(cluster, live, view)
-
-	// Applied first, swept second. A node that moved between clusters exists
-	// briefly on both, and sweeping first would delete the copy this pass is
-	// about to write.
-	if err := r.sweepMember(ctx, remote, cluster, live, keepOn(objects, held)); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
+	return failures
 }
 
 // projectionsOn is every copy this plane owns on one member.

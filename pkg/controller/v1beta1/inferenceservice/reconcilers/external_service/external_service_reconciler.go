@@ -20,15 +20,17 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/service"
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
+	"sigs.k8s.io/ome/pkg/utils"
 )
 
 // ExternalServiceReconciler reconciles the external service for an InferenceService
 // This service provides external access when ingress is disabled
 type ExternalServiceReconciler struct {
-	client        client.Client
-	clientset     kubernetes.Interface
-	scheme        *runtime.Scheme
-	ingressConfig *controllerconfig.IngressConfig
+	client                    client.Client
+	clientset                 kubernetes.Interface
+	scheme                    *runtime.Scheme
+	ingressConfig             *controllerconfig.IngressConfig
+	podOnlyAnnotationPrefixes []string
 }
 
 // NewExternalServiceReconciler creates a new external service reconciler
@@ -37,12 +39,14 @@ func NewExternalServiceReconciler(
 	clientset kubernetes.Interface,
 	scheme *runtime.Scheme,
 	ingressConfig *controllerconfig.IngressConfig,
+	podOnlyAnnotationPrefixes []string,
 ) *ExternalServiceReconciler {
 	return &ExternalServiceReconciler{
-		client:        client,
-		clientset:     clientset,
-		scheme:        scheme,
-		ingressConfig: ingressConfig,
+		client:                    client,
+		clientset:                 clientset,
+		scheme:                    scheme,
+		ingressConfig:             ingressConfig,
+		podOnlyAnnotationPrefixes: podOnlyAnnotationPrefixes,
 	}
 }
 
@@ -101,6 +105,12 @@ func (r *ExternalServiceReconciler) applyExternalService(ctx context.Context, is
 	}
 	existing.Spec = desired.Spec
 	existing.Labels = desired.Labels
+	// A spec update keeps any pod-only annotations another writer set on the Service.
+	for key, value := range existing.Annotations {
+		if utils.IsPrefixSupported(key, r.podOnlyAnnotationPrefixes) {
+			desired.Annotations[key] = value
+		}
+	}
 	existing.Annotations = desired.Annotations
 	return errors.Wrapf(r.client.Update(ctx, existing), "failed to update external service for InferenceService %s", isvc.Name)
 }
@@ -193,6 +203,9 @@ func (r *ExternalServiceReconciler) getServiceAnnotations(isvc *v1beta1.Inferenc
 	}
 
 	for key, value := range isvc.Annotations {
+		if utils.IsPrefixSupported(key, r.podOnlyAnnotationPrefixes) {
+			continue
+		}
 		for _, prefix := range serviceAnnotationPrefixes {
 			if len(key) > len(prefix) && key[:len(prefix)] == prefix {
 				annotations[key] = value

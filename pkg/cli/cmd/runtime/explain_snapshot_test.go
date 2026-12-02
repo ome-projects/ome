@@ -823,11 +823,23 @@ func TestCollectRuntimeCandidateSnapshotRejectsUnexpectedPaginationPrivately(t *
 	})
 }
 
-func TestCollectRuntimeCandidateSnapshotDoesNotResolveUnusedInheritance(t *testing.T) {
+// The operator's selector merges every candidate with its inherit-from chain
+// and reads the parents from the two lists. The snapshot answers those reads
+// from its capture, and a runtime whose chain does not resolve is no candidate.
+func TestCollectRuntimeCandidateSnapshotResolvesInheritanceFromTheCapture(t *testing.T) {
+	inherited := withRuntimeParent(v1beta1.ServingRuntime{
+		ObjectMeta: metav1.ObjectMeta{Name: "child", Namespace: "team-a"},
+	}, "base")
 	tests := []struct {
 		name  string
 		items []v1beta1.ServingRuntime
+		want  []string
 	}{
+		{
+			name:  "parent in the lists",
+			items: []v1beta1.ServingRuntime{namespacedRuntime("team-a", "base", "safetensors"), inherited},
+			want:  []string{"base", "child"},
+		},
 		{
 			name: "missing parent",
 			items: []v1beta1.ServingRuntime{
@@ -862,10 +874,17 @@ func TestCollectRuntimeCandidateSnapshotDoesNotResolveUnusedInheritance(t *testi
 				context.Background(), model, isvc, "team-a",
 			)
 			require.NoError(t, err)
-			assert.NotEmpty(t, got,
-				"explain must preserve the operator selector's declared-spec behavior")
+			var names []string
+			for _, match := range got {
+				names = append(names, match.Name)
+			}
+			assert.ElementsMatch(t, test.want, names,
+				"explain must rank the candidates the operator's selector ranks")
+			for _, candidate := range snapshot.candidates {
+				_, _ = snapshot.effectiveSpec(context.Background(), candidate, constants.RuntimeInheritMaxDepth)
+			}
 			_, gets := client.observations()
-			assert.Zero(t, gets)
+			assert.Zero(t, gets, "the capture answers every parent read")
 		})
 	}
 }
@@ -895,7 +914,7 @@ func TestCollectRuntimeCandidateSnapshotPreservesShadowing(t *testing.T) {
 	require.NoError(t, err)
 	before, beforeGets := client.observations()
 	resolved, _, err := runtimeinheritance.ResolveNamespacedRuntime(
-		context.Background(), snapshot.client, "team-a", "child",
+		context.Background(), snapshot.client, "team-a", "child", constants.RuntimeInheritMaxDepth,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, resolved)

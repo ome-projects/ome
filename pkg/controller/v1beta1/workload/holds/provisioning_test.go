@@ -38,6 +38,14 @@ func (f *fakeProvisioner) Place(context.Context, types.ReconcileInput, types.Com
 	return nil, true, nil
 }
 
+func (f *fakeProvisioner) Queued(context.Context, types.ReconcileInput, types.ComponentPlan, types.InstancePlan) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeProvisioner) Confine(context.Context, types.ReconcileInput, types.ComponentPlan, types.InstancePlan, types.RunnerPlan, int32) (map[string]string, map[string]string, bool, error) {
+	return nil, nil, true, nil
+}
+
 func (f *fakeProvisioner) Pending(_ context.Context, _ types.ReconcileInput, _ types.ComponentPlan, _ types.InstancePlan, runner types.RunnerPlan, ordinal int32) (string, bool, error) {
 	s := slot{runner.Name, ordinal}
 	f.asked = append(f.asked, s)

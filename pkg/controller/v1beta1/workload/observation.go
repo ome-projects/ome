@@ -315,20 +315,20 @@ func (o *ComponentObservation) TakeInlineV1Publication(plan types.ComponentPlan,
 	var counters ComponentCounters
 	target := query.RevisionFromName(targetRevName)
 	statuses, err := o.takeInlineV1Statuses(func(row *types.InstanceStatus, current status.InstanceCounters) {
-		desired := plan.DesiredPodsFor(row.Index, current.PodCount)
-		if status.InstanceMeetsThreshold(current.PodCount, current.ReadyPodCount, desired) {
+		health := o.gangHealth(plan, row, current)
+		if health.ready {
 			counters.ReadyReplicas++
 		}
-		if status.InstanceMeetsThreshold(current.PodCount, current.ServingPodCount, desired) {
+		if health.serving {
 			counters.ServingReplicas++
 		}
-		if status.InstanceMeetsThreshold(current.PodCount, current.AvailablePodCount, desired) {
+		if health.available {
 			counters.AvailableReplicas++
 		}
 		counters.NextAvailableIn = types.EarliestPositive(counters.NextAvailableIn, current.NextAvailableIn)
 		if targetRevName != "" && status.RowOnRevision(row, target) {
 			counters.UpdatedReplicas++
-			if status.InstanceMeetsThreshold(current.PodCount, current.ReadyPodCount, desired) {
+			if health.runningReady {
 				counters.UpdatedReadyReplicas++
 			}
 		}
@@ -356,6 +356,96 @@ func (o *ComponentObservation) TakeInlineV1Publication(plan types.ComponentPlan,
 	}
 	counters.Replicas = int32(len(statuses))
 	return statuses, counters, nil
+}
+
+type gangHealth struct {
+	ready, serving, available bool
+	runningReady              bool
+}
+
+func healthAtWidth(current status.InstanceCounters, width int32) gangHealth {
+	ready := status.InstanceMeetsThreshold(current.PodCount, current.ReadyPodCount, width)
+	return gangHealth{
+		ready: ready, runningReady: ready,
+		serving:   status.InstanceMeetsThreshold(current.PodCount, current.ServingPodCount, width),
+		available: status.InstanceMeetsThreshold(current.PodCount, current.AvailablePodCount, width),
+	}
+}
+
+// A rebuild can leave the old pods in traffic while the replacement group
+// has a different width. Each revision must supply its own members.
+func (o *ComponentObservation) gangHealth(plan types.ComponentPlan, row *types.InstanceStatus, current status.InstanceCounters) gangHealth {
+	inst := plan.InstanceAt(row.Index)
+	if inst == nil {
+		// Finished pods do not count toward readiness after scale-down.
+		// Serving and availability still require the whole observed group.
+		health := healthAtWidth(current, current.PodCount)
+		live := query.ExcludeTerminalPods(o.pods.PodsForInstance(row.Index))
+		width := int32(len(live))
+		health.ready = status.InstanceMeetsThreshold(width, status.CountReadyPods(live), width)
+		health.runningReady = health.ready
+		return health
+	}
+	target := rebuildingAttemptRevision(row.Operation)
+	if target == "" || len(inst.Runners) <= 1 {
+		return healthAtWidth(current, inst.TotalPods())
+	}
+	pods := o.pods.PodsForInstance(row.Index)
+	byRevision := make(map[query.RevisionID][]*corev1.Pod)
+	for _, pod := range pods {
+		rev := query.RevisionFromPod(pod)
+		byRevision[rev] = append(byRevision[rev], pod)
+	}
+	var result gangHealth
+	for rev, members := range byRevision {
+		width, known := observedGangWidth(plan, *inst, row.RunningRevision, target, rev, members)
+		if !known {
+			continue
+		}
+		counts := current
+		if len(members) != len(pods) {
+			counts, _ = status.CountersForInstance(members, o.availableByPod, o.availabilityWindow, nil)
+		}
+		health := healthAtWidth(counts, width)
+		if rev.Same(query.RevisionFromName(row.RunningRevision)) || (rev.IsZero() && len(byRevision) == 1) {
+			result.runningReady = health.ready
+		}
+		result.ready = result.ready || health.ready
+		result.serving = result.serving || health.serving
+		result.available = result.available || health.available
+	}
+	return result
+}
+
+// Two edits can leave a third revision in traffic. Its pods carry the size
+// OME rendered even after the row stops naming that revision.
+func observedGangWidth(plan types.ComponentPlan, inst types.InstancePlan, running, target string, rev query.RevisionID, members []*corev1.Pod) (int32, bool) {
+	if rev.IsZero() {
+		if running == "" || running == target {
+			return inst.TotalPods(), true
+		}
+		width := plan.TotalPodsFor(inst, running)
+		return width, width == plan.TotalPodsFor(inst, target)
+	}
+	for _, name := range []string{running, target} {
+		if !rev.Same(query.RevisionFromName(name)) {
+			continue
+		}
+		// A revision can name the running pods without recording their size.
+		// Their own member count still describes them after a width edit.
+		if _, recorded := plan.WorkerSizeByRevision[name]; !recorded {
+			if width, ok := query.RenderedWidthOfGang(members); ok {
+				return width, true
+			}
+		}
+		return plan.TotalPodsFor(inst, name), true
+	}
+	for name := range plan.WorkerSizeByRevision {
+		if rev.Same(query.RevisionFromName(name)) {
+			return plan.TotalPodsFor(inst, name), true
+		}
+	}
+	return query.RenderedWidthOfGang(members)
 }
 
 // podsOnReportingNodes leaves out the pods whose Ready condition the node

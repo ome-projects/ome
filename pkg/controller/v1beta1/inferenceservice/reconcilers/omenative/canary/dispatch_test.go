@@ -50,7 +50,8 @@ func mustSecondaryReady(t *testing.T, ctx context.Context, reads client.Reader, 
 		objects = append(objects, withInstanceRows(r, perRev[r.Spec.Component], readyPerRev[r.Spec.Component]))
 	}
 	seeded := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithRuntimeObjects(objects...).Build()
-	ok, fresh, _, _, err := secondaryCapacityReady(ctx, seeded, isvc, perRev, nil, primary, rollout.CanaryGroup(isvc, rollout.Policies{}), time.Unix(1000, 0))
+	deps := DispatchDeps{Client: seeded, Reader: seeded, ISVC: isvc, Group: rollout.CanaryGroup(isvc, rollout.Policies{})}
+	ok, fresh, _, _, err := deps.secondaryCapacityReady(ctx, perRev, nil, primary, time.Unix(1000, 0))
 	if err != nil {
 		t.Fatalf("secondaryCapacityReady error: %v", err)
 	}
@@ -334,7 +335,8 @@ func TestSecondaryCapacityReadyRequiresAuthoritativeIR(t *testing.T) {
 				objects = append(objects, tc.ir)
 			}
 			reads := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithRuntimeObjects(objects...).Build()
-			ready, fresh, _, _, err := secondaryCapacityReady(context.Background(), reads, isvc, perRev, nil, v1beta1.RouterComponent, rollout.CanaryGroup(isvc, rollout.Policies{}), time.Unix(1000, 0))
+			deps := DispatchDeps{Client: reads, Reader: reads, ISVC: isvc, Group: rollout.CanaryGroup(isvc, rollout.Policies{})}
+			ready, fresh, _, _, err := deps.secondaryCapacityReady(context.Background(), perRev, nil, v1beta1.RouterComponent, time.Unix(1000, 0))
 			if err != nil {
 				t.Fatalf("secondaryCapacityReady: %v", err)
 			}
@@ -2622,7 +2624,8 @@ func TestSecondaryCapacityReady_WindowRunsFromPodReady(t *testing.T) {
 	}
 	group := rollout.CanaryGroup(isvc, rollout.Policies{})
 
-	ready, fresh, _, wait, err := secondaryCapacityReady(context.Background(), reads, isvc, perRev, observedPods, v1beta1.RouterComponent, group, readyAt.Add(2*time.Second))
+	deps := DispatchDeps{Client: reads, Reader: reads, ISVC: isvc, Group: group}
+	ready, fresh, _, wait, err := deps.secondaryCapacityReady(context.Background(), perRev, observedPods, v1beta1.RouterComponent, readyAt.Add(2*time.Second))
 	if err != nil || !fresh {
 		t.Fatalf("secondaryCapacityReady: fresh=%v err=%v", fresh, err)
 	}
@@ -2643,7 +2646,7 @@ func TestSecondaryCapacityReady_WindowRunsFromPodReady(t *testing.T) {
 	if err := reads.Status().Update(context.Background(), published); err != nil {
 		t.Fatal(err)
 	}
-	ready, fresh, _, wait, err = secondaryCapacityReady(context.Background(), reads, isvc, perRev, observedPods, v1beta1.RouterComponent, group, readyAt.Add(30*time.Second))
+	ready, fresh, _, wait, err = deps.secondaryCapacityReady(context.Background(), perRev, observedPods, v1beta1.RouterComponent, readyAt.Add(30*time.Second))
 	if err != nil || !fresh {
 		t.Fatalf("secondaryCapacityReady: fresh=%v err=%v", fresh, err)
 	}

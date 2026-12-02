@@ -384,6 +384,23 @@ func TestHeldPeerReplicasOf_WakesOnlySiblingsHeldOnPeerCounters(t *testing.T) {
 	})
 }
 
+func TestDecoderProgressWakesPrefillInAPausedBatchGroup(t *testing.T) {
+	parent := pdParent()
+	parent.Annotations = map[string]string{constants.PausedRolloutAnnotation: "true"}
+	parent.Spec.Router = &v1beta1.RouterSpec{}
+	withRecordedRun(parent)
+	engine := projectedIR(v1beta1.EngineComponent, "1", "one", "two")
+	decoder := projectedIR(v1beta1.DecoderComponent, "1", "one", "two")
+	router := projectedIR(v1beta1.RouterComponent, "1", "one", "one")
+	r, _ := newReconciler(t, engine, decoder, router, parent)
+	serving := decoder.DeepCopy()
+	serving.Status.UpdatedReadyReplicas++
+	want := []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(engine)}}
+	if got := peerWatchRequests(r, decoder, serving); !reflect.DeepEqual(got, want) {
+		t.Fatalf("when the decoder became ready during the pause, the watch queued %v, want only the prefill replica %v", got, want)
+	}
+}
+
 // ratioPeersParent is mkRatioParent on an engine beside a router, a pair
 // the batch step does not govern, with both Components declared, so the
 // serving peers of each are resolvable, and with the owner identity the

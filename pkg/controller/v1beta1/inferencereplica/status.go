@@ -475,6 +475,24 @@ func publishRows(rows []v1beta1.OMENativeInstanceStatus, publication []workloadt
 	irstatus.ClearPodDerivedObservations(rows)
 }
 
+// A finished pod can keep its last Ready condition. An extra instance with
+// a finished pod needs the serving minimum before it can release the next component.
+func (p statusPublication) statusForReadyCondition(s v1beta1.InferenceReplicaStatus) v1beta1.InferenceReplicaStatus {
+	if s.ReadyReplicas != s.Replicas || s.ServingReplicas == s.Replicas {
+		return s
+	}
+	for _, row := range s.InstanceStatuses {
+		if p.plan.InstanceAt(row.Index) != nil {
+			continue
+		}
+		pods := p.pods.PodsForInstance(row.Index)
+		if query.LivePodCount(pods) < len(pods) {
+			s.ReadyReplicas--
+		}
+	}
+	return s
+}
+
 // publishBesideRows writes the published fields beside the rows: the
 // Component counters, the revision pair and the condition it keeps, the
 // observed generations, the selector, the three conditions and the hold.
@@ -511,7 +529,8 @@ func (r *Reconciler) publishBesideRows(ir *v1beta1.InferenceReplica, counters wo
 	// time the publication writes is the pass's clock, so two publications
 	// of one reading agree to the second whenever they run.
 	now := r.now()
-	setConditionAt(&ir.Status.Conditions, computeReadyCondition(&ir.Status, ir.Spec.Replicas, ir.Spec.Lifecycle, ir.Spec.Pacing), now)
+	readyStatus := p.statusForReadyCondition(ir.Status)
+	setConditionAt(&ir.Status.Conditions, computeReadyCondition(&readyStatus, ir.Spec.Replicas, ir.Spec.Lifecycle, ir.Spec.Pacing), now)
 	setConditionAt(&ir.Status.Conditions, computeRolloutStalledCondition(&ir.Status), now)
 	setConditionAt(&ir.Status.Conditions, computeDrainOverdueCondition(&ir.Status), now)
 	removed := anyInstanceRemoved(p.instancesAtStart, ir.Status.InstanceStatuses)
@@ -1109,7 +1128,7 @@ func computeRetryBlockRolloutHold(status *v1beta1.InferenceReplicaStatus, now ti
 	if !found {
 		return nil
 	}
-	notServing := workloadtypes.InstancesNotServingClause(instancesNotServingOn(status.InstanceStatuses, b.TargetRevision), b.TargetRevision)
+	notServing := workloadtypes.InstancesNotServingClause(instancesNotServingOn(status.InstanceStatuses, b.TargetRevision), b.TargetRevision, nil)
 	switch b.State {
 	case v1beta1.RetryBlockHeld:
 		return &v1beta1.RolloutHold{

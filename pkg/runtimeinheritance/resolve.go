@@ -57,7 +57,7 @@ func (e *MaxDepthExceededError) Error() string {
 
 // Resolve walks start's inherit-from chain to its root via fetch and
 // merges bottom-up. Returns the effective spec and the root-first
-// chain of names walked.
+// chain of names walked. maxDepth counts start. Zero allows any length.
 func Resolve(ctx context.Context, start *RuntimeRef, fetch Fetcher, maxDepth int) (*v1beta1.ServingRuntimeSpec, []string, error) {
 	if start == nil {
 		return nil, nil, errors.New("runtimeinheritance.Resolve: start is nil")
@@ -71,7 +71,7 @@ func Resolve(ctx context.Context, start *RuntimeRef, fetch Fetcher, maxDepth int
 
 	current := start
 	for current.ParentName != "" {
-		if len(chain) >= maxDepth {
+		if maxDepth > 0 && len(chain) >= maxDepth {
 			return nil, nil, &MaxDepthExceededError{MaxDepth: maxDepth, Chain: chain}
 		}
 		if visited[current.ParentName] {

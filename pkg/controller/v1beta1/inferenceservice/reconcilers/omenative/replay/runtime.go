@@ -3,14 +3,18 @@ package replay
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 	"sigs.k8s.io/ome/pkg/runtimerevision"
 )
 
@@ -18,18 +22,13 @@ import (
 // scenario declares without naming it, like the service name.
 const defaultRuntimeName = "runtime-a"
 
-// runtimeFixture is the driver's copy of the ServingRuntime the service
-// names: the image every piece renders on the live object, the image every
-// piece renders on the revision recorded for the service, and whether the
-// service follows the live runtime (spec.runtime.autoSync) or the recorded
-// revision. A Component that declares no image of its own renders its
-// piece, so an edit of that piece moves the Component's template without a
-// write of the service's spec.
+// The service renders each role from the live runtime or its recorded revision.
 type runtimeFixture struct {
-	name     string
-	autoSync *bool
-	live     map[v1beta1.ComponentType]string
-	recorded map[v1beta1.ComponentType]string
+	name           string
+	schedulerName  string
+	readinessProbe *corev1.Probe
+	autoSync       *bool
+	live, recorded map[v1beta1.ComponentType]corev1.Container
 	// syncs counts the ome.io/runtime-sync values the scenario wrote, for a
 	// sync event that names none.
 	syncs int
@@ -37,17 +36,20 @@ type runtimeFixture struct {
 
 func newRuntimeFixture(state *RuntimeState) *runtimeFixture {
 	r := &runtimeFixture{
-		name:     state.Name,
-		autoSync: state.AutoSync,
-		live:     map[v1beta1.ComponentType]string{},
-		recorded: map[v1beta1.ComponentType]string{},
+		name:           state.Name,
+		schedulerName:  state.SchedulerName,
+		readinessProbe: state.ReadinessProbe.DeepCopy(),
+		autoSync:       state.AutoSync,
+		live:           make(map[v1beta1.ComponentType]corev1.Container),
+		recorded:       make(map[v1beta1.ComponentType]corev1.Container),
 	}
 	if r.name == "" {
 		r.name = defaultRuntimeName
 	}
 	for _, c := range v1beta1.RoleTypes() {
-		r.live[c] = state.Image
-		r.recorded[c] = state.Image
+		runner := corev1.Container{Name: string(c), Image: state.Image, Env: state.Env, Args: state.Args}
+		r.live[c] = *runner.DeepCopy()
+		r.recorded[c] = *runner.DeepCopy()
 	}
 	return r
 }
@@ -61,40 +63,92 @@ func (r *runtimeFixture) follows() bool {
 // rendered is the image a piece renders for the service: the live one when
 // the service follows the live runtime, else the recorded revision's.
 func (r *runtimeFixture) rendered(c v1beta1.ComponentType) string {
+	return r.runner(c).Image
+}
+
+func (r *runtimeFixture) runner(c v1beta1.ComponentType) corev1.Container {
 	if r.follows() {
 		return r.live[c]
 	}
 	return r.recorded[c]
 }
 
-// drifted reports a live runtime that differs from the recorded revision
-// while the service renders the recorded one.
-func (r *runtimeFixture) drifted() bool {
-	if r.follows() {
+// An image expression can read the generation or resource version assigned to the rollback.
+// Try the service write in a separate store before deciding which runners can inherit it.
+func (d *driver) rollbackRuntimeImage(ctx context.Context, component v1beta1.ComponentType, cs ComponentState, protocol string) (string, error) {
+	image := d.runtime.rendered(component)
+	if !strings.Contains(image, "{{") {
+		return image, nil
+	}
+	next, err := d.previewRollbackService(ctx, component, cs, protocol)
+	if err != nil {
+		return "", err
+	}
+	runner := corev1.Container{Image: image}
+	if err := isvcutils.ReplacePlaceholders(&runner, next.ObjectMeta); err != nil {
+		return "", fmt.Errorf("replay: render the runtime image for %s: %w", component, err)
+	}
+	return runner.Image, nil
+}
+
+func (d *driver) previewRollbackService(ctx context.Context, component v1beta1.ComponentType, cs ComponentState, protocol string) (*v1beta1.InferenceService, error) {
+	isvc, err := d.liveService(ctx)
+	if err != nil {
+		return nil, err
+	}
+	preview := *d
+	preview.cluster = &cluster{scheme: d.cluster.scheme, clock: d.clock}
+	preview.cluster.cli = preview.cluster.clientWith(isvc)
+	preview.service.Components = maps.Clone(d.service.Components)
+	preview.service.Components[string(component)] = cs
+	if protocol != "" {
+		preview.service.PairingProtocol = &protocol
+	}
+	return preview.writeServiceSpec(ctx)
+}
+
+// A service rollback can restore only the variables its runners will receive from the live runtime and service.
+func (d *driver) checkRollbackEnvironment(ctx context.Context, m *member, cs ComponentState, protocol string) error {
+	if d.runtime == nil || d.runtime.runner(m.component).Env == nil {
+		return nil
+	}
+	next, err := d.previewRollbackService(ctx, m.component, cs, protocol)
+	if err != nil {
+		return err
+	}
+	tmpl, err := d.projectionTemplate(next, m.component)
+	if err != nil {
+		return err
+	}
+	primaryMatches := equality.Semantic.DeepEqual(tmpl.PodSpec.Containers[0].Env, m.current.env)
+	workerMatches := tmpl.WorkerPodSpec == nil || equality.Semantic.DeepEqual(tmpl.WorkerPodSpec.Containers[0].Env, m.current.workerEnv)
+	if !primaryMatches || !workerMatches {
+		return fmt.Errorf("replay: restore the earlier %s environment with a runtime edit", m.component)
+	}
+	return nil
+}
+
+func (r *runtimeFixture) hasRunnerFields(c v1beta1.ComponentType) bool {
+	if r == nil {
 		return false
 	}
-	for c, image := range r.live {
-		if r.recorded[c] != image {
-			return true
-		}
-	}
-	return false
+	runner := r.runner(c)
+	return runner.Env != nil || runner.Args != nil
 }
 
-// spec is the runtime spec the engine's hasher reads for one set of piece
-// images: one container per piece, named by the piece.
-func runtimeSpecOf(images map[v1beta1.ComponentType]string) *v1beta1.ServingRuntimeSpec {
+func (r *runtimeFixture) drifted() bool {
+	return !r.follows() && !equality.Semantic.DeepEqual(r.live, r.recorded)
+}
+
+func (r *runtimeFixture) hash(runners map[v1beta1.ComponentType]corev1.Container) (string, error) {
 	spec := &v1beta1.ServingRuntimeSpec{}
+	spec.SchedulerName = r.schedulerName
 	for _, c := range v1beta1.RoleTypes() {
-		spec.Containers = append(spec.Containers, corev1.Container{Name: string(c), Image: images[c]})
+		runner := runners[c]
+		runner.ReadinessProbe = r.readinessProbe.DeepCopy()
+		spec.Containers = append(spec.Containers, runner)
 	}
-	return spec
-}
-
-// hash is the engine's own short hash of the runtime spec carrying the
-// given piece images, the form a recorded revision's name ends with.
-func runtimeHash(images map[v1beta1.ComponentType]string) (string, error) {
-	_, short, err := runtimerevision.Hash(runtimeSpecOf(images))
+	_, short, err := runtimerevision.Hash(spec)
 	if err != nil {
 		return "", fmt.Errorf("replay: hash the runtime spec: %w", err)
 	}
@@ -104,7 +158,7 @@ func runtimeHash(images map[v1beta1.ComponentType]string) (string, error) {
 // recordedRevision names the ControllerRevision the service renders while it
 // does not follow the live runtime, as the engine names it.
 func (r *runtimeFixture) recordedRevision() (string, error) {
-	short, err := runtimeHash(r.recorded)
+	short, err := r.hash(r.recorded)
 	if err != nil {
 		return "", err
 	}
@@ -114,7 +168,7 @@ func (r *runtimeFixture) recordedRevision() (string, error) {
 // identity renders the recorded revision and the live hash for a trace
 // line: the two the controller compares for a recorded runtime revision.
 func (r *runtimeFixture) identity() (string, error) {
-	live, err := runtimeHash(r.live)
+	live, err := r.hash(r.live)
 	if err != nil {
 		return "", err
 	}
@@ -128,18 +182,40 @@ func (r *runtimeFixture) identity() (string, error) {
 	return "recorded=" + recorded + " live=" + live, nil
 }
 
-// edit rewrites the named pieces of one image set and returns the pieces
-// whose image moved.
-func editRuntime(images map[v1beta1.ComponentType]string, pieces []v1beta1.ComponentType, image string) []v1beta1.ComponentType {
-	var moved []v1beta1.ComponentType
+// A runtime patch replaces only the fields the operator supplied.
+func (r *runtimeFixture) edit(pieces []v1beta1.ComponentType, args EventArgs) bool {
+	changed := false
 	for _, c := range pieces {
-		if images[c] == image {
-			continue
+		before := r.live[c]
+		after := before
+		if args.Image != "" {
+			after.Image = args.Image
 		}
-		images[c] = image
-		moved = append(moved, c)
+		if args.Env != nil {
+			after.Env = slices.Clone(args.Env)
+		}
+		if args.RunnerArgs != nil {
+			after.Args = slices.Clone(args.RunnerArgs)
+		}
+		if !equality.Semantic.DeepEqual(before, after) {
+			r.live[c] = after
+			changed = true
+		}
 	}
-	return moved
+	return changed
+}
+
+// Keep the order in which the kubelet expands references to other variables.
+func renderEnv(env []corev1.EnvVar) string {
+	parts := make([]string, 0, len(env))
+	for _, v := range env {
+		value := v.Value
+		if v.ValueFrom != nil {
+			value = v.ValueFrom.String()
+		}
+		parts = append(parts, v.Name+":"+value)
+	}
+	return "[" + strings.Join(parts, " ") + "]"
 }
 
 // requireRuntime is the runtime a runtime event edits; a service that
@@ -188,27 +264,33 @@ func (d *driver) rendersRuntime(c v1beta1.ComponentType) bool {
 	return ok && cs.Image == "" && d.runtime != nil
 }
 
-// followRuntime points every Component that renders the runtime at the
-// image the runtime now renders for it. The projection carries the new
-// template on the next pass; the member records it as its update revision
-// on the publication after that, as the replica controller mints a
-// revision from the spec it is given and not before.
-func (d *driver) followRuntime() []v1beta1.ComponentType {
+// Each runner follows its own image source. The replica records a runtime
+// edit after the service controller projects the new template.
+func (d *driver) followRuntime(isvc *v1beta1.InferenceService, previous map[v1beta1.ComponentType]corev1.Container) ([]v1beta1.ComponentType, error) {
 	var moved []v1beta1.ComponentType
 	for _, c := range d.components() {
-		if !d.rendersRuntime(c) {
-			continue
-		}
 		m := d.members[c]
-		image := d.runtime.rendered(c)
-		if m.image == image {
+		want := d.runtime.runner(c)
+		if equality.Semantic.DeepEqual(previous[c], want) {
 			continue
 		}
-		m.image = image
-		m.pendingTarget = image
+		if !d.rendersRuntime(c) && !m.workerFromRuntime && !d.runtime.hasRunnerFields(c) {
+			continue
+		}
+		if m.workerFromRuntime {
+			m.workerImage = want.Image
+		}
+		next, err := d.requestedRunnerVersion(isvc, m, d.imageOf(c), d.service.protocol())
+		if err != nil {
+			return nil, err
+		}
+		if next == m.desired {
+			continue
+		}
+		m.desired, m.pendingTarget = next, next
 		moved = append(moved, c)
 	}
-	return moved
+	return moved, nil
 }
 
 // applyTargetChangeOrRuntimeEdit is replica.targetBumped: the spec variant
@@ -218,21 +300,20 @@ func applyTargetChangeOrRuntimeEdit(ctx context.Context, d *driver, ev TimelineE
 	if ev.Variant == "runtime" {
 		return applyRuntimeEdit(ctx, d, ev)
 	}
+	if ev.Args.RunnerArgs != nil {
+		return "", fmt.Errorf("replay: %s: args edits the runtime runner", ev.Key())
+	}
 	return applyTargetChange(ctx, d, ev)
 }
 
-// applyRuntimeEdit edits the live runtime of a service that follows it: the
-// named piece, or every piece, renders the new image, so every Component
-// that renders an edited piece gets a new template with no write of the
-// service's spec and no move of its generation.
+// A live runtime edit projects the changed runners without writing the service spec.
 func applyRuntimeEdit(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	r, err := requireRuntime(d, ev)
 	if err != nil {
 		return "", err
 	}
-	image, err := requireImage(ev)
-	if err != nil {
-		return "", err
+	if ev.Args.ClearImage || (ev.Args.Image == "" && ev.Args.Env == nil && ev.Args.RunnerArgs == nil) {
+		return "", fmt.Errorf("replay: %s needs an image, env or args", ev.Key())
 	}
 	if ev.Args.Protocol != "" {
 		return "", fmt.Errorf("replay: %s: a pairing protocol is spec.rollout.pairingProtocol, a field of the service; stage it with spec.revision", ev.Key())
@@ -244,15 +325,32 @@ func applyRuntimeEdit(ctx context.Context, d *driver, ev TimelineEvent) (string,
 	if err != nil {
 		return "", err
 	}
-	if moved := editRuntime(r.live, pieces, image); len(moved) == 0 {
-		return "", fmt.Errorf("replay: %s: %s already renders %s on %s; an edit that changes no template is a resync", ev.Key(), r.name, image, componentList(pieces))
+	previous := maps.Clone(r.live)
+	if !r.edit(pieces, ev.Args) {
+		return "", fmt.Errorf("replay: %s: %s already renders the requested fields on %s: an edit that changes no template is a resync", ev.Key(), r.name, componentList(pieces))
 	}
-	templates := d.followRuntime()
 	isvc, err := d.liveService(ctx)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("image=%s pieces=%s templates=%s generation=%d", image, piecesValue(ev), componentList(templates), isvc.Generation), nil
+	templates, err := d.followRuntime(isvc, previous)
+	if err != nil {
+		return "", err
+	}
+	if len(templates) == 0 && (ev.Args.Env != nil || ev.Args.RunnerArgs != nil) {
+		return "", fmt.Errorf("replay: %s: every service runner kept its template: an edit that changes no template is a resync", ev.Key())
+	}
+	detail := fmt.Sprintf("pieces=%s templates=%s", piecesValue(ev), componentList(templates))
+	if ev.Args.Image != "" {
+		detail = "image=" + ev.Args.Image + " " + detail
+	}
+	if ev.Args.RunnerArgs != nil {
+		detail += fmt.Sprintf(" args=%q", ev.Args.RunnerArgs)
+	}
+	if ev.Args.Env != nil {
+		detail += " env=" + renderEnv(ev.Args.Env)
+	}
+	return fmt.Sprintf("%s generation=%d", detail, isvc.Generation), nil
 }
 
 // applyRuntimeDrift edits the live runtime of a service that renders a
@@ -275,7 +373,7 @@ func applyRuntimeDrift(_ context.Context, d *driver, ev TimelineEvent) (string, 
 	if err != nil {
 		return "", err
 	}
-	if moved := editRuntime(r.live, pieces, image); len(moved) == 0 {
+	if !r.edit(pieces, ev.Args) {
 		return "", fmt.Errorf("replay: %s: the live %s already renders %s on %s; an edit that moves no hash is a resync", ev.Key(), r.name, image, componentList(pieces))
 	}
 	identity, err := r.identity()
@@ -298,6 +396,7 @@ func applyRuntimeSync(ctx context.Context, d *driver, ev TimelineEvent) (string,
 	if !r.drifted() {
 		return "", fmt.Errorf("replay: %s: the live %s matches the revision the service renders; there is nothing to sync", ev.Key(), r.name)
 	}
+	previous := maps.Clone(r.recorded)
 	var detail string
 	switch ev.Variant {
 	case "annotation":
@@ -309,8 +408,8 @@ func applyRuntimeSync(ctx context.Context, d *driver, ev TimelineEvent) (string,
 		if err := d.setAnnotation(ctx, constants.RuntimeSyncAnnotationKey, value); err != nil {
 			return "", err
 		}
-		for c, image := range r.live {
-			r.recorded[c] = image
+		for c, runner := range r.live {
+			r.recorded[c] = *runner.DeepCopy()
 		}
 		recorded, err := r.recordedRevision()
 		if err != nil {
@@ -328,7 +427,15 @@ func applyRuntimeSync(ctx context.Context, d *driver, ev TimelineEvent) (string,
 	default:
 		return "", fmt.Errorf("replay: %s: the variant is annotation or autoSync", ev.Key())
 	}
-	return detail + " templates=" + componentList(d.followRuntime()), nil
+	isvc, err := d.liveService(ctx)
+	if err != nil {
+		return "", err
+	}
+	templates, err := d.followRuntime(isvc, previous)
+	if err != nil {
+		return "", err
+	}
+	return detail + " templates=" + componentList(templates), nil
 }
 
 // applyRuntimeEditRefused is an edit of the runtime the admission webhook

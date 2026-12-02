@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -511,6 +512,17 @@ func TestValidateCanary_TwoUnitsEachGetARun(t *testing.T) {
 	}
 }
 
+func TestCanaryPairingRefusalNamesTheSecondGroup(test *testing.T) {
+	service := canaryUnitSpec(true, true,
+		[]v1beta1.ComponentType{v1beta1.RouterComponent},
+		[]v1beta1.ComponentType{v1beta1.EngineComponent},
+	)
+	const want = "spec.rollout.groups[1]: this InferenceService declares both engine and decoder, so a canary group naming either must name both — they roll as one unit (CanaryInvalid)"
+	if refusal := ValidateCanary(service); refusal == nil || refusal.Error() != want {
+		test.Fatalf("engine in the second group: got %v, want %s", refusal, want)
+	}
+}
+
 // Two runs driving one unit would contend for its revision and traffic entry.
 func TestValidateCanary_SameUnitTwiceRejected(t *testing.T) {
 	spec := canaryUnitSpec(true, true,
@@ -534,6 +546,15 @@ func TestValidateCanary_EngineUnitBehindRouterAccepted(t *testing.T) {
 	}
 }
 
+func TestCanaryPairingRefusalNamesTheDeclaredEncoder(test *testing.T) {
+	service := canaryUnitSpec(false, false, []v1beta1.ComponentType{v1beta1.EngineComponent})
+	service.Encoder = &v1beta1.EncoderSpec{}
+	const want = "spec.rollout.groups[0]: this InferenceService declares both engine and encoder, so a canary group naming either must name both — they roll as one unit (CanaryInvalid)"
+	if refusal := ValidateCanary(service); refusal == nil || refusal.Error() != want {
+		test.Fatalf("engine and encoder service: got %v, want %s", refusal, want)
+	}
+}
+
 // Splitting a declared P/D pair across a canary boundary can leave a
 // new-protocol prefill with no pairable decode, which fails requests outright.
 func TestValidateCanary_SplitPDPairRejected(t *testing.T) {
@@ -549,11 +570,99 @@ func TestValidateCanary_SplitPDPairRejected(t *testing.T) {
 	}
 }
 
+func TestCanaryGroupRejectsOneOfThreePairingRoles(test *testing.T) {
+	service := canaryUnitSpec(false, true, []v1beta1.ComponentType{v1beta1.EngineComponent})
+	service.Encoder = &v1beta1.EncoderSpec{}
+	const want = "spec.rollout.groups[0]: this InferenceService declares engine, decoder and encoder, so a canary group naming any of them must name all of them — they roll as one unit (CanaryInvalid)"
+	if refusal := ValidateCanary(service); refusal == nil || refusal.Error() != want {
+		test.Fatalf("engine alone in a service with three pairing roles: got %v, want %s", refusal, want)
+	}
+}
+
 // The single-group shape that spans both units keeps its current semantics.
 func TestValidateCanary_BothUnitsInOneGroupStillValid(t *testing.T) {
 	spec := canaryUnitSpec(true, true,
 		[]v1beta1.ComponentType{v1beta1.RouterComponent, v1beta1.EngineComponent, v1beta1.DecoderComponent})
 	if err := ValidateCanary(spec); err != nil {
 		t.Fatalf("a group spanning both units must stay valid: %v", err)
+	}
+}
+
+// declaredSet describes the service independently of the components its group names.
+func declaredSet(components ...v1beta1.ComponentType) map[v1beta1.ComponentType]struct{} {
+	declared := map[v1beta1.ComponentType]struct{}{}
+	for _, component := range components {
+		declared[component] = struct{}{}
+	}
+	return declared
+}
+
+// An operator sees the entrypoint refusal first when a group breaks both unit rules.
+func TestValidateCanaryUnitsHoldsEveryRule(test *testing.T) {
+	engine := v1beta1.EngineComponent
+	decoder := v1beta1.DecoderComponent
+	encoder := v1beta1.EncoderComponent
+	router := v1beta1.RouterComponent
+	const entrypoint = `spec.rollout.groups[%d]: a canary group covering the "engine" unit must include its entrypoint Component "engine" — that is what the step machine and traffic weight are driven through (CanaryInvalid)`
+	const engineAndDecoder = `spec.rollout.groups[%d]: this InferenceService declares both engine and decoder, so a canary group naming either must name both — they roll as one unit (CanaryInvalid)`
+	const engineDecoderAndEncoder = `spec.rollout.groups[%d]: this InferenceService declares engine, decoder and encoder, so a canary group naming any of them must name all of them — they roll as one unit (CanaryInvalid)`
+	for _, example := range []struct {
+		name       string
+		groupIndex int
+		components []v1beta1.ComponentType
+		declared   map[v1beta1.ComponentType]struct{}
+		want       string
+	}{
+		{name: "a group naming its unit entrypoint passes", groupIndex: 0,
+			components: []v1beta1.ComponentType{engine}, declared: declaredSet(engine)},
+		{name: "a router group passes with no pairing role declared", groupIndex: 0,
+			components: []v1beta1.ComponentType{router}, declared: declaredSet(router)},
+		{name: "a group naming every pairing role passes", groupIndex: 0,
+			components: []v1beta1.ComponentType{engine, decoder}, declared: declaredSet(engine, decoder)},
+		{name: "a group naming no pairing role passes", groupIndex: 0,
+			components: []v1beta1.ComponentType{router}, declared: declaredSet(engine, decoder, router)},
+		{name: "a group naming all three pairing roles passes", groupIndex: 0,
+			components: []v1beta1.ComponentType{router, engine, decoder, encoder}, declared: declaredSet(engine, decoder, encoder, router)},
+		{name: "a group with no components passes", groupIndex: 0,
+			components: nil, declared: declaredSet(engine)},
+		{name: "a decoder without the engine entrypoint is refused", groupIndex: 0,
+			components: []v1beta1.ComponentType{decoder}, declared: declaredSet(engine, decoder),
+			want: entrypoint},
+		{name: "an encoder without the engine entrypoint is refused", groupIndex: 0,
+			components: []v1beta1.ComponentType{encoder}, declared: declaredSet(engine, encoder),
+			want: entrypoint},
+		{name: "a router with a decoder but no engine is refused", groupIndex: 0,
+			components: []v1beta1.ComponentType{router, decoder}, declared: declaredSet(router, engine, decoder),
+			want: entrypoint},
+		{name: "the entrypoint refusal comes before the pairing refusal", groupIndex: 0,
+			components: []v1beta1.ComponentType{decoder}, declared: declaredSet(engine, decoder, encoder),
+			want: entrypoint},
+		{name: "a group naming one of two pairing roles is refused", groupIndex: 0,
+			components: []v1beta1.ComponentType{engine}, declared: declaredSet(engine, decoder),
+			want: engineAndDecoder},
+		{name: "a router beside one of two pairing roles is refused", groupIndex: 0,
+			components: []v1beta1.ComponentType{router, engine}, declared: declaredSet(router, engine, decoder),
+			want: engineAndDecoder},
+		{name: "a group naming two of three pairing roles is refused", groupIndex: 0,
+			components: []v1beta1.ComponentType{engine, decoder}, declared: declaredSet(engine, decoder, encoder),
+			want: engineDecoderAndEncoder},
+		{name: "the refusal names the group's index", groupIndex: 2,
+			components: []v1beta1.ComponentType{decoder}, declared: declaredSet(engine, decoder),
+			want: entrypoint},
+	} {
+		test.Run(example.name, func(test *testing.T) {
+			group := &v1beta1.RolloutGroup{Components: example.components}
+			refusal := validateCanaryUnits(example.groupIndex, group, example.declared)
+			if example.want == "" {
+				if refusal != nil {
+					test.Fatalf("validateCanaryUnits(%v) = %v, want nil", example.components, refusal)
+				}
+				return
+			}
+			want := fmt.Sprintf(example.want, example.groupIndex)
+			if refusal == nil || refusal.Error() != want {
+				test.Fatalf("validateCanaryUnits(%v) = %v\nwant %s", example.components, refusal, want)
+			}
+		})
 	}
 }

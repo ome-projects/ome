@@ -266,15 +266,16 @@ func TestPrepare(t *testing.T) {
 		Engine: &v1beta1.EngineSpec{Leader: &v1beta1.LeaderSpec{}, Worker: &v1beta1.WorkerSpec{}},
 		Router: &v1beta1.RouterSpec{},
 	}}
-	if err := Prepare(res, nil, &controllerconfig.DeployConfig{}); err != nil {
+	cfg := &controllerconfig.DeployConfig{Replicas: &controllerconfig.ReplicasDefaultsConfig{DefaultWorkerSize: ptr.To(3)}}
+	if err := Prepare(res, nil, cfg); err != nil {
 		t.Fatal(err)
 	}
 	want := map[v1beta1.ComponentType]constants.DeploymentModeType{v1beta1.EngineComponent: constants.OMENative, v1beta1.RouterComponent: constants.RawDeployment}
 	if diff := cmp.Diff(want, res.Modes); diff != "" {
 		t.Errorf("modes (-want +got):\n%s", diff)
 	}
-	if res.Specs.Engine.Worker.Size == nil || *res.Specs.Engine.Worker.Size != 1 {
-		t.Errorf("worker size = %v, want the one-worker default", res.Specs.Engine.Worker.Size)
+	if res.Specs.Engine.Worker.Size == nil || *res.Specs.Engine.Worker.Size != 3 {
+		t.Errorf("worker size = %v, want the configured count of 3", res.Specs.Engine.Worker.Size)
 	}
 	if err := Prepare(&Resolved{Specs: Specs{Router: &v1beta1.RouterSpec{}}}, nil, nil); err == nil {
 		t.Fatal("a service without an engine was prepared")
@@ -294,8 +295,8 @@ func TestPrepareRole(t *testing.T) {
 	if diff := cmp.Diff(want, res.Modes); diff != "" {
 		t.Errorf("modes (-want +got):\n%s", diff)
 	}
-	if res.Specs.Decoder.Worker.Size == nil || *res.Specs.Decoder.Worker.Size != 1 {
-		t.Errorf("worker size = %v, want the one-worker default", res.Specs.Decoder.Worker.Size)
+	if res.Specs.Decoder.Worker.Size != nil {
+		t.Errorf("worker size = %d, want it unset without a configured count", *res.Specs.Decoder.Worker.Size)
 	}
 	mode := constants.OMENative
 	single := &Resolved{Specs: Specs{Engine: &v1beta1.EngineSpec{}}}

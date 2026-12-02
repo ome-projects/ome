@@ -4,6 +4,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 	"sigs.k8s.io/ome/pkg/utils"
 )
@@ -12,35 +13,52 @@ func overlayVolumeName(modelName string) string {
 	return "model-overlay-" + modelName
 }
 
+// AppendOverlayVolumes declares the volumes shared by the runners on this pod.
 func AppendOverlayVolumes(p *Piece, overlays []isvcutils.ResolvedOverlay, podSpec *corev1.PodSpec) {
 	if podSpec == nil {
 		return
 	}
 	for _, ov := range overlays {
-		if vol, _, ok := overlaySource(ov); ok {
+		if vol, _, ok := overlayVolume(ov); ok {
 			podSpec.Volumes = utils.AppendVolumeIfNotExists(podSpec.Volumes, vol)
 		}
 	}
 }
 
-func AppendOverlayVolumeMounts(p *Piece, overlays []isvcutils.ResolvedOverlay, container *corev1.Container) {
+// AppendOverlayVolumeMounts mounts each available local overlay under the configured directory.
+func AppendOverlayVolumeMounts(p *Piece, overlays []isvcutils.ResolvedOverlay, container *corev1.Container) error {
 	if container == nil {
-		return
+		return nil
 	}
+	prefix := p.modelPaths().OverlayMountPathPrefix
 	for _, ov := range overlays {
-		if _, vm, ok := overlaySource(ov); ok {
-			isvcutils.AppendVolumeMount(container, &vm)
+		vol, subPath, ok := overlayVolume(ov)
+		if !ok {
+			continue
 		}
+		if prefix == "" {
+			return controllerconfig.ModelPathNotSet("overlayMountPathPrefix")
+		}
+		isvcutils.AppendVolumeMount(container, &corev1.VolumeMount{
+			Name: vol.Name, MountPath: isvcutils.OverlayMountPath(prefix, ov.Ref.Name), ReadOnly: true, SubPath: subPath,
+		})
 	}
+	return nil
 }
 
-func AppendOverlayEnvVars(p *Piece, overlays []isvcutils.ResolvedOverlay, container *corev1.Container) {
+// AppendOverlayEnvVars gives the runner the path or storage URI of each available overlay.
+func AppendOverlayEnvVars(p *Piece, overlays []isvcutils.ResolvedOverlay, container *corev1.Container) error {
 	if container == nil {
-		return
+		return nil
 	}
+	prefix := p.modelPaths().OverlayMountPathPrefix
 	envs := make([]corev1.EnvVar, 0, len(overlays))
 	for _, ov := range overlays {
-		if path, ok := overlayEffectivePath(ov); ok {
+		path, ok, err := overlayEffectivePath(ov, prefix)
+		if err != nil {
+			return err
+		}
+		if ok {
 			envs = append(envs, corev1.EnvVar{
 				Name:  isvcutils.OverlayEnvVarName(ov.Ref.Name),
 				Value: path,
@@ -50,6 +68,7 @@ func AppendOverlayEnvVars(p *Piece, overlays []isvcutils.ResolvedOverlay, contai
 	if len(envs) > 0 {
 		isvcutils.AppendEnvVarsIfNotExist(container, &envs)
 	}
+	return nil
 }
 
 // AnyOverlayIsSharded reports whether any resolved overlay is a Sharded
@@ -64,7 +83,14 @@ func AnyOverlayIsSharded(overlays []isvcutils.ResolvedOverlay) bool {
 	return false
 }
 
-func MountedOverlaySummary(overlays []isvcutils.ResolvedOverlay) []v1beta1.MountedOverlay {
+// MountedOverlaySummary returns the mount list, or nil if a local overlay lacks its mount prefix.
+func MountedOverlaySummary(prefix string, overlays []isvcutils.ResolvedOverlay) []v1beta1.MountedOverlay {
+	mounted, _ := MountedOverlays(prefix, overlays)
+	return mounted
+}
+
+// MountedOverlays builds the rows for service status and reports a missing local mount prefix.
+func MountedOverlays(prefix string, overlays []isvcutils.ResolvedOverlay) ([]v1beta1.MountedOverlay, error) {
 	out := make([]v1beta1.MountedOverlay, 0, len(overlays))
 	for _, ov := range overlays {
 		if ov.Skipped() {
@@ -75,15 +101,22 @@ func MountedOverlaySummary(overlays []isvcutils.ResolvedOverlay) []v1beta1.Mount
 			EnvVar:       isvcutils.OverlayEnvVarName(ov.Ref.Name),
 			Distribution: overlayDistributionString(ov.Spec),
 		}
-		if _, vm, ok := overlaySource(ov); ok {
-			entry.MountPath = vm.MountPath
+		if !isvcutils.IsShardedBaseModel(ov.Spec) {
+			path, available, err := overlayEffectivePath(ov, prefix)
+			if err != nil {
+				return nil, err
+			}
+			if !available {
+				continue
+			}
+			entry.MountPath = path
 		}
 		out = append(out, entry)
 	}
 	if len(out) == 0 {
-		return nil
+		return nil, nil
 	}
-	return out
+	return out, nil
 }
 
 func SkippedOverlayReasons(overlays []isvcutils.ResolvedOverlay) []string {
@@ -96,38 +129,35 @@ func SkippedOverlayReasons(overlays []isvcutils.ResolvedOverlay) []string {
 	return out
 }
 
-// overlayEffectivePath: PVC/PerNode → mount path; Sharded → storage URI.
-// Sharded data is fetched at runtime; PVC/PerNode is mounted on disk.
-func overlayEffectivePath(ov isvcutils.ResolvedOverlay) (string, bool) {
+func overlayEffectivePath(ov isvcutils.ResolvedOverlay, prefix string) (string, bool, error) {
 	if ov.Skipped() || ov.Spec == nil || ov.Spec.Storage == nil {
-		return "", false
+		return "", false, nil
 	}
 	if isvcutils.IsShardedBaseModel(ov.Spec) {
 		if ov.Spec.Storage.StorageUri == nil || *ov.Spec.Storage.StorageUri == "" {
-			return "", false
+			return "", false, nil
 		}
-		return *ov.Spec.Storage.StorageUri, true
+		return *ov.Spec.Storage.StorageUri, true, nil
 	}
-	return isvcutils.OverlayMountPath(ov.Ref.Name), true
+	if _, _, mounted := overlayVolume(ov); !mounted {
+		return "", false, nil
+	}
+	if prefix == "" {
+		return "", false, controllerconfig.ModelPathNotSet("overlayMountPathPrefix")
+	}
+	return isvcutils.OverlayMountPath(prefix, ov.Ref.Name), true, nil
 }
 
-// overlaySource is the volume holding an overlay's bytes and its read-only
-// mount under the overlay mount prefix: a claim with its sub-path, or a host
-// path. ok is false for a skipped overlay, one without storage, and one whose
-// bytes the runtime fetches by storage URI instead of a mount (see
-// overlayEffectivePath).
-func overlaySource(ov isvcutils.ResolvedOverlay) (corev1.Volume, corev1.VolumeMount, bool) {
+// overlayVolume returns the volume and subdirectory that supply an overlay's files.
+func overlayVolume(ov isvcutils.ResolvedOverlay) (corev1.Volume, string, bool) {
 	if ov.Skipped() || ov.Spec.Storage == nil || isvcutils.IsShardedBaseModel(ov.Spec) {
-		return corev1.Volume{}, corev1.VolumeMount{}, false
+		return corev1.Volume{}, "", false
 	}
 	source, subPath, ok := storageSource(ov.Spec.Storage)
-	if !ok {
-		return corev1.Volume{}, corev1.VolumeMount{}, false
+	if !ok || (source.HostPath != nil && source.HostPath.Path == "") {
+		return corev1.Volume{}, "", false
 	}
-	name := overlayVolumeName(ov.Ref.Name)
-	return corev1.Volume{Name: name, VolumeSource: source},
-		corev1.VolumeMount{Name: name, MountPath: isvcutils.OverlayMountPath(ov.Ref.Name), SubPath: subPath, ReadOnly: true},
-		true
+	return corev1.Volume{Name: overlayVolumeName(ov.Ref.Name), VolumeSource: source}, subPath, true
 }
 
 func overlayDistributionString(spec *v1beta1.BaseModelSpec) string {

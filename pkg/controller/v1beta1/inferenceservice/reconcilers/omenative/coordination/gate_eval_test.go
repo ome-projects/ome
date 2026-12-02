@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -18,6 +21,7 @@ import (
 // Component's own budget or retry schedule, and a peer's churn must not
 // wake it.
 func TestGateWaitsOnPeerCounters(t *testing.T) {
+	t.Parallel()
 	waits := map[v1beta1.RolloutHoldGate]bool{
 		v1beta1.RolloutHoldGatePairing:    true,
 		v1beta1.RolloutHoldGateRatio:      true,
@@ -40,6 +44,7 @@ func TestGateWaitsOnPeerCounters(t *testing.T) {
 // capacity consult: a grouped Component is held while no run is pinned and
 // admitted once one is, whatever its serving counters read.
 func TestEvaluatePlanGate_HoldsUntilARunIsPinned(t *testing.T) {
+	t.Parallel()
 	isvc := mkUnavailFixture(iosInt(1))
 	isvc.Status.Rollout = nil
 	allowed, gate, reason := EvaluatePlanGate(isvc, v1beta1.EngineComponent)
@@ -65,6 +70,7 @@ func TestEvaluatePlanGate_HoldsUntilARunIsPinned(t *testing.T) {
 // so a budget of one reads as exhausted by the only start that can end
 // the outage.
 func TestEvaluateUpdateGate_DarkRowConsultIsHeldWithoutAndWithARun(t *testing.T) {
+	t.Parallel()
 	isvc := mkUnavailFixture(iosInt(1))
 	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
 		v1beta1.EngineComponent: {
@@ -99,6 +105,7 @@ func TestEvaluateUpdateGate_DarkRowConsultIsHeldWithoutAndWithARun(t *testing.T)
 // spec was written for: the roll target in hand may be one the operator
 // has already replaced. The hold ends once the two agree.
 func TestEvaluateReplicaPlanGate_HoldsWhileTheSpecTrailsTheService(t *testing.T) {
+	t.Parallel()
 	isvc := mkUnavailFixture(iosInt(1))
 	isvc.Generation = 5
 	replica := func(component v1beta1.ComponentType, stamp string) *v1beta1.InferenceReplica {
@@ -139,5 +146,141 @@ func TestEvaluateReplicaPlanGate_HoldsWhileTheSpecTrailsTheService(t *testing.T)
 	allowed, gate, reason = EvaluateReplicaPlanGate(isvc, replica(v1beta1.EngineComponent, "5"))
 	if allowed || gate != v1beta1.RolloutHoldGatePlan || !strings.Contains(reason, "no active run") {
 		t.Fatalf("with no active run = (%v, %q, %q), want the hold that names the missing run", allowed, gate, reason)
+	}
+}
+
+// TestRollbackCountHold_PairedRollbackWaitsForTheRecordedRetarget checks
+// the hold both sides of a paired rollback answer before the service records
+// the retarget: the service must count the Instances already on the
+// rollback version first, so a side that already moved cannot inflate the
+// count. The hold ends once the run records the rollback version, and a
+// forward roll or a lone side never answers it.
+func TestRollbackCountHold_PairedRollbackWaitsForTheRecordedRetarget(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	members := map[v1beta1.ComponentType]batchMemberFixture{
+		eng: {desired: 6, step: "3", strategy: v1beta1.UpdateStrategyRecreatePod},
+		dec: {desired: 2, step: "1", strategy: v1beta1.UpdateStrategyRecreatePod},
+	}
+	groups := []struct {
+		name    string
+		fixture batchGroupFixture
+	}{
+		{"rolling update", batchGroupFixture{maxUnavailable: "50%"}},
+		{"blue-green", batchGroupFixture{blueGreen: true}},
+	}
+	for _, group := range groups {
+		t.Run(group.name, func(t *testing.T) {
+			isvc := batchService(group.fixture, members)
+			isvc.Generation = 5
+			back := pairingCR(batchNamespace, batchServiceName, eng, "old", "")
+			if got := rollbackCountHold(context.Background(), nil, isvc, eng, back, nil); !strings.Contains(got, "waiting for the service to record") {
+				t.Fatalf("rollback count hold before the recorded retarget = %q, want the hold that names the service's record", got)
+			}
+			allowed, gate, reason := EvaluateUpdateGate(context.Background(), batchClient(t, members), isvc, eng, "", back, nil, GroupDefaults{},
+				workloadtypes.UpdateStrategyRecreatePod, 0, 0)
+			if allowed || gate != v1beta1.RolloutHoldGatePlan || !strings.Contains(reason, "waiting for the service to record") {
+				t.Fatalf("update gate before the recorded retarget = (%v, %q, %q), want the plan hold that names the service's record", allowed, gate, reason)
+			}
+			replica := &v1beta1.InferenceReplica{}
+			replica.Spec.Component = eng
+			replica.Annotations = map[string]string{constants.InferenceReplicaParentGenerationAnnotationKey: "5"}
+			if allowed, gate, reason := EvaluateReplicaPlanGateForTarget(context.Background(), isvc, replica, back); allowed || gate != v1beta1.RolloutHoldGatePlan || !strings.Contains(reason, "waiting for the service to record") {
+				t.Fatalf("replica plan gate before the recorded retarget = (%v, %q, %q), want the plan hold that names the service's record", allowed, gate, reason)
+			}
+			for i := range isvc.Status.Rollout.ActiveRun.TargetRevisions {
+				isvc.Status.Rollout.ActiveRun.TargetRevisions[i].Revision = "old"
+			}
+			if got := rollbackCountHold(context.Background(), nil, isvc, eng, back, nil); got != "" {
+				t.Fatalf("rollback count hold after the recorded retarget = %q, want none", got)
+			}
+			if allowed, gate, reason := EvaluateReplicaPlanGateForTarget(context.Background(), isvc, replica, back); !allowed {
+				t.Fatalf("replica plan gate after the recorded retarget = (%v, %q, %q), want the start admitted", allowed, gate, reason)
+			}
+			allowed, gate, reason = EvaluateUpdateGate(context.Background(), batchClient(t, members), isvc, eng, "", back, nil, GroupDefaults{},
+				workloadtypes.UpdateStrategyRecreatePod, 0, 0)
+			if !allowed && gate == v1beta1.RolloutHoldGatePlan && strings.Contains(reason, "waiting for the service to record") {
+				t.Fatalf("update gate after the recorded retarget = (%v, %q, %q), want the count hold gone", allowed, gate, reason)
+			}
+		})
+	}
+	isvc := batchService(batchGroupFixture{maxUnavailable: "50%"}, members)
+	back := pairingCR(batchNamespace, batchServiceName, eng, "old", "")
+	if got := rollbackCountHold(context.Background(), nil, isvc, eng, forwardTarget(isvc, eng), nil); got != "" {
+		t.Fatalf("rollback count hold on a forward roll = %q, want none", got)
+	}
+	lone := mkUnavailFixture(iosInt(1))
+	lone.Status.Rollout.ActiveRun.TargetRevisions = append(lone.Status.Rollout.ActiveRun.TargetRevisions,
+		v1beta1.RolloutRunTarget{Component: eng, Revision: "target", StableRevision: "old"})
+	if got := rollbackCountHold(context.Background(), nil, lone, eng, back, nil); got != "" {
+		t.Fatalf("rollback count hold on a side outside a prefill and decode group = %q, want none", got)
+	}
+	if got := rollbackCountHold(context.Background(), nil, isvc, eng, nil, nil); got != "" {
+		t.Fatalf("rollback count hold with no target = %q, want none", got)
+	}
+	isvc.Status.Rollout = nil
+	if got := rollbackCountHold(context.Background(), nil, isvc, eng, back, nil); got != "" {
+		t.Fatalf("rollback count hold with no active run = %q, want none", got)
+	}
+}
+
+// TestRollbackCountHold_PlanGateHoldsTheLagWindowUpdateGateLetsThrough drives
+// the take-back shape through both gates the replica controller consults.
+// The projector wrote the take-back spec (generation 3) but the replica
+// controller has not observed it yet (observed 2), so the open run still
+// targets the old revision. The update gate lets that start through, while
+// the plan gate denies it: the plan gate is asked first for every start,
+// and a return admitted there would start before the service records its
+// starting counts. Both gates deny once the observed generation catches up.
+func TestRollbackCountHold_PlanGateHoldsTheLagWindowUpdateGateLetsThrough(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	members := map[v1beta1.ComponentType]batchMemberFixture{
+		eng: {desired: 6, step: "3", strategy: v1beta1.UpdateStrategyRecreatePod},
+		dec: {desired: 2, step: "1", strategy: v1beta1.UpdateStrategyRecreatePod},
+	}
+	groups := []struct {
+		name    string
+		fixture batchGroupFixture
+	}{
+		{"rolling update", batchGroupFixture{maxUnavailable: "50%"}},
+		{"blue-green", batchGroupFixture{blueGreen: true}},
+	}
+	for _, group := range groups {
+		t.Run(group.name, func(t *testing.T) {
+			isvc := batchService(group.fixture, members)
+			isvc.Generation = 3
+			back := pairingCR(batchNamespace, batchServiceName, eng, "old", "")
+			lagging := batchReplica(eng, members[eng])
+			lagging.Generation = 3
+			lagging.Status.ObservedGeneration = 2
+			lagging.Annotations = map[string]string{constants.InferenceReplicaParentGenerationAnnotationKey: "3"}
+			reads := fake.NewClientBuilder().WithScheme(pairingScheme(t)).WithObjects(lagging, batchReplica(dec, members[dec])).Build()
+			allowed, gate, reason := EvaluateUpdateGate(context.Background(), reads, isvc, eng, "", back, nil, GroupDefaults{},
+				workloadtypes.UpdateStrategyRecreatePod, 0, 0)
+			if !allowed && gate == v1beta1.RolloutHoldGatePlan && strings.Contains(reason, "waiting for the service to record") {
+				t.Fatalf("update gate while the replica lags its generation = (%v, %q, %q), want the count hold to let the start through", allowed, gate, reason)
+			}
+			if allowed, gate, reason := EvaluateReplicaPlanGateForTarget(context.Background(), isvc, lagging, back); allowed || gate != v1beta1.RolloutHoldGatePlan || !strings.Contains(reason, "waiting for the service to record") {
+				t.Fatalf("replica plan gate while the replica lags its generation = (%v, %q, %q), want the plan hold that names the service's record", allowed, gate, reason)
+			}
+			stored := &v1beta1.InferenceReplica{}
+			if err := reads.Get(context.Background(), client.ObjectKeyFromObject(lagging), stored); err != nil {
+				t.Fatalf("read the stored replica: %v", err)
+			}
+			stored.Status.ObservedGeneration = 3
+			if err := reads.Update(context.Background(), stored); err != nil {
+				t.Fatalf("catch the stored replica up: %v", err)
+			}
+			lagging.Status.ObservedGeneration = 3
+			allowed, gate, reason = EvaluateUpdateGate(context.Background(), reads, isvc, eng, "", back, nil, GroupDefaults{},
+				workloadtypes.UpdateStrategyRecreatePod, 0, 0)
+			if allowed || gate != v1beta1.RolloutHoldGatePlan || !strings.Contains(reason, "waiting for the service to record") {
+				t.Fatalf("update gate once observed catches up = (%v, %q, %q), want the plan hold that names the service's record", allowed, gate, reason)
+			}
+			if allowed, gate, reason := EvaluateReplicaPlanGateForTarget(context.Background(), isvc, lagging, back); allowed || gate != v1beta1.RolloutHoldGatePlan || !strings.Contains(reason, "waiting for the service to record") {
+				t.Fatalf("replica plan gate once observed catches up = (%v, %q, %q), want the plan hold that names the service's record", allowed, gate, reason)
+			}
+		})
 	}
 }

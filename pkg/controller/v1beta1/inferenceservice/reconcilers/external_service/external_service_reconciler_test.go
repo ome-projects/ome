@@ -140,7 +140,7 @@ func TestExternalServiceReconciler_shouldCreateExternalService(t *testing.T) {
 			client := fakeclient.New(t)
 			clientset := fake.NewSimpleClientset()
 
-			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), tt.ingressConfig)
+			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), tt.ingressConfig, nil)
 			result := reconciler.shouldCreateExternalService(tt.isvc)
 
 			assert.Equal(t, tt.expected, result, tt.description)
@@ -198,7 +198,7 @@ func TestExternalServiceReconciler_determineTargetSelector(t *testing.T) {
 			clientset := fake.NewSimpleClientset()
 			ingressConfig := &controllerconfig.IngressConfig{}
 
-			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), ingressConfig)
+			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), ingressConfig, nil)
 			result := reconciler.determineTargetSelector(tt.isvc)
 
 			assert.Equal(t, tt.expectedSelector, result, tt.description)
@@ -299,7 +299,7 @@ func TestExternalServiceReconciler_buildExternalService(t *testing.T) {
 			clientset := fake.NewSimpleClientset()
 			ingressConfig := &controllerconfig.IngressConfig{}
 
-			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), ingressConfig)
+			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), ingressConfig, nil)
 			service, err := reconciler.buildExternalService(context.TODO(), tt.isvc)
 
 			assert.NoError(t, err, "should not return error when building external service")
@@ -496,7 +496,7 @@ func TestExternalServiceReconciler_Reconcile(t *testing.T) {
 			client := fakeclient.New(t, fakeclient.WithObjects(objects...))
 			clientset := fake.NewSimpleClientset()
 
-			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), tt.ingressConfig)
+			reconciler := NewExternalServiceReconciler(client, clientset, client.Scheme(), tt.ingressConfig, nil)
 
 			err := reconciler.Reconcile(context.TODO(), tt.isvc)
 

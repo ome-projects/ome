@@ -359,7 +359,7 @@ const (
 // template for the writer's key at value: the template rule of
 // render.TemplateObjectMeta over a component that declares nothing.
 func serviceAnnotationOnTemplate(value string) map[string]string {
-	return render.TemplateObjectMeta(metav1.ObjectMeta{Annotations: map[string]string{churnWriterKey: value}}, nil).Annotations
+	return render.TemplateObjectMeta(metav1.ObjectMeta{Annotations: map[string]string{churnWriterKey: value}}, nil, nil).Annotations
 }
 
 type churnShape struct {
@@ -540,7 +540,7 @@ func newChurnModel(t *testing.T, shape churnShape, regime churnRegime) *churnMod
 				{Components: []v1beta1.ComponentType{v1beta1.DecoderComponent}, BlueGreen: &v1beta1.GroupBlueGreen{}},
 			}}
 		}
-		pinRun(parent)
+		withRecordedRun(parent)
 	}
 	m.pushOnly = shape.pushOnly
 	m.parent = parent

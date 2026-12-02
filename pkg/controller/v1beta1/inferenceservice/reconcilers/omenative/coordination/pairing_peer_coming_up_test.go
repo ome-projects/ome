@@ -105,6 +105,7 @@ func askComingUp(t *testing.T, isvc *v1beta1.InferenceService, objs []client.Obj
 // batch serves. The decoder's third surge opens only once four engines
 // serve pair-v2, and its fourth only once six do.
 func TestEvaluateUpdateGate_DecoderWaitsWhileTheRebuiltEngineIsCountedServing(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	isvc := pairingISVC("pair-v2")
@@ -178,6 +179,7 @@ func TestEvaluateUpdateGate_DecoderWaitsWhileTheRebuiltEngineIsCountedServing(t 
 // Instance is not yet counted as serving, the engine's third surge still
 // waits for the decoder's second rebuild to serve first.
 func TestEvaluateUpdateGate_EngineWaitsWhileTheRebuiltDecoderIsCountedServing(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	isvc := pairingISVC("pair-v2")

@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 
 	"k8s.io/client-go/kubernetes"
@@ -13,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	pkgtest "sigs.k8s.io/ome/pkg/utils/testing"
 )
 
@@ -102,4 +104,11 @@ func shippedMetrics(t testing.TB) *MetricsAggregator {
 		t.Fatalf("shipped metricsAggregator block: ports configured=%v err=%v", metrics.portsConfigured(), err)
 	}
 	return metrics
+}
+
+func shippedModelPaths(t testing.TB) controllerconfig.ModelPathsConfig {
+	t.Helper()
+	paths, err := controllerconfig.ParseModelPathsConfig(shippedConfigMap(t))
+	require.NoError(t, err)
+	return paths
 }

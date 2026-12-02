@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/ome/pkg/render"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
 	"sigs.k8s.io/ome/pkg/specdefaults"
+	pkgtest "sigs.k8s.io/ome/pkg/utils/testing"
 	v1beta1testing "sigs.k8s.io/ome/pkg/utils/testing/v1beta1"
 )
 
@@ -176,7 +177,7 @@ func goldenCases() []goldenCase {
 	single := goldenCase{name: "engine-single-model-runtime-accelerator", component: v1beta1.EngineComponent,
 		service: goldenService(v1beta1.EngineComponent), model: goldenModel(),
 		runtime: goldenRuntime().EngineRunner(goldenContainer("2")).Obj(),
-		wantEnv: map[string]string{constants.ModelPathEnvVarKey: constants.ModelDefaultMountPath},
+		wantEnv: map[string]string{constants.ModelPathEnvVarKey: "/opt/ml/model"},
 		// The class outranks the runtime on "pool"; the class affinity term
 		// fills in because the service declares no affinity.
 		wantNodeSelector: map[string]string{"pool": "class", "tier": "x", "accelerator": "type-a"}}
@@ -195,7 +196,7 @@ func goldenCases() []goldenCase {
 	decoder := goldenCase{name: "decoder-single", component: v1beta1.DecoderComponent,
 		service: goldenService(v1beta1.DecoderComponent), model: goldenModel(),
 		runtime: goldenRuntime().EngineRunner(goldenContainer("2")).DecoderRunner(goldenContainer("4")).Obj(),
-		wantEnv: map[string]string{constants.ModelPathEnvVarKey: constants.ModelDefaultMountPath}}
+		wantEnv: map[string]string{constants.ModelPathEnvVarKey: "/opt/ml/model"}}
 
 	decoderGang := goldenCase{name: "decoder-leader-worker", component: v1beta1.DecoderComponent,
 		service: goldenService(v1beta1.DecoderComponent), model: goldenModel(),
@@ -219,7 +220,7 @@ func goldenCases() []goldenCase {
 		service: goldenService(v1beta1.EncoderComponent), model: goldenModel(),
 		runtime: goldenRuntime().EngineRunner(goldenContainer("2")).EncoderRunner(goldenContainer("1")).Obj(),
 		wantGPU: "1",
-		wantEnv: map[string]string{constants.ModelPathEnvVarKey: constants.ModelDefaultMountPath, constants.ParallelismSizeEnvVarKey: "1"}}
+		wantEnv: map[string]string{constants.ModelPathEnvVarKey: "/opt/ml/model", constants.ParallelismSizeEnvVarKey: "1"}}
 	encoder.service.Spec.Rollout = &v1beta1.RolloutSpec{PairingProtocol: ptr.To("embeddings-v1")}
 
 	// spec.encoder sets only podAffinity, a rule that keeps the encoder near
@@ -296,7 +297,11 @@ func goldenClient(t *testing.T, tc goldenCase) client.Client {
 		t.Fatal(err)
 	}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: goldenNamespace},
-		Data: map[string]string{controllerconfig.AcceleratorResourcesConfigName: fmt.Sprintf("[%q]", goldenGPU)}}
+		Data: map[string]string{
+			controllerconfig.AcceleratorResourcesConfigName:      fmt.Sprintf("[%q]", goldenGPU),
+			controllerconfig.PodOnlyAnnotationPrefixesConfigName: chartPodOnlyPrefixesJSON(t),
+			controllerconfig.ModelPathsConfigName:                shippedConfigBlock(t, controllerconfig.ModelPathsConfigName),
+		}}
 	objects := append([]client.Object{tc.runtime, cm}, tc.extra...)
 	if tc.model != nil {
 		objects = append(objects, tc.model)
@@ -366,7 +371,8 @@ func renderThroughProjector(t *testing.T, ctx context.Context, c client.Client, 
 	ir, err := irprojector.EnsureInferenceReplica(ctx, irprojector.Params{
 		ISVC: service, Component: tc.component, ComponentExt: rendered.ComponentExt,
 		ObjectMeta: rendered.ObjectMeta, PodSpec: rendered.Primary, WorkerPodSpec: rendered.Worker, WorkerSize: rendered.WorkerSize,
-		MultiPod: rendered.MultiPod, TopologyKey: role.TopologyKey, TopologySpread: role.TopologySpread, TopologySpreadKey: role.TopologySpreadKey, Client: c,
+		MultiPod: rendered.MultiPod, PodOnlyAnnotationPrefixes: rendered.PodOnlyAnnotationPrefixes,
+		TopologyKey: role.TopologyKey, TopologySpread: role.TopologySpread, TopologySpreadKey: role.TopologySpreadKey, Client: c,
 	})
 	if err != nil {
 		t.Fatalf("project %s: %v", tc.component, err)
@@ -506,4 +512,19 @@ func TestRenderedRunnersMatchGolden(t *testing.T) {
 			}
 		})
 	}
+}
+
+// shippedConfigBlock is one block of config/configmap/inferenceservice.yaml,
+// the inferenceservice-config the kustomize profile installs.
+func shippedConfigBlock(t *testing.T, key string) string {
+	t.Helper()
+	shipped, err := pkgtest.ShippedInferenceServiceConfigMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, ok := shipped.Data[key]
+	if !ok {
+		t.Fatalf("the shipped ConfigMap has no %q block", key)
+	}
+	return block
 }

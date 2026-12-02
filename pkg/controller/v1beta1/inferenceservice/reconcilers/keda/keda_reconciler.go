@@ -14,10 +14,6 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 )
 
-// defaultMinReplicas is the minimum applied when the component spec does not
-// declare MinReplicas > 0.
-const defaultMinReplicas int32 = 1
-
 // KEDAReconciler brings a Component's ScaledObject to the desired shape.
 type KEDAReconciler = ownedscaler.Reconciler[*kedav1.ScaledObject]
 
@@ -58,8 +54,7 @@ func NewKEDAReconcilerForTarget(
 // supply `{apps/v1, Deployment, <name>}` for Raw Deployment dispatch and
 // `{ome.io/v1beta1, InferenceReplica, <ir-name>}` for the IR-managed path.
 //
-// kedaSpec / minReplicas / maxReplicas come from the resolver or the Raw
-// Deployment shim (createScaledObjectFromComponentExt). When kedaSpec is
+// kedaSpec / minReplicas / maxReplicas come from the resolver. When kedaSpec is
 // non-nil the Triggers, Advanced, PollingInterval, CooldownPeriod,
 // IdleReplicaCount, and Fallback fields are all forwarded verbatim. Shared
 // dispatch validates that at least one trigger is present; a nil or empty
@@ -105,47 +100,6 @@ func createScaledObject(
 		},
 		Spec: spec,
 	}
-}
-
-// createScaledObjectFromComponentExt is the Raw Deployment bridge from the
-// (componentMeta, componentExt) caller to the parameterized createScaledObject.
-// Reads Autoscaler.Keda when present (the canonical authoring location) and
-// otherwise leaves Triggers empty. The lower-level Reconcile() gate
-// defensively skips applying that invalid object.
-func createScaledObjectFromComponentExt(
-	componentMeta metav1.ObjectMeta,
-	componentExt *v1beta1.ComponentExtensionSpec,
-) *kedav1.ScaledObject {
-	scaleTargetRef := kedav1.ScaleTarget{
-		APIVersion: "apps/v1",
-		Kind:       "Deployment",
-		Name:       componentMeta.Name,
-	}
-	minReplicas := calculateMinReplicas(componentExt)
-	maxReplicas := calculateMaxReplicas(componentExt, minReplicas)
-
-	var kedaSpec *v1beta1.KedaAutoscaler
-	if componentExt.Autoscaler != nil && componentExt.Autoscaler.Keda != nil {
-		kedaSpec = componentExt.Autoscaler.Keda
-	}
-
-	return createScaledObject(componentMeta, scaleTargetRef, kedaSpec, minReplicas, maxReplicas)
-}
-
-// calculateMinReplicas calculates the minimum replicas
-func calculateMinReplicas(componentExt *v1beta1.ComponentExtensionSpec) int32 {
-	if componentExt.MinReplicas != nil && *componentExt.MinReplicas > 0 {
-		return int32(*componentExt.MinReplicas)
-	}
-	return defaultMinReplicas
-}
-
-// calculateMaxReplicas calculates the maximum replicas
-func calculateMaxReplicas(componentExt *v1beta1.ComponentExtensionSpec, minReplicas int32) int32 {
-	if componentExt.MaxReplicas > int(minReplicas) {
-		return int32(componentExt.MaxReplicas)
-	}
-	return minReplicas
 }
 
 // ConfiguredHPAName returns advanced.horizontalPodAutoscalerConfig.name, the

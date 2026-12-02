@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -484,6 +485,169 @@ func TestRunReportsEveryNoGoReason(t *testing.T) {
 	}
 }
 
+// TestDeriveReasonsClassifiesReadErrors checks the reason and the original
+// message for each read, including the order of errors with the same kind.
+func TestDeriveReasonsClassifiesReadErrors(t *testing.T) {
+	tests := []struct {
+		name                   string
+		managerTransport       bool
+		configurationTransport bool
+		schema                 SchemaReport
+		want                   []Reason
+	}{
+		{"unreachable reads keep their order", true, true, SchemaReport{Error: "schema read"}, []Reason{
+			{ReasonUnreachable, "earlier read"}, {ReasonUnreachable, "manager read"},
+			{ReasonUnreachable, "configuration read"}, {ReasonUnreachable, "schema read"},
+		}},
+		{"each response keeps its reason", false, false, SchemaReport{stale: true, Error: "schema read"}, []Reason{
+			{ReasonConfigMismatch, "configuration read"}, {ReasonStaleSchema, "schema read"},
+			{ReasonUnexpectedImage, "manager read"}, {ReasonUnreachable, "earlier read"},
+		}},
+		{"failed discovery keeps an empty message", false, true, SchemaReport{}, []Reason{
+			{ReasonUnexpectedImage, "manager read"}, {ReasonUnreachable, "earlier read"},
+			{ReasonUnreachable, "configuration read"}, {ReasonUnreachable, ""},
+		}},
+		{"a successful schema check adds no error", true, false, SchemaReport{OK: true, stale: true, Error: "unused"}, []Reason{
+			{ReasonConfigMismatch, "configuration read"}, {ReasonUnreachable, "earlier read"}, {ReasonUnreachable, "manager read"},
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			report := ClusterReport{
+				Manager: ManagerReport{Error: "manager read", transport: test.managerTransport},
+				Config:  ConfigReport{Error: "configuration read", transport: test.configurationTransport},
+				Schema:  test.schema, Reasons: []Reason{{ReasonUnreachable, "earlier read"}},
+			}
+			report.deriveReasons(&Inventory{})
+			if !slices.Equal(report.Reasons, test.want) {
+				t.Fatalf("reasons = %+v, want %+v", report.Reasons, test.want)
+			}
+		})
+	}
+}
+
+// TestDeriveReasonsComparesWithInventory checks which settings the report
+// names when a read succeeds and the observed value differs.
+func TestDeriveReasonsComparesWithInventory(t *testing.T) {
+	inventory := denseInventory()
+	inventory.ManagerImage = "expected"
+	observed := ExpectedStatusConfig{InstanceStatusEncoding: irstatus.EncodingColumnarV2}
+	tests := []struct {
+		name     string
+		matches  bool
+		observed *ExpectedStatusConfig
+		initial  []Reason
+		want     []Reason
+	}{
+		{name: "both values differ", observed: &observed, want: []Reason{
+			{ReasonConfigMismatch, "omenativeStatus is instanceStatusEncoding=ColumnarV2 maxDecodedInstances=<unset>, expected instanceStatusEncoding=DenseV1 maxDecodedInstances=8"},
+			{ReasonUnexpectedImage, `manager container "manager" runs "observed", expected "expected"`},
+		}},
+		{name: "missing observation appears in the reason", want: []Reason{
+			{ReasonConfigMismatch, "omenativeStatus is <nil>, expected instanceStatusEncoding=DenseV1 maxDecodedInstances=8"},
+			{ReasonUnexpectedImage, `manager container "manager" runs "observed", expected "expected"`},
+		}},
+		{name: "both checks pass", matches: true},
+		{name: "an empty reason list stays empty", matches: true, initial: []Reason{}, want: []Reason{}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			report := ClusterReport{
+				Manager: ManagerReport{Image: "observed", ImageMatches: test.matches, transport: true},
+				Config:  ConfigReport{Observed: test.observed, Matches: test.matches, transport: true},
+				Schema:  SchemaReport{OK: true}, Reasons: test.initial,
+			}
+			report.deriveReasons(inventory)
+			if !reflect.DeepEqual(report.Reasons, test.want) {
+				t.Fatalf("reasons = %#v, want %#v", report.Reasons, test.want)
+			}
+		})
+	}
+}
+
+type replicaReasonCase struct {
+	name   string
+	target ExpectedStatusConfig
+	want   []Reason
+}
+
+// TestDeriveReasonsListsReplicaProblems checks that a failed page and each
+// problem in the pages already read all appear with their own objects and counts.
+func TestDeriveReasonsListsReplicaProblems(t *testing.T) {
+	page := Reason{ReasonFailedPage, "InferenceReplica list page 3 failed: read interrupted"}
+	remaining := Reason{ReasonColumnarV2Present, "2 InferenceReplica objects are stored as ColumnarV2 while the target is DenseV1: b, a"}
+	undecodable := Reason{ReasonUndecodable, "2 InferenceReplica objects cannot be decoded: [c (invalid indexes) a (invalid phase)]"}
+	tests := []replicaReasonCase{
+		{"dense target reports remaining columnar objects", denseInventory().OMENativeStatus, []Reason{
+			{ReasonAboveBound, "1 ColumnarV2 objects exceed maxDecodedInstances (8): b"}, remaining, undecodable, page,
+		}},
+		{"columnar target permits columnar objects", ExpectedStatusConfig{InstanceStatusEncoding: irstatus.EncodingColumnarV2}, []Reason{
+			{ReasonAboveBound, "1 ColumnarV2 objects exceed maxDecodedInstances (none configured): b"}, undecodable, page,
+		}},
+	}
+	checkReplicaReasonCases(t, []ObjectProblem{{"c", "invalid indexes"}, {"a", "invalid phase"}}, tests)
+}
+
+// TestDeriveReasonsCountsEachProblemListSeparately checks that each reason
+// counts its own list when the lists differ in length, and that only a dense
+// target reports the columnar objects it leaves behind.
+func TestDeriveReasonsCountsEachProblemListSeparately(t *testing.T) {
+	page := Reason{ReasonFailedPage, "InferenceReplica list page 3 failed: read interrupted"}
+	remaining := Reason{ReasonColumnarV2Present, "2 InferenceReplica objects are stored as ColumnarV2 while the target is DenseV1: b, a"}
+	undecodable := Reason{ReasonUndecodable, "1 InferenceReplica objects cannot be decoded: [c (invalid indexes)]"}
+	tests := []replicaReasonCase{
+		{"each reason counts its own list", denseInventory().OMENativeStatus, []Reason{
+			{ReasonAboveBound, "1 ColumnarV2 objects exceed maxDecodedInstances (8): b"}, remaining, undecodable, page,
+		}},
+		{"an unset target reports no remaining objects", ExpectedStatusConfig{}, []Reason{
+			{ReasonAboveBound, "1 ColumnarV2 objects exceed maxDecodedInstances (none configured): b"}, undecodable, page,
+		}},
+	}
+	checkReplicaReasonCases(t, []ObjectProblem{{"c", "invalid indexes"}}, tests)
+}
+
+// Each case reports the problems found on earlier pages as well as the failed page.
+func checkReplicaReasonCases(t *testing.T, problems []ObjectProblem, tests []replicaReasonCase) {
+	t.Helper()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			report := ClusterReport{
+				Manager: ManagerReport{ImageMatches: true}, Config: ConfigReport{Matches: true}, Schema: SchemaReport{OK: true},
+				Replicas: ReplicaReport{
+					FailedPage: &PageFailure{Page: 3, Error: "read interrupted"},
+					ColumnarV2: []string{"b", "a"}, AboveBound: []string{"b"},
+					Undecodable: problems,
+				},
+			}
+			report.deriveReasons(&Inventory{OMENativeStatus: test.target})
+			if !slices.Equal(report.Reasons, test.want) {
+				t.Fatalf("reasons = %+v, want %+v", report.Reasons, test.want)
+			}
+		})
+	}
+}
+
+// TestDeriveReasonsPreservesOrderWithinEachKind keeps earlier messages in
+// the order they arrived even when the report starts with several kinds.
+func TestDeriveReasonsPreservesOrderWithinEachKind(t *testing.T) {
+	report := ClusterReport{
+		Manager: ManagerReport{ImageMatches: true}, Config: ConfigReport{Matches: true}, Schema: SchemaReport{OK: true},
+	}
+	var stale, unreachable []Reason
+	for index := range 20 {
+		detail := fmt.Sprint(index)
+		schemaFailure := Reason{ReasonStaleSchema, detail}
+		readFailure := Reason{ReasonUnreachable, detail}
+		report.Reasons = append(report.Reasons, readFailure, schemaFailure)
+		stale = append(stale, schemaFailure)
+		unreachable = append(unreachable, readFailure)
+	}
+	report.deriveReasons(&Inventory{})
+	if want := append(stale, unreachable...); !slices.Equal(report.Reasons, want) {
+		t.Fatalf("reasons = %+v, want %+v", report.Reasons, want)
+	}
+}
+
 func TestRunRecordsLargestColumnarCardinality(t *testing.T) {
 	inventory := columnarInventory()
 	fixture := fixtureFor(t, inventory)
@@ -496,6 +660,23 @@ func TestRunRecordsLargestColumnarCardinality(t *testing.T) {
 	census := report.Clusters[0].Replicas
 	if len(census.ColumnarV2) != 2 || census.LargestColumnarV2Rows != 7 || census.DenseV1 != 3 || census.Objects != 5 {
 		t.Fatalf("census = %+v", census)
+	}
+}
+
+// A failed decode on each of two pages must name both replicas in the report.
+func TestRunReportsMultipleReplicasAboveBound(t *testing.T) {
+	inventory := columnarInventory()
+	fixture := fixtureFor(t, inventory)
+	fixture.lister.pages[0] = append(fixture.lister.pages[0], columnarIR(t, "team-b", "second", 9))
+	fixture.lister.pages[1] = append(fixture.lister.pages[1], columnarIR(t, "team-a", "first", 10))
+
+	report := Run(context.Background(), inventory, "digest", fixture.connector())
+	want := []Reason{{ReasonAboveBound, "2 ColumnarV2 objects exceed maxDecodedInstances (8): team-b/second, team-a/first"}}
+	if len(report.Clusters) != 1 {
+		t.Fatalf("got %d cluster reports, want 1", len(report.Clusters))
+	}
+	if report.Go || !slices.Equal(report.Clusters[0].Reasons, want) {
+		t.Fatalf("GO = %t, reasons = %v, want NO-GO with %v", report.Go, report.Clusters[0].Reasons, want)
 	}
 }
 

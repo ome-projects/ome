@@ -636,6 +636,7 @@ type versionPictureCase struct {
 // and are not driven here; the plain rolls that end one-sided are a
 // question of their own.
 func TestEvaluateUpdateGate_EachVersionKeepsTheFleetRatioUnderTheChartSettings(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	drains, surges := workloadtypes.UpdateStrategyRecreatePod, workloadtypes.UpdateStrategySurgeThenDrain

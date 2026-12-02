@@ -37,6 +37,7 @@ func hashedSeqIR(isvc *v1beta1.InferenceService, c v1beta1.ComponentType, genera
 // hash its status does not repeat) and its generation observed is about to
 // roll: the chain waits on it and the decoder is held.
 func TestCheckSequentialGate_StatusLagReadsTheTemplatesNotTheGeneration(t *testing.T) {
+	t.Parallel()
 	isvc := mkSequentialFixtureEngineFirst("seq-isvc")
 	isvc.Generation = 2
 	decoder := hashedSeqIR(isvc, v1beta1.DecoderComponent, 2, 2, "d-hash", "d-hash", "OLD", "OLD")

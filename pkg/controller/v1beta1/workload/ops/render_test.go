@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -423,6 +424,31 @@ func TestRenderWithRevisionReservesInPlaceImageTransitionAnnotation(t *testing.T
 	}
 	if pod.Annotations["example.com/preserve"] != "yes" {
 		t.Fatalf("ordinary annotation was dropped: %#v", pod.Annotations)
+	}
+}
+
+func TestGangPlacementChoiceBelongsToTheRenderer(t *testing.T) {
+	plan, inst, runners := multiPodPlan(1)
+	meta := &metav1.ObjectMeta{Annotations: map[string]string{query.AnnotationGangPlacementKey: "from-template"}}
+	for _, key := range []string{"", "topology.example.com/rack"} {
+		plan.InstanceTopologyKeys = map[int32]string{inst.Index: key}
+		for _, runner := range runners {
+			pod, err := testRenderWithRevision(basicISVC(), basicPodSpec(), meta, plan, inst, runner, 0, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value, set := pod.Annotations[query.AnnotationGangPlacementKey]; !set || value != key {
+				t.Fatalf("runner %s, key %q: pod records %q, present %t", runner.Name, key, value, set)
+			}
+		}
+	}
+	singlePlan, only, runner := singlePodPlan()
+	pod, err := testRenderWithRevision(basicISVC(), basicPodSpec(), meta, singlePlan, only, runner, 0, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := pod.Annotations[query.AnnotationGangPlacementKey]; found {
+		t.Fatal("the single pod carries a gang placement record")
 	}
 }
 
@@ -2078,6 +2104,79 @@ func TestRender_ExclusionBindsOnlyItsRevision(t *testing.T) {
 	}
 	if got := hostnameNotInValues(pod); len(got) != 0 {
 		t.Errorf("an exclusion recorded for no revision must bind nothing: got %v", got)
+	}
+}
+
+func TestRender_AnEveryRevisionExclusionBindsEveryRevision(t *testing.T) {
+	plan, inst, runner := singlePodPlan()
+	inst.ExcludedNodes = []workload.NodeExclusion{{Node: "node-a", EveryRevision: true}}
+	for _, revisionHash := range []string{"11111111", "22222222", ""} {
+		pod, err := testRenderWithRevision(basicISVC(), basicPodSpec(), nil, plan, inst, runner, 0, revisionHash)
+		if err != nil {
+			t.Fatalf("Render(%q): %v", revisionHash, err)
+		}
+		checkMovePlacement(t, pod, "node-a", "node-a", false)
+		checkMovePlacement(t, pod, "node-b", "node-b", true)
+		checkMovePlacement(t, pod, "node-a", "host-one", false)
+		checkMovePlacement(t, pod, "node-b", "node-a", true)
+		affinity := pod.Spec.Affinity
+		if affinity == nil || affinity.NodeAffinity == nil || affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+			t.Fatalf("revision %q has no required node affinity", revisionHash)
+		}
+		terms := affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+		if len(terms) != 1 || len(terms[0].MatchFields) != 1 {
+			t.Fatalf("revision %q has node selectors %+v, want one name exclusion", revisionHash, terms)
+		}
+		field := terms[0].MatchFields[0]
+		if field.Key != metav1.ObjectNameField || field.Operator != corev1.NodeSelectorOpNotIn || len(field.Values) != 1 || field.Values[0] != "node-a" {
+			t.Fatalf("revision %q has node field %+v, want metadata.name NotIn [node-a]", revisionHash, field)
+		}
+	}
+}
+
+func TestRender_AMoveCanOnlyExcludeAKubernetesNodeName(t *testing.T) {
+	plan, inst, runner := singlePodPlan()
+	longName := strings.Repeat("a", 40) + "." + strings.Repeat("b", 40)
+	inst.ExcludedNodes = []workload.NodeExclusion{{Node: longName, EveryRevision: true}, {Node: "invalid/name", EveryRevision: true}}
+	pod, err := testRender(basicISVC(), basicPodSpec(), plan, inst, runner, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms) != 1 || len(terms[0].MatchFields) != 1 || !reflect.DeepEqual(terms[0].MatchFields[0].Values, []string{longName}) {
+		t.Fatalf("only the valid node name may enter the pod spec, got %+v", terms)
+	}
+	checkMovePlacement(t, pod, longName, "host-one", false)
+	checkMovePlacement(t, pod, "node-b", "host-two", true)
+}
+
+func TestRender_AMoveKeepsTheOperatorsRequiredNodes(t *testing.T) {
+	plan, inst, runner := singlePodPlan()
+	inst.ExcludedNodes = []workload.NodeExclusion{{Node: "node-a", EveryRevision: true}}
+	spec := basicPodSpec()
+	spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+			{},
+			{MatchExpressions: []corev1.NodeSelectorRequirement{{
+				Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"host-one", "host-two"},
+			}}},
+		}},
+	}}
+	pod, err := testRender(basicISVC(), spec, plan, inst, runner, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkMovePlacement(t, pod, "node-a", "host-one", false)
+	checkMovePlacement(t, pod, "node-b", "host-two", true)
+	checkMovePlacement(t, pod, "node-c", "host-three", false)
+}
+
+func checkMovePlacement(t *testing.T, pod *corev1.Pod, name, hostname string, want bool) {
+	t.Helper()
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{corev1.LabelHostname: hostname}}}
+	match, err := nodeaffinity.GetRequiredNodeAffinity(pod).Match(node)
+	if err != nil || match != want {
+		t.Errorf("node %s with hostname %s: scheduler matched=%t, want %t, err=%v", name, hostname, match, want, err)
 	}
 }
 

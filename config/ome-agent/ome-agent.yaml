@@ -31,6 +31,25 @@ num_connections: 100
 
 download_size_limit_gb: 650
 enable_size_limit_check: true
+
+# Part sizes and multipart thresholds are in MiB.
+# The sidecar counts the first attempt in download_retries.
+serving_agent:
+  download_chunk_size_mb: 20
+  download_threads: 12
+  big_file_threshold_mb: 200
+  download_retries: 3
+  download_retry_delay: 5s
+fine_tuned_adapter:
+  download_chunk_size_mb: 128
+  download_threads: 12
+  big_file_threshold_mb: 200
+replica:
+  upload_chunk_size_mb: 50
+  upload_threads: 10
+  download_chunk_size_mb: 20
+  download_threads: 20
+
 hf_download_timeout: "72h"
 hf_download_stale_progress_timeout: "30m"
 artifact_upload_lock_timeout: "120h"

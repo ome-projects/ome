@@ -33,17 +33,9 @@ type PodGroupReconcileState struct {
 	TerminalOwned map[int32]struct{}
 }
 
-// EnsureSurgePodGroupWithState builds the Deps.EnsureGangPodGroup callback
-// the gang-surge op invokes to write a surge Instance's PodGroup just before
-// its pods, whether or not the plan carries the surge index yet. It lives
-// here so workload/ops needs no workload/podgroup import. When the input
-// brings the Component's pods and state brings the owner's PodGroups as the
-// apiserver lists them, the callback performs no extra Pod LIST or PodGroup
-// GET; an inventory the cache served is read live first, since the callback
-// writes; without an inventory it reads the name once. A single-pod
-// Instance or a cluster without the PodGroup API gets no PodGroup, only the
-// topology key its live pods already carry; a live read that finds the API
-// gone says so on the Component and takes that path. Idempotent.
+// EnsureSurgePodGroupWithState sizes the group for a surge or rebuild from
+// the instance that will create the pods. It checks live inventory before
+// writing and preserves the topology of existing members.
 func EnsureSurgePodGroupWithState(deps workload.Deps, state PodGroupReconcileState) workload.EnsureGangPodGroupFn {
 	return func(ctx context.Context, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan) (string, error) {
 		if deps.Client == nil || !podgroup.IsMultiPodInstance(inst) {
@@ -229,7 +221,7 @@ func (w *gangWrite) observe() workload.GangObservation {
 func (w *gangWrite) settledGroup() bool {
 	if !w.settledKnown {
 		w.settled = podgroup.GroupSettled(w.input.OwnerObject, w.input.OwnerGVK, w.input.Key.OwnerName,
-			w.plan, w.input.UnschedulableGrace, *w.inst, w.pods, w.existing, w.found)
+			w.planForLivePods(), w.input.UnschedulableGrace, *w.inst, w.pods, w.existing, w.found)
 		w.settledKnown = true
 	}
 	return w.settled
@@ -243,7 +235,7 @@ func (w *gangWrite) desiredGroup() (*schedulingv1alpha1.PodGroup, error) {
 		return w.desired, nil
 	}
 	desired, err := podgroup.DesiredPodGroup(w.input.OwnerObject, w.input.OwnerGVK, w.input.Key.OwnerName,
-		w.plan, w.input.UnschedulableGrace, *w.inst, w.pods, w.existing, w.found)
+		w.planForLivePods(), w.input.UnschedulableGrace, *w.inst, w.pods, w.existing, w.found)
 	if err != nil {
 		return nil, err
 	}
@@ -292,11 +284,74 @@ func (w *gangWrite) write(ctx context.Context) (string, error) {
 	return podgroup.TopologyKeyOf(desired), nil
 }
 
+// While an update drains, its row names the replacement even though the old
+// pods can still receive traffic. Only their own revision can supply a missing key.
+func (w *gangWrite) planForLivePods() workload.ComponentPlan {
+	plan := w.plan
+	records := w.input.ObservedState.TopologyKeyByRevision
+	if len(records) == 0 || len(w.pods) == 0 {
+		return plan
+	}
+	key, known := w.liveRevisionKey()
+	if previous, present := plan.InstanceTopologyKeys[w.inst.Index]; present == known && (!known || previous == key) {
+		return plan
+	}
+	plan.InstanceTopologyKeys = nil
+	if known {
+		plan.InstanceTopologyKeys = map[int32]string{w.inst.Index: key}
+	}
+	return plan
+}
+
+func (w *gangWrite) liveRevisionKey() (string, bool) {
+	rev := query.RevisionFromPod(w.pods[0])
+	name := query.ControllerRevisionName(w.input.Key.OwnerName, w.plan.Component, rev.Hash())
+	key, found := w.input.ObservedState.TopologyKeyByRevision[name]
+	if !found {
+		return "", false
+	}
+	for _, pod := range w.pods[1:] {
+		if !rev.Same(query.RevisionFromPod(pod)) {
+			return "", false
+		}
+	}
+	// Revisions that store a worker count also store their configured topology.
+	_, counted := w.input.ObservedState.WorkerSizeByRevision[name]
+	return w.revisionKeyForWorkers(key, key != "" || counted)
+}
+
+// A worker's rule can fit both the saved key and the requested placement.
+// Only the PodGroup or its members can settle that choice when both fit.
+func (w *gangWrite) revisionKeyForWorkers(key string, known bool) (string, bool) {
+	requested := w.plan.TopologyKey
+	alsoFitsRequest := key != "" && key != requested
+	hasWorker := false
+	for _, pod := range w.pods {
+		if pod.Labels[query.LabelRunner] != workload.RunnerWorker {
+			continue
+		}
+		hasWorker = true
+		affinity := pod.Spec.Affinity
+		if affinity == nil || affinity.PodAffinity == nil || len(affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution) == 0 {
+			return "", true
+		}
+		terms := affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+		known = known && (key == "" || query.HasRequiredAffinityForTopologyKey(terms, key))
+		alsoFitsRequest = alsoFitsRequest && (requested == "" || query.HasRequiredAffinityForTopologyKey(terms, requested))
+	}
+	if !known || (hasWorker && alsoFitsRequest) {
+		return "", false
+	}
+	return key, true
+}
+
 // topologyFromPods is the key the gang keeps when no PodGroup is written:
 // the one its live pods already carry, or the plan's when it has none.
 func (w *gangWrite) topologyFromPods() (string, error) {
-	return podgroup.EffectiveTopologyKeyForPods(w.plan.TopologyKeyForInstance(w.inst.Index), w.input.Key.OwnerName,
-		w.plan.Component, w.inst.Index, w.pods)
+	plan := w.planForLivePods()
+	_, recorded := plan.InstanceTopologyKeys[w.inst.Index]
+	return podgroup.EffectiveTopologyKeyForPodsWithRecord(plan.TopologyKeyForInstanceAndPods(w.inst.Index, len(w.pods)),
+		w.input.Key.OwnerName, w.plan.Component, w.inst.Index, w.pods, recorded)
 }
 
 // EnsurePodGroupsWithState drives the per-Instance PodGroup lifecycle for
@@ -606,54 +661,64 @@ func (p *podGroupPass) decidedOnCachedPods(ctx context.Context, available bool) 
 	return true
 }
 
-// gangDecidedOnCache reports whether one gang is settled by its cached
-// pods and, when the inventory is the cache's, its cached group: the key
-// the pass would publish from them is the key the plan asks for, and
-// nothing would be written. A gang whose key is changing is decided on
-// the apiserver's pods, so its group advances on the pass that finds the
-// gang empty there. Without the PodGroup API the gang keeps the key its
-// pods prove, so the cached pods settle it when they prove the plan's key,
-// or when the plan asks for none and every pod it asks for is among them,
-// since the apiserver's list could then prove no other. With the API the
-// gang is settled when its group needs no write and no reset: a group
-// that matches the plan records the key its pods were created under, so a
-// pod the cache has not shown yet carries that key; a group with no key
-// recorded leans on the pods alone, so a gang the cache shows in part is
-// decided on the apiserver's pods. A name the cache shows free, or a group
-// it shows drifted or failed, is read from the apiserver before anything
-// is written or reset.
+// gangDecidedOnCache reports whether this gang can use the cached pod list.
+// The pass keeps that list only when every planned gang can use it.
 func (p *podGroupPass) gangDecidedOnCache(ctx context.Context, inst *workload.InstancePlan, available bool) bool {
 	write := p.writeOf(inst)
-	complete := len(write.pods) >= int(inst.TotalPods())
-	planKey := p.plan.TopologyKeyForInstance(inst.Index)
 	if !available {
-		key, proven, err := podgroup.TopologyKeyProvenByPods(p.input.Key.OwnerName, p.plan.Component, inst.Index, write.pods)
-		if err != nil {
-			return false
-		}
-		if proven {
-			return key == planKey
-		}
-		return complete && planKey == ""
+		return p.gangDecidedOnPods(inst, write)
 	}
-	if _, terminal := p.terminalOwned[inst.Index]; terminal {
+	return p.gangDecidedOnGroup(ctx, inst, write)
+}
+
+// gangDecidedOnPods accepts a key the workers prove when it matches the plan. Conflicting keys need a live list.
+// If no worker proves a key, the plan must ask for none and the cache must list at least the planned pod count.
+func (p *podGroupPass) gangDecidedOnPods(instance *workload.InstancePlan, write *gangWrite) bool {
+	planKey := p.plan.TopologyKeyForInstanceAndPods(instance.Index, len(write.pods))
+	key, proven, proofError := podgroup.TopologyKeyProvenByPods(p.input.Key.OwnerName, p.plan.Component, instance.Index, write.pods)
+	if proofError != nil || (proven && key != planKey) {
+		return false
+	}
+	if !proven && (len(write.pods) < int(instance.TotalPods()) || planKey != "") {
+		return false
+	}
+	key, err := write.topologyFromPods()
+	return err == nil && key == planKey
+}
+
+// gangDecidedOnGroup skips gangs being removed. For other gangs it reads the named group
+// and checks whether this pass may reset it before deciding whether the group needs a write.
+func (p *podGroupPass) gangDecidedOnGroup(requestContext context.Context, instance *workload.InstancePlan, write *gangWrite) bool {
+	if _, terminal := p.terminalOwned[instance.Index]; terminal {
 		return true
 	}
-	if err := write.readName(ctx); err != nil {
+	if readError := write.readName(requestContext); readError != nil {
 		return false
 	}
-	obs := write.observe()
-	if obs.State == workload.GangStateFailed && resettableIndex(p.input.ObservedState, inst.Index) {
+	observation := write.observe()
+	if p.groupFailedForReset(observation, instance.Index) {
 		return false
 	}
-	needed, key, err := write.needed()
-	if err != nil {
-		return nameUnusable(err)
+	return p.groupWriteSettled(instance, write)
+}
+
+// groupFailedForReset reports whether this pass may rebuild a failed group.
+// Removal and migration each manage their own groups.
+func (p *podGroupPass) groupFailedForReset(observation workload.GangObservation, index int32) bool {
+	return observation.State == workload.GangStateFailed && resettableIndex(p.input.ObservedState, index)
+}
+
+// groupWriteSettled accepts a name this owner cannot write. A writable group must match
+// the plan and have either a recorded topology key or at least the planned number of cached pods.
+func (p *podGroupPass) groupWriteSettled(instance *workload.InstancePlan, write *gangWrite) bool {
+	needed, key, decisionError := write.needed()
+	if decisionError != nil {
+		return nameUnusable(decisionError)
 	}
-	if needed || key != planKey {
+	if needed || key != p.plan.TopologyKeyForInstance(instance.Index) {
 		return false
 	}
-	return complete || key != ""
+	return len(write.pods) >= int(instance.TotalPods()) || key != ""
 }
 
 // groupPods keys the Component's pods by the PodGroup name each carries
@@ -778,7 +843,7 @@ func (p *podGroupPass) ensureGang(ctx context.Context, inst *workload.InstancePl
 		return fmt.Errorf("EnsurePodGroups: instance %d: %w", inst.Index, err)
 	}
 	obs := write.observe()
-	if obs.State == workload.GangStateFailed && resettableIndex(p.input.ObservedState, inst.Index) {
+	if p.groupFailedForReset(obs, inst.Index) {
 		return p.resetFailedGroup(ctx, write, obs)
 	}
 	key, err := write.write(ctx)

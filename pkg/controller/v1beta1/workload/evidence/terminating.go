@@ -470,19 +470,10 @@ func AttemptSuspectNode(pods []*corev1.Pod, attemptRev string) string {
 	return SingleLiveNode(own)
 }
 
-// podReadyWithdrawn reports the second shape of a pod its kubelet has
-// stopped reporting, beside phase Unknown: a Running pod whose Ready
-// condition is False while everything its kubelet last wrote says Ready
-// — ContainersReady True and every readiness gate it declares satisfied.
-// The kubelet derives Ready from exactly those inputs, so the combination
-// has one other writer, the node lifecycle controller withdrawing Ready
-// from every pod of a node that stopped heartbeating, and one innocent
-// cause, the kubelet's own lag between a readiness-gate write and the
-// Ready it folds it into. A draining pod is excluded by its gate and a
-// probe failure by ContainersReady; the live Node read tells the two
-// remaining cases apart.
+// The node controller can clear Ready while every container and gate still reports ready.
+// The kubelet can also take a pass to reflect a gate change in Ready.
 func podReadyWithdrawn(pod *corev1.Pod) bool {
-	if pod == nil || pod.Status.Phase != corev1.PodRunning {
+	if pod == nil || (pod.Status.Phase != corev1.PodRunning && !types.PodPhaseUnknown(pod)) {
 		return false
 	}
 	containersReady, podReady := false, false
@@ -495,6 +486,21 @@ func podReadyWithdrawn(pod *corev1.Pod) bool {
 		}
 	}
 	return containersReady && !podReady && len(unsatisfiedReadinessGates(pod)) == 0
+}
+
+// ReadyConditionOnStoppedPod returns the pod's own report, including any reason the node controller left.
+// A missing condition gives the rollout no report to attribute to a stopped node.
+func ReadyConditionOnStoppedPod(pod *corev1.Pod) *corev1.PodCondition {
+	if !podReadyWithdrawn(pod) {
+		return nil
+	}
+	for i := range pod.Status.Conditions {
+		cond := &pod.Status.Conditions[i]
+		if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionFalse {
+			return cond
+		}
+	}
+	return nil
 }
 
 // UnreportedTargetPods returns the pods occupying one of the target

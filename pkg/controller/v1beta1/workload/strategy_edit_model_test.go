@@ -883,20 +883,8 @@ func TestStrategyEdit_EveryEditLeavesTheRollAWayOut(t *testing.T) {
 	})
 }
 
-// TestStrategyEdit_APartitionOnThePeerHoldsAnInPlaceSideUnderTheRatioRule
-// holds the picture the model found: 20 prefill and 10 decode patched in
-// place at ten percent under the ratio rule at a tolerance of 20, with a
-// partition of 10 on the prefill side set before the push. The prefill
-// side rests at 10 of 20 on version 2, as the partition asks. The decoder
-// reaches 7 of 10 and holds on "in-place update would outpace peer
-// new-revision rollout past tolerance" for good: the lockstep reads the
-// prefill side's share over all 20 Instances, not over the 10 the roll may
-// move, so the peer never finishes in its eyes. The batch step plans over
-// the movable Instances; the lockstep does not. The known picture: a
-// partition under maintainRatio with a reporting gap, where the hold
-// names neither the partition nor clearing it as the way out. When the
-// decoder finishes beside a peer resting at its partition, this test
-// fails, and the known class and this lock go with it.
+// Keeping ten of twenty engines on the old version prevents the eighth decoder update.
+// The ratio wait names the engine partition so the operator knows how to allow more updates.
 func TestStrategyEdit_APartitionOnThePeerHoldsAnInPlaceSideUnderTheRatioRule(t *testing.T) {
 	inPlace := workloadtypes.UpdateStrategyInPlaceIfPossible
 	cfg := scaleConfig{shape: scaleShape{20, 10, 1}, settings: scaleSettings{prefill: inPlace, decode: inPlace, maintainRatio: true, policy: true}}
@@ -917,8 +905,32 @@ func TestStrategyEdit_APartitionOnThePeerHoldsAnInPlaceSideUnderTheRatioRule(t *
 	if hold == nil || hold.Gate != workloadtypes.RolloutHoldGateRatio || !strings.Contains(hold.Reason, "outpace") {
 		t.Fatalf("the picture moved: the decoder stands on %v, not on the lockstep: %s", hold, w.picture())
 	}
-	_, promoted, old, _ := w.rollCounts(decode)
-	t.Logf("the decoder rests at %d of 10 on version 2 with %d on version 1 beside a prefill side at 10 of 20 under a partition of 10; its hold: %s", promoted, old, hold.Reason)
+	for _, want := range []string{
+		"The engine partition of 10 keeps 10 of 20 instances on the old version.",
+		"Lower that partition to let more engine instances update.",
+	} {
+		if !strings.Contains(hold.Reason, want) {
+			t.Fatalf("the hold must name the partition that rests the peer (want %q): %s", want, hold.Reason)
+		}
+	}
+	checkVersions := func(s *scaleSide, wantNew, wantOld int32) {
+		t.Helper()
+		open, updated, old, _ := w.rollCounts(s)
+		if open != 0 || updated != wantNew || old != wantOld {
+			t.Fatalf("%s has %d updating, %d on version 2 and %d on version 1. Want 0, %d and %d.", s.comp, open, updated, old, wantNew, wantOld)
+		}
+		t.Logf("%s has %d instances on version 2 and %d on version 1.", s.comp, updated, old)
+	}
+	checkVersions(prefill, 10, 10)
+	checkVersions(decode, 7, 3)
+	for _, step := range []struct{ partition, engines, decoders int32 }{{9, 11, 7}, {8, 12, 8}, {0, 20, 10}} {
+		w.apply(scaleMove{kind: movePartition, side: 0, delta: step.partition})
+		if !w.playOut(scaleTickBound(false)) {
+			t.Fatalf("the roll did not settle after lowering the engine partition to %d: %s", step.partition, w.picture())
+		}
+		checkVersions(prefill, step.engines, 20-step.engines)
+		checkVersions(decode, step.decoders, 10-step.decoders)
+	}
 }
 
 // TestStrategyEdit_AnInPlaceAttemptOnAPodWhoseNodeStoppedReportingIsRebuilt

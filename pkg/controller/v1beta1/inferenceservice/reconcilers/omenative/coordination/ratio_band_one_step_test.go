@@ -95,6 +95,7 @@ func balancedFleet(counts map[v1beta1.ComponentType]int32) RatioState {
 // and a side scaled to one, whose one drain leaves it serving nothing for
 // the length of the recreate, the strategy the operator chose for it.
 func TestEvaluateSurge_DrainAdmitsTheOneStepWhenNoneFitsTheTolerance(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pictures := []struct {
 		name       string
@@ -155,6 +156,7 @@ func TestEvaluateSurge_DrainAdmitsTheOneStepWhenNoneFitsTheTolerance(t *testing.
 // side out at a time, from a fleet serving its reference in band. 8 prefill
 // beside 2 decode under tolerance 20, the decoder's first drain open.
 func TestEvaluateSurge_TheAdmittedStepIsOneAtATime(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := ratioBalancedAt(20)
 	counts := map[v1beta1.ComponentType]int32{eng: 8, dec: 2}
@@ -206,6 +208,7 @@ func TestEvaluateSurge_TheAdmittedStepIsOneAtATime(t *testing.T) {
 // with the numbers; a second decode drain in the same pass is refused and
 // raises nothing.
 func TestEvaluateUpdateGate_AnnouncesTheStepOutsideTheTolerance(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	members := map[v1beta1.ComponentType]batchMemberFixture{
 		eng: {desired: 8, step: "1", strategy: v1beta1.UpdateStrategyInPlaceIfPossible, promoted: 2},
@@ -258,6 +261,7 @@ func TestEvaluateUpdateGate_AnnouncesTheStepOutsideTheTolerance(t *testing.T) {
 // decode side's drain is the one step the band admits. The ratio consult is
 // asked directly, as on a pair the batch step does not govern.
 func TestCheckRatio_TheOneStepWaitsForTheReferenceToFollowTheSpec(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	isvc := mkRatioPairFixture(20, map[v1beta1.ComponentType]int32{eng: 8, dec: 4}, map[v1beta1.ComponentType]v1beta1.LifecycleStatus{
 		eng: {Replicas: 8, ServingReplicas: 8, UpdatedReplicas: 0},

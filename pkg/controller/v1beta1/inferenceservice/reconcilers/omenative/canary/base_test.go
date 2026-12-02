@@ -282,3 +282,28 @@ func TestBaseKeepsTheLiveRecordInEveryHoldingState(t *testing.T) {
 		})
 	}
 }
+
+func TestBaseKeepsFirstWaitWarningsWithTheirTraffic(t *testing.T) {
+	isvc, _, _ := inheritedEngineRoute(t)
+	key := firstWaitKey(v1beta1.EngineComponent)
+	for _, members := range []string{"", "engine"} {
+		base := NewBase(isvc)
+		live := isvc.DeepCopy()
+		setFirstWaitWarnings(&live.Status, key, members)
+		if !base.PreserveFresh(&isvc.Status, &live.Status) {
+			t.Fatalf("a newer first wait with members %q must survive a stale write", members)
+		}
+		if got, ok := isvc.Status.Annotations[key]; !ok || got != members {
+			t.Fatalf("stored warning members %q, present %t, want %q", got, ok, members)
+		}
+	}
+	base := NewBase(isvc)
+	live := isvc.DeepCopy()
+	delete(live.Status.Annotations, key)
+	if !base.PreserveFresh(&isvc.Status, &live.Status) {
+		t.Fatal("the first split must clear the wait on a stale write")
+	}
+	if _, found := isvc.Status.Annotations[key]; found {
+		t.Fatal("the stale write kept the warning after the first split")
+	}
+}

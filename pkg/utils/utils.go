@@ -64,15 +64,14 @@ func Includes(slice []string, value string) bool {
 	return false
 }
 
-// FilterPodOnlyAnnotations returns a copy of annotations without the keys that
-// start with an entry of constants.PodOnlyAnnotationPrefixes, which belong on a
-// Pod and do nothing on a Service; nil stays nil.
-func FilterPodOnlyAnnotations(annotations map[string]string) map[string]string {
+// FilterPodOnlyAnnotations copies the annotations for a new Service, preserving a nil map.
+// It omits OME's pod settings and keys that start with a configured prefix.
+func FilterPodOnlyAnnotations(annotations map[string]string, configuredPrefixes []string) map[string]string {
 	if annotations == nil {
 		return nil
 	}
 	return Filter(annotations, func(key string) bool {
-		return !IsPrefixSupported(key, constants.PodOnlyAnnotationPrefixes)
+		return !IsPrefixSupported(key, constants.OMEPodOnlyAnnotationPrefixes) && !IsPrefixSupported(key, configuredPrefixes)
 	})
 }
 

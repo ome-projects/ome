@@ -3270,6 +3270,177 @@ properties:
     type: object
 type: object
 {{- end }}
+{{- define "ome-crd.schema.b808374994ad" -}}
+properties:
+  analysisFailedChecks:
+    format: int32
+    type: integer
+  canaryRevisionHash:
+    type: string
+  capacityProgress:
+    properties:
+      lastReadyTime:
+        format: date-time
+        type: string
+      servedInstances:
+        additionalProperties:
+          items:
+            properties:
+              first:
+                format: int32
+                type: integer
+              last:
+                format: int32
+                type: integer
+            required:
+            - first
+            - last
+            type: object
+          type: array
+        type: object
+    required:
+    - lastReadyTime
+    - servedInstances
+    type: object
+  capacityWaitSince:
+    format: date-time
+    type: string
+  currentStep:
+    format: int32
+    type: integer
+  failed:
+    properties:
+      reason:
+        enum:
+        - CapacityTimeout
+        - AnalysisStalled
+        - StableRevisionMissing
+        - PhaseWritten
+        - CrashLoop
+        type: string
+      time:
+        format: date-time
+        type: string
+    required:
+    - reason
+    type: object
+  forced:
+    properties:
+      canaryRevisionHash:
+        type: string
+      endReason:
+        enum:
+        - Completed
+        - Crash
+        - RolledBack
+        - RunClosed
+        - Paused
+        - Removed
+        - Changed
+        - Expired
+        type: string
+      endedAt:
+        format: date-time
+        type: string
+      mode:
+        enum:
+        - Disruptive
+        type: string
+      reason:
+        type: string
+      runID:
+        type: string
+      startedAt:
+        format: date-time
+        type: string
+    required:
+    - mode
+    - reason
+    - runID
+    - startedAt
+    type: object
+  lastConclusiveEvaluationTime:
+    format: date-time
+    type: string
+  lastEvaluationTime:
+    format: date-time
+    type: string
+  metricResults:
+    items:
+      properties:
+        message:
+          type: string
+        name:
+          type: string
+        operator:
+          type: string
+        passed:
+          type: boolean
+        threshold:
+          type: string
+        time:
+          format: date-time
+          type: string
+        value:
+          type: string
+      required:
+      - name
+      - passed
+      type: object
+    type: array
+    x-kubernetes-list-map-keys:
+    - name
+    x-kubernetes-list-type: map
+  observedTrafficWeight:
+    format: int32
+    type: integer
+  preStepHold:
+    type: boolean
+  promotedThrough:
+    type: string
+  rollbackRequested:
+    type: boolean
+  rolledBackRevisionHash:
+    type: string
+  stableRevisionHash:
+    type: string
+  stableSideShortSince:
+    format: date-time
+    type: string
+  stepEnteredTime:
+    format: date-time
+    type: string
+  stepHold:
+    properties:
+      gate:
+        enum:
+        - Pairing
+        - Ratio
+        - Sequential
+        - Budget
+        - RetryBlock
+        - Held
+        - Plan
+        type: string
+      reason:
+        type: string
+      since:
+        format: date-time
+        type: string
+      target:
+        type: string
+    required:
+    - gate
+    - reason
+    - since
+    type: object
+  targetID:
+    type: string
+required:
+- currentStep
+- observedTrafficWeight
+type: object
+{{- end }}
 {{- define "ome-crd.schema.c228fd20cb73" -}}
 properties:
   nodeAffinity:

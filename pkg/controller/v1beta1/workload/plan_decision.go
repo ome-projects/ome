@@ -123,15 +123,8 @@ type UpdateItem struct {
 	// continuing one (!types.UpdateContinuation, or a Failed surge claim
 	// the strategy replaces drain-first), so it is admitted and charged.
 	StartingFresh bool
-	// CoordGateExempt: the fresh start skips the coordination gate consult
-	// because it takes nothing further out of the gate's serving count
-	// (types.RecreateOfUnservingRow, a Ready row whose pod set is provably
-	// out of service — evidence.PodSetServesNothing — or one the count
-	// already excludes on a member held in a waiting state or missing —
-	// evidence.PodSetUnavailableOnParkedMember, evidence.PodSetShortOfMember —
-	// or with no pod left that could serve — PodSetLost — or one the gate
-	// reads as down by the window, ServingUnproven); the plan gate and the
-	// per-Component budget still apply.
+	// CoordGateExempt lets an unavailable instance skip its turn in the group.
+	// A replacement still needs room under the component, group and placement limits.
 	CoordGateExempt bool
 	// ServingUnproven: the fresh drain-first start's Instance is Ready only
 	// as a comeback inside the proven window (workloadops.InstanceServingUnproven),
@@ -237,29 +230,37 @@ type UpdateSelection struct {
 	// Instance's own count — computed for a capped SurgeThenDrain budget
 	// (escalation.ExtraPodSurgeInFlight).
 	ExtraPodSurge escalation.ExtraPodSurge
-	// RolledNotServing lists, in plan order, the Instances already on the
-	// target revision that do not serve it (ops.RolledInstanceNotServing).
-	// They are the roll's open work: each holds a slot in the budget the
-	// strategy uses, ahead of any fresh start, and under
-	// SurgeThenDrain no source leaves rotation while they exceed the
-	// unavailability budget.
+	// RolledNotServing lists instances on the target version that still count against availability.
+	// A surge keeps its source serving while these instances exceed the unavailability budget.
 	RolledNotServing []int32
-	// NotServingOutsideRoll lists, in plan order, the planned Instances
-	// that serve nothing and that the roll has neither moved onto the
-	// target nor is moving (ops.InstanceNotServingOutsideRoll): an Instance
-	// a scale-up is still starting, one under repair, one that broke or
-	// crash-loops on its own revision, a canary step's held Instance
-	// included. Each is one Instance down already, so under a drain-first
-	// strategy the unavailability budget counts them ahead of a fresh start
-	// on an Instance that still serves; a start on one of them takes over
-	// the slot its own outage holds and is charged as any start.
+	// RolledHoldingSurge lists the instances on the target version that reserve a surge slot.
+	// For the others, the budget counts any extra pods still within their deletion grace.
+	RolledHoldingSurge []int32
+	// RolledUnprovenReasons says, for each Instance of RolledNotServing
+	// whose pod set serves the target but has not held Ready for the
+	// proving window, why the roll still counts it as down, in the
+	// reader's words ("pod X restarted since Ready, Ready again for less
+	// than the 30s window (25s left)"), for the hold to carry. An
+	// Instance the map leaves out serves nothing on the target.
+	RolledUnprovenReasons map[int32]string
+	// RolledPodReports gives the Ready conditions of moved pods with ready containers and gates.
+	RolledPodReports []string
+	// NotServingOutsideRoll lists instances already spending an outage slot.
+	// A stopped update with no live pods can spend one before the instance first serves.
+	// Rebuilding that instance uses the same slot.
 	NotServingOutsideRoll []int32
+	// SurgingNotServing lists the instances waiting for their old pod or
+	// their replacement to receive traffic. Each holds one outage slot.
+	SurgingNotServing []int32
 	// NotServingOutsideRollReasons says, for each Instance
 	// NotServingOutsideRoll lists, why it is down, in the reader's words
 	// ("pod X restarted since Ready, Ready again for less than the 30s
 	// window (25s left)", "no routed pod in rotation"), for the Budget hold
 	// to carry.
 	NotServingOutsideRollReasons map[int32]string
+	// These engines have a retry due for their missing pods. A healthy engine
+	// can use a free outage slot once the rebuild has claimed its retry.
+	rebuildsWithDueRetry []int32
 	// RetryBlockDenied lists, in plan order, the Instances the target's
 	// RetryBlock denied a fresh start at the trigger stage: a block in
 	// the Held state, an attempt already in flight, or a Backoff not yet due.
@@ -292,7 +293,8 @@ type UpdateSelection struct {
 	// source still serves (ops.HeldInstanceKeepsAFailedAttempt): a failed
 	// replacement the roll still wants, which only a start on the Instance
 	// replaces, and which the partition keeps from starting. The roll holds
-	// on them when nothing else holds it, with the exit named.
+	// on them when nothing else holds it, with the exit named. A budget
+	// denial they alone cause is reported as this hold.
 	HeldFailedAttempts []int32
 	// StandingHold is the hold the roll stands behind on account of the
 	// Instances already on the target that do not serve it, whether or
@@ -487,21 +489,9 @@ func Plan(ctx context.Context, input types.ReconcileInput, plan types.ComponentP
 		}
 	}
 
-	// Paused is an operator circuit breaker over WHAT MAY BEGIN:
-	// scale-down above still releases capacity, the restart pass below
-	// keeps repairing existing Instances at their current revision (the
-	// pause withholds the roll, so a rebuild under it never follows the
-	// target, and an Instance whose revision is not the roll target is the
-	// roll's), and an attempt already in flight still runs the step it is
-	// on to that
-	// step's boundary. What a pause withholds is the next operation and
-	// the next step, so a pause never leaves an Instance mid-step —
-	// unserving between a delete and its recreate, or half-materialized —
-	// for the length of the hold. PauseFreeze deepens the hold onto the restart
-	// pass: no repair starts, and one already under way only finishes
-	// its step. Pod and spec watches enqueue the workload again after
-	// unpause; no periodic requeue is needed while the desired state is
-	// intentionally held.
+	// A pause holds new work except starts that finish the group's open batch.
+	// An update already under way may finish its current step. Scale-down can release capacity.
+	// A plain pause allows repairs at the running revision. A freeze holds them at the end of their current step.
 	if !plan.Paused {
 		decision.Escalate = true
 	}
@@ -538,44 +528,8 @@ func Plan(ctx context.Context, input types.ReconcileInput, plan types.ComponentP
 		}
 	}
 
-	// Update selection. A nil target short-circuits the pass
-	// (DesiredSpec.PodSpec nil / MinReplicas=0). While paused only an
-	// attempt already in flight is selected, so the executor's budget
-	// and gate layers decide nothing: a held Component starts nothing
-	// for them to pace.
-	if target != nil && (!plan.Paused || anyUpdateContinuation(input, plan)) {
-		selection, retryBlockWait, err := planUpdateSelection(ctx, input, plan, target, snapshot)
-		if err != nil {
-			return Decision{}, err
-		}
-		if plan.Paused {
-			// A RetryBlock wake-up paces a fresh re-trigger, which a pause
-			// withholds; the unpause is the wake-up that matters here. The
-			// pause is the roll's hold; the holds its Instances stand behind
-			// are reported once the roll may move again.
-			selection.Items = pausedUpdateContinuations(input, selection.Items)
-			selection.StandingHold = nil
-		} else {
-			decision.RequeueAfter = retryBlockWait
-			// A roll with nothing left to do holds nothing: no Instance to
-			// drive, no retry schedule that still holds the target, whether
-			// a candidate reached its gate or a partition kept every one
-			// back, and no Instance on the target out of rotation after a
-			// crash, or proving itself under the retry schedule's attempt,
-			// that holds the roll.
-			decision.UpdateIdle = len(selection.Items) == 0 && len(selection.RetryBlockDenied) == 0 && selection.RetryScheduleHold == nil && selection.StandingHold == nil
-			// A roll with nothing to run but a hold to report waits on it:
-			// the retry schedule's when the target's block denies every
-			// start, else the one its Instances crashed after promotion
-			// stand behind. Either is reported at the update position.
-			if len(selection.Items) == 0 {
-				decision.RetryScheduleHold = selection.RetryScheduleHold
-				decision.StandingHold = selection.StandingHold
-			}
-		}
-		if len(selection.Items) > 0 {
-			decision.Actions = append(decision.Actions, PlannedAction{Kind: ActionUpdate, Update: &selection})
-		}
+	if err := planUpdate(ctx, input, plan, target, snapshot, &decision); err != nil {
+		return Decision{}, err
 	}
 
 	// Create — always planned, last: the op is the pass's own detector (it
@@ -591,19 +545,50 @@ func Plan(ctx context.Context, input types.ReconcileInput, plan types.ComponentP
 	return decision, nil
 }
 
-// pausedUpdateContinuations keeps the update items a paused Component may
-// still run: an attempt already in flight, resuming on the step it is
-// already on. A fresh start, a revision backfill, and a leftover-pod
-// cleanup are new work and wait for the unpause.
-//
-// A gang SurgeThenDrain cycle is excluded whole. It spans two rows — the
-// source and the replacement gang's target row it claims — and keeps the
-// source serving from its first pass to its last, so holding it costs the
-// Instance no capacity and closes no step half-open.
-func pausedUpdateContinuations(input types.ReconcileInput, items []UpdateItem) []UpdateItem {
+// planUpdate selects in-flight work and the fresh starts the executor must check against the pause.
+func planUpdate(ctx context.Context, input types.ReconcileInput, plan types.ComponentPlan, target *appsv1.ControllerRevision, snapshot *ObservedSnapshot, decision *Decision) error {
+	if target == nil || (plan.Paused && input.PauseGate == nil && !anyUpdateContinuation(input, plan)) {
+		return nil
+	}
+	selection, retryBlockWait, err := planUpdateSelection(ctx, input, plan, target, snapshot)
+	if err != nil {
+		return err
+	}
+	if plan.Paused {
+		// The pause supplies the reason to wait. The next retry can run when the operator resumes the roll.
+		selection.Items = pausedUpdateItems(input, selection.Items)
+		selection.StandingHold = nil
+	} else {
+		decision.recordUnpausedUpdate(selection, retryBlockWait)
+	}
+	if len(selection.Items) > 0 {
+		decision.Actions = append(decision.Actions, PlannedAction{Kind: ActionUpdate, Update: &selection})
+	}
+	return nil
+}
+
+// An idle roll clears its hold. A roll with no work to run can still be waiting on a retry or a serving Instance.
+func (d *Decision) recordUnpausedUpdate(selection UpdateSelection, retryBlockWait time.Duration) {
+	d.RequeueAfter = retryBlockWait
+	d.UpdateIdle = len(selection.Items) == 0 && len(selection.RetryBlockDenied) == 0 && selection.RetryScheduleHold == nil && selection.StandingHold == nil
+	if len(selection.Items) == 0 {
+		d.RetryScheduleHold = selection.RetryScheduleHold
+		d.StandingHold = selection.StandingHold
+	}
+}
+
+// Under a pause the executor checks each fresh start and finishes steps already under way.
+// A gang surge can wait with its source still serving. Revision backfills and cleanup also wait.
+func pausedUpdateItems(input types.ReconcileInput, items []UpdateItem) []UpdateItem {
 	kept := items[:0]
 	for _, item := range items {
-		if item.StartingFresh || item.AdoptRevision || item.CleanupOnly {
+		if item.AdoptRevision || item.CleanupOnly {
+			continue
+		}
+		if item.StartingFresh {
+			if input.PauseGate != nil {
+				kept = append(kept, item)
+			}
 			continue
 		}
 		row := input.ObservedState.Instance(item.Instance.Index)
@@ -1036,15 +1021,15 @@ func (p *updateSelectionPass) rolledSetInRotation(c updateCandidate, rolledPods 
 //     admission reads, or as the continuation of an attempt in flight
 //     (listStart).
 //
-// Before the partition is read, an Instance down outside the roll is
-// recorded as holding a slot of the unavailability budget
-// (recordDownOutsideRoll), a held one included; before the trigger is
-// read, an Instance already on the target that does not serve it is
-// recorded as the roll's open work (recordRolledSet), so every Instance
-// but a held one is read for it.
+// The budget counts an unavailable instance even when the partition keeps
+// it from retrying. Each instance the partition lets roll is also checked
+// for pods on the target version that have stopped serving.
 func (p *updateSelectionPass) selectInstance(ctx context.Context, c updateCandidate) error {
-	p.recordDownOutsideRoll(c)
-	if p.heldByPartition(c) {
+	held := p.heldByPartition(c)
+	if err := p.recordDownOutsideRoll(ctx, c, held); err != nil {
+		return err
+	}
+	if held {
 		cleanup := workloadops.HeldInstanceCleanup(c.row, p.target, c.pods)
 		if cleanup {
 			p.selection.Items = append(p.selection.Items, UpdateItem{Instance: c.inst, CleanupOnly: true})
@@ -1077,12 +1062,14 @@ func (p *updateSelectionPass) selectInstance(ctx context.Context, c updateCandid
 // clears the shortfall (workloadops.RolledInstanceDark). Every other one
 // is the roll's open work: it holds a budget slot (RolledNotServing); when
 // its pushed pod crashed after promotion it is CrashedNotServing, and when
-// that set is short of rotation CrashedOutOfRotation. A pod Ready again
-// inside its window and a pod unready inside its grace raise no watch
+// that set is short of rotation CrashedOutOfRotation. One whose set serves
+// but has not held Ready for the window carries its reason
+// (RolledUnprovenReasons), so the hold says proving, not down. A pod Ready
+// again inside its window and a pod unready inside its grace raise no watch
 // event when the window or the grace elapses, so the pass requeues for them.
 func (p *updateSelectionPass) recordRolledSet(c updateCandidate) {
 	rolledPods := p.rolledPods(c)
-	notServing, wait, why := workloadops.RolledInstanceNotServing(c.row, p.target.Name, p.target.CreationTimestamp.Time, c.pods, rolledPods, p.provenWindow, p.input.Now())
+	notServing, wait, why := workloadops.RolledInstanceHoldsSlot(c.row, p.target.Name, p.target.CreationTimestamp.Time, c.pods, rolledPods, p.provenWindow, p.input.Now(), p.strategy == types.UpdateStrategySurgeThenDrain)
 	if !notServing {
 		return
 	}
@@ -1095,9 +1082,20 @@ func (p *updateSelectionPass) recordRolledSet(c updateCandidate) {
 		return
 	}
 	p.selection.RolledNotServing = append(p.selection.RolledNotServing, c.inst.Index)
+	p.selection.RolledPodReports = append(p.selection.RolledPodReports, workloadops.RolledPodsNotReadyAlone(p.target.Name, c.pods)...)
+	if workloadops.SetHoldsSurgeSlot(c.pods) {
+		p.selection.RolledHoldingSurge = append(p.selection.RolledHoldingSurge, c.inst.Index)
+	}
+	inRotation := p.rolledSetInRotation(c, rolledPods)
+	if inRotation && workloadops.RolledSetReadyAndServing(p.target.Name, c.pods, rolledPods) {
+		if p.selection.RolledUnprovenReasons == nil {
+			p.selection.RolledUnprovenReasons = map[int32]string{}
+		}
+		p.selection.RolledUnprovenReasons[c.inst.Index] = why
+	}
 	if p.crashedAfterPromotion(c) {
 		p.selection.CrashedNotServing = append(p.selection.CrashedNotServing, c.inst.Index)
-		if !p.rolledSetInRotation(c, rolledPods) {
+		if !inRotation {
 			p.selection.CrashedOutOfRotation = append(p.selection.CrashedOutOfRotation, c.inst.Index)
 		}
 	}
@@ -1113,16 +1111,26 @@ func (p *updateSelectionPass) recordRolledSet(c updateCandidate) {
 	}
 }
 
-// recordDownOutsideRoll records an Instance that serves nothing and that
-// the roll has neither moved onto the target nor is moving
-// (workloadops.InstanceNotServingOutsideRoll): it holds a slot of the
-// unavailability budget whether or not the roll may take it. A pod Ready
-// again inside its window raises no watch event when the window elapses,
-// so the pass requeues for it.
-func (p *updateSelectionPass) recordDownOutsideRoll(c updateCandidate) {
-	notServing, wait, why := workloadops.InstanceNotServingOutsideRoll(c.row, p.target.Name, c.pods, p.provenWindow, p.input.Now())
+// recordDownOutsideRoll counts an outage, including one caused by an eviction during a surge.
+// If a recovering pod must stay Ready longer, the controller schedules another pass
+// because the kubelet sends no event when that wait ends.
+func (p *updateSelectionPass) recordDownOutsideRoll(ctx context.Context, c updateCandidate, heldByPartition bool) error {
+	if p.readFirstRebuildRetry(c) {
+		return nil
+	}
+	notServing, wait, why := workloadops.InstanceNotServingOutsideRoll(c.row, p.target.Name, c.pods, p.provenWindow, p.input.Now(), heldByPartition)
+	if !notServing && p.selection.UnavailBudget != escalation.BudgetNoLimit && p.strategy != types.UpdateStrategySurgeThenDrain {
+		surgeOut, err := p.snapshot.surgeOutage(ctx, c.row, p.pods, p.target.Name)
+		if err != nil {
+			return err
+		}
+		if surgeOut {
+			notServing, why = true, surgeOutageReason
+			p.selection.SurgingNotServing = append(p.selection.SurgingNotServing, c.inst.Index)
+		}
+	}
 	if !notServing {
-		return
+		return nil
 	}
 	p.selection.NotServingOutsideRoll = append(p.selection.NotServingOutsideRoll, c.inst.Index)
 	if p.selection.NotServingOutsideRollReasons == nil {
@@ -1136,6 +1144,27 @@ func (p *updateSelectionPass) recordDownOutsideRoll(c updateCandidate) {
 	if wait > 0 {
 		p.input.PassWake.Observe(wait)
 	}
+	return nil
+}
+
+// A stopped first rebuild can claim a due retry in the same write that starts its pods.
+// Once that write lands, the new engine can come up while a healthy peer drains.
+func (p *updateSelectionPass) readFirstRebuildRetry(c updateCandidate) bool {
+	row := c.row
+	if row == nil || row.RunningRevision != "" || !row.ReadySince.IsZero() || row.Operation == nil ||
+		row.TargetRevision != p.target.Name || row.Operation.TargetRevision != p.target.Name {
+		return false
+	}
+	if row.Phase == types.InstancePhaseCreating && row.Operation.Type == types.InstanceOperationCreate && row.LastFailure != nil {
+		return true
+	}
+	block := types.FindRetryBlock(p.input.ObservedState.RetryBlocks, p.target.Name)
+	if block != nil && block.State == types.RetryBlockBackoff && (block.NextRetryAt == nil || !p.input.Now().Before(block.NextRetryAt.Time)) &&
+		row.Phase == types.InstancePhaseFailed && types.OperationParked(row.Operation) && query.LivePodCount(c.pods) == 0 &&
+		query.NewInstanceRevision(p.input.DesiredSpec, &p.input.ObservedState, p.target.Name) == "" {
+		p.selection.rebuildsWithDueRetry = append(p.selection.rebuildsWithDueRetry, c.inst.Index)
+	}
+	return false
 }
 
 // adoptRevision lists an Instance whose runtime-ready pods already run the
@@ -1286,22 +1315,12 @@ func (p *updateSelectionPass) mechanismError(c updateCandidate, err error) error
 	return fmt.Errorf("workload.Reconcile: resolve update mechanism (instance=%d): %w", c.inst.Index, err)
 }
 
-// skipsCoordinationGate reports a fresh start on a row the gate's serving
-// count already leaves out: a Failed row with no serving pod under a
-// drain-first mechanism (types.RecreateOfUnservingRow; under a surge such
-// a row still keeps the consult), or a Ready row outside the count
-// (readyRowOutsideServingCount) under every mechanism. The consult would
-// count the Instance's own outage a second time, so the start skips it,
-// under a surge as under a recreate: a gang short of a member serves
-// nothing until its set is whole again, and a gate that holds its side
-// for a peer would leave it short for the whole hold. The plan gate and
-// the per-Component budget still apply. A surge start on a row with no
-// pod left keeps the consult: the status publication writes such a row
-// Pending and the Create pass rebuilds it on the target with no gate
-// asked, so the surge has nothing to keep beside its replacement.
+// The group already counts these instances as unavailable. A Ready instance that lost every pod
+// is rebuilt by the create pass, so a surge still needs a source pod to qualify here.
 func (p *updateSelectionPass) skipsCoordinationGate(c updateCandidate, mechanism types.UpdateStrategyType, fresh bool) bool {
-	if types.RecreateOfUnservingRow(c.row, mechanism) {
-		return true
+	if types.FreshStartOnUnservingRow(c.row) {
+		// A leader can recover between publication and this pass's pod read.
+		return mechanism != types.UpdateStrategySurgeThenDrain || status.CountServingPods(c.pods) == 0
 	}
 	if !fresh || !p.readyRowOutsideServingCount(c) {
 		return false
@@ -1322,10 +1341,13 @@ func (p *updateSelectionPass) readyRowOutsideServingCount(c updateCandidate) boo
 	if c.row == nil || c.row.Phase != types.InstancePhaseReady {
 		return false
 	}
+	replacementWidth := func(rev query.RevisionID, members []*corev1.Pod) (int32, bool) {
+		return observedGangWidth(p.plan, c.inst, c.row.RunningRevision, p.target.Name, rev, members)
+	}
 	return evidence.PodSetServesNothing(c.pods, p.input.Now(), p.input.StuckPodGrace) ||
 		evidence.PodSetLost(c.pods) ||
 		evidence.PodSetUnavailableOnParkedMember(c.pods, c.inst.TotalPods(), p.input.Now(), p.input.StuckPodGrace) ||
-		evidence.PodSetShortOfMember(c.pods, c.inst.TotalPods())
+		evidence.PodSetShortOfMemberAtRevisionWidths(c.pods, c.inst.TotalPods(), c.row.RunningRevision, replacementWidth)
 }
 
 // startRank reads the rank of a fresh start on row. The row and its pods
@@ -1460,7 +1482,7 @@ func (p *updateSelectionPass) countExtraPodSurge() {
 		return
 	}
 	now := p.input.Now()
-	p.selection.ExtraPodSurge = escalation.ExtraPodSurgeInFlight(p.plan, p.input.ObservedState.InstanceStatuses, p.pods, p.selection.RolledNotServing, p.input.DesiredSpec.Lifecycle, now)
+	p.selection.ExtraPodSurge = escalation.ExtraPodSurgeInFlight(p.plan, p.input.ObservedState.InstanceStatuses, p.pods, p.selection.RolledHoldingSurge, p.input.DesiredSpec.Lifecycle, now)
 	if !p.selection.ExtraPodSurge.NextRelease.IsZero() && anyFreshStart(p.selection.Items) {
 		p.input.PassWake.Observe(p.selection.ExtraPodSurge.NextRelease.Sub(now))
 	}
@@ -1473,7 +1495,7 @@ func (p *updateSelectionPass) countExtraPodSurge() {
 // serve it, or of the held Instances whose failed replacement the roll
 // still wants.
 func (p *updateSelectionPass) readHolds() {
-	p.selection.RetryScheduleHold = retryScheduleHold(p.input, p.target, p.selection.RolledNotServing, p.selection.CrashedNotServing, retryRebuilds(p.input, p.plan, p.target, p.pods))
+	p.selection.RetryScheduleHold = retryScheduleHold(p.input, p.target, p.selection.RolledNotServing, p.selection.CrashedNotServing, retryRebuilds(p.input, p.plan, p.target, p.pods), p.selection.RolledUnprovenReasons)
 	p.selection.StandingHold = standingHold(&p.selection, p.target, workloadops.EffectivePartition(p.input.DesiredSpec.Pacing, p.plan.UpdateStrategy.RollingUpdate))
 }
 
@@ -1535,12 +1557,8 @@ func anyFreshStart(items []UpdateItem) bool {
 	return false
 }
 
-// replacesUnservingPodSet reports whether a fresh start on row replaces
-// an Instance that serves nothing: a Failed row with no serving pod (the
-// counter types.RecreateOfUnservingRow reads), or a pod set provably out
-// of service (evidence.PodSetServesNothing, the reading that makes a Ready
-// row unserving). Replacing such an Instance takes no capacity out of
-// rotation.
+// A Failed instance publishes its serving count. For other instances the pods show whether
+// a fresh update would take anything out of service.
 func replacesUnservingPodSet(input types.ReconcileInput, row *types.InstanceStatus, pods []*corev1.Pod) bool {
 	return types.FailedWithNoServingPod(row) || evidence.PodSetServesNothing(pods, input.Now(), input.StuckPodGrace)
 }

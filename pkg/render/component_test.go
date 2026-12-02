@@ -2,15 +2,19 @@ package render
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
@@ -18,6 +22,49 @@ import (
 func newRenderClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	return fakeclient.New(t, fakeclient.WithObjects(objects...))
+}
+
+func TestRenderGroupRequiresAWorkerCount(t *testing.T) {
+	service := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "team-a"}}
+	runner := &v1beta1.RunnerSpec{Container: corev1.Container{Name: "runner", Image: "example.com/serving:v1"}}
+	leader := &v1beta1.LeaderSpec{Runner: runner}
+	worker := &v1beta1.WorkerSpec{Runner: runner}
+	specs := Specs{
+		Engine:  &v1beta1.EngineSpec{Leader: leader, Worker: worker},
+		Decoder: &v1beta1.DecoderSpec{Leader: leader, Worker: worker},
+	}
+	for _, mode := range []constants.DeploymentModeType{constants.OMENative, constants.MultiNode} {
+		for _, role := range []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent} {
+			t.Run(string(mode)+"/"+string(role), func(t *testing.T) {
+				piece := &Piece{Client: newRenderClient(t), DeploymentMode: mode, InferenceServiceConfig: &controllerconfig.InferenceServicesConfig{}}
+				worker.Size = ptr.To(3)
+				got, err := RenderComponent(t.Context(), piece, service, specs, role)
+				require.NoError(t, err)
+				require.Equal(t, 3, got.WorkerSize)
+
+				worker.Size = nil
+				missing, err := RenderComponent(t.Context(), piece, service, specs, role)
+				require.ErrorContains(t, err, "deploy.replicas.defaultWorkerSize", "rendered %d workers", missing.WorkerSize)
+
+				worker.Size = ptr.To(-1)
+				_, err = RenderComponent(t.Context(), piece, service, specs, role)
+				require.ErrorContains(t, err, "worker.size")
+
+				worker.Size = ptr.To(0)
+				zero, err := RenderComponent(t.Context(), piece, service, specs, role)
+				if mode == constants.MultiNode {
+					require.NoError(t, err)
+					require.Zero(t, zero.WorkerSize)
+				} else {
+					require.ErrorContains(t, err, "positive resolved worker count. Set worker.size")
+				}
+
+				worker.Size = ptr.To(int(math.MaxInt32))
+				_, err = RenderComponent(t.Context(), piece, service, specs, role)
+				require.ErrorContains(t, err, "32-bit pod count")
+			})
+		}
+	}
 }
 
 func TestRenderRequiresInputs(t *testing.T) {

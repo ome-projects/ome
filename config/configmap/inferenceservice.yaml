@@ -36,6 +36,10 @@ data:
         "routeProviderCapabilities": {}
     }
 
+  servingRuntime: |-
+    {"inheritMaxDepth": 5}
+
+  # The deploy block supplies omitted replica bounds, worker counts and HPA CPU targets.
   deploy: |-
     {
       "defaultDeploymentMode": "RawDeployment",
@@ -46,8 +50,10 @@ data:
           "decoder": 3,
           "encoder": 3,
           "router": 2
-        }
-      }
+        },
+        "defaultWorkerSize": 1
+      },
+      "defaultCPUUtilizationPercent": 80
     }
 
   podDisruptionBudget: |-
@@ -61,14 +67,28 @@ data:
   # demand. Omit this key to provision no slices. Read once at manager startup;
   # when present every field is required (slice.annotations may be {}), the
   # binary has no default for any of them, and an invalid block prevents
-  # startup. Two fields are optional. slice.readyTimeout releases and
+  # startup. Three fields are optional. slice.readyTimeout releases and
   # provisions again a slice that has partitions but stays out of a ready state
   # longer than it (e.g. "10m"), while no pod holds it; unset never times a
   # slice out. slice.podAnnotations lists annotation keys copied from a
   # workload's pod template onto the slices created for it, such as a
   # per-workload scheduling priority; a slice keeps the values it was created
-  # with. Pools without the provisionOnly label are never provisioned or
-  # released. Example for GKE dynamic slicing with single-host Ironwood slices:
+  # with. admissionCheck.controllerName makes the controller answer every Kueue
+  # AdmissionCheck whose spec.controllerName equals it, and marks the check
+  # Active. On a ClusterQueue that lists the check, a queued Instance's pods
+  # are created first and held by Kueue; the controller provisions their slice
+  # once Kueue reserves quota and answers Ready once the slice is ready with
+  # every host visible, so an Instance without quota holds no slice. A
+  # multi-pod Instance takes this order only with lifecycle.kueuePodGroups.
+  # Every other workload on the queue gets Ready at once. When
+  # admissionCheck.provisionTimeout is set and a slice is not ready that long
+  # after Kueue reserves quota, OME answers Retry: Kueue hands the quota back
+  # and queues the workload again after admissionCheck.retryDelay. While the
+  # controller is down, a ClusterQueue that lists the check admits nothing new,
+  # Jobs included. To turn the check off, remove it from every ClusterQueue
+  # first, then delete the AdmissionCheck and unset this key. Pools without the
+  # provisionOnly label are never provisioned or released. Example for GKE
+  # dynamic slicing with single-host Ironwood slices:
   #
   # tpuSliceProvisioning: |-
   #   {
@@ -505,6 +525,28 @@ data:
   #       { "sourceLabels": ["__meta_kubernetes_namespace"], "targetLabel": "k8s_namespace_name" }
   #     ]
   #   }
+
+  # OME copies service annotations that start with a listed prefix onto pod templates and omits them from new Services.
+  # With an empty or missing list, external annotations reach pods only when a component declares them.
+  podOnlyAnnotationPrefixes: |-
+    [
+      "k8s.grafana.com/",
+      "loki.grafana.com/",
+      "prometheus.io/",
+      "networking.gke.io/"
+    ]
+
+  # The controller and pod webhook use these paths for serving and downloading weights.
+  modelPaths: |-
+    {
+      "modelMountPath": "/opt/ml/model",
+      "fineTunedWeightMountPathPrefix": "/opt/ml",
+      "fineTunedWeightDownloadPath": "/mnt/finetuned/download",
+      "tfewWeightMountPath": "/opt/ml/tfew",
+      "tfewWeightPath": "/opt/ml/tfew/fastertransformer/1",
+      "servedModelNamePrefix": "/data",
+      "overlayMountPathPrefix": "/opt/ml/model-overlays"
+    }
 
   modelInit: |-
     {

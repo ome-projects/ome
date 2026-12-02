@@ -7,9 +7,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
@@ -31,11 +31,17 @@ type TickView struct {
 	// from, before its own creates, deletes and gate writes, against the
 	// rotation and the clock after the pass.
 	Rows []types.InstanceStatus
+	// PublishedPhases holds the phase a cluster client would read for each row.
+	PublishedPhases map[int32]types.InstancePhase
 	// RetryBlocks are the owner's per-revision retry blocks after the pass.
 	RetryBlocks []types.RetryBlock
 	// Migrations are the owner's migration records after the pass, in the
 	// order they were recorded.
 	Migrations []types.MigrationRecord
+	// AuditConfigMap and AuditReadError describe the live read when ReadAudit is set.
+	// A missing ConfigMap has empty history. Other errors leave the history unknown.
+	AuditConfigMap *corev1.ConfigMap
+	AuditReadError error
 	// Pods buckets the Component's pods by Instance index as the apiserver
 	// lists them after the pass, Terminating pods included.
 	Pods map[int32][]*corev1.Pod
@@ -43,6 +49,8 @@ type TickView struct {
 	// EndpointSlice publishes it as an available endpoint. A pod absent
 	// from the map is in no routed rotation.
 	Routed map[string]string
+	// Services holds the namespace's stored Services when the observer requests them.
+	Services []corev1.Service
 	// Holds are the rollout holds the pass recorded, in order. A cleared
 	// hold is not a hold and is not listed.
 	Holds []types.RolloutHold
@@ -64,7 +72,8 @@ type TickView struct {
 	// PodWrites are the writes the engine made to pods during the tick, in
 	// order, each with the pod as the apiserver stored it once the write
 	// landed. The driver's own staging writes are not listed.
-	PodWrites []PodWrite
+	PodWrites   []PodWrite
+	imageWrites map[k8stypes.UID]podImageWrite
 	// Revisions are the stored revisions of the Component after the pass,
 	// keyed by the hash a pod's revision label carries.
 	Revisions map[string]RevisionTemplate
@@ -74,6 +83,26 @@ type TickView struct {
 	RollTarget string
 }
 
+type podImageWrite struct {
+	label, container, previous, image string
+}
+
+// PodForRevisionCheck supplies OME's last image while the same runner carries
+// the external writer's image under the same revision label.
+func (v TickView) PodForRevisionCheck(pod *corev1.Pod) *corev1.Pod {
+	edit, ok := v.imageWrites[pod.UID]
+	if ok && edit.label == pod.Labels[query.LabelRevisionHash] {
+		for i, c := range pod.Spec.Containers {
+			if c.Name == edit.container && c.Image == edit.image {
+				pod = pod.DeepCopy()
+				pod.Spec.Containers[i].Image = edit.previous
+				break
+			}
+		}
+	}
+	return pod
+}
+
 // PodWrite is one write the engine made to a pod, with the pod as the
 // apiserver stored it once the write landed.
 type PodWrite struct {
@@ -81,14 +110,17 @@ type PodWrite struct {
 	// the subresource form such as status-patch.
 	Verb string
 	Pod  *corev1.Pod
+	// PreviousRevision is the revision before a write to the same live UID.
+	PreviousRevision string
 }
 
 // RevisionTemplate is what a stored revision asks a pod to run: the images,
 // the literal env values and the resource requests of the leader and worker
 // templates, and the pod template's own labels and annotations.
 type RevisionTemplate struct {
-	Images       map[string]string
-	WorkerImages map[string]string
+	PairingProtocol string
+	Images          map[string]string
+	WorkerImages    map[string]string
 	// Env and WorkerEnv are the env values a template sets by a literal, by
 	// container and by name, init containers included. A value the template
 	// reads from another source is not listed.
@@ -203,7 +235,7 @@ func CheckLabelTruth(view TickView) []Finding {
 		if !known {
 			continue
 		}
-		why := templateDisagreement(pod, template)
+		why := templateDisagreement(view.PodForRevisionCheck(pod), template)
 		if why == "" {
 			continue
 		}
@@ -222,6 +254,10 @@ func CheckLabelTruth(view TickView) []Finding {
 // names, empty when it does not. The labels the workload stamps and the
 // in-place transition marker are not template.
 func templateDisagreement(pod *corev1.Pod, template RevisionTemplate) string {
+	token, present := pod.Labels[query.LabelPairingProtocol]
+	if token != template.PairingProtocol || present != (template.PairingProtocol != "") {
+		return fmt.Sprintf("carries pairing label %q (present=%t) where its revision specifies %q", token, present, template.PairingProtocol)
+	}
 	images := template.Images
 	if pod.Labels[query.LabelRunner] == RunnerWorker && template.WorkerImages != nil {
 		images = template.WorkerImages
@@ -244,7 +280,7 @@ func templateDisagreement(pod *corev1.Pod, template RevisionTemplate) string {
 		}
 	}
 	for _, key := range sortedKeys(template.Annotations) {
-		if key == constants.InferenceServiceInPlaceImageTransitionAnnotationKey {
+		if query.WorkloadOwnedPodAnnotation(key) {
 			continue
 		}
 		if got := pod.Annotations[key]; got != template.Annotations[key] {
@@ -268,9 +304,8 @@ func sortedKeys(m map[string]string) []string {
 // at least replicas minus the resolved maxUnavailable. The budget comes
 // from the engine's own PerComponentMaxUnavailableBudget, so the rounding
 // is the engine's; an unset budget caps nothing and the check is skipped,
-// as it is for a deleted owner. The replay runs one Component with no
-// pairing protocol, so only the protocol-empty branch of the capacity rule
-// is checked here.
+// as it is for a deleted owner. This driver counts serving pods on one side.
+// The InferenceService replay driver can also count their partners.
 func CheckCapacity(view TickView) []Finding {
 	if view.Spec.Teardown {
 		return nil
@@ -616,87 +651,121 @@ func CheckSingleOwner(view TickView) []Finding {
 	return findings
 }
 
-// CheckOwnership is the ownership form of invariant I5: within one tick,
-// an Instance's row, the retry record its attempt charges and the
-// migration record it is pinned to are written by one operation owner.
-// A row write belongs to the operation it leaves on the row, else to the
-// one it cleared. A retry-record write is charged to the Instances whose
-// row writes landed in the same status write, under the operation each
-// row carried before that write, which is the attempt the ladder counts.
-// A migration record write belongs to Migrate, on the record's source and
-// surge Instances. Two owners on one Instance in one tick is a finding.
-// The second finding is a row that drops its Migrate pin while the record
-// it names stays open and unwritten in the tick: a pinned row is the
-// record's to write, and the record closes in the same pass that frees
-// its rows. A deleted owner's rows all belong to the teardown.
+// CheckOwnership reports operations that write the same Instance in one tick.
+// It also reports rows that leave a migration while the open record goes unwritten.
 func CheckOwnership(view TickView) []Finding {
-	type track struct {
-		owners map[string]struct{}
-		path   []string
+	owned := collectOwners(view)
+	findings := reportTwoOwners(owned)
+	return appendRowsLeavingOpenMigrations(findings, view)
+}
+
+// instanceOwners records the operations and row states seen for one Instance.
+type instanceOwners struct {
+	owners map[string]struct{}
+	path   []string
+}
+
+// ownershipTable keeps the order in which the tick first mentioned each Instance.
+type ownershipTable struct {
+	byIndex map[int32]*instanceOwners
+	order   []int32
+}
+
+// An ownerless write still sets the Instance's place in the report.
+func (t *ownershipTable) claim(index int32, owner string) *instanceOwners {
+	tracked := t.byIndex[index]
+	if tracked == nil {
+		tracked = &instanceOwners{owners: map[string]struct{}{}}
+		t.byIndex[index] = tracked
+		t.order = append(t.order, index)
 	}
-	byIndex := map[int32]*track{}
-	var order []int32
-	claim := func(index int32, owner string) *track {
-		t := byIndex[index]
-		if t == nil {
-			t = &track{owners: map[string]struct{}{}}
-			byIndex[index] = t
-			order = append(order, index)
-		}
-		if owner != "" {
-			t.owners[owner] = struct{}{}
-		}
-		return t
+	if owner != "" {
+		tracked.owners[owner] = struct{}{}
 	}
-	for _, commit := range view.Commits {
+	return tracked
+}
+
+// collectOwners reads row writes first because they set the order of reported Instances.
+func collectOwners(view TickView) *ownershipTable {
+	owned := &ownershipTable{byIndex: map[int32]*instanceOwners{}}
+	claimRowOwners(owned, view.Commits)
+	for _, block := range view.RetryCommits {
+		claimRetryOwners(owned, view.Commits, block)
+	}
+	for _, write := range view.MigrationWrites {
+		claimMigrationOwners(owned, write)
+	}
+	return owned
+}
+
+// A row write belongs to the operation it leaves on the row, or the one it clears.
+func claimRowOwners(owned *ownershipTable, commits []RowCommit) {
+	for _, commit := range commits {
 		if commit.Outcome != PreconditionOK {
 			continue
 		}
-		t := claim(commit.Index, writtenUnder(commit))
-		if len(t.path) == 0 {
-			t.path = append(t.path, stateLabel(commit.Before))
+		tracked := owned.claim(commit.Index, writtenUnder(commit))
+		if len(tracked.path) == 0 {
+			tracked.path = append(tracked.path, stateLabel(commit.Before))
 		}
 		if identityChanged(commit.Before, commit.After) {
-			t.path = append(t.path, afterLabel(commit))
+			tracked.path = append(tracked.path, afterLabel(commit))
 		}
 	}
-	for _, block := range view.RetryCommits {
-		for _, commit := range view.Commits {
-			if commit.Outcome != PreconditionOK || commit.Batch != block.Batch {
-				continue
-			}
-			claim(commit.Index, chargedUnder(commit))
-		}
-	}
-	for _, write := range view.MigrationWrites {
-		for _, record := range []*types.MigrationRecord{write.Before, write.After} {
-			if record == nil {
-				continue
-			}
-			claim(record.SourceInstance, string(types.InstanceOperationMigrate))
-			if record.SurgeInstance != nil {
-				claim(*record.SurgeInstance, string(types.InstanceOperationMigrate))
-			}
-		}
-	}
-	var findings []Finding
-	for _, index := range order {
-		t := byIndex[index]
-		if len(t.owners) < 2 {
+}
+
+// A retry counts against the operation each row carried before the matching write.
+func claimRetryOwners(owned *ownershipTable, commits []RowCommit, block RetryBlockCommit) {
+	for _, commit := range commits {
+		if commit.Outcome != PreconditionOK || commit.Batch != block.Batch {
 			continue
 		}
-		path := strings.Join(t.path, ">")
+		owned.claim(commit.Index, chargedUnder(commit))
+	}
+}
+
+// A migration owns every source and replacement named on either side of its record write.
+func claimMigrationOwners(owned *ownershipTable, write MigrationCommit) {
+	for _, record := range []*types.MigrationRecord{write.Before, write.After} {
+		if record == nil {
+			continue
+		}
+		owned.claim(record.SourceInstance, string(types.InstanceOperationMigrate))
+		if record.SurgeInstance != nil {
+			owned.claim(*record.SurgeInstance, string(types.InstanceOperationMigrate))
+		}
+	}
+}
+
+// reportTwoOwners reports every Instance two operations wrote in the
+// tick, in first-claim order.
+func reportTwoOwners(owned *ownershipTable) []Finding {
+	var findings []Finding
+	for _, index := range owned.order {
+		tracked := owned.byIndex[index]
+		if len(tracked.owners) < 2 {
+			continue
+		}
+		path := strings.Join(tracked.path, ">")
 		if path == "" {
+			// An empty path means no row write, which leaves at most the
+			// one migration owner, so no finding reaches this fallback.
 			path = "no-row-write"
 		}
+		owners := joinSorted(tracked.owners)
 		findings = append(findings, Finding{
 			Invariant: InvariantSingleOwner,
 			Index:     index,
-			Class:     fmt.Sprintf("%s/two-owners[%s][%s]", InvariantSingleOwner, joinSorted(t.owners), path),
+			Class:     fmt.Sprintf("%s/two-owners[%s][%s]", InvariantSingleOwner, owners, path),
 			Detail: fmt.Sprintf("index %d had its row or records written by operations %s in one tick (row: %s)",
-				index, joinSorted(t.owners), path),
+				index, owners, path),
 		})
 	}
+	return findings
+}
+
+// Deleting the owner releases all its rows, including rows of open migrations.
+func appendRowsLeavingOpenMigrations(findings []Finding, view TickView) []Finding {
 	if view.Spec.Teardown {
 		return findings
 	}

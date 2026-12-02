@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"k8s.io/utils/ptr"
+
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,7 +107,10 @@ func TestMetricsPortName(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, metricsPortName(tt.podSpec))
+			monitor := createPodMonitor(metav1.ObjectMeta{}, tt.podSpec, scrapeValues())
+			require.Len(t, monitor.Spec.PodMetricsEndpoints, 1)
+			require.NotNil(t, monitor.Spec.PodMetricsEndpoints[0].Port)
+			assert.Equal(t, tt.expected, *monitor.Spec.PodMetricsEndpoints[0].Port)
 		})
 	}
 }
@@ -124,7 +129,7 @@ func TestPodMonitorReconciler_Create(t *testing.T) {
 		}},
 	}
 
-	r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+	r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 	obj, err := r.Reconcile()
 	require.NoError(t, err)
 	require.NotNil(t, obj)
@@ -161,7 +166,7 @@ func TestPodMonitorReconciler_Create_RouterWithMetricsPort(t *testing.T) {
 		}},
 	}
 
-	r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+	r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 	obj, err := r.Reconcile()
 	require.NoError(t, err)
 	require.NotNil(t, obj)
@@ -200,7 +205,7 @@ func TestPodMonitorReconciler_Create_ExtraEndpoints(t *testing.T) {
 		}},
 	}
 
-	r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+	r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 	obj, err := r.Reconcile()
 	require.NoError(t, err)
 	require.NotNil(t, obj)
@@ -253,7 +258,7 @@ func TestPodMonitorReconciler_Update_WhenSpecDiffers(t *testing.T) {
 			Ports: []corev1.ContainerPort{{ContainerPort: 30000, Name: "http"}},
 		}},
 	}
-	r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+	r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 	obj, err := r.Reconcile()
 	require.NoError(t, err)
 	require.NotNil(t, obj)
@@ -264,6 +269,59 @@ func TestPodMonitorReconciler_Update_WhenSpecDiffers(t *testing.T) {
 	assert.Equal(t, "http", *got.Spec.PodMetricsEndpoints[0].Port)
 	assert.Equal(t, monitoringv1.Duration("10s"), got.Spec.PodMetricsEndpoints[0].Interval)
 	assert.Equal(t, 1, updates.Count())
+}
+
+func TestIntervalUpdateKeepsCollectorSettings(t *testing.T) {
+	scheme := fakeclient.Scheme(t, monitoringv1.AddToScheme)
+	meta := metav1.ObjectMeta{Name: "engine", Namespace: "team-a"}
+	values := scrapeValues()
+	current := createPodMonitor(meta, podWithPorts("metrics"), values)
+	current.Labels["collector"] = "external"
+	current.Annotations = map[string]string{"example.com/owner": "team-a"}
+	current.Finalizers = []string{"example.com/export"}
+	current.Spec.JobLabel = "service"
+	current.Spec.PodMetricsEndpoints[0].Scheme = "https"
+	cl, _, updates := countedClient(t, scheme, fakeclient.WithObjects(current))
+
+	values.Interval = "30s"
+	r := NewPodMonitorReconciler(cl, scheme, meta, podWithPorts("metrics"), values)
+	_, err := r.Reconcile()
+	require.NoError(t, err)
+	got := &monitoringv1.PodMonitor{}
+	require.NoError(t, cl.Get(t.Context(), client.ObjectKeyFromObject(current), got))
+	assert.Equal(t, current.Labels, got.Labels)
+	assert.Equal(t, current.Annotations, got.Annotations)
+	assert.Equal(t, current.Finalizers, got.Finalizers)
+	assert.Equal(t, current.Spec.JobLabel, got.Spec.JobLabel)
+	require.Len(t, got.Spec.PodMetricsEndpoints, 1)
+	assert.Equal(t, "https", got.Spec.PodMetricsEndpoints[0].Scheme)
+	assert.Equal(t, monitoringv1.Duration("30s"), got.Spec.PodMetricsEndpoints[0].Interval)
+	_, err = r.Reconcile()
+	require.NoError(t, err)
+	assert.Equal(t, 1, updates.Count())
+}
+
+func TestIntervalUpdateRespectsTheMonitorOwner(t *testing.T) {
+	scheme := fakeclient.Scheme(t, monitoringv1.AddToScheme)
+	meta := metav1.ObjectMeta{Name: "engine", Namespace: "team-a"}
+	values := scrapeValues()
+	current := createPodMonitor(meta, podWithPorts("metrics"), values)
+	owner := metav1.OwnerReference{APIVersion: "ome.io/v1beta1", Kind: "InferenceService",
+		Name: "service-a", UID: "first", Controller: ptr.To(true)}
+	current.OwnerReferences = []metav1.OwnerReference{owner}
+	cl, _, updates := countedClient(t, scheme, fakeclient.WithObjects(current))
+
+	values.Interval = "30s"
+	r := NewPodMonitorReconciler(cl, scheme, meta, podWithPorts("metrics"), values)
+	owner.Name, owner.UID = "service-b", "second"
+	r.PodMonitor.OwnerReferences = []metav1.OwnerReference{owner}
+	_, err := r.Reconcile()
+	require.ErrorContains(t, err, "already owned")
+	assert.Equal(t, 0, updates.Count())
+	got := &monitoringv1.PodMonitor{}
+	require.NoError(t, cl.Get(t.Context(), client.ObjectKeyFromObject(current), got))
+	assert.Equal(t, current.OwnerReferences, got.OwnerReferences)
+	assert.Equal(t, current.Spec.PodMetricsEndpoints, got.Spec.PodMetricsEndpoints)
 }
 
 func TestPodMonitorReconciler_NoOp_WhenEqual(t *testing.T) {
@@ -298,7 +356,7 @@ func TestPodMonitorReconciler_NoOp_WhenEqual(t *testing.T) {
 			Ports: []corev1.ContainerPort{{ContainerPort: 30000, Name: "http"}},
 		}},
 	}
-	r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+	r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 	obj, err := r.Reconcile()
 	require.NoError(t, err)
 	require.NotNil(t, obj)
@@ -346,7 +404,7 @@ func TestPodMonitorReconciler_NoOp_WhenOperatorDefaulted(t *testing.T) {
 			Ports: []corev1.ContainerPort{{ContainerPort: 30000, Name: "http"}},
 		}},
 	}
-	r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+	r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 	obj, err := r.Reconcile()
 	require.NoError(t, err)
 	require.NotNil(t, obj)
@@ -368,7 +426,7 @@ func TestPodMonitorReconciler_ErrorPaths(t *testing.T) {
 
 	t.Run("get error", func(t *testing.T) {
 		c, _, _ := countedClient(t, scheme, fakeclient.FailingVerb(fakeclient.Get, fakeclient.EveryCall, errors.New("get failure")))
-		r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+		r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 		obj, err := r.Reconcile()
 		assert.Error(t, err)
 		assert.Nil(t, obj)
@@ -376,7 +434,7 @@ func TestPodMonitorReconciler_ErrorPaths(t *testing.T) {
 
 	t.Run("create error", func(t *testing.T) {
 		c, creates, _ := countedClient(t, scheme, fakeclient.FailingVerb(fakeclient.Create, fakeclient.EveryCall, errors.New("create failure")))
-		r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+		r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 		obj, err := r.Reconcile()
 		assert.Error(t, err)
 		assert.Nil(t, obj)
@@ -394,7 +452,7 @@ func TestPodMonitorReconciler_ErrorPaths(t *testing.T) {
 			},
 		}
 		c, _, updates := countedClient(t, scheme, fakeclient.WithObjects(existing), fakeclient.FailingVerb(fakeclient.Update, fakeclient.EveryCall, errors.New("update failure")))
-		r := NewPodMonitorReconciler(c, scheme, meta, podSpec)
+		r := NewPodMonitorReconciler(c, scheme, meta, podSpec, scrapeValues())
 		obj, err := r.Reconcile()
 		assert.Error(t, err)
 		assert.Nil(t, obj)

@@ -161,75 +161,80 @@ func errNoBucket(uri string) error {
 // Format: pvc://{pvc-name}/{sub-path} OR pvc://{namespace}:{pvc-name}/{sub-path}
 // When namespace is not specified, it should be inferred from the BaseModel's namespace
 func ParsePVCStorageURI(uri string) (*PVCStorageComponents, error) {
-	if !strings.HasPrefix(uri, PVCStoragePrefix) {
-		return nil, fmt.Errorf("invalid PVC storage URI format: missing %s prefix", PVCStoragePrefix)
+	path, parseError := pathAfterClaimScheme(uri)
+	if parseError != nil {
+		return nil, parseError
 	}
-
-	// Remove prefix
-	path := strings.TrimPrefix(uri, PVCStoragePrefix)
-	if path == "" {
-		return nil, fmt.Errorf("invalid PVC storage URI format: missing content after prefix")
-	}
-
-	// Check if namespace is specified with colon separator
-	var namespace, pvcName, subPath string
-
-	// First, check if we have namespace:pvc-name format
-	firstSlashIdx := strings.Index(path, "/")
-	if firstSlashIdx == -1 {
+	reference, subPath, hasSlash := strings.Cut(path, "/")
+	if !hasSlash {
 		return nil, fmt.Errorf("invalid PVC storage URI format: missing subpath")
 	}
-
-	firstPart := path[:firstSlashIdx]
-	remainingPath := path[firstSlashIdx+1:]
-
-	if colonIdx := strings.Index(firstPart, ":"); colonIdx != -1 {
-		// Format: namespace:pvc-name/sub-path
-		namespace = firstPart[:colonIdx]
-		pvcName = firstPart[colonIdx+1:]
-
-		if namespace == "" {
-			return nil, fmt.Errorf("invalid PVC storage URI format: empty namespace before colon")
-		}
-		if pvcName == "" {
-			return nil, fmt.Errorf("invalid PVC storage URI format: empty PVC name after colon")
-		}
-
-		// Check for multiple colons - not allowed
-		if strings.Contains(pvcName, ":") {
-			return nil, fmt.Errorf("invalid PVC storage URI format: multiple colons not allowed in namespace:pvc-name")
-		}
-
-		// Validate namespace format
-		if !isValidNamespace(namespace) {
-			return nil, fmt.Errorf("invalid PVC storage URI format: invalid namespace %q (must be lowercase alphanumeric with hyphens, max 63 chars)", namespace)
-		}
-	} else {
-		// Format: pvc-name/sub-path
-		pvcName = firstPart
-		if pvcName == "" {
-			return nil, fmt.Errorf("invalid PVC storage URI format: missing PVC name")
-		}
+	namespace, claimName, parseError := parseClaimReference(reference)
+	if parseError != nil {
+		return nil, parseError
 	}
-
-	subPath = remainingPath
-	if subPath == "" {
-		return nil, fmt.Errorf("invalid PVC storage URI format: missing subpath")
+	if parseError := validateClaimSubpath(subPath); parseError != nil {
+		return nil, parseError
 	}
-	// Defense in depth: K8s already rejects `..` segments at admission for
-	// VolumeMount.SubPath, but reject here too so we never construct a
-	// pod spec that requires the API server to be the only safety net.
-	for _, segment := range strings.Split(subPath, "/") {
-		if segment == ".." {
-			return nil, fmt.Errorf("invalid PVC storage URI format: subpath must not contain '..' segments")
-		}
-	}
-
 	return &PVCStorageComponents{
-		Namespace: namespace, // Empty string if not specified
-		PVCName:   pvcName,
+		Namespace: namespace,
+		PVCName:   claimName,
 		SubPath:   subPath,
 	}, nil
+}
+
+func pathAfterClaimScheme(address string) (string, error) {
+	path, found := strings.CutPrefix(address, PVCStoragePrefix)
+	if !found {
+		return "", fmt.Errorf("invalid PVC storage URI format: missing %s prefix", PVCStoragePrefix)
+	}
+	if path == "" {
+		return "", fmt.Errorf("invalid PVC storage URI format: missing content after prefix")
+	}
+	return path, nil
+}
+
+func parseClaimReference(reference string) (string, string, error) {
+	namespace, claimName, hasNamespace := strings.Cut(reference, ":")
+	if hasNamespace {
+		if parseError := validateNamespacedClaim(namespace, claimName); parseError != nil {
+			return "", "", parseError
+		}
+		return namespace, claimName, nil
+	}
+	if reference == "" {
+		return "", "", fmt.Errorf("invalid PVC storage URI format: missing PVC name")
+	}
+	return "", reference, nil
+}
+
+func validateNamespacedClaim(namespace, claimName string) error {
+	if namespace == "" {
+		return fmt.Errorf("invalid PVC storage URI format: empty namespace before colon")
+	}
+	if claimName == "" {
+		return fmt.Errorf("invalid PVC storage URI format: empty PVC name after colon")
+	}
+	if strings.Contains(claimName, ":") {
+		return fmt.Errorf("invalid PVC storage URI format: multiple colons not allowed in namespace:pvc-name")
+	}
+	if !isValidNamespace(namespace) {
+		return fmt.Errorf("invalid PVC storage URI format: invalid namespace %q (must be lowercase alphanumeric with hyphens, max 63 chars)", namespace)
+	}
+	return nil
+}
+
+func validateClaimSubpath(subPath string) error {
+	if subPath == "" {
+		return fmt.Errorf("invalid PVC storage URI format: missing subpath")
+	}
+	// Kubernetes rejects a parent segment in a volume mount.
+	for _, segment := range strings.Split(subPath, "/") {
+		if segment == ".." {
+			return fmt.Errorf("invalid PVC storage URI format: subpath must not contain '..' segments")
+		}
+	}
+	return nil
 }
 
 // isValidNamespace checks if a string could be a valid Kubernetes namespace

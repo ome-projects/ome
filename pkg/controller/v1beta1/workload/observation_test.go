@@ -422,7 +422,7 @@ func TestRemovableObservationFieldsHaveNoUnauditedDirectProductionAccess(t *test
 	approve("pkg/alfred/engine/dispatch_preflight.go", "dispatchSourceFingerprint", write, "clear non-persisted Pod observations on an independent logical row before fingerprinting", allFields...)
 	approve("pkg/controller/v1beta1/workload/observation.go", "overlayInlineV1", readWrite, "publication materialization", allFields...)
 	approve("pkg/controller/v1beta1/workload/observation.go", "cloneInstanceStatus", removableFieldAccessCounts{reads: 2, writes: 1}, "isolated status copy", "NodesOccupied")
-	approve("pkg/controller/v1beta1/workload/observation.go", "TakeInlineV1Publication", removableFieldAccessCounts{reads: 2}, "current Pod observation", "ReadyPodCount")
+	approve("pkg/controller/v1beta1/workload/observation.go", "healthAtWidth", read, "current Pod observation", "ReadyPodCount")
 	approve("pkg/controller/v1beta1/workload/status/aggregate.go", "String", read, "current counter diagnostics", allFields...)
 	for _, function := range []string{"InstanceStatusToWorkload", "InstanceStatusFromWorkload"} {
 		approve("pkg/controller/v1beta1/v1beta1convert/convert.go", function, read, "wire conversion", "ReadyPodCount", "ScheduledPodCount")
@@ -603,6 +603,103 @@ func removableFieldSelectorAccess(selector *ast.SelectorExpr, parents map[ast.No
 		}
 	}
 	return "read"
+}
+
+func TestTakeInlineV1PublicationCountsEachVersionAtItsOwnWidth(t *testing.T) {
+	const original, replacement = "engine-wide", "engine-narrow"
+	desired := types.WorkloadDesiredSpec{Replicas: 1, MultiPod: true, Runners: []types.Runner{
+		{Name: types.RunnerLeader, Size: 1}, {Name: types.RunnerWorker, Size: 2},
+	}}
+	row := types.InstanceStatus{Phase: types.InstancePhaseReady, RunningRevision: original}
+	plan, err := workload.BuildPlan(types.ComponentEngine, desired, types.WorkloadObservedState{
+		InstanceStatuses:     []types.InstanceStatus{row},
+		WorkerSizeByRevision: map[string]int32{original: 3, replacement: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The plan sees the old gang before this pass opens the rebuild. Status
+	// sees the operation and the pod labels when it publishes later in the pass.
+	row.Phase = types.InstancePhaseUpdating
+	row.Operation = &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepDrain, TargetRevision: replacement}
+	for _, tc := range []struct {
+		name      string
+		revisions []string
+		want      int32
+	}{
+		{"the original gang still serves", []string{original, original, original, original}, 1},
+		{"two members from each version", []string{replacement, replacement, original, original}, 0},
+		{"all three replacements serve", []string{replacement, replacement, replacement}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pods []*corev1.Pod
+			available := make(map[string]struct{})
+			for i, rev := range tc.revisions {
+				pod := observationPod(fmt.Sprintf("member-%d", i), "node-a", true, true, false)
+				pod.Labels = map[string]string{query.LabelRevisionHash: query.RevisionFromName(rev).Hash(), query.LabelRunner: types.RunnerWorker}
+				if i == 0 {
+					pod.Labels[query.LabelRunner] = types.RunnerLeader
+				}
+				pods = append(pods, pod)
+				available[pod.Name] = struct{}{}
+			}
+			observed := workload.NewCachedSelectorPodObservation(nil, map[int32][]*corev1.Pod{0: pods})
+			publication, err := workload.NewOwnedPublicationObservation([]types.InstanceStatus{row}, observed, available, status.AvailabilityWindow{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, got, err := publication.TakeInlineV1Publication(plan, replacement)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ReadyReplicas != tc.want || got.ServingReplicas != tc.want || got.AvailableReplicas != tc.want {
+				t.Errorf("got %d ready, %d serving and %d available gangs, want %d of each", got.ReadyReplicas, got.ServingReplicas, got.AvailableReplicas, tc.want)
+			}
+		})
+	}
+}
+
+func TestScaleDownReadinessKeepsTheServingSizeOfAGang(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		leaderReady bool
+		leaderPhase corev1.PodPhase
+		workerPhase corev1.PodPhase
+		wantReady   int32
+		wantServing int32
+	}{
+		{"both members serve", true, corev1.PodRunning, corev1.PodRunning, 1, 1},
+		{"ready leader with a failed worker", true, corev1.PodRunning, corev1.PodFailed, 1, 0},
+		{"starting leader with a finished worker", false, corev1.PodRunning, corev1.PodSucceeded, 0, 0},
+		{"both pods have finished", true, corev1.PodSucceeded, corev1.PodFailed, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leader := observationPod("leader", "node-a", tc.leaderReady, true, false)
+			leader.Labels = map[string]string{query.LabelRunner: types.RunnerLeader}
+			leader.Status.Phase = tc.leaderPhase
+			worker := observationPod("worker", "node-b", true, true, false)
+			worker.Labels = map[string]string{query.LabelRunner: types.RunnerWorker}
+			worker.Status.Phase = tc.workerPhase
+			pods := workload.NewCachedSelectorPodObservation(nil, map[int32][]*corev1.Pod{1: {leader, worker}})
+			row := types.InstanceStatus{Index: 1, Phase: types.InstancePhaseReady, RunningRevision: "rev-a"}
+			listed := map[string]struct{}{leader.Name: {}, worker.Name: {}}
+			observation, err := workload.NewOwnedPublicationObservation([]types.InstanceStatus{row}, pods, listed, status.AvailabilityWindow{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := testfixture.PlanWithDesiredPods(map[int32]int32{0: 2})
+			rows, got, err := observation.TakeInlineV1Publication(plan, row.RunningRevision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ReadyReplicas != tc.wantReady || got.UpdatedReadyReplicas != tc.wantReady {
+				t.Errorf("ready=%d, ready on target=%d, want %d for both", got.ReadyReplicas, got.UpdatedReadyReplicas, tc.wantReady)
+			}
+			if got.ServingReplicas != tc.wantServing || got.AvailableReplicas != tc.wantServing || rows[0].PodCount != 2 {
+				t.Errorf("serving=%d, available=%d, pods=%d, want %d, %d, 2", got.ServingReplicas, got.AvailableReplicas, rows[0].PodCount, tc.wantServing, tc.wantServing)
+			}
+		})
+	}
 }
 
 func TestTakeInlineV1PublicationCountersIgnorePersistedObservationFields(t *testing.T) {
@@ -1164,14 +1261,8 @@ func TestTakeInlineV1PublicationReadsReadyOverASurgeSourceWhoseReplacementCrashe
 	})
 }
 
-// An Instance serves through its routable pod, and a Service never
-// publishes a gang's worker. A Failed gang whose leader is gone therefore
-// publishes no serving pod however many workers keep the gate, and the
-// unserving-row rule (types.RecreateOfUnservingRow) reads it as serving
-// nothing: rebuilding it takes nothing further offline. A Failed gang whose
-// leader serves beside a worker held in a waiting state publishes the
-// members that serve, short of its desired count, and is not unserving. A
-// whole gang publishes every member and is the one serving Instance.
+// A gang needs a routable leader to serve traffic. A Failed gang can therefore qualify for a fresh
+// start after losing its leader, while a gang with a serving leader still contributes capacity.
 func TestTakeInlineV1PublicationReadsAGangWithoutItsLeaderAsUnserving(t *testing.T) {
 	member := func(index int32, runner string, ordinal int, serving bool) *corev1.Pod {
 		pod := observationPod(fmt.Sprintf("engine-%d-%s-%d", index, runner, ordinal), fmt.Sprintf("node-%d-%d", index, ordinal), serving, serving, false)
@@ -1215,7 +1306,7 @@ func TestTakeInlineV1PublicationReadsAGangWithoutItsLeaderAsUnserving(t *testing
 	if leaderGone.Phase != types.InstancePhaseFailed {
 		t.Errorf("gang without its leader publishes phase %s, want Failed", leaderGone.Phase)
 	}
-	if !types.RecreateOfUnservingRow(&leaderGone, types.UpdateStrategyRecreatePod) {
+	if !types.FreshStartOnUnservingRow(&leaderGone) {
 		t.Errorf("a Failed gang without its leader must read as dark: %d serving pod(s) published", leaderGone.ServingPodCount)
 	}
 
@@ -1234,7 +1325,7 @@ func TestTakeInlineV1PublicationReadsAGangWithoutItsLeaderAsUnserving(t *testing
 	if wedgedWorker.Phase != types.InstancePhaseFailed {
 		t.Errorf("gang with a wedged worker publishes phase %s, want Failed", wedgedWorker.Phase)
 	}
-	if types.RecreateOfUnservingRow(&wedgedWorker, types.UpdateStrategyRecreatePod) {
+	if types.FreshStartOnUnservingRow(&wedgedWorker) {
 		t.Errorf("a Failed gang whose leader serves beside a wedged worker is not dark: %d serving pod(s) published", wedgedWorker.ServingPodCount)
 	}
 

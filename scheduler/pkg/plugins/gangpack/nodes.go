@@ -1,9 +1,11 @@
 package gangpack
 
 import (
+	"maps"
 	"slices"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/util/sets"
 	resourcehelper "k8s.io/component-helpers/resource"
 	v1helper "k8s.io/component-helpers/scheduling/corev1"
@@ -46,6 +48,26 @@ func needOf(pod *v1.Pod) memberNeed {
 	}
 	requests := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})
 	return memberNeed{pod: pod, resource: schedulerframework.NewResource(requests), affinity: nodeaffinity.GetRequiredNodeAffinity(pod)}
+}
+
+// Members with the same effective requests and node constraints fit the same nodes.
+func (m memberNeed) sameFit(other memberNeed) bool {
+	if m.pod == nil || other.pod == nil {
+		return m.pod == other.pod
+	}
+	a, b := m.resource, other.resource
+	p, q := &m.pod.Spec, &other.pod.Spec
+	return a.MilliCPU == b.MilliCPU && a.Memory == b.Memory && a.EphemeralStorage == b.EphemeralStorage &&
+		maps.Equal(a.ScalarResources, b.ScalarResources) && p.NodeName == q.NodeName &&
+		maps.Equal(p.NodeSelector, q.NodeSelector) && equality.Semantic.DeepEqual(p.Tolerations, q.Tolerations) &&
+		equality.Semantic.DeepEqual(requiredNodeSelector(p), requiredNodeSelector(q))
+}
+
+func requiredNodeSelector(spec *v1.PodSpec) *v1.NodeSelector {
+	if spec.Affinity == nil || spec.Affinity.NodeAffinity == nil {
+		return nil
+	}
+	return spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 }
 
 // fits reports whether node, the node behind ni, has room for the member
@@ -283,26 +305,36 @@ func roomByDomain(byDomain map[string][]domainNode, members gangMembers, need in
 // candidateNodes restricts the current member to the domain's nodes that leave
 // room for the need-1 remaining members it brings along.
 func candidateNodes(nodes []domainNode, members gangMembers, need int) sets.Set[string] {
-	if len(members.needs) == 0 {
+	if len(members.classOf) == 0 {
 		return sets.New[string]()
 	}
 	return newGangRoom(nodes, members, need).candidates(need - 1)
 }
 
-// gangMembers is a gang's remaining members as the room reading needs them,
-// read once per cycle and reused for every domain: each member's need, and
-// whether a required anti-affinity between members keeps them one per node.
+// Each class holds one set of node requirements. Each member keeps its own
+// place in the matching, including siblings with the same requirements.
 type gangMembers struct {
-	needs []memberNeed
-	apart bool
+	classes []memberNeed
+	classOf []int
+	apart   bool
 }
 
 func membersOf(pods []*v1.Pod) gangMembers {
-	needs := make([]memberNeed, len(pods))
-	for i, pod := range pods {
-		needs[i] = needOf(pod)
+	members := gangMembers{
+		classes: make([]memberNeed, 0, len(pods)),
+		classOf: make([]int, len(pods)),
+		apart:   membersMustStayApart(pods),
 	}
-	return gangMembers{needs: needs, apart: membersMustStayApart(pods)}
+	for i, pod := range pods {
+		need := needOf(pod)
+		class := slices.IndexFunc(members.classes, need.sameFit)
+		if class < 0 {
+			class = len(members.classes)
+			members.classes = append(members.classes, need)
+		}
+		members.classOf[i] = class
+	}
+	return members
 }
 
 // gangRoom is what one domain's nodes offer the gang's remaining members: which
@@ -312,8 +344,7 @@ func membersOf(pods []*v1.Pod) gangMembers {
 type gangRoom struct {
 	members gangMembers
 	nodes   []domainNode
-	// fits holds one row per node, a flag per member: whether the member fits
-	// the node on its own (read through fit).
+	// fits holds one row per node and one flag per class of members.
 	fits []bool
 	// room[node] is how many members the node can hold at once, capped at the
 	// members still to place.
@@ -321,7 +352,7 @@ type gangRoom struct {
 }
 
 func newGangRoom(nodes []domainNode, members gangMembers, need int) *gangRoom {
-	width := len(members.needs)
+	width := len(members.classes)
 	r := &gangRoom{members: members, nodes: nodes, fits: make([]bool, len(nodes)*width), room: make([]int, len(nodes))}
 	perNode := need
 	if members.apart {
@@ -331,31 +362,37 @@ func newGangRoom(nodes []domainNode, members gangMembers, need int) *gangRoom {
 	// value serves every node, its scalar map cleared between them.
 	var largest schedulerframework.Resource
 	for n, dn := range nodes {
-		if dn.info == nil || dn.node == nil {
-			continue
-		}
-		largest.MilliCPU, largest.Memory, largest.EphemeralStorage = 0, 0, 0
-		clear(largest.ScalarResources)
 		row := r.fits[n*width : (n+1)*width]
-		fitting := 0
-		for p, member := range members.needs {
-			if !member.fits(dn.info, dn.node) {
-				continue
-			}
-			row[p] = true
-			fitting++
-			raiseTo(&largest, member.resource)
-		}
-		if fitting > 0 {
-			r.room[n] = max(1, min(perNode, copiesThatFit(dn.info, &largest)))
+		if request := members.largestFittingRequest(dn, row, &largest); request != nil {
+			r.room[n] = max(1, min(perNode, copiesThatFit(dn.info, request)))
 		}
 	}
 	return r
 }
 
+// largestFittingRequest records which classes fit and takes the maximum of
+// their requests in each dimension. A single class already holds that request.
+func (m gangMembers) largestFittingRequest(node domainNode, row []bool, largest *schedulerframework.Resource) *schedulerframework.Resource {
+	largest.MilliCPU, largest.Memory, largest.EphemeralStorage = 0, 0, 0
+	clear(largest.ScalarResources)
+	var request *schedulerframework.Resource
+	for i, member := range m.classes {
+		if !member.fits(node.info, node.node) {
+			continue
+		}
+		row[i] = true
+		if len(m.classes) == 1 {
+			return member.resource
+		}
+		raiseTo(largest, member.resource)
+		request = largest
+	}
+	return request
+}
+
 // fit reports whether the member fits the node on its own.
 func (r *gangRoom) fit(node, member int) bool {
-	return r.fits[node*len(r.members.needs)+member]
+	return r.fits[node*len(r.members.classes)+r.members.classOf[member]]
 }
 
 // raiseTo raises every dimension of largest that copiesThatFit reads to the
@@ -427,7 +464,7 @@ func (r *gangRoom) total() int {
 // currentCanJoin requires the current member (pods[0]) to take one slot and
 // proves that need-1 surplus members fit in the slots left beside it.
 func (r *gangRoom) currentCanJoin(need int) bool {
-	if need <= 0 || len(r.members.needs) < need {
+	if need <= 0 || len(r.members.classOf) < need {
 		return false
 	}
 	for n := range r.nodes {
@@ -453,21 +490,60 @@ func (r *gangRoom) candidates(count int) sets.Set[string] {
 }
 
 // restFitsBeside reports whether count surplus members fit once the current
-// member has taken one slot on node.
+// member has taken one slot on node. The slot is lent to the matching and
+// given back, so the room is never copied; the matching only reads it.
 func (r *gangRoom) restFitsBeside(node, count int) bool {
-	left := slices.Clone(r.room)
-	left[node]--
-	return r.maxMatching(left, count) >= count
+	if count <= 0 {
+		return true
+	}
+	r.room[node]--
+	fits := r.maxMatching(r.room, count) >= count
+	r.room[node]++
+	return fits
 }
 
 // maxMatching returns how many surplus members (pods[1:]) can hold a slot at
-// once within room, stopping at limit: a bipartite matching in which a node is
-// matched as many times as it has room, grown by augmenting paths. seen marks
-// the nodes one augmenting path has visited; every path starts with it clear.
+// once within room, stopping at limit. Members that all ask the same of a
+// node fit the same slots, so their count is a count of slots; members with
+// different requirements need the augmenting-path matching below.
 func (r *gangRoom) maxMatching(room []int, limit int) int {
 	if limit <= 0 {
 		return 0
 	}
+	if len(r.members.classes) == 1 {
+		return r.slotsForOneClass(room, limit)
+	}
+	return r.augmentingMatch(room, limit)
+}
+
+// slotsForOneClass counts the slots surplus members can hold at once when
+// every member asks the same of a node: any member fits any slot a member
+// fits, so the slots on fitting nodes, up to the members there are, are the
+// answer, with no search and no allocation.
+func (r *gangRoom) slotsForOneClass(room []int, limit int) int {
+	surplus := len(r.members.classOf) - 1
+	if surplus <= 0 {
+		return 0
+	}
+	if limit > surplus {
+		limit = surplus
+	}
+	total := 0
+	for n := range r.nodes {
+		if total >= limit {
+			break
+		}
+		if room[n] > 0 && r.fit(n, 1) {
+			total += room[n]
+		}
+	}
+	return min(total, limit)
+}
+
+// augmentingMatch is the bipartite matching behind maxMatching: a node is
+// matched as many times as it has room, grown by augmenting paths. seen marks
+// the nodes one augmenting path has visited; every path starts with it clear.
+func (r *gangRoom) augmentingMatch(room []int, limit int) int {
 	assigned := make([][]int, len(r.nodes))
 	seen := make([]bool, len(r.nodes))
 	var place func(pod int, seen []bool) bool
@@ -491,7 +567,7 @@ func (r *gangRoom) maxMatching(room []int, limit int) int {
 		return false
 	}
 	matched := 0
-	for pod := 1; pod < len(r.members.needs) && matched < limit; pod++ {
+	for pod := 1; pod < len(r.members.classOf) && matched < limit; pod++ {
 		clear(seen)
 		if place(pod, seen) {
 			matched++

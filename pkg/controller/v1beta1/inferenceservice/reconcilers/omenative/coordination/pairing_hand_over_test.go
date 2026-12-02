@@ -178,6 +178,7 @@ func handOverPictures() []handOverPicture {
 // once this side's old Instances have moved, so the next batch of starts
 // opens, and the drain gate releases the kept pod once they serve pair-v2.
 func TestEvaluateUpdateGate_BatchStepWaivesAPeerWhoseHandOverThePairingGateHolds(t *testing.T) {
+	t.Parallel()
 	for _, pic := range handOverPictures() {
 		t.Run(pic.name, func(t *testing.T) {
 			isvc := pairingISVC("pair-v2")
@@ -205,6 +206,7 @@ func TestEvaluateUpdateGate_BatchStepWaivesAPeerWhoseHandOverThePairingGateHolds
 // The waiver is the pairing gate's reading of the peer: the pairing gate
 // alone admits the start, and it reports the peer held still.
 func TestCheckPairing_ReportsASurgingPeerHeldStillByItsOwnHandOver(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("pair-v2")
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
@@ -228,6 +230,7 @@ func TestCheckPairing_ReportsASurgingPeerHeldStillByItsOwnHandOver(t *testing.T)
 // replacement that does not serve yet, and the same picture outside a
 // protocol change.
 func TestEvaluateUpdateGate_BatchStepWaitsOnAPeerWhoseHandOverIsNotHeld(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 

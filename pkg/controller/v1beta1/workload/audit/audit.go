@@ -1,5 +1,5 @@
-// Package audit owns the per-owner migration record, the Ledger, persisted
-// as a ConfigMap. The record lives outside the controller process so UUID
+// Package audit owns the per-owner migration record (the `Ledger` type),
+// persisted as a ConfigMap. The record lives outside the controller process so UUID
 // dedup, in-flight resume, and capacity gating survive controller
 // restarts and requester retries.
 //
@@ -34,7 +34,7 @@ import (
 const (
 	// MigrationRequestAnnotationPrefix is the canonical key prefix a migration
 	// requester uses to write migration requests onto the InferenceService. The
-	// suffix is the request UUID and is what the Ledger records for dedup.
+	// suffix is the request UUID and is what the record keeps for dedup.
 	MigrationRequestAnnotationPrefix = "ome.io/migration-request-v1-"
 
 	// SchemaV1 is the only schemaVersion currently understood. Requests
@@ -204,7 +204,7 @@ func LoadLedgerForOwner(ctx context.Context, reads client.Reader, owner metav1.O
 	}
 	var l Ledger
 	if err := json.Unmarshal([]byte(raw), &l); err != nil {
-		return nil, fmt.Errorf("unmarshal audit ledger %s: %w", key.Name, err)
+		return nil, fmt.Errorf("unmarshal audit record %s: %w", key.Name, err)
 	}
 	l.loadedResourceVersion = cm.ResourceVersion
 	return &l, nil
@@ -325,15 +325,15 @@ func PersistLedgerForOwner(
 ) error {
 	raw, err := json.Marshal(l)
 	if err != nil {
-		return fmt.Errorf("marshal audit ledger: %w", err)
+		return fmt.Errorf("marshal audit record: %w", err)
 	}
 	key := client.ObjectKey{Namespace: owner.GetNamespace(), Name: ConfigMapNameForOwner(owner)}
 
 	var written string
 	if l.loadedResourceVersion == "" {
-		written, err = createLedgerConfigMap(ctx, c, owner, gvk, key, raw)
+		written, err = createRecordConfigMap(ctx, c, owner, gvk, key, raw)
 	} else {
-		written, err = updateLedgerConfigMap(ctx, c, owner, gvk, key, raw, l.loadedResourceVersion)
+		written, err = updateRecordConfigMap(ctx, c, owner, gvk, key, raw, l.loadedResourceVersion)
 	}
 	if err != nil {
 		return err
@@ -342,10 +342,10 @@ func PersistLedgerForOwner(
 	return nil
 }
 
-// createLedgerConfigMap creates the audit ConfigMap for a record loaded
+// createRecordConfigMap creates the audit ConfigMap for a record loaded
 // when none existed and returns the written revision. A ConfigMap that
 // appeared since the load is a Conflict: the caller reloads.
-func createLedgerConfigMap(ctx context.Context, c client.Client, owner metav1.Object, gvk schema.GroupVersionKind, key client.ObjectKey, raw []byte) (string, error) {
+func createRecordConfigMap(ctx context.Context, c client.Client, owner metav1.Object, gvk schema.GroupVersionKind, key client.ObjectKey, raw []byte) (string, error) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            key.Name,
@@ -358,23 +358,23 @@ func createLedgerConfigMap(ctx context.Context, c client.Client, owner metav1.Ob
 	if err := c.Create(ctx, cm); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return "", apierrors.NewConflict(corev1.Resource("configmaps"), key.Name,
-				fmt.Errorf("audit configmap created concurrently since ledger load"))
+				fmt.Errorf("audit configmap created concurrently since the record was loaded"))
 		}
 		return "", fmt.Errorf("create audit configmap %s: %w", key.Name, err)
 	}
 	return cm.ResourceVersion, nil
 }
 
-// updateLedgerConfigMap writes the record into the live ConfigMap against
+// updateRecordConfigMap writes the record into the live ConfigMap against
 // the revision it was loaded at and returns the written revision. A
 // ConfigMap deleted since the load (the owner's teardown cascade) is a
 // Conflict: a reload decides whether recreating it is still meaningful.
-func updateLedgerConfigMap(ctx context.Context, c client.Client, owner metav1.Object, gvk schema.GroupVersionKind, key client.ObjectKey, raw []byte, loadedResourceVersion string) (string, error) {
+func updateRecordConfigMap(ctx context.Context, c client.Client, owner metav1.Object, gvk schema.GroupVersionKind, key client.ObjectKey, raw []byte, loadedResourceVersion string) (string, error) {
 	cm := &corev1.ConfigMap{}
 	if err := c.Get(ctx, key, cm); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", apierrors.NewConflict(corev1.Resource("configmaps"), key.Name,
-				fmt.Errorf("audit configmap deleted since ledger load"))
+				fmt.Errorf("audit configmap deleted since the record was loaded"))
 		}
 		return "", fmt.Errorf("get audit configmap %s: %w", key.Name, err)
 	}

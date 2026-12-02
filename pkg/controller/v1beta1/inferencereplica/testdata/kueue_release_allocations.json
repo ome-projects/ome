@@ -1,0 +1,22 @@
+{
+  "recordedOn": {
+    "date": "2026-11-24",
+    "machine": "linux/amd64, 192 cores, go1.26.7"
+  },
+  "reason": "At 4,000 single-pod Instances, reading each cached controller UID in place saves 12,001 allocations per release. A deleting group member needs one finalizer patch. The fixture deletes the Workload of its sole pod owner and keeps the Workload shared with seven running pods. A half-percent allowance catches an extra slice of pod pointers at each size, both at rest and during deletion.",
+  "tolerancePercent": 0.5,
+  "budgets": {
+    "1000x1/at-rest/allocations": 48,
+    "1000x1/at-rest/bytes": 1216536,
+    "1000x1/one-deleting/allocations": 500,
+    "1000x1/one-deleting/bytes": 1245824,
+    "160x8/at-rest/allocations": 4550,
+    "160x8/at-rest/bytes": 1702864,
+    "160x8/one-deleting/allocations": 4989,
+    "160x8/one-deleting/bytes": 1730424,
+    "4000x1/at-rest/allocations": 52,
+    "4000x1/at-rest/bytes": 4952088,
+    "4000x1/one-deleting/allocations": 504,
+    "4000x1/one-deleting/bytes": 4981376
+  }
+}

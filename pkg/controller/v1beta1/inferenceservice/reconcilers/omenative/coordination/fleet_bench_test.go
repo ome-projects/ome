@@ -106,6 +106,7 @@ func BenchmarkEvaluateUpdateGateFleet(b *testing.B) {
 // per shape to the recorded golden, so a change in the gate stack's cost is
 // made on purpose and carries its reason.
 func TestFleetGateAllocationsStayWithinBudget(t *testing.T) {
+	// Allocation samples read process-wide counters and temporarily set GOMAXPROCS to one.
 	golden := allocbudget.Open(t, filepath.Join("testdata", "fleet_allocations.json"), *updateFleetAllocations)
 	defer golden.Close()
 	for _, c := range fleetGateCases() {

@@ -2348,10 +2348,6 @@ func TestRecordUpdateFailure_UnwiredNoOp(t *testing.T) {
 	}
 }
 
-// TestInstanceFailureReason pins the call-site evidence extraction:
-// LastFailure.Message wins, ShortString covers message-less stuck-pod
-// escalations, and the fallback covers a Failed instance with no
-// recorded termination.
 func TestInstanceFailureReason(t *testing.T) {
 	if got := instanceFailureReason(nil, "fallback"); got != "fallback" {
 		t.Errorf("nil status: got %q want fallback", got)
@@ -2361,12 +2357,16 @@ func TestInstanceFailureReason(t *testing.T) {
 		t.Errorf("nil LastFailure: got %q want fallback", got)
 	}
 	s.LastFailure = &workload.InstanceTermination{PodName: "p-0", Reason: "ImagePullBackOff"}
-	if got := instanceFailureReason(s, "fallback"); got != "pod p-0 stuck (ImagePullBackOff)" {
-		t.Errorf("ShortString path: got %q", got)
+	if got := instanceFailureReason(s, "fallback"); got != "ImagePullBackOff" {
+		t.Errorf("failure without a message: got %q want ImagePullBackOff", got)
 	}
-	s.LastFailure.Message = "DeadlineExceeded: Update/Surge exceeded InstanceReadyTimeout"
-	if got := instanceFailureReason(s, "fallback"); got != s.LastFailure.Message {
-		t.Errorf("Message path: got %q want %q", got, s.LastFailure.Message)
+	s.LastFailure.Message = "manifest unknown"
+	if got := instanceFailureReason(s, "fallback"); got != "ImagePullBackOff" {
+		t.Errorf("failure with a message: got %q want ImagePullBackOff", got)
+	}
+	s.LastFailure.Reason = ""
+	if got := instanceFailureReason(s, "fallback"); got != "fallback" {
+		t.Errorf("failure without a reason: got %q want fallback", got)
 	}
 }
 
@@ -3179,6 +3179,29 @@ func restartedRunnerPod(readySince, readyAgain time.Time, again, down bool) *cor
 	return pod
 }
 
+func TestDeletingAStoppedPodKeepsItsRestartAgainstTheSurgeBudget(t *testing.T) {
+	const target = "engine-rev-b"
+	now := time.Now()
+	readySince := metav1.NewTime(now.Add(-time.Minute))
+	pod := restartedRunnerPod(readySince.Time, now.Add(-time.Second), false, false)
+	pod.Labels = map[string]string{query.LabelRevisionHash: query.RevisionHashFromControllerRevisionName(target)}
+	pod.CreationTimestamp = metav1.NewTime(readySince.Add(-time.Minute))
+	for i := range pod.Status.Conditions {
+		if cond := &pod.Status.Conditions[i]; cond.Type == corev1.PodReady {
+			cond.Status = corev1.ConditionFalse
+		}
+	}
+	row := &workload.InstanceStatus{Phase: workload.InstancePhaseReady, RunningRevision: target, ReadySince: &readySince}
+	requested := metav1.NewTime(now)
+	for _, deletion := range []*metav1.Time{nil, &requested} {
+		pod.DeletionTimestamp = deletion
+		held, _, _ := RolledInstanceHoldsSlot(row, target, time.Time{}, []*corev1.Pod{pod}, 1, 60, now, true)
+		if !held {
+			t.Errorf("deleting=%t: the surge admitted another start before the restarted runner served", deletion != nil)
+		}
+	}
+}
+
 // TestRolledInstanceNotServing_RestartedRunnerServesOnceItHoldsReadyForTheWindow
 // pins the serving bar for a promoted pod whose runner restarted after the
 // row entered Ready, once or more than once. The row's anchor moves only
@@ -3223,6 +3246,52 @@ func TestRolledInstanceNotServing_RestartedRunnerServesOnceItHoldsReadyForTheWin
 				t.Fatalf("the reason must name %q, got %q", tc.reason, reason)
 			}
 		})
+	}
+}
+
+func TestRolledInstanceNotServing_TimeLeftForTheSet(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	row := &workload.InstanceStatus{RunningRevision: "example-engine-v2", ReadySince: &metav1.Time{Time: now.Add(-time.Minute)}}
+	later := restartedRunnerPod(row.ReadySince.Time, now.Add(-5*time.Second), false, false)
+	later.Name = "later"
+	earlier := restartedRunnerPod(row.ReadySince.Time, now.Add(-20*time.Second), false, false)
+	earlier.Name = "earlier"
+	for _, pods := range [][]*corev1.Pod{{later, earlier}, {earlier, later}} {
+		held, wait, why := RolledInstanceNotServing(row, row.RunningRevision, time.Time{}, pods, 2, 30, now)
+		if !held || wait != 25*time.Second || !strings.Contains(why, "pod later ") || !strings.Contains(why, "(25s left)") {
+			t.Errorf("two serving pods with 25s and 10s left: held=%v wait=%s reason=%q", held, wait, why)
+		}
+	}
+	for i := range earlier.Status.Conditions {
+		if earlier.Status.Conditions[i].Type == corev1.PodReady {
+			earlier.Status.Conditions[i].LastTransitionTime = metav1.Time{}
+		}
+	}
+	for _, pods := range [][]*corev1.Pod{{later, earlier}, {earlier, later}} {
+		held, wait, why := RolledInstanceNotServing(row, row.RunningRevision, time.Time{}, pods, 2, 30, now)
+		if !held || wait != 25*time.Second || !strings.Contains(why, "pod earlier ") || !strings.Contains(why, "when it became Ready") || !strings.Contains(why, "less than the 30s window") {
+			t.Errorf("one pod has no Ready time: held=%v wait=%s reason=%q", held, wait, why)
+		}
+	}
+}
+
+func TestRolledInstanceNotServing_EqualAndShortPodWaits(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	row := &workload.InstanceStatus{RunningRevision: "example-engine-v2", ReadySince: &metav1.Time{Time: now.Add(-time.Minute)}}
+	first := restartedRunnerPod(row.ReadySince.Time, now.Add(-30*time.Second+time.Millisecond), false, false)
+	first.Name = "pod-a"
+	second := first.DeepCopy()
+	second.Name = "pod-b"
+	var previous string
+	for _, pods := range [][]*corev1.Pod{{first, second}, {second, first}} {
+		held, wait, why := RolledInstanceNotServing(row, row.RunningRevision, time.Time{}, pods, 2, 30, now)
+		if !held || wait != time.Millisecond || !strings.Contains(why, "(1s left)") {
+			t.Errorf("one millisecond remains: held=%v wait=%s reason=%q", held, wait, why)
+		}
+		if previous != "" && why != previous {
+			t.Errorf("the same pods give two reasons: %q and %q", previous, why)
+		}
+		previous = why
 	}
 }
 
@@ -3532,8 +3601,9 @@ func rotationRunnerPod(name string) *corev1.Pod {
 // Instance still holds its slot and the reading says how long until it
 // reads dark. With no grace configured, with a runner restarted since
 // Ready (the ladder's shape), with a runner parked in CrashLoopBackOff
-// whatever the date of its last crash, with a pod missing, terminal or
-// never promoted, off the target or mid-update, the Instance is not dark. A
+// whatever the date of its last crash, with a pod missing, terminal
+// (whatever conditions it still carries) or never promoted, off the target
+// or mid-update, the Instance is not dark. A
 // gang reads every member: a dark worker beside a serving leader is dark,
 // a member inside the grace beside one past it is not yet.
 func TestRolledInstanceDark_ShortfallOfDarkPodsAloneIsNotTheRollsOpenWork(t *testing.T) {
@@ -3550,6 +3620,8 @@ func TestRolledInstanceDark_ShortfallOfDarkPodsAloneIsNotTheRollsOpenWork(t *tes
 	never.Status.Conditions = never.Status.Conditions[:2]
 	failed := dark("llama-70b-engine-0-0")
 	failed.Status.Phase = corev1.PodFailed
+	failedServing := rotationRunnerPod("llama-70b-engine-0-0-worker")
+	failedServing.Status.Phase = corev1.PodFailed
 	cases := []struct {
 		name    string
 		row     *workload.InstanceStatus
@@ -3585,6 +3657,8 @@ func TestRolledInstanceDark_ShortfallOfDarkPodsAloneIsNotTheRollsOpenWork(t *tes
 			pods: []*corev1.Pod{rotationRunnerPod("llama-70b-engine-0-0-leader"), dark("llama-70b-engine-0-0-worker")}, desired: 2, grace: grace, dark: true},
 		{name: "gang: leader dark beside a worker never promoted", row: row(workload.InstancePhaseReady, target),
 			pods: []*corev1.Pod{dark("llama-70b-engine-0-0-leader"), never}, desired: 2, grace: grace},
+		{name: "gang: leader unready past the grace beside a terminal worker whose conditions still read serving", row: row(workload.InstancePhaseReady, target),
+			pods: []*corev1.Pod{dark("llama-70b-engine-0-0-leader"), failedServing}, desired: 2, grace: grace},
 		{name: "gang: one member past the grace, one inside it", row: row(workload.InstancePhaseReady, target),
 			pods: []*corev1.Pod{dark("llama-70b-engine-0-0-leader"), inside("llama-70b-engine-0-0-worker")}, desired: 2, grace: grace, wait: 3 * grace / 4},
 		{name: "gang: leader crash-looping beside a dark worker", row: row(workload.InstancePhaseReady, target),
@@ -3792,15 +3866,9 @@ func TestDetectUpdate_VerdictEndedAttemptRollsOnlyTowardAnotherRevision(t *testi
 	})
 }
 
-// TestInstanceNotServingOutsideRoll_ReadsTheRowsTheRollLeavesOut records
-// which Instances count as down outside the roll: one with no row, one
-// still being created, one under repair, a Failed one, and a Ready one
-// with no routed pod in rotation on its own revision; and which never do:
-// a Ready one whose routed pod serves, a gang serving through its leader
-// while its worker is down, a Ready one serving beside a pod of another
-// revision, a row on the target, an attempt in flight, a stopped attempt,
-// a gang surge replacement another row drives, a row a migration owns,
-// and a row being deleted.
+// The budget counts an instance that served and is down outside an update, move or deletion.
+// A stopped update can retry unless the partition keeps it on its old version.
+// A stopped first update with no pods leaves room for a drain when it can retry.
 func TestInstanceNotServingOutsideRoll_ReadsTheRowsTheRollLeavesOut(t *testing.T) {
 	const target = "llama-70b-engine-v2hash"
 	const running = "llama-70b-engine-v1hash"
@@ -3833,16 +3901,25 @@ func TestInstanceNotServingOutsideRoll_ReadsTheRowsTheRollLeavesOut(t *testing.T
 		return &workload.InstanceStatus{Index: 0, Phase: phase, RunningRevision: running, Operation: op}
 	}
 	surgeIndex := int32(5)
+	stopped := &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepParked, TargetRevision: target}
 	cases := []struct {
 		name string
 		row  *workload.InstanceStatus
 		pods []*corev1.Pod
+		held bool
 		down bool
 	}{
-		{name: "no row yet", row: nil, down: true},
-		{name: "still being created", row: &workload.InstanceStatus{Index: 0, Phase: workload.InstancePhaseCreating,
+		{name: "no row yet: never served", row: nil},
+		{name: "still being created: never served", row: &workload.InstanceStatus{Index: 0, Phase: workload.InstancePhaseCreating,
 			Operation: &workload.InstanceOperation{Type: workload.InstanceOperationCreate, Step: "CreatePods", TargetRevision: target}},
-			pods: []*corev1.Pod{pending(0, target, "default")}, down: true},
+			pods: []*corev1.Pod{pending(0, target, "default")}},
+		{name: "its first create failed: never served", row: &workload.InstanceStatus{Index: 0, Phase: workload.InstancePhaseFailed},
+			pods: []*corev1.Pod{pending(0, running, "default")}},
+		{name: "first build failed with no pods or update to retry",
+			row: &workload.InstanceStatus{Phase: workload.InstancePhaseFailed}, down: true},
+		{name: "partition prevents the stopped first update from retrying with no pods",
+			row: &workload.InstanceStatus{Phase: workload.InstancePhaseFailed, Operation: stopped}, held: true, down: true},
+		{name: "served, then lost its pod", row: ready(workload.InstancePhasePending, nil), down: true},
 		{name: "under repair", row: ready(workload.InstancePhaseRestarting, &workload.InstanceOperation{Type: workload.InstanceOperationRestart, Step: "Drain"}), down: true},
 		{name: "Failed with its repair kept", row: ready(workload.InstancePhaseFailed, &workload.InstanceOperation{Type: workload.InstanceOperationRestart, Step: "Drain"}),
 			pods: []*corev1.Pod{pending(0, running, "default")}, down: true},
@@ -3858,7 +3935,17 @@ func TestInstanceNotServingOutsideRoll_ReadsTheRowsTheRollLeavesOut(t *testing.T
 		{name: "on the target", row: &workload.InstanceStatus{Index: 0, Phase: workload.InstancePhaseReady, RunningRevision: target}},
 		{name: "attempt in flight", row: ready(workload.InstancePhaseUpdating, &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepDrain, TargetRevision: target})},
 		{name: "Failed attempt still claiming the update", row: ready(workload.InstancePhaseFailed, &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepDrain, TargetRevision: target})},
-		{name: "stopped attempt", row: ready(workload.InstancePhaseFailed, &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepParked, TargetRevision: target})},
+		{name: "stopped attempt can retry", row: ready(workload.InstancePhaseFailed, stopped)},
+		{name: "partition keeps a stopped instance with no serving leader", row: ready(workload.InstancePhaseFailed, stopped), held: true,
+			pods: []*corev1.Pod{pending(0, running, "leader"), serving(0, running, "worker")}, down: true},
+		{name: "partition keeps a stopped instance whose leader still serves", row: ready(workload.InstancePhaseFailed, stopped), held: true,
+			pods: []*corev1.Pod{serving(0, running, "leader"), pending(0, running, "worker")}},
+		{name: "held instance has a serving pod only on another version", row: ready(workload.InstancePhaseUpdating, stopped), held: true,
+			pods: []*corev1.Pod{serving(0, target, "default")}, down: true},
+		{name: "stopped before the first pod served and every pod is gone", row: &workload.InstanceStatus{
+			Phase:     workload.InstancePhaseFailed,
+			Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepParked, TargetRevision: target},
+		}},
 		{name: "gang surge replacement another row drives", row: &workload.InstanceStatus{Index: 5, Phase: workload.InstancePhaseCreating,
 			Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepGangSurgeTarget, SurgeIndex: &surgeIndex}}},
 		{name: "owned by a migration", row: ready(workload.InstancePhaseMigrating, nil)},
@@ -3866,7 +3953,7 @@ func TestInstanceNotServingOutsideRoll_ReadsTheRowsTheRollLeavesOut(t *testing.T
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			down, wait, reason := InstanceNotServingOutsideRoll(tc.row, target, tc.pods, 30, now)
+			down, wait, reason := InstanceNotServingOutsideRoll(tc.row, target, tc.pods, 30, now, tc.held)
 			if down != tc.down || wait != 0 {
 				t.Fatalf("InstanceNotServingOutsideRoll = (%v, %s, %q), want down=%v with no wait", down, wait, reason, tc.down)
 			}
@@ -3904,7 +3991,7 @@ func TestInstanceNotServingOutsideRoll_CrashLoopReadBetweenItsCrashes(t *testing
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := restartedRunnerPod(readySince, readyAgain, false, tc.down)
-			held, wait, reason := InstanceNotServingOutsideRoll(row, target, []*corev1.Pod{pod}, tc.window, tc.now)
+			held, wait, reason := InstanceNotServingOutsideRoll(row, target, []*corev1.Pod{pod}, tc.window, tc.now, false)
 			if held != tc.held || wait != tc.wait {
 				t.Fatalf("InstanceNotServingOutsideRoll = (%v, %s, %q), want held=%v wait=%s", held, wait, reason, tc.held, tc.wait)
 			}
@@ -4022,7 +4109,7 @@ func TestInstanceNotServingOutsideRoll_NoReadyAnchorReadsTheRunnersRestarts(t *t
 				pod.Status.ContainerStatuses[0].RestartCount = 0
 				pod.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{}
 			}
-			held, wait, reason := InstanceNotServingOutsideRoll(row, target, []*corev1.Pod{pod}, tc.window, tc.now)
+			held, wait, reason := InstanceNotServingOutsideRoll(row, target, []*corev1.Pod{pod}, tc.window, tc.now, false)
 			if held != tc.held || wait != tc.wait {
 				t.Fatalf("InstanceNotServingOutsideRoll = (%v, %s, %q), want held=%v wait=%s", held, wait, reason, tc.held, tc.wait)
 			}
@@ -4271,6 +4358,40 @@ func TestServingInstancesDown_ReadsAFailureAgainstTheTargetsBirth(t *testing.T) 
 			}
 			if len(indices) != 1 || indices[0] != 0 || wait != 20*time.Second || len(reasons) != 1 || reasons[0] != rebuilt {
 				t.Fatalf("ServingInstancesDown = (%v, %q, %s), want Instance 0 with wait 20s and %q", indices, reasons, wait, rebuilt)
+			}
+		})
+	}
+}
+
+// A missing set reserves a place for its rebuild. A terminal pod can still report a failure.
+func TestSetHoldsSurgeSlot(t *testing.T) {
+	now := metav1.NewTime(time.Now().Truncate(time.Second))
+	terminating := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "p-0", DeletionTimestamp: &now},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	terminatingFailed := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "p-1", DeletionTimestamp: &now},
+		Status:     corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+	live := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p-2"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	failed := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p-3"}, Status: corev1.PodStatus{Phase: corev1.PodFailed}}
+	for _, tc := range []struct {
+		name  string
+		pods  []*corev1.Pod
+		holds bool
+	}{
+		{"no pod listed", nil, true},
+		{"one terminating pod", []*corev1.Pod{terminating}, false},
+		{"two terminating pods", []*corev1.Pod{terminating, terminating}, false},
+		{"one live pod", []*corev1.Pod{live}, true},
+		{"one failed pod", []*corev1.Pod{failed}, true},
+		{"terminating beside live", []*corev1.Pod{terminating, live}, true},
+		{"terminating beside failed phase", []*corev1.Pod{terminating, terminatingFailed}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SetHoldsSurgeSlot(tc.pods); got != tc.holds {
+				t.Fatalf("SetHoldsSurgeSlot = %v, want %v", got, tc.holds)
 			}
 		})
 	}

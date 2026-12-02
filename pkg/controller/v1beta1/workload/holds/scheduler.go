@@ -3,7 +3,10 @@ package holds
 import (
 	"context"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/evidence"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -47,4 +50,28 @@ func reportScheduler(ctx context.Context, in PassInput, row Row) (reading, error
 	return unlessServing(ctx, in, row, func() reading {
 		return reading{waiting: true, evidence: types.UnschedulableTermination(pod, message, since), waitSince: since}
 	})
+}
+
+// A scheduling gate pauses the replacement's readiness clock. Report it when
+// the move has no other wait, so the operator can see why the clock stopped.
+func reportMigrationGate(ctx context.Context, in PassInput, row Row, readings []reading, holds Result) error {
+	if row.Excluded || types.StateOf(row.Status) != types.StateMigrateSurgeTarget || len(holds.held[row.Status.Index]) != 0 {
+		return nil
+	}
+	// The snapshot can still name a wait that this pass just released.
+	waiting := row.Status.Operation.Waiting
+	for i, r := range readings {
+		if r.release && table[i].token == waiting {
+			waiting = ""
+			break
+		}
+	}
+	gated, err := admissionGated(ctx, in, row)
+	if err != nil {
+		return err
+	}
+	if (gated && waiting == "") || (!gated && waiting == corev1.PodReasonSchedulingGated) {
+		return status.SetMigrationGateWait(ctx, in.Input, row.Status, gated)
+	}
+	return nil
 }

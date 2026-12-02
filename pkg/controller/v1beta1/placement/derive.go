@@ -111,13 +111,16 @@ func derivedQueue(src *v1beta1.InferenceService, localQueue string) string {
 }
 
 // setQueueLabelOnComponents puts the queue label on the pod metadata of the
-// engine, the decoder and the router, whichever the spec declares.
+// engine, the decoder, the encoder and the router, whichever the spec declares.
 func setQueueLabelOnComponents(spec *v1beta1.InferenceServiceSpec, queue string) {
 	if spec.Engine != nil {
 		stampQueue(&spec.Engine.ComponentExtensionSpec, queue)
 	}
 	if spec.Decoder != nil {
 		stampQueue(&spec.Decoder.ComponentExtensionSpec, queue)
+	}
+	if spec.Encoder != nil {
+		stampQueue(&spec.Encoder.ComponentExtensionSpec, queue)
 	}
 	if spec.Router != nil {
 		stampQueue(&spec.Router.ComponentExtensionSpec, queue)

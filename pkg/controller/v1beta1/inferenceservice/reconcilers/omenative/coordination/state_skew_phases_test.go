@@ -86,6 +86,7 @@ func skewTransitionOver(t *testing.T, policy v1beta1.CoordinationPolicy, compone
 // the status field surgeHeldByRatio follow the hold as they do in Surging
 // and Waiting.
 func TestComputeTransition_SkewSignalFollowsTheRatioGateIntoEveryPhase(t *testing.T) {
+	t.Parallel()
 	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
 	cases := []struct {
 		name    string
@@ -130,6 +131,7 @@ func TestComputeTransition_SkewSignalFollowsTheRatioGateIntoEveryPhase(t *testin
 // (Staged), an Idle group, and a paused one. The held starts the signal
 // names are empty exactly when it is not raised.
 func TestComputeTransition_NoSkewSignalWhereNoStartCanBeAsked(t *testing.T) {
+	t.Parallel()
 	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
 	routerNewPodNotReady := func(m map[v1beta1.ComponentType]*ComponentObservation) {
 		m[v1beta1.RouterComponent].NewRevisionReadyPods--

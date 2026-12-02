@@ -180,6 +180,7 @@ func (r *writeRecorder) Update(ctx context.Context, obj client.Object, opts ...c
 // A pass over a pair stored as the writer rendered it reads each Service
 // once, beside the revision's ControllerRevision, and writes nothing.
 func TestPerRevisionServiceWriter_LeavesAMatchingPairAlone(t *testing.T) {
+	t.Parallel()
 	w := newServiceWriteWorld(t)
 	routing, headless := w.stored(t, w.pair.routing.name), w.stored(t, w.pair.headless.name)
 	reads, writes := w.pass(t, w.cache)
@@ -214,6 +215,7 @@ type serviceWriteRow struct {
 // handed to Create and Update are held byte for byte in
 // testdata/per_revision_service_writes.json.
 func TestPerRevisionServiceWriter_RewritesEachOwnedFieldThatDrifted(t *testing.T) {
+	t.Parallel()
 	rows := []serviceWriteRow{
 		{name: "a label's value changed", side: "routing", change: func(s *corev1.Service) { s.Labels[constants.OMEComponentLabel] = "decoder" }},
 		{name: "the pairing protocol label removed", side: "routing", change: func(s *corev1.Service) { delete(s.Labels, query.LabelPairingProtocol) }},
@@ -318,6 +320,7 @@ func checkServiceWriteRow(t *testing.T, row serviceWriteRow) []recordedWrite {
 // IP and the type (set at create only), the apiserver's defaults, the
 // status and the resource version.
 func TestPerRevisionServiceWriter_WritesNothingForWhatItDoesNotOwn(t *testing.T) {
+	t.Parallel()
 	rows := []serviceWriteRow{
 		{name: "an annotation from another owner", side: "routing", change: func(s *corev1.Service) { s.Annotations = map[string]string{"example.com/note": "kept"} }},
 		{name: "a finalizer from another owner", side: "routing", change: func(s *corev1.Service) { s.Finalizers = []string{"example.com/hold"} }},
@@ -463,6 +466,7 @@ func serviceWriteBudgetCases(tb testing.TB, w *serviceWriteWorld) []struct {
 // bytes of one write pass at rest over each Service of a revision and over
 // the pair. A pass at rest that writes anything fails outright.
 func TestPerRevisionServiceWriteStaysWithinBudget(t *testing.T) {
+	// Allocation samples read process-wide counters and temporarily set GOMAXPROCS to one.
 	golden := allocbudget.Open(t, filepath.Join("testdata", "per_revision_service_write_allocations.json"), *updateServiceWrites)
 	defer golden.Close()
 	w := newServiceWriteWorld(t)

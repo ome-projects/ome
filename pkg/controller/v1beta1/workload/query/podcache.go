@@ -9,14 +9,15 @@ import (
 // PodCacheTransform is what the manager's cache applies to a pod before it
 // stores it. The cache keeps what the controllers read of a pod: its
 // metadata, where and under what rules it runs (node, selectors, affinity,
-// tolerations, scheduling and readiness gates, grace period), each
-// container's name, image and ports, and the state the kubelet reports
+// scheduling and readiness gates, grace period), each
+// container's name, image and ports, the size of a gang, and the state the kubelet reports
 // (phase, conditions, and of each container its state and the state
 // before it, whether it is ready and started, its restart count and its
 // image). It drops managedFields and what no controller reads from the
-// cache: what the pod asks of its node (each container's requests, limits
+// cache: the tolerations, which placement reads from the requested pod
+// templates instead, what the pod asks of its node (each container's requests, limits
 // and claims, the pod-level resources and the overhead), how each
-// container is configured (environment, command and arguments, probes,
+// container is configured (other environment variables, command and arguments, probes,
 // mounts, lifecycle hooks, security settings), the pod's volumes, and of
 // each container status the image and container ids, the stop signal and
 // the kubelet's reports of resources, mounts and user. A reader of a
@@ -35,17 +36,23 @@ func PodCacheTransform() toolscache.TransformFunc {
 	}
 }
 
-// trimCachedPod drops from pod the parts PodCacheTransform names. It is
-// idempotent: the cache may apply it to an object it already holds.
+// The cache may transform the same pod more than once.
 func trimCachedPod(pod *corev1.Pod) {
 	pod.Spec.Volumes = nil
 	pod.Spec.Overhead = nil
 	pod.Spec.Resources = nil
+	// Placement reads tolerations from the requested pod templates.
+	pod.Spec.Tolerations = nil
 	for i := range pod.Spec.InitContainers {
 		trimCachedContainer(&pod.Spec.InitContainers[i])
 	}
 	for i := range pod.Spec.Containers {
-		trimCachedContainer(&pod.Spec.Containers[i])
+		c := &pod.Spec.Containers[i]
+		env := c.Env
+		trimCachedContainer(c)
+		if pod.Labels[LabelManagedBy] == ManagedByOMENative {
+			c.Env = cachedGangEnv(env)
+		}
 	}
 	for i := range pod.Spec.EphemeralContainers {
 		trimCachedEphemeralContainer(&pod.Spec.EphemeralContainers[i].EphemeralContainerCommon)
@@ -59,6 +66,17 @@ func trimCachedPod(pod *corev1.Pod) {
 	for i := range pod.Status.EphemeralContainerStatuses {
 		trimCachedContainerStatus(&pod.Status.EphemeralContainerStatuses[i])
 	}
+}
+
+// A revision can omit the gang size. Keep the literal count on its pod
+// in a separate slice so the cache releases the rest of the environment.
+func cachedGangEnv(env []corev1.EnvVar) []corev1.EnvVar {
+	for _, variable := range env {
+		if variable.Name == InstancePodCountEnv {
+			return []corev1.EnvVar{{Name: InstancePodCountEnv, Value: variable.Value}}
+		}
+	}
+	return nil
 }
 
 func trimCachedContainer(c *corev1.Container) {

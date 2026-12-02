@@ -35,6 +35,7 @@ import (
 )
 
 func TestReconcile_NilISVCErrors(t *testing.T) {
+	t.Parallel()
 	_, err := Reconcile(context.Background(), ReconcileInputs{Client: testClient()})
 	if err == nil {
 		t.Errorf("nil ISVC: want error")
@@ -42,6 +43,7 @@ func TestReconcile_NilISVCErrors(t *testing.T) {
 }
 
 func TestReconcile_NilClientErrors(t *testing.T) {
+	t.Parallel()
 	_, err := Reconcile(context.Background(), ReconcileInputs{ISVC: testReconcilerISVC()})
 	if err == nil {
 		t.Errorf("nil Client: want error")
@@ -49,6 +51,7 @@ func TestReconcile_NilClientErrors(t *testing.T) {
 }
 
 func TestReconcile_NoOpForNonOMENativeISVC(t *testing.T) {
+	t.Parallel()
 	isvc := testReconcilerISVC()
 	// No engine/decoder OMENative annotation.
 	r, err := Reconcile(context.Background(), ReconcileInputs{
@@ -65,6 +68,7 @@ func TestReconcile_NoOpForNonOMENativeISVC(t *testing.T) {
 }
 
 func TestReconcile_UsesResolvedOMENativeMembership(t *testing.T) {
+	t.Parallel()
 	isvc := testReconcilerISVC()
 	isvc.Spec.Engine = &v1beta1.EngineSpec{}
 	c := testClient(buildPod(isvc, v1beta1.EngineComponent, "hash1", 0))
@@ -95,6 +99,7 @@ func TestReconcile_UsesResolvedOMENativeMembership(t *testing.T) {
 }
 
 func TestReconcile_EmitsPerRevisionServiceForOMENativeComponent(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	pods := []runtime.Object{
@@ -130,6 +135,7 @@ func TestReconcile_EmitsPerRevisionServiceForOMENativeComponent(t *testing.T) {
 }
 
 func TestReconcile_UsesObservedRunnerShapeForRevisionServices(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	stablePod := buildRunnerPod(isvc, v1beta1.EngineComponent, "stable", 0, v1beta1.RunnerNameDefault, "0")
@@ -208,6 +214,7 @@ func TestReconcile_UsesObservedRunnerShapeForRevisionServices(t *testing.T) {
 // A Component whose serving template declares no port gets no routing Service:
 // the reconcile still succeeds and the rest of the coordination pass runs.
 func TestReconcile_SkipsRoutingServiceWithoutRunnerPort(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	c := testClient(buildPod(isvc, v1beta1.EngineComponent, "hash1", 0))
@@ -230,6 +237,7 @@ func TestReconcile_SkipsRoutingServiceWithoutRunnerPort(t *testing.T) {
 }
 
 func TestReconcile_DataPlaneRunsWithoutCoordinationGroup(t *testing.T) {
+	t.Parallel()
 	// Updated contract: per-revision Services + Traffic[] are the
 	// data plane for HTTPRoute weighted-backendRef consumers.
 	// They emit for every OMENative-mode Component, with or without a
@@ -284,6 +292,7 @@ func steadyEngineStatus(isvc *v1beta1.InferenceService, hash string) {
 // when live and recorded revision sets agree. Traffic uses ready pods while GC
 // uses total pods, so set equality does not prove no orphan is collectible.
 func TestReconcile_GCsOrphanWhenRevisionSetLooksConverged(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	// Post-drain steady state: Traffic records only hash1, and only hash1 has
 	// pods — the two sets agree.
@@ -350,6 +359,7 @@ func perRevisionServiceFixture(isvc *v1beta1.InferenceService, component v1beta1
 // (converged). Gating ensure on convergence would leave the deleted
 // Service gone and the HTTPRoute routing to a dead backend.
 func TestReconcile_RecreatesDeletedServiceWhenConverged(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	steadyEngineStatus(isvc, "hash1")
 	pods := []runtime.Object{
@@ -399,6 +409,7 @@ func TestReconcile_RecreatesDeletedServiceWhenConverged(t *testing.T) {
 // the recorded Traffic set (here no Traffic is recorded yet but a live pod
 // exists), the full ensure path runs and creates the per-revision Service.
 func TestReconcile_EnsuresServicesWhenRevisionSetDiverges(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	// No recorded Traffic: recorded set is empty, live set is {hash1}; they
 	// diverge, so the ensure path must run and create the Service.
@@ -428,6 +439,7 @@ func TestReconcile_EnsuresServicesWhenRevisionSetDiverges(t *testing.T) {
 // Reader: a nil Reader must not be dereferenced. The full observe / ensure
 // path runs entirely off Client.
 func TestReconcile_ObservesPodsViaCachedClient(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	pods := []runtime.Object{
 		buildPod(isvc, v1beta1.EngineComponent, "hash1", 0),
@@ -452,6 +464,7 @@ func TestReconcile_ObservesPodsViaCachedClient(t *testing.T) {
 }
 
 func TestReconcile_WritesTrafficStatus(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	pods := []runtime.Object{
@@ -493,6 +506,7 @@ func TestReconcile_WritesTrafficStatus(t *testing.T) {
 // (UpdateRevision not yet observed from the IR Status) stranded the
 // stale value even after the rollout converged.
 func TestReconcile_DoesNotClobberCanaryTraffic(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	// Canary owns the engine; canary.Dispatch is the authoritative traffic
 	// producer for it (it sets the explicit step weight, decoupled from pod
@@ -547,6 +561,7 @@ func TestReconcile_DoesNotClobberCanaryTraffic(t *testing.T) {
 }
 
 func TestReconcile_TrafficLatestRevisionIdenticalShapeAcrossComponents(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	// Add decoder + router as OMENative-mode Components.
 	isvc.Spec.Decoder = &v1beta1.DecoderSpec{
@@ -631,6 +646,7 @@ func TestReconcile_TrafficLatestRevisionIdenticalShapeAcrossComponents(t *testin
 // TrafficDiffersMeaningfully must not treat the change as cosmetic and
 // skip the write.
 func TestReconcile_TrafficLatestRevisionFlipPersists(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	pod := buildPod(isvc, v1beta1.EngineComponent, "engineHash", 0)
 	engineIR := &v1beta1.InferenceReplica{
@@ -705,6 +721,7 @@ func TestReconcile_TrafficLatestRevisionFlipPersists(t *testing.T) {
 // to PreviousRolledoutRevision. A repeat observation of the SAME
 // converged revision must not shift Previous.
 func TestReconcile_PreviousRolledoutRecordedOnAdvance(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 
 	reconcileWith := func(hash string) {
@@ -712,7 +729,8 @@ func TestReconcile_PreviousRolledoutRecordedOnAdvance(t *testing.T) {
 		engineIR := &v1beta1.InferenceReplica{
 			ObjectMeta: metav1.ObjectMeta{Name: isvc.Name + "-engine", Namespace: isvc.Namespace},
 			Status: v1beta1.InferenceReplicaStatus{
-				UpdateRevision: isvc.Name + "-engine-" + hash,
+				UpdateRevision: isvc.Name + "-engine-" + hash, Replicas: 1, UpdatedReplicas: 1,
+				InstanceStatuses: servingInstances(isvc.Name, v1beta1.EngineComponent, hash),
 			},
 		}
 		c := testClient(endpointsListed(isvc, buildPod(isvc, v1beta1.EngineComponent, hash, 0), engineIR)...)
@@ -758,6 +776,7 @@ func TestReconcile_PreviousRolledoutRecordedOnAdvance(t *testing.T) {
 }
 
 func TestUpdateTrafficStatusRepairsRevisionMetadataWhenTrafficIsCurrent(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	traffic := BuildTrafficTargets(isvc.Name, v1beta1.EngineComponent, []RevisionWeight{
 		{RevisionHash: "current", Percent: 100, LatestRevision: true},
@@ -773,7 +792,8 @@ func TestUpdateTrafficStatusRepairsRevisionMetadataWhenTrafficIsCurrent(t *testi
 	engineIR := &v1beta1.InferenceReplica{
 		ObjectMeta: metav1.ObjectMeta{Name: isvc.Name + "-engine", Namespace: isvc.Namespace},
 		Status: v1beta1.InferenceReplicaStatus{
-			UpdateRevision: isvc.Name + "-engine-current",
+			UpdateRevision: isvc.Name + "-engine-current", Replicas: 1, UpdatedReplicas: 1,
+			InstanceStatuses: servingInstances(isvc.Name, v1beta1.EngineComponent, "current"),
 		},
 	}
 	c := testClient(engineIR)
@@ -824,6 +844,31 @@ func TestUpdateTrafficStatusRepairsRevisionMetadataWhenTrafficIsCurrent(t *testi
 	}
 }
 
+func TestRoundedTrafficShareKeepsBothServingVersionsInTheRolloutCheck(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	engineIR := &v1beta1.InferenceReplica{
+		ObjectMeta: metav1.ObjectMeta{Name: isvc.Name + "-engine", Namespace: isvc.Namespace},
+		Status: v1beta1.InferenceReplicaStatus{
+			UpdateRevision: isvc.Name + "-engine-v2", Replicas: 200, UpdatedReplicas: 200,
+		},
+	}
+	for i := range int(engineIR.Status.Replicas) {
+		engineIR.Status.InstanceStatuses = append(engineIR.Status.InstanceStatuses, settledRow(isvc.Name, v1beta1.EngineComponent, i, "v2"))
+	}
+	counts := map[v1beta1.ComponentType]map[string]int32{v1beta1.EngineComponent: {"v1": 1, "v2": 200}}
+	if err := updateTrafficStatus(context.Background(), testClient(engineIR), isvc, []v1beta1.ComponentType{v1beta1.EngineComponent}, counts, 0); err != nil {
+		t.Fatal(err)
+	}
+	cs := isvc.Status.Components[v1beta1.EngineComponent]
+	if len(cs.Traffic) != 1 || cs.Traffic[0].Percent != 100 || !cs.Traffic[0].LatestRevision {
+		t.Fatalf("the version 2 traffic share should round to 100%%, got %+v", cs.Traffic)
+	}
+	if cs.LatestRolledoutRevision != "" {
+		t.Fatalf("both versions still serve, but the pass recorded %q", cs.LatestRolledoutRevision)
+	}
+}
+
 // singleEngineGroup returns a minimal RolloutSpec that opts the engine
 // Component into a rollout group. (v1's Independent policy is gone in v2;
 // a lone single-Component blueGreen group is the minimal opt-in that
@@ -840,6 +885,7 @@ func singleEngineGroup() *v1beta1.RolloutSpec {
 }
 
 func TestReconcile_WritesGroupStatus(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = &v1beta1.RolloutSpec{
 		Groups: []v1beta1.RolloutGroup{
@@ -874,6 +920,7 @@ func TestReconcile_WritesGroupStatus(t *testing.T) {
 // shows them: 8 prefill and 4 decode recorded, the specs now asking for 7
 // and 3.
 func TestReconcile_RatioReferenceFollowsAScaleMidRoll(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Decoder = &v1beta1.DecoderSpec{
 		ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
@@ -939,6 +986,7 @@ func TestReconcile_RatioReferenceFollowsAScaleMidRoll(t *testing.T) {
 }
 
 func TestReconcile_InvalidGroupShapeErrors(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	// A rollingUpdate group with maxSurge=0 AND maxUnavailable=0 is shape-invalid:
 	// no surge headroom and no drain headroom, so the roll can never make
@@ -971,6 +1019,7 @@ func TestReconcile_InvalidGroupShapeErrors(t *testing.T) {
 }
 
 func TestReconcile_ClearsStaleCoordinationStatusWhenGroupsGone(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	// Pre-seed status as if a prior blueGreen rollout ran and is mid-flight.
 	isvc.Status.RolloutCoordination = &v1beta1.RolloutCoordinationStatus{
@@ -1110,6 +1159,7 @@ func (c *listCountingClient) List(ctx context.Context, list client.ObjectList, o
 }
 
 func TestReconcile_ConsiderCoordinationGroupEventFiresForMultiOMENativeWithoutCoord(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Decoder = &v1beta1.DecoderSpec{
 		ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
@@ -1141,6 +1191,7 @@ func TestReconcile_ConsiderCoordinationGroupEventFiresForMultiOMENativeWithoutCo
 }
 
 func TestReconcile_ConsiderCoordinationGroupEventNotFiredForSingleComponent(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC() // engine only
 	rec := record.NewFakeRecorder(10)
 	c := testClient()
@@ -1160,6 +1211,7 @@ func TestReconcile_ConsiderCoordinationGroupEventNotFiredForSingleComponent(t *t
 }
 
 func TestReconcile_ConsiderCoordinationGroupEventNotFiredWhenGroupDeclared(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Decoder = &v1beta1.DecoderSpec{
 		ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
@@ -1192,6 +1244,7 @@ func TestReconcile_ConsiderCoordinationGroupEventNotFiredWhenGroupDeclared(t *te
 }
 
 func TestReconcile_ConsiderCoordinationGroupEventFiresOnceAcrossReconciles(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Decoder = &v1beta1.DecoderSpec{
 		ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
@@ -1239,6 +1292,7 @@ func TestReconcile_ConsiderCoordinationGroupEventFiresOnceAcrossReconciles(t *te
 // --- buildComponentObservation per-Instance failure rollup ---
 
 func TestBuildComponentObservation_NoStatusReturnsZero(t *testing.T) {
+	t.Parallel()
 	// No IR status available (nil summary) — observation must
 	// report zero values, NOT Failed (otherwise a brand-new ISVC would
 	// flip the group to Failed).
@@ -1252,6 +1306,7 @@ func TestBuildComponentObservation_NoStatusReturnsZero(t *testing.T) {
 }
 
 func TestBuildComponentObservation_NoFailedInstancesIsNotFailed(t *testing.T) {
+	t.Parallel()
 	// All Instances Ready/Updating/etc., none Failed — observation
 	// reports Failed=false. Pins that the rollup only fires on the
 	// explicit Failed phase, not on transient states.
@@ -1268,6 +1323,7 @@ func TestBuildComponentObservation_NoFailedInstancesIsNotFailed(t *testing.T) {
 }
 
 func TestBuildComponentObservation_AnyFailedInstanceMarksComponentFailed(t *testing.T) {
+	t.Parallel()
 	// One Instance in Phase=Failed — the rollup must mark the
 	// Component Failed so the BlueGreen / Sequential / RollingUpdate
 	// state machines transition the group to Failed.
@@ -1290,6 +1346,7 @@ func TestBuildComponentObservation_AnyFailedInstanceMarksComponentFailed(t *test
 }
 
 func TestBuildComponentObservation_MultipleFailedInstancesListedInMessage(t *testing.T) {
+	t.Parallel()
 	// Two Instances in Phase=Failed — message names both.
 	summary := &v1beta1.InferenceReplicaStatus{
 		InstanceStatuses: []v1beta1.OMENativeInstanceStatus{
@@ -1308,6 +1365,7 @@ func TestBuildComponentObservation_MultipleFailedInstancesListedInMessage(t *tes
 }
 
 func TestBuildComponentObservation_IRSourceMatchesLegacyCopy(t *testing.T) {
+	t.Parallel()
 	// buildComponentObservation must produce identical
 	// ComponentObservation values whether sourced from IR status or
 	// the equivalent per-Component ISVC copy — the two representations
@@ -1334,6 +1392,7 @@ func TestBuildComponentObservation_IRSourceMatchesLegacyCopy(t *testing.T) {
 }
 
 func TestBuildComponentObservation_AtDesiredShapeWithStaticPartition(t *testing.T) {
+	t.Parallel()
 	// Replicas=8, partition=2: 6 instances Ready on the target (update)
 	// revision + 2 held instances Ready on the prior revision is the
 	// desired staged shape. buildComponentObservation reports Partition=2
@@ -1380,6 +1439,7 @@ func TestBuildComponentObservation_AtDesiredShapeWithStaticPartition(t *testing.
 }
 
 func TestBuildGroupObservation_PartitionFromProjectedIRSpec(t *testing.T) {
+	t.Parallel()
 	// The effective partition comes from the projected IR spec (the
 	// merged ISVC↔runtime lifecycle). The raw ISVC here carries no
 	// lifecycle at all — modeling a partition inherited from the
@@ -1435,6 +1495,7 @@ func TestBuildGroupObservation_PartitionFromProjectedIRSpec(t *testing.T) {
 }
 
 func TestBuildComponentObservation_FailedPropagatesThroughBlueGreen(t *testing.T) {
+	t.Parallel()
 	// End-to-end: a Failed Instance flows through buildComponentObservation
 	// into the BlueGreen state machine, which returns Phase=Failed for
 	// the group. The cluster-level suite pins the same path end to end.
@@ -1481,6 +1542,7 @@ func TestBuildComponentObservation_FailedPropagatesThroughBlueGreen(t *testing.T
 // fires once for the back-off and not again until the set is unready past
 // the grace. The rows are the workload layer's own readings of the set.
 func TestGroupPhase_ParkedAttemptRestartingInsideTheGraceDoesNotReenterFailed(t *testing.T) {
+	t.Parallel()
 	const grace = 90 * time.Second
 	now := time.Now()
 	const attemptRevision = "llama-engine-newhash"
@@ -1592,6 +1654,7 @@ func TestGroupPhase_ParkedAttemptRestartingInsideTheGraceDoesNotReenterFailed(t 
 }
 
 func TestCollectFailedInstanceIndices_PreservesOrder(t *testing.T) {
+	t.Parallel()
 	out := collectFailedInstanceIndices([]v1beta1.OMENativeInstanceStatus{
 		{Index: 0, Phase: v1beta1.OMENativeInstanceReady},
 		{Index: 2, Phase: v1beta1.OMENativeInstanceFailed},
@@ -1610,6 +1673,7 @@ func TestCollectFailedInstanceIndices_PreservesOrder(t *testing.T) {
 }
 
 func TestCollectFailedInstanceIndices_EmptyOnNoFailures(t *testing.T) {
+	t.Parallel()
 	out := collectFailedInstanceIndices([]v1beta1.OMENativeInstanceStatus{
 		{Index: 0, Phase: v1beta1.OMENativeInstanceReady},
 	})
@@ -1675,6 +1739,7 @@ func ratioReferenceOf(t *testing.T, isvc *v1beta1.InferenceService, g ResolvedGr
 // recording a zero-clamped {1, 1} that would wedge every later band
 // decision.
 func TestBuildRatioState_DefersSnapshotUntilEveryReplicaExists(t *testing.T) {
+	t.Parallel()
 	g := ratioGroup(v1beta1.EngineComponent, v1beta1.DecoderComponent)
 	empty := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "isvc", Namespace: "default"}}
 	if got := ratioReferenceOf(t, empty, g); len(got) != 0 {
@@ -1696,6 +1761,7 @@ func TestBuildRatioState_DefersSnapshotUntilEveryReplicaExists(t *testing.T) {
 // replica; otherwise the first member would be measured against a peer
 // with no count.
 func TestBuildRatioState_OneReplicaMissingDefersSnapshot(t *testing.T) {
+	t.Parallel()
 	g := ratioGroup(v1beta1.EngineComponent, v1beta1.DecoderComponent)
 	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "isvc", Namespace: "default"}}
 	if got := ratioReferenceOf(t, isvc, g, replicaWithCounts(v1beta1.EngineComponent, 4, 4)); len(got) != 0 {
@@ -1713,6 +1779,7 @@ func TestBuildRatioState_OneReplicaMissingDefersSnapshot(t *testing.T) {
 // below it (a replica mid-repair), since the rows are not the operator's
 // intent.
 func TestBuildRatioState_ReferenceFollowsTheSpec(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	g := ratioGroup(eng, dec)
 
@@ -1749,6 +1816,7 @@ func ratioMembershipISVC(extra map[v1beta1.ComponentType]int32) *v1beta1.Inferen
 // reference was recorded gains an entry from its spec, and the recorded
 // members keep the counts their specs ask for, whatever their rows show.
 func TestBuildRatioState_LateMemberGainsAnchor(t *testing.T) {
+	t.Parallel()
 	g := ratioGroup(v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent)
 	// The engine's rows drifted to 2 since the reference was taken; its
 	// spec still asks for 4, and the spec is what the reference reads.
@@ -1771,6 +1839,7 @@ func TestBuildRatioState_LateMemberGainsAnchor(t *testing.T) {
 // whose replica does not exist yet is not anchored on this pass, and the
 // recorded entries are carried unchanged until it is.
 func TestBuildRatioState_LateMemberWithoutAReplicaDeferred(t *testing.T) {
+	t.Parallel()
 	g := ratioGroup(v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent)
 	got := ratioReferenceOf(t, ratioMembershipISVC(nil), g,
 		replicaWithCounts(v1beta1.EngineComponent, 4, 4),
@@ -1786,6 +1855,7 @@ func TestBuildRatioState_LateMemberWithoutAReplicaDeferred(t *testing.T) {
 // TestBuildRatioState_RemovedMemberAnchorDropped: an entry for a Component
 // no longer in the group is dropped; the remaining entries stay.
 func TestBuildRatioState_RemovedMemberAnchorDropped(t *testing.T) {
+	t.Parallel()
 	g := ratioGroup(v1beta1.EngineComponent, v1beta1.DecoderComponent)
 	got := ratioReferenceOf(t, ratioMembershipISVC(map[v1beta1.ComponentType]int32{v1beta1.RouterComponent: 3}), g,
 		replicaWithCounts(v1beta1.EngineComponent, 4, 4),
@@ -1802,6 +1872,7 @@ func TestBuildRatioState_RemovedMemberAnchorDropped(t *testing.T) {
 // recorded entry belongs to removed members, the current membership is
 // anchored from its specs.
 func TestBuildRatioState_AllAnchorsStaleFallsBackToSnapshot(t *testing.T) {
+	t.Parallel()
 	g := ratioGroup(v1beta1.EngineComponent, v1beta1.DecoderComponent)
 	got := ratioReferenceOf(t, recordedReferenceISVC(map[v1beta1.ComponentType]int32{v1beta1.RouterComponent: 3}), g,
 		replicaWithCounts(v1beta1.EngineComponent, 4, 4),
@@ -1818,6 +1889,7 @@ func TestBuildRatioState_AllAnchorsStaleFallsBackToSnapshot(t *testing.T) {
 // capacity gate relies on: only Running, non-deleting pods reporting
 // PodReady=True count as serving.
 func TestPodReadyAndServing(t *testing.T) {
+	t.Parallel()
 	condTrue, condFalse := corev1.ConditionTrue, corev1.ConditionFalse
 	mk := func(phase corev1.PodPhase, cond *corev1.ConditionStatus, deleting bool) *corev1.Pod {
 		p := &corev1.Pod{}
@@ -1862,6 +1934,7 @@ func TestPodReadyAndServing(t *testing.T) {
 // canary capacity gate consumes the ready map, so it never shifts traffic / cuts
 // over before the new revision is actually serving.
 func TestObservePerRevisionPods_TotalVsReady(t *testing.T) {
+	t.Parallel()
 	isvc := testReconcilerISVC()
 	const stable, canary = "stablehash", "canaryhash"
 	objs := []runtime.Object{
@@ -1887,6 +1960,7 @@ func TestObservePerRevisionPods_TotalVsReady(t *testing.T) {
 }
 
 func TestObservePerRevisionPods_DetectsRoutingSelectorPerRevision(t *testing.T) {
+	t.Parallel()
 	isvc := testReconcilerISVC()
 	objs := []runtime.Object{
 		buildRunnerPod(isvc, v1beta1.EngineComponent, "default", 0, v1beta1.RunnerNameDefault, "0"),
@@ -1932,6 +2006,7 @@ func TestObservePerRevisionPods_DetectsRoutingSelectorPerRevision(t *testing.T) 
 // fallback; this guards that the index path stays bucket-for-bucket identical to
 // the old raw label List.
 func TestObservePerRevisionPods_IndexParityWithLabelPath(t *testing.T) {
+	t.Parallel()
 	isvc := testReconcilerISVC()
 	const stable, canary = "stablehash", "canaryhash"
 	objs := []runtime.Object{
@@ -2003,6 +2078,7 @@ func (c *failingIRClient) Get(ctx context.Context, key client.ObjectKey, obj cli
 // pass), not degrade to a zero-valued observation that fakes an Idle
 // group and rewrites traffic with a fabricated latest hash.
 func TestReconcile_IRReadErrorFailsReconcile(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	pods := []runtime.Object{buildPod(isvc, v1beta1.EngineComponent, "hash1", 0)}
@@ -2024,6 +2100,7 @@ func TestReconcile_IRReadErrorFailsReconcile(t *testing.T) {
 // its per-revision Service has zero endpoints. Its Service must still be
 // ensured (total map) so it is routable the moment the pod flips Ready.
 func TestReconcile_TrafficWeighsOnlyReadyPods(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	pods := []runtime.Object{
 		buildPod(isvc, v1beta1.EngineComponent, "hash1", 0),
@@ -2056,6 +2133,7 @@ func TestReconcile_TrafficWeighsOnlyReadyPods(t *testing.T) {
 // behind; surviving groups keep their LastTransitionTime when the phase
 // didn't change.
 func TestMergeAndPersistGroupStatuses_PrunesRemovedGroups(t *testing.T) {
+	t.Parallel()
 	then := metav1.NewTime(time.Now().Add(-time.Hour))
 	isvc := &v1beta1.InferenceService{
 		Status: v1beta1.InferenceServiceStatus{
@@ -2084,6 +2162,7 @@ func TestMergeAndPersistGroupStatuses_PrunesRemovedGroups(t *testing.T) {
 // group must not re-emit GroupCompleted every reconcile (that burns the
 // per-object EventCorrelator budget and can suppress real Warnings).
 func TestEmitPhaseEvents_OnlyOnTransition(t *testing.T) {
+	t.Parallel()
 	isvc := testReconcilerISVC()
 	g := ResolvedGroup{Name: "0"}
 	idle := GroupTransition{Phase: v1beta1.CoordinationPhaseIdle, Message: "settled"}
@@ -2118,6 +2197,7 @@ func TestEmitPhaseEvents_OnlyOnTransition(t *testing.T) {
 // advances, so the Awaiting event is guarded on the composite
 // transition, not the base one.
 func TestEmitPhaseEvents_AwaitingGatedOnCompositeTransition(t *testing.T) {
+	t.Parallel()
 	isvc := testReconcilerISVC()
 	g := ResolvedGroup{Name: "0"}
 	tr := GroupTransition{
@@ -2143,6 +2223,7 @@ func TestEmitPhaseEvents_AwaitingGatedOnCompositeTransition(t *testing.T) {
 // point twice over a settled single-revision group: neither pass may
 // emit a group phase event.
 func TestReconcile_SteadyStateEmitsNoGroupEvents(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	pods := []runtime.Object{buildPod(isvc, v1beta1.EngineComponent, "hash1", 0)}
@@ -2169,6 +2250,7 @@ func TestReconcile_SteadyStateEmitsNoGroupEvents(t *testing.T) {
 // the pods whose per-revision peer endpoint names them. A genuinely stale
 // revision (no pods, not the target) is still swept in the same pass.
 func TestReconcile_GCRetainsTargetRevisionServicesWithoutPods(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	steadyEngineStatus(isvc, "hash1")
 	engineIR := &v1beta1.InferenceReplica{
@@ -2215,6 +2297,7 @@ func TestReconcile_GCRetainsTargetRevisionServicesWithoutPods(t *testing.T) {
 // the run continues on the pinned plan, and two writers on one traffic field
 // is the hazard this guards.
 func TestReconcile_PinnedCanaryGroupKeepsOwnership(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	group := v1beta1.RolloutGroup{
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
@@ -2266,6 +2349,7 @@ func TestReconcile_PinnedCanaryGroupKeepsOwnership(t *testing.T) {
 // coordination writes neither's traffic, whatever the pod proportions say, so
 // the step weight the canary engine published on the secondary stands.
 func TestReconcile_LeavesCanarySecondaryTrafficToTheCanaryEngine(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
@@ -2336,6 +2420,7 @@ func buildGangPods(isvc *v1beta1.InferenceService, component v1beta1.ComponentTy
 // for it enqueues, so the traffic surface must follow the controller's own
 // rotation decision rather than wait for the kubelet.
 func TestReconcile_TrafficDropsRevisionHeldOutOfRotation(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Decoder = &v1beta1.DecoderSpec{
 		ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
@@ -2392,6 +2477,7 @@ func TestReconcile_TrafficDropsRevisionHeldOutOfRotation(t *testing.T) {
 // beside them stays on the service name; the service owns every role's
 // Services.
 func TestReconcile_ReferencedRoleKeysPerRevisionObjectsOnTheReplicaPrefix(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Router = &v1beta1.RouterSpec{}
 	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}}
@@ -2409,7 +2495,14 @@ func TestReconcile_ReferencedRoleKeysPerRevisionObjectsOnTheReplicaPrefix(t *tes
 		},
 		Spec: corev1.ServiceSpec{Selector: perRevisionServiceSelector("pool-d", v1beta1.DecoderComponent, "old")},
 	}
-	c := testClient(endpointsListed(isvc, referencedPod("pool-a", v1beta1.EngineComponent), referencedPod("pool-d", v1beta1.DecoderComponent), buildPod(isvc, v1beta1.RouterComponent, "hash1", 0), stale)...)
+	decoderIR := &v1beta1.InferenceReplica{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-d", Namespace: isvc.Namespace},
+		Status: v1beta1.InferenceReplicaStatus{
+			UpdateRevision: "pool-d-decoder-hash1", Replicas: 1, UpdatedReplicas: 1,
+			InstanceStatuses: servingInstances("pool-d", v1beta1.DecoderComponent, "hash1"),
+		},
+	}
+	c := testClient(endpointsListed(isvc, referencedPod("pool-a", v1beta1.EngineComponent), referencedPod("pool-d", v1beta1.DecoderComponent), buildPod(isvc, v1beta1.RouterComponent, "hash1", 0), decoderIR, stale)...)
 	if _, err := Reconcile(context.Background(), ReconcileInputs{
 		ISVC: isvc, Client: c, Reader: c, Now: time.Now(),
 		ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent),
@@ -2477,6 +2570,7 @@ func groupPhaseOf(isvc *v1beta1.InferenceService) v1beta1.CoordinationPhase {
 // rolling and not failed, on the pass that first misses it; the pass before
 // wrote the phase its own read computed.
 func TestReconcile_MissingReplicaReadsIdleOnTheNextPass(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
@@ -2508,6 +2602,7 @@ func TestReconcile_MissingReplicaReadsIdleOnTheNextPass(t *testing.T) {
 // the pod list only feeds the total. A replica whose counters trail the pods
 // the pass lists reads the phase the counters say for that pass.
 func TestBuildComponentObservation_CountersTrailingThePodsReadTheCounters(t *testing.T) {
+	t.Parallel()
 	const prior, target = "svc-engine-aaaa", "svc-engine-bbbb"
 	summary := &v1beta1.InferenceReplicaStatus{
 		Replicas: 2, ReadyReplicas: 2, ServingReplicas: 2,
@@ -2540,6 +2635,7 @@ func TestBuildComponentObservation_CountersTrailingThePodsReadTheCounters(t *tes
 // A copy of the service with no anchor snapshots one from the desired counts
 // the pass sees, whatever anchor the live object carries.
 func TestBuildRatioState_CopyWithoutAnchorSnapshotsTodaysReplicas(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
@@ -2591,6 +2687,7 @@ func seededGroupEntry(isvc *v1beta1.InferenceService, then time.Time) {
 // fails the pass and leaves the group entry as the previous pass wrote it,
 // whatever phase the members would compute.
 func TestReconcile_ServiceWriteFailureLeavesTheGroupEntry(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	then := time.Now().Add(-time.Hour)
@@ -2613,6 +2710,7 @@ func TestReconcile_ServiceWriteFailureLeavesTheGroupEntry(t *testing.T) {
 // is terminating ends the pass cleanly without evaluating the group: the
 // entry stays as the previous pass wrote it and no error is returned.
 func TestReconcile_NamespaceTerminatingStopsBeforeTheGroup(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	then := time.Now().Add(-time.Hour)
@@ -2635,6 +2733,7 @@ func TestReconcile_NamespaceTerminatingStopsBeforeTheGroup(t *testing.T) {
 // Both accepted values of the pause annotation read as the global pause, so
 // a change between them is invisible to the group.
 func TestBuildGroupObservation_EitherPauseValueReadsPaused(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
 	for _, value := range []string{"true", constants.PausedRolloutFreezeValue} {
 		isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{
@@ -2659,6 +2758,7 @@ func TestBuildGroupObservation_EitherPauseValueReadsPaused(t *testing.T) {
 // passes only, and every phase written is the one the facts before the pass
 // compute.
 func TestReconcile_EachPassWritesThePhaseItsOwnReadComputed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
@@ -2772,6 +2872,7 @@ func recordingServiceClient(created *[]string, objs ...runtime.Object) client.Cl
 // waiting for the next pass. The pass is repeated because a pass that picked
 // the order at random would still produce the sorted one about half the time.
 func TestReconcile_PerRevisionServicesAreWrittenInSortedRevisionOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const passes = 32
 	want := strings.Join([]string{
@@ -2805,6 +2906,7 @@ func TestReconcile_PerRevisionServicesAreWrittenInSortedRevisionOrder(t *testing
 // SortedRevisionHashes returns the revision hashes of a per-revision pod-count
 // map in ascending order, and nothing for an empty map.
 func TestSortedRevisionHashes(t *testing.T) {
+	t.Parallel()
 	if got := SortedRevisionHashes(map[string]int32{"cccc": 1, "aaaa": 3, "bbbb": 0}); !reflect.DeepEqual(got, []string{"aaaa", "bbbb", "cccc"}) {
 		t.Fatalf("got %v want [aaaa bbbb cccc]", got)
 	}
@@ -2885,6 +2987,7 @@ func expectTrafficSplit(t *testing.T, step string, isvc *v1beta1.InferenceServic
 // gang with a worker out counts the rest: the count the Instance rows
 // publish.
 func TestObservePerRevisionPods_GangServesThroughItsLeader(t *testing.T) {
+	t.Parallel()
 	isvc := testReconcilerISVC()
 	eng := v1beta1.EngineComponent
 	objs := []runtime.Object{
@@ -2921,6 +3024,7 @@ func TestObservePerRevisionPods_GangServesThroughItsLeader(t *testing.T) {
 // pod on either revision there is nothing to move the share onto and the
 // split is left as it was.
 func TestReconcile_TrafficFollowsTheServingGangs(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	eng := v1beta1.EngineComponent
 	engineIR := &v1beta1.InferenceReplica{
@@ -2965,6 +3069,7 @@ func TestReconcile_TrafficFollowsTheServingGangs(t *testing.T) {
 // Component running one revision keeps its whole share on that revision
 // while its gang's leader is out; no other revision could carry it.
 func TestReconcile_TrafficStaysOnTheOnlyRevisionWhileItsGangIsDark(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	eng := v1beta1.EngineComponent
 	leader := gangMemberPod(isvc, eng, "only", 0, v1beta1.RunnerNameLeader, true)
@@ -2993,6 +3098,7 @@ func TestReconcile_TrafficStaysOnTheOnlyRevisionWhileItsGangIsDark(t *testing.T)
 // namespace is terminating ends it cleanly. Each case seeds the entry at
 // one phase and reads the entry back after the pass.
 func TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase(t *testing.T) {
+	t.Parallel()
 	then := metav1.NewTime(time.Now().Add(-time.Hour))
 	entry := func(phase v1beta1.CoordinationPhase) v1beta1.RolloutCoordinationGroupStatus {
 		return v1beta1.RolloutCoordinationGroupStatus{
@@ -3069,6 +3175,7 @@ func TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase(t *testing.T
 // case seeds the entry at one phase, switches the spec to a canary-only
 // group, and reads the status back.
 func TestReconcile_ARemovedGroupIsPrunedFromEveryPhase(t *testing.T) {
+	t.Parallel()
 	then := metav1.NewTime(time.Now().Add(-time.Hour))
 	entry := func(phase v1beta1.CoordinationPhase) v1beta1.RolloutCoordinationGroupStatus {
 		return v1beta1.RolloutCoordinationGroupStatus{
@@ -3218,6 +3325,7 @@ func sequentialChainPass(ctx context.Context, t *testing.T, isvc *v1beta1.Infere
 // t+3m; the group keeps Awaiting the engine until t+5m and reads the engine's
 // own phase from then on.
 func TestReconcile_TheWaitAfterAMemberRunsFromItsFinishThroughAReadinessLoss(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	isvc := sequentialChainISVC(5 * time.Minute)
@@ -3246,6 +3354,7 @@ func TestReconcile_TheWaitAfterAMemberRunsFromItsFinishThroughAReadinessLoss(t *
 // back at t+6m; at t+5m1s the group still awaits the engine, naming the
 // decoder's readiness, and at t+6m the engine's own phase shows at once.
 func TestReconcile_TheNextMemberStartsOnRecoveryWhenTheWaitElapsedDuringTheLoss(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	isvc := sequentialChainISVC(5 * time.Minute)
@@ -3268,6 +3377,7 @@ func TestReconcile_TheNextMemberStartsOnRecoveryWhenTheWaitElapsedDuringTheLoss(
 // for a pass and then a Ready condition that turned True on the new object,
 // and neither releases the engine early nor delays it past t+5m.
 func TestReconcile_TheWaitAfterAMemberRunsOnWhenItsReplicaIsRecreated(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	isvc := sequentialChainISVC(5 * time.Minute)
@@ -3311,6 +3421,7 @@ func TestReconcile_TheWaitAfterAMemberRunsOnWhenItsReplicaIsRecreated(t *testing
 // Failed with the rows' own summary. The replicas' own holds carry the Held
 // reading, and a release of the record changes nothing the phase reads.
 func TestGroupPhase_AHeldMemberKeepsThePhaseItsRowsCompute(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	engine, decoder := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	const v1, v2 = "llama-engine-v1", "llama-engine-v2"

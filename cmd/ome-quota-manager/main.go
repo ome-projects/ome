@@ -106,6 +106,9 @@ type options struct {
 	// the cluster, not the budget.
 	enrolledNamespaces string
 	fieldManager       string
+	// admissionChecks are the Kueue AdmissionChecks every rendered
+	// ClusterQueue lists, one per use of the flag.
+	admissionChecks admissionCheckFlag
 	// enableWebhook serves the admission validator. It is separable from the
 	// controller because the two fail differently: a webhook outage with
 	// failurePolicy=Fail blocks writes, so an operator debugging a wedged
@@ -229,6 +232,12 @@ func main() {
 			"can share one namespace, so where workloads run is a property of the install. Empty "+
 			"disables materialization — a ClusterQueue selecting nothing admits nothing and says so "+
 			"nowhere. Workload mode only. Changing it needs a restart.")
+	flag.Var(&opts.admissionChecks, "cluster-queue-admission-check",
+		"A Kueue AdmissionCheck every rendered ClusterQueue lists, so Kueue admits a workload on "+
+			"the queue only once the check answers Ready. Repeat the flag for each check, at most 8. "+
+			"\"name\" runs the check for every workload on the queue; \"name=flavorA,flavorB\" only "+
+			"for workloads assigned one of those ResourceFlavors. Unset, ClusterQueues list no check. "+
+			"Takes effect only with materialization on.")
 	flag.StringVar(&opts.fieldManager, "field-manager", opts.fieldManager,
 		"Field manager that owns the Kueue objects this process applies, and the value of the "+
 			"managed-by label it selects them by. Two managers pointed at one cluster must not share "+
@@ -410,6 +419,7 @@ func main() {
 			FieldManager:       opts.fieldManager,
 			CoverResources:     cover,
 			EnrolledNamespaces: splitAndTrim(opts.enrolledNamespaces),
+			AdmissionChecks:    opts.admissionChecks,
 		}
 		if err := backendOpts.Validate(); err != nil {
 			setupLog.Error(err, "invalid materialization configuration")
@@ -426,7 +436,8 @@ func main() {
 			setupLog.Info("Materializing the quota tree into Kueue",
 				"fieldManager", backendOpts.FieldManager,
 				"coverResources", opts.coverResources,
-				"enrolledNamespaces", backendOpts.EnrolledNamespaces)
+				"enrolledNamespaces", backendOpts.EnrolledNamespaces,
+				"admissionChecks", opts.admissionChecks.String())
 		}
 	}
 	var setupOpts []acceleratorquota.Option
@@ -606,4 +617,40 @@ func splitAndTrim(csv string) []string {
 		}
 	}
 	return out
+}
+
+// admissionCheckFlag collects each use of --cluster-queue-admission-check: a
+// bare name runs the check on every flavor, and name=flavorA,flavorB only on
+// those flavors.
+type admissionCheckFlag []kueuebackend.AdmissionCheckRule
+
+func (f *admissionCheckFlag) String() string {
+	if f == nil {
+		return ""
+	}
+	parts := make([]string, 0, len(*f))
+	for _, r := range *f {
+		if len(r.OnFlavors) == 0 {
+			parts = append(parts, r.Name)
+			continue
+		}
+		parts = append(parts, r.Name+"="+strings.Join(r.OnFlavors, ","))
+	}
+	return strings.Join(parts, ";")
+}
+
+func (f *admissionCheckFlag) Set(value string) error {
+	name, flavors, scoped := strings.Cut(value, "=")
+	rule := kueuebackend.AdmissionCheckRule{Name: strings.TrimSpace(name)}
+	if rule.Name == "" {
+		return fmt.Errorf("admission check %q names no check", value)
+	}
+	if scoped {
+		rule.OnFlavors = splitAndTrim(flavors)
+		if len(rule.OnFlavors) == 0 {
+			return fmt.Errorf("admission check %q lists no flavor; drop the = to run it on every flavor", value)
+		}
+	}
+	*f = append(*f, rule)
+	return nil
 }

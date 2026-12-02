@@ -2,10 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -14,7 +21,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/wait"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -73,10 +79,16 @@ func TestControlPlaneRefusesHeldSplitPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 2 {
-		t.Fatalf("want the two services probed, got %+v", results)
+	if len(results) != len(splitMembers)+2 {
+		t.Fatalf("want registrations and two services probed, got %+v", results)
 	}
 	for _, result := range results {
+		if strings.HasPrefix(result.File, "WorkloadCluster/") {
+			if !result.Passed || !result.Unchanged || len(result.HookCalls) != 0 {
+				t.Fatalf("unexpected registration schema result: %+v", result)
+			}
+			continue
+		}
 		held := strings.HasSuffix(result.File, "/held")
 		if result.Passed == held || len(result.HookCalls) != 1 || result.HookCalls[0].Path != splitPlanValidatorPath {
 			t.Fatalf("unexpected admission result: %+v", result)
@@ -139,13 +151,38 @@ func startSplitPlanServer(t *testing.T, env *envtest.Environment) (client.Client
 	})
 }
 
+func TestWebhookKeepsItsPortDuringSetup(t *testing.T) {
+	env := newEnvironment(os.Getenv("KUBEBUILDER_ASSETS"), "127.0.0.1", time.Minute)
+	var listenErr error
+	startTestWebhookServer(t, env, func(client.Client, *runtime.Scheme) map[string]admission.Handler {
+		options := env.WebhookInstallOptions
+		address := net.JoinHostPort(options.LocalServingHost, strconv.Itoa(options.LocalServingPort))
+		listener, err := net.Listen("tcp", address)
+		if err == nil {
+			_ = listener.Close()
+		}
+		listenErr = err
+		return nil
+	})
+	if !errors.Is(listenErr, syscall.EADDRINUSE) {
+		t.Fatalf("a second listener on the webhook port got %v, want address already in use", listenErr)
+	}
+}
+
 func startTestWebhookServer(t *testing.T, env *envtest.Environment, handlers func(client.Client, *runtime.Scheme) map[string]admission.Handler) (client.Client, *trace) {
 	t.Helper()
+	t.Cleanup(func() { _ = env.Stop() })
+	mux := http.NewServeMux()
+	server := httptest.NewUnstartedServer(mux)
+	t.Cleanup(server.Close)
+	// Keep the listener open while envtest gives the API server the webhook address.
+	address := server.Listener.Addr().(*net.TCPAddr)
+	options := &env.WebhookInstallOptions
+	options.LocalServingHost, options.LocalServingPort = address.IP.String(), address.Port
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -159,25 +196,23 @@ func startTestWebhookServer(t *testing.T, env *envtest.Environment, handlers fun
 	}
 	seedShippedPresets(t, api)
 	calls := &trace{}
-	server := webhook.NewServer(webhook.Options{Host: env.WebhookInstallOptions.LocalServingHost,
-		Port: env.WebhookInstallOptions.LocalServingPort, CertDir: env.WebhookInstallOptions.LocalServingCertDir})
+	hooks := webhook.NewServer(webhook.Options{WebhookMux: mux})
 	for path, handler := range handlers(api, scheme) {
-		server.Register(path, &admission.Webhook{Handler: admission.HandlerFunc(func(ctx context.Context, req admission.Request) admission.Response {
+		hooks.Register(path, &admission.Webhook{Handler: admission.HandlerFunc(func(ctx context.Context, req admission.Request) admission.Response {
 			calls.Lock()
 			calls.calls = append(calls.calls, hookCall{Path: path, Operation: string(req.Operation), DryRun: req.DryRun != nil && *req.DryRun})
 			calls.Unlock()
 			return handler.Handle(ctx, req)
 		})})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	done := make(chan error, 1)
-	go func() { done <- server.Start(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
-	if err := wait.PollUntilContextTimeout(ctx, 10*time.Millisecond, time.Minute, true, func(context.Context) (bool, error) {
-		return server.StartedChecker()(nil) == nil, nil
-	}); err != nil {
+	dir := options.LocalServingCertDir
+	certificate, err := tls.LoadX509KeyPair(filepath.Join(dir, corev1.TLSCertKey), filepath.Join(dir, corev1.TLSPrivateKeyKey))
+	if err != nil {
 		t.Fatal(err)
 	}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+	server.EnableHTTP2 = true
+	server.StartTLS()
 	return api, calls
 }
 

@@ -1199,6 +1199,7 @@ var pdPlainWalks = map[string]string{
 // smaller count finishes first and the other walks on alone. A plan change
 // moves the recorded walks.
 func TestEvaluateUpdateGate_ReferenceShapesWalkTheirPlans(t *testing.T) {
+	t.Parallel()
 	for _, shape := range pdShapes {
 		for _, path := range pdPaths {
 			for _, setting := range pdSettings {
@@ -1229,6 +1230,7 @@ func TestEvaluateUpdateGate_ReferenceShapesWalkTheirPlans(t *testing.T) {
 // one fault at one moment, and fails where the engine contradicts its own
 // rule. OME_PD_WALK_HUNT=full fires every fault after every round.
 func TestEvaluateUpdateGate_ReferenceShapesWalkEveryPathUnderOneFault(t *testing.T) {
+	t.Parallel()
 	full := os.Getenv("OME_PD_WALK_HUNT") == "full"
 	for _, shape := range pdShapes {
 		for _, path := range pdPaths {

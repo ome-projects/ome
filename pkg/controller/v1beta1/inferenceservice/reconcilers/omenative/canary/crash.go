@@ -5,6 +5,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -56,11 +57,16 @@ func crashAnchor(isvc *v1beta1.InferenceService, cs *v1beta1.CanaryStatus, now t
 // workload reads as absent and recycles; neither pod's statuses are read.
 func crashedCanaryPod(component v1beta1.ComponentType, observed observedCanaryRevisions, pods []*corev1.Pod, since time.Time) *CanaryCrash {
 	for _, member := range canaryPodRows(observed, pods) {
-		anchor, ok := servingAnchor(member.row, member.pod, since)
+		var earlier *corev1.Pod
+		if observed.earlierPods != nil {
+			earlier = observed.earlierPods()[member.pod.UID]
+		}
+		live, cached := runnerReadings(member.pod, earlier)
+		anchor, ok := observed.servingAnchor(member.row, live, cached, since)
 		if !ok {
 			continue
 		}
-		if detail, looping := runnerCrashLooping(member.pod, member.row, anchor, since); looping {
+		if detail, looping := runnerCrashLooping(live, cached, member.row, anchor, since); looping {
 			return &CanaryCrash{Component: component, PodName: member.pod.Name, Detail: detail}
 		}
 	}
@@ -78,13 +84,25 @@ type canaryPodRow struct {
 // Instance row. A pod under deletion is stopped by the kubelet on its way
 // out, and a pod in a terminal phase is one the workload reads as absent and
 // recycles; both are a loss the capacity gate waits out, so neither is read.
+// Rows stored in index order are read by position; any other order falls
+// back to a map, so every pod meets the same row either way.
 func canaryPodRows(observed observedCanaryRevisions, pods []*corev1.Pod) []canaryPodRow {
 	if observed.targetHash == "" {
 		return nil
 	}
-	rows := make(map[int32]*v1beta1.OMENativeInstanceStatus, len(observed.rows))
+	ordered := true
 	for i := range observed.rows {
-		rows[observed.rows[i].Index] = &observed.rows[i]
+		if observed.rows[i].Index != int32(i) {
+			ordered = false
+			break
+		}
+	}
+	var byIndex map[int32]*v1beta1.OMENativeInstanceStatus
+	if !ordered {
+		byIndex = make(map[int32]*v1beta1.OMENativeInstanceStatus, len(observed.rows))
+		for i := range observed.rows {
+			byIndex[observed.rows[i].Index] = &observed.rows[i]
+		}
 	}
 	var members []canaryPodRow
 	for _, pod := range pods {
@@ -98,9 +116,24 @@ func canaryPodRows(observed observedCanaryRevisions, pods []*corev1.Pod) []canar
 		if !ok {
 			continue
 		}
-		members = append(members, canaryPodRow{pod: pod, row: rows[index]})
+		if members == nil && observed.targetPods > 0 {
+			members = make([]canaryPodRow, 0, observed.targetPods)
+		}
+		members = append(members, canaryPodRow{pod: pod, row: rowOf(observed.rows, byIndex, ordered, index)})
 	}
 	return members
+}
+
+// rowOf returns the last row with this index. When each row sits at its own
+// index, the position alone identifies it.
+func rowOf(rows []v1beta1.OMENativeInstanceStatus, byIndex map[int32]*v1beta1.OMENativeInstanceStatus, ordered bool, index int32) *v1beta1.OMENativeInstanceStatus {
+	if ordered {
+		if index < 0 || int(index) >= len(rows) {
+			return nil
+		}
+		return &rows[index]
+	}
+	return byIndex[index]
 }
 
 // latestCanaryRestart is the newest moment a canary pod of the member died
@@ -184,8 +217,77 @@ func laterOf(a, b time.Time) time.Time {
 	return a
 }
 
-// servingAnchor is the moment after which a death of pod's runner is a death
-// of a serving Instance: the later of the row's entry into Ready and since.
+// A pod's UID stays with it across container restarts. The last member to become Ready
+// gives a time when the whole gang could serve together.
+func (r observedCanaryRevisions) servingPodTimes(pods []*corev1.Pod, now time.Time) map[types.UID]time.Time {
+	times := make(map[types.UID]time.Time)
+	byIndex := query.BucketPodsByInstanceIdx(pods)
+	target := query.RevisionFromHash(r.targetHash)
+	// Pods can serve while the replica's minimum availability time is still running.
+	r.minReadySeconds = 0
+	for i := range r.rows {
+		row := &r.rows[i]
+		if row.Operation != nil || !query.RevisionFromName(row.RunningRevision).Same(target) {
+			continue
+		}
+		history := gangServingTimes{make(map[runnerSlot]time.Time), make(map[types.UID]time.Time)}
+		if r.membersStillServe(row, byIndex[row.Index], now, history.add) {
+			history.record(times)
+		}
+	}
+	return times
+}
+
+type gangServingTimes struct {
+	slots map[runnerSlot]time.Time
+	pods  map[types.UID]time.Time
+}
+
+func (h gangServingTimes) add(slot runnerSlot, pod *corev1.Pod) bool {
+	ready := readinessMovedAt(pod)
+	if pod.UID == "" || ready.IsZero() {
+		return false
+	}
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == query.ServingConditionType {
+			ready = laterOf(ready, condition.LastTransitionTime.Time)
+		}
+	}
+	h.pods[pod.UID] = ready
+	if first, ok := h.slots[slot]; !ok || ready.Before(first) {
+		h.slots[slot] = ready
+	}
+	return true
+}
+
+// The gang can serve once every required position has a serving pod.
+// A second pod in one position can join the gang after that time.
+func (h gangServingTimes) record(times map[types.UID]time.Time) {
+	var together time.Time
+	for _, first := range h.slots {
+		together = laterOf(together, first)
+	}
+	for uid, ready := range h.pods {
+		times[uid] = laterOf(together, ready)
+	}
+}
+
+// A pod that started after the recorded Ready time needs its own observation in service.
+func (r observedCanaryRevisions) readyTimeForPod(live, cached runnerReading, recorded time.Time) time.Time {
+	start := laterOf(live.earliestService(), cached.earliestService())
+	if !start.After(recorded) && !unreadyAt(live.pod, recorded) && !unreadyAt(cached.pod, recorded) {
+		return recorded
+	}
+	if r.servingTimes != nil {
+		if ready, ok := r.servingTimes()[live.pod.UID]; ok && !ready.Before(start) {
+			return laterOf(recorded, ready)
+		}
+	}
+	return time.Time{}
+}
+
+// servingAnchor dates deaths from the instance entering Ready or a later read of this pod
+// serving. The canary counts only deaths within its run.
 // It is absent for a row that never served, and for a pod that the
 // operation still on its row created: a repair's rebuilt set, or the new
 // pods of an update or repair stopped at its ready deadline. Such a pod has
@@ -196,9 +298,26 @@ func laterOf(a, b time.Time) time.Time {
 // no operation is the status publication's reading of a settled row whose
 // pod set serves nothing; no repair owns it, and it speaks for its pods as
 // Ready does.
-func servingAnchor(row *v1beta1.OMENativeInstanceStatus, pod *corev1.Pod, since time.Time) (time.Time, bool) {
+func (r observedCanaryRevisions) servingAnchor(row *v1beta1.OMENativeInstanceStatus, live, cached runnerReading, since time.Time) (time.Time, bool) {
 	if row == nil || row.ReadySince == nil || row.ReadySince.IsZero() {
 		return time.Time{}, false
+	}
+	pod := live.pod
+	anchor := row.ReadySince.Time
+	if row.Operation == nil && instanceShape(r.runners) > 1 {
+		// A gang's Ready time applies only to pods in its requested positions.
+		if _, ok := r.servingPodSlot(row, pod); !ok {
+			return time.Time{}, false
+		}
+	}
+	if row.Operation == nil {
+		if attempt, ok := query.InstanceIncarnationFromLabels(pod); ok && row.Incarnation > 0 && attempt != row.Incarnation {
+			return time.Time{}, false
+		}
+		anchor = r.readyTimeForPod(live, cached, anchor)
+		if anchor.IsZero() {
+			return time.Time{}, false
+		}
 	}
 	switch row.Phase {
 	case v1beta1.OMENativeInstanceReady:
@@ -212,11 +331,7 @@ func servingAnchor(row *v1beta1.OMENativeInstanceStatus, pod *corev1.Pod, since 
 	default:
 		return time.Time{}, false
 	}
-	anchor := row.ReadySince.Time
-	if since.After(anchor) {
-		anchor = since
-	}
-	return anchor, true
+	return laterOf(anchor, since), true
 }
 
 // runnerCrashLooping reports whether pod's runner container is in a crash
@@ -235,39 +350,142 @@ func servingAnchor(row *v1beta1.OMENativeInstanceStatus, pod *corev1.Pod, since 
 // it backs off from is that run's one death inside the window. Sidecars
 // and init containers never count; the kubelet restarts them in place
 // without touching the serving process.
-func runnerCrashLooping(pod *corev1.Pod, row *v1beta1.OMENativeInstanceStatus, anchor, since time.Time) (string, bool) {
-	for i := range pod.Status.ContainerStatuses {
-		status := &pod.Status.ContainerStatuses[i]
-		if status.Name != constants.MainContainerName {
-			continue
-		}
-		// priorRuns is the index of the run the recorded termination
-		// belongs to: the restart count while that run is the current or
-		// the awaited one, one less once the kubelet has started the next.
-		died := status.State.Terminated
-		priorRuns := status.RestartCount
-		if died == nil {
-			died = status.LastTerminationState.Terminated
-			if status.State.Running != nil {
-				priorRuns--
-			}
-		}
-		if died == nil || !died.FinishedAt.Time.After(anchor) {
-			return "", false
-		}
-		if priorRuns >= 1 && died.StartedAt.Time.After(anchor) {
-			reason := died.Reason
-			if waiting := status.State.Waiting; waiting != nil && waiting.Reason == constants.StateReasonCrashLoopBackOff {
-				reason = waiting.Reason
-			}
-			return crashDetail(status.Name, reason, died), true
-		}
-		if rebuiltForDeathAfter(row, since) && died.FinishedAt.Time.After(row.LastFailure.Time.Time) {
-			return crashDetail(status.Name, died.Reason, died), true
-		}
+func runnerCrashLooping(live, cached runnerReading, row *v1beta1.OMENativeInstanceStatus, anchor, since time.Time) (string, bool) {
+	status, died := live.status, live.exit
+	if died == nil || !died.FinishedAt.Time.After(anchor) {
 		return "", false
 	}
+	if live.run > 0 && previousExitAfter(live, cached, anchor) {
+		reason := died.Reason
+		if waiting := status.State.Waiting; waiting != nil && waiting.Reason == constants.StateReasonCrashLoopBackOff {
+			reason = waiting.Reason
+		}
+		return crashDetail(status.Name, reason, died), true
+	}
+	if rebuiltForDeathAfter(row, since) && died.FinishedAt.Time.After(row.LastFailure.Time.Time) {
+		return crashDetail(status.Name, died.Reason, died), true
+	}
 	return "", false
+}
+
+// The run number keeps the reported exit with its container in both pod readings.
+type runnerReading struct {
+	pod    *corev1.Pod
+	status *corev1.ContainerStatus
+	exit   *corev1.ContainerStateTerminated
+	run    int32
+}
+
+func runnerReadings(pod, earlier *corev1.Pod) (runnerReading, runnerReading) {
+	live, cached := mainContainerStatus(pod), mainContainerStatus(earlier)
+	return readRunner(pod, live, cached, false), readRunner(earlier, cached, live, true)
+}
+
+func mainContainerStatus(pod *corev1.Pod) *corev1.ContainerStatus {
+	if pod != nil {
+		for i := range pod.Status.ContainerStatuses {
+			if s := &pod.Status.ContainerStatuses[i]; s.Name == constants.MainContainerName {
+				return s
+			}
+		}
+	}
+	return nil
+}
+
+// A node that cannot find its containers can retain an exit and restart count
+// while omitting the current ID. The other reading can still identify that run.
+func waitingForNextContainer(status, other *corev1.ContainerStatus, died *corev1.ContainerStateTerminated, earlier bool) bool {
+	if status.State.Waiting == nil || died == nil || died.ContainerID == "" {
+		return false
+	}
+	if status.ContainerID != "" {
+		return status.ContainerID != died.ContainerID
+	}
+	if current := containerIDForRun(other, status.RestartCount); current != "" {
+		return current != died.ContainerID
+	}
+	if previous := containerIDForRun(other, status.RestartCount-1); previous != "" {
+		return previous == died.ContainerID
+	}
+	if other != nil && other.RestartCount == status.RestartCount {
+		last := other.LastTerminationState.Terminated
+		if last != nil && last.ContainerID != "" && last.ContainerID != died.ContainerID {
+			// At one restart count the earlier read saw the preceding exit, even within the same second.
+			return earlier
+		}
+	}
+	// Without a current ID, this can still be the exit before the latest restart.
+	return status.RestartCount > 0
+}
+
+func containerIDForRun(status *corev1.ContainerStatus, run int32) string {
+	if status == nil || run < 0 {
+		return ""
+	}
+	last := status.LastTerminationState.Terminated
+	if run == status.RestartCount {
+		if current := status.State.Terminated; current != nil && current.ContainerID != "" {
+			return current.ContainerID
+		}
+		// Before the first restart, a waiting container's recorded exit identifies its only run.
+		if run == 0 && status.ContainerID == "" && status.State.Waiting != nil && last != nil {
+			return last.ContainerID
+		}
+		return status.ContainerID
+	}
+	if run == status.RestartCount-1 && last != nil && (status.State.Running != nil || status.State.Terminated != nil ||
+		(status.ContainerID != "" && status.ContainerID != last.ContainerID)) {
+		return last.ContainerID
+	}
+	return ""
+}
+
+// The restart count belongs to the newest container, including one waiting to start.
+func readRunner(pod *corev1.Pod, status, other *corev1.ContainerStatus, earlier bool) runnerReading {
+	r := runnerReading{pod: pod, status: status}
+	if status == nil {
+		return r
+	}
+	r.run = status.RestartCount
+	r.exit = status.State.Terminated
+	if r.exit == nil {
+		r.exit = status.LastTerminationState.Terminated
+		if status.State.Running != nil || waitingForNextContainer(status, other, r.exit, earlier) {
+			r.run--
+		}
+	}
+	return r
+}
+
+func (r runnerReading) exitForRun(run int32) *corev1.ContainerStateTerminated {
+	if r.run == run {
+		return r.exit
+	}
+	if r.status != nil && r.status.State.Terminated != nil && r.run-1 == run {
+		return r.status.LastTerminationState.Terminated
+	}
+	return nil
+}
+
+// The previous run can die before the gang serves and restart after it.
+// Either reading of this pod can carry the time that run ended.
+func previousExitAfter(live, cached runnerReading, since time.Time) bool {
+	run := live.run - 1
+	previous := live.exitForRun(run)
+	if previous == nil || previous.FinishedAt.IsZero() {
+		if other := cached.exitForRun(run); other != nil {
+			previous = other
+		}
+	}
+	if previous != nil {
+		if previous.ContainerID != "" && previous.ContainerID == live.exit.ContainerID {
+			return false
+		}
+		if !previous.FinishedAt.IsZero() {
+			return previous.FinishedAt.Time.After(since)
+		}
+	}
+	return live.exit.StartedAt.Time.After(since)
 }
 
 // rebuiltForDeathAfter reports whether the workload rebuilt row's Instance
@@ -279,6 +497,48 @@ func rebuiltForDeathAfter(row *v1beta1.OMENativeInstanceStatus, since time.Time)
 		return false
 	}
 	return row.LastFailure.Time.Time.After(since)
+}
+
+// A pod can serve only after the node accepts it and its first main container starts.
+func (r runnerReading) earliestService() time.Time {
+	if r.pod == nil {
+		return time.Time{}
+	}
+	start := r.pod.CreationTimestamp.Time
+	if r.pod.Status.StartTime != nil {
+		start = laterOf(start, r.pod.Status.StartTime.Time)
+	}
+	if r.status != nil && r.status.RestartCount == 0 && r.status.State.Running != nil {
+		return laterOf(start, r.status.State.Running.StartedAt.Time)
+	}
+	if first := r.exitForRun(0); first != nil {
+		return laterOf(start, first.StartedAt.Time)
+	}
+	return start
+}
+
+// The pod stayed unready from the condition change through the exit or restart in this reading.
+func unreadyAt(pod *corev1.Pod, at time.Time) bool {
+	if pod == nil {
+		return false
+	}
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionFalse &&
+			!condition.LastTransitionTime.IsZero() && !condition.LastTransitionTime.Time.After(at) {
+			return !runnerRestartedAt(pod).Before(at)
+		}
+	}
+	return false
+}
+
+func podsByUID(pods []*corev1.Pod) map[types.UID]*corev1.Pod {
+	byUID := make(map[types.UID]*corev1.Pod, len(pods))
+	for _, pod := range pods {
+		if pod != nil && pod.UID != "" {
+			byUID[pod.UID] = pod
+		}
+	}
+	return byUID
 }
 
 // crashDetail names the death for the park's event and record.

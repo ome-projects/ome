@@ -7,8 +7,8 @@ import (
 )
 
 // MountedOverlaySummary lists the overlays that reach the pods, for status.
-func MountedOverlaySummary(overlays []isvcutils.ResolvedOverlay) []v1beta1.MountedOverlay {
-	return render.MountedOverlaySummary(overlays)
+func MountedOverlaySummary(prefix string, overlays []isvcutils.ResolvedOverlay) []v1beta1.MountedOverlay {
+	return render.MountedOverlaySummary(prefix, overlays)
 }
 
 // SkippedOverlayReasons lists why each skipped overlay was left out.

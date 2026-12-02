@@ -1,11 +1,15 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -15,7 +19,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"sigs.k8s.io/ome/pkg/version"
 )
 
 // The rules of the runner's inputs and of its loader, held through the two
@@ -177,6 +184,7 @@ func TestLoadEnvironmentKeepsPresetsOnceAndCanonicalValidators(t *testing.T) {
 // complete flag set that reaches the loader.
 func lockInputs(t *testing.T, dir, revision, namespace, image string) map[string]string {
 	t.Helper()
+	writeTestObjects(t, filepath.Join(dir, "proposed.yaml"))
 	plan := fmt.Sprintf(`{"omeRevision":%q,"managerNamespace":%q,"cluster":"a","managerRole":""}`, revision, namespace)
 	if err := os.WriteFile(filepath.Join(dir, "plan.json"), []byte(plan), 0o600); err != nil {
 		t.Fatal(err)
@@ -280,6 +288,8 @@ func TestRunRefusesIncompleteInputs(t *testing.T) {
 }
 
 func TestRunReportsAManagerThatExitsBeforeItListens(t *testing.T) {
+	workspace := t.TempDir()
+	t.Setenv("TMPDIR", workspace)
 	dir := t.TempDir()
 	falseCommand, err := exec.LookPath("false")
 	if err != nil {
@@ -299,4 +309,310 @@ func TestRunReportsAManagerThatExitsBeforeItListens(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "manager.log")); err != nil {
 		t.Fatalf("manager.log was not written beside the report: %v", err)
 	}
+	directories, err := filepath.Glob(filepath.Join(workspace, "prebuilt-admission-manager-*"))
+	if err != nil || len(directories) != 0 {
+		t.Fatalf("manager exit left workspace directories %v (read error %v)", directories, err)
+	}
+}
+
+// TestRunAcceptsOnlyRequiredKindsItProbes holds the first rule of run: every
+// required kind must be one the runner probes, and supported requirements
+// reach the loader.
+func TestRunAcceptsOnlyRequiredKindsItProbes(t *testing.T) {
+	originalCommit := version.GitCommit
+	t.Cleanup(func() { version.GitCommit = originalCommit })
+	version.GitCommit = ""
+	failures := map[string]string{"require-kinds": "Pod,Other", "require-embedded-revision": "true"}
+	if err := lockRun(t, failures); err == nil || err.Error() != `runner does not probe required kind "Pod"` {
+		t.Fatalf("invalid kind and missing revision returned %v", err)
+	}
+
+	supported := lockInputs(t, t.TempDir(), lockRevision, "ome", lockImage)
+	supported["require-kinds"] = "InferenceService,RolloutPolicy,AcceleratorQuota"
+	if err := lockRun(t, supported); err == nil || err.Error() != lockLoaderReached {
+		t.Fatalf("supported required kinds did not reach the loader: %v", err)
+	}
+	for name, in := range map[string][2]string{
+		"an unknown kind":  {"Pod", `runner does not probe required kind "Pod"`},
+		"a trailing comma": {"InferenceService,", `runner does not probe required kind ""`},
+		"only a comma":     {",", `runner does not probe required kind ""`},
+	} {
+		f := lockInputs(t, t.TempDir(), lockRevision, "ome", lockImage)
+		f["require-kinds"] = in[0]
+		if err := lockRun(t, f); err == nil || err.Error() != in[1] {
+			t.Errorf("%s: %v, want %q", name, err, in[1])
+		}
+	}
+}
+
+// TestRunReadsTheSelectedPlan holds the plan rules of run: a plan it cannot
+// decode fails the run, and a plan without a cluster or with an unknown role
+// is refused before anything starts.
+func TestRunReadsTheSelectedPlan(t *testing.T) {
+	good := func() (map[string]string, string) {
+		dir := t.TempDir()
+		return lockInputs(t, dir, lockRevision, "ome", lockImage), filepath.Join(dir, "plan.json")
+	}
+	for name, plan := range map[string]string{
+		"malformed JSON": `{bad`,
+		"a JSON array":   `[]`,
+	} {
+		f, path := good()
+		if err := os.WriteFile(path, []byte(plan), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := json.Unmarshal([]byte(plan), &clusterPlan{})
+		t.Run(name, func(t *testing.T) {
+			checkRunnerReadError(t, lockRun(t, f), want)
+		})
+	}
+	for name, plan := range map[string]string{
+		"an empty cluster": `{"omeRevision":"` + lockRevision + `","managerNamespace":"ome","cluster":"","managerRole":""}`,
+		"an unknown role":  `{"omeRevision":"` + lockRevision + `","managerNamespace":"ome","cluster":"a","managerRole":"worker"}`,
+	} {
+		f, path := good()
+		if err := os.WriteFile(path, []byte(plan), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := lockRun(t, f); err == nil || err.Error() != "invalid cluster plan" {
+			t.Errorf("%s: %v, want the invalid plan refused", name, err)
+		}
+	}
+}
+
+// TestRunAcceptsAReleaseRevisionWhenRequired holds the revision rule of run:
+// with the requirement set, only a runner that carries a full revision runs.
+func TestRunAcceptsAReleaseRevisionWhenRequired(t *testing.T) {
+	previous := version.GitCommit
+	defer func() { version.GitCommit = previous }()
+	version.GitCommit = lockRevision
+	required := lockInputs(t, t.TempDir(), lockRevision, "ome", lockImage)
+	required["require-embedded-revision"] = "true"
+	if err := lockRun(t, required); err == nil || err.Error() != lockLoaderReached {
+		t.Fatalf("a runner with a full revision did not reach the loader: %v", err)
+	}
+	version.GitCommit = lockRevision[:8]
+	short := lockInputs(t, t.TempDir(), lockRevision, "ome", lockImage)
+	short["require-embedded-revision"] = "true"
+	if err := lockRun(t, short); err == nil || err.Error() != "runner has no embedded release revision" {
+		t.Fatalf("a short embedded revision was accepted: %v", err)
+	}
+}
+
+// TestRunChecksSelectedCoverageAfterTheLoader holds the coverage rule of run:
+// once the environment loads, a probed kind without its selected webhook
+// fails the run, and a missing proposed file names itself.
+func TestRunChecksSelectedCoverageAfterTheLoader(t *testing.T) {
+	real := t.TempDir()
+	flags := lockInputs(t, real, lockRevision, "ome", lockImage)
+	if err := os.Symlink(filepath.Join(testRepository(t), "config"), filepath.Join(real, "config")); err != nil {
+		t.Fatal(err)
+	}
+	quota := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "ome.io/v1beta1", "kind": "AcceleratorQuota",
+		"metadata": map[string]any{"name": "group-a"}, "spec": map[string]any{}}}
+	writeTestObjects(t, filepath.Join(real, "proposed.yaml"), quota)
+	if err := lockRun(t, flags); err == nil || err.Error() != "expected one selected quota-manager webhook, got 0" {
+		t.Fatalf("a probed quota without its webhook: %v", err)
+	}
+	if err := os.Remove(filepath.Join(real, "proposed.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	_, want := os.ReadFile(filepath.Join(real, "proposed.yaml"))
+	checkRunnerReadError(t, lockRun(t, flags), want)
+}
+
+// TestLoadEnvironmentIgnoresDocumentsItDoesNotServe holds the drop rules of
+// the webhook loader: documents of other kinds, hooks without a service path
+// and validators of kinds the runner never validates are dropped, not counted.
+func TestLoadEnvironmentIgnoresDocumentsItDoesNotServe(t *testing.T) {
+	six, canonical := lockGroups(6), lockCanonicalHooks()
+	other := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "other", "namespace": "ome"}}}
+	validatorWithoutService := lockValidating("by-url", lockValidators[0])
+	hooks, _, err := unstructured.NestedSlice(validatorWithoutService.Object, "webhooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := hooks[0].(map[string]any)
+	clientConfig := hook["clientConfig"].(map[string]any)
+	delete(clientConfig, "service")
+	clientConfig["url"] = "https://ome-webhook.ome:443" + lockValidators[0]
+	if err := unstructured.SetNestedSlice(validatorWithoutService.Object, hooks, "webhooks"); err != nil {
+		t.Fatal(err)
+	}
+	extra := lockWith(canonical, other, validatorWithoutService, lockValidating("workload", "/validate-ome-io-v1beta1-workloadcluster"))
+	environment, err := lockRoot(t, "", six, extra...)
+	if err != nil {
+		t.Fatalf("dropped documents failed the load: %v", err)
+	}
+	if len(environment.WebhookInstallOptions.MutatingWebhooks) != 1 || len(environment.WebhookInstallOptions.ValidatingWebhooks) != 5 {
+		t.Fatalf("dropped documents were kept or counted: %d mutating, %d validating",
+			len(environment.WebhookInstallOptions.MutatingWebhooks), len(environment.WebhookInstallOptions.ValidatingWebhooks))
+	}
+}
+
+func TestLoadEnvironmentKeepsMutatorsInManifestOrder(t *testing.T) {
+	configurations := lockWith([]*unstructured.Unstructured{
+		lockMutating("second-name", lockPresets[1]),
+		lockMutating("first-name", lockPresets[0]),
+	}, lockCanonicalHooks()[1:]...)
+	environment, err := lockRoot(t, "", lockGroups(6), configurations...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutators := environment.WebhookInstallOptions.MutatingWebhooks
+	if len(mutators) != 2 {
+		t.Fatalf("loaded %d mutators, want 2", len(mutators))
+	}
+	if mutators[0].Name != "second-name" || mutators[1].Name != "first-name" {
+		t.Fatalf("loaded %q then %q, want the manifest order", mutators[0].Name, mutators[1].Name)
+	}
+}
+
+// TestLoadEnvironmentCountsOneConfigurationOnce holds the counting rule of the
+// webhook loader: five canonical hooks in four configurations are one short,
+// however they are grouped.
+func TestLoadEnvironmentCountsOneConfigurationOnce(t *testing.T) {
+	merged := lockValidating("merged", lockValidators[0], lockValidators[1])
+	hooks := lockWith([]*unstructured.Unstructured{lockMutating("presets", lockPresets...), merged}, lockCanonicalHooks()[3:]...)
+	_, err := lockRoot(t, "", lockGroups(6), hooks...)
+	if err == nil || err.Error() != "expected 5 canonical webhook configurations, got 4" {
+		t.Fatalf("five hooks in four configurations: %v", err)
+	}
+}
+
+func TestLoadEnvironmentKeepsPolicyAndQuotaValidatorsWithoutCountingThem(t *testing.T) {
+	schemaGroups, canonical := lockGroups(6), lockCanonicalHooks()
+	policyAndQuota := []*unstructured.Unstructured{
+		lockValidating("policy", "/validate-ome-io-v1beta1-rolloutpolicy"),
+		lockValidating("quota", quotaValidatorPath),
+	}
+	complete := lockWith(canonical, policyAndQuota...)
+	environment, err := lockRoot(t, "", schemaGroups, complete...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := len(environment.WebhookInstallOptions.ValidatingWebhooks); count != 7 {
+		t.Fatalf("loaded %d validators, want seven", count)
+	}
+	missingOne := lockWith(canonical[:len(canonical)-1], policyAndQuota...)
+	if _, err := lockRoot(t, "", schemaGroups, missingOne...); err == nil || err.Error() != "expected 5 canonical webhook configurations, got 4" {
+		t.Fatalf("four common validators plus the policy and quota validators returned %v", err)
+	}
+}
+
+// TestLoadEnvironmentReportsManifestsItCannotRead holds the loader's answer to
+// a missing or malformed webhook manifest: the read error, unchanged.
+func TestLoadEnvironmentReportsManifestsItCannotRead(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 6; i++ {
+		writeTestObjects(t, filepath.Join(root, "config", "crd", "full", fmt.Sprintf("crd%d.yaml", i)), lockCRD(i, "ome.io"))
+	}
+	manifest := filepath.Join(root, "config", "webhook", "manifests.yaml")
+	_, want := os.ReadFile(manifest)
+	_, got := loadEnvironment(root, "", "127.0.0.1", time.Minute, "")
+	checkRunnerReadError(t, got, want)
+	if err := os.MkdirAll(filepath.Join(root, "config", "webhook"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const malformed = "{bad yaml: ["
+	if err := os.WriteFile(manifest, []byte(malformed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want = utilyaml.NewYAMLOrJSONDecoder(strings.NewReader(malformed), len(malformed)).Decode(&unstructured.Unstructured{})
+	_, got = loadEnvironment(root, "", "127.0.0.1", time.Minute, "")
+	checkRunnerReadError(t, got, want)
+}
+
+// The test binary can stand in for the manager's webhook listener.
+// A schema-only probe reaches the report without calling a webhook handler.
+func TestMain(tests *testing.M) {
+	if slices.Contains(os.Args[1:], "--webhook-only") {
+		if err := serveTestManager(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(tests.Run())
+}
+
+func serveTestManager(arguments []string) error {
+	var port, directory string
+	for _, argument := range arguments {
+		if value, found := strings.CutPrefix(argument, "--webhook-port="); found {
+			port = value
+		}
+		if value, found := strings.CutPrefix(argument, "--webhook-cert-dir="); found {
+			directory = value
+		}
+	}
+	fmt.Println(os.Getenv("POD_NAMESPACE"))
+	server := &http.Server{Addr: net.JoinHostPort("127.0.0.1", port), ReadHeaderTimeout: time.Second}
+	return server.ListenAndServeTLS(filepath.Join(directory, "tls.crt"), filepath.Join(directory, "tls.key"))
+}
+
+func TestRunReportsTheSelectedClusterAndImage(t *testing.T) {
+	originalCommit := version.GitCommit
+	t.Cleanup(func() { version.GitCommit = originalCommit })
+	version.GitCommit = lockRevision
+	directory := t.TempDir()
+	const namespace = "probe-namespace"
+	flags := lockInputs(t, directory, lockRevision, namespace, lockImage)
+	otherImage := "repo/ome@sha256:" + strings.Repeat("f", 64)
+	images := fmt.Sprintf(`{"a":%q,"other":%q}`, lockImage, otherImage)
+	if err := os.WriteFile(flags["images"], []byte(images), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(testRepository(t), "config"), filepath.Join(directory, "config")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"baseline.yaml", "catalog.yaml", "configmap.yaml"} {
+		writeTestObjects(t, filepath.Join(directory, name))
+	}
+	writeTestObjects(t, filepath.Join(directory, "proposed.yaml"), splitRegistrations(t)[0])
+	manager, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags["manager-command"] = manager
+	flags["assets"] = os.Getenv("KUBEBUILDER_ASSETS")
+	flags["identity-ttl"] = "10m"
+	if err := lockRun(t, flags); err != nil {
+		t.Fatal(err)
+	}
+	checkSelectedReport(t, flags["report"], namespace)
+}
+
+func checkSelectedReport(t *testing.T, path, namespace string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected report
+	if err := json.Unmarshal(data, &selected); err != nil {
+		t.Fatal(err)
+	}
+	if selected.ManagerImage != lockImage || selected.OMERevision != lockRevision {
+		t.Fatalf("report names image %q and revision %q", selected.ManagerImage, selected.OMERevision)
+	}
+	if len(selected.Results) != 1 || selected.Results[0].Case != "a" || !selected.Results[0].Passed {
+		t.Fatalf("expected one passed probe for cluster a, got %+v", selected.Results)
+	}
+	log, err := os.ReadFile(filepath.Join(filepath.Dir(path), "manager.log"))
+	if err != nil || !slices.Contains(strings.Split(string(log), "\n"), namespace) {
+		t.Fatalf("manager namespace %q, want %q (read error %v)", log, namespace, err)
+	}
+}
+
+// TestLoadEnvironmentReportsAMalformedWebhookConfiguration holds the loader's
+// answer to a webhook entry it cannot decode: the decoding error.
+func TestLoadEnvironmentReportsAMalformedWebhookConfiguration(t *testing.T) {
+	bad := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration",
+		"metadata": map[string]any{"name": "bad"}, "webhooks": "not-a-list"}}
+	_, err := lockRoot(t, "", lockGroups(6), lockWith(lockCanonicalHooks(), bad)...)
+	want := runtime.DefaultUnstructuredConverter.FromUnstructured(bad.Object, &admissionv1.ValidatingWebhookConfiguration{})
+	checkRunnerReadError(t, err, want)
 }

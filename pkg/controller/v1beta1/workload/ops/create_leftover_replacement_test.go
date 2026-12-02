@@ -93,6 +93,13 @@ func runLeftoverPass(t *testing.T, rows []workload.InstanceStatus, instanceOnePo
 		}
 	}
 	apiserver := fakeclient.New(t, fakeclient.WithObjects(objects...), fakeclient.WithStatusSubresource(&corev1.Pod{}))
+	for _, group := range pods {
+		for _, pod := range group {
+			if err := apiserver.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	recorder := record.NewFakeRecorder(16)
 	deps := workload.Deps{Client: apiserver, Recorder: recorder, Expectations: workload.NewExpectations()}
 	revision := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: target, Namespace: createNamesNamespace}}

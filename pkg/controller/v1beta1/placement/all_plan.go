@@ -114,47 +114,74 @@ func componentMinimumRaised(current, desired *v1beta1.PlacementHomePolicy) bool 
 // allProposal resolves every matched member's full policy. Members whose policy
 // cannot be resolved stay pending; their causes are returned for the status.
 func (r *Reconciler) allProposal(ctx context.Context, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, eligible []string) (plan.Proposal, []string, error) {
-	out := plan.Proposal{Mode: v1beta1.PlacementModeAll, Assignments: map[string]v1beta1.CandidateAllocationStatus{}}
-	selector, err := placementSelector(source)
+	proposal := plan.Proposal{Mode: v1beta1.PlacementModeAll, Assignments: map[string]v1beta1.CandidateAllocationStatus{}}
+	inventory, digest, err := readAllProposalInputs(source, clusters)
 	if err != nil {
-		return out, nil, err
+		return proposal, nil, err
 	}
-	inventory, err := allRegistrations(clusters, selector)
-	if err != nil {
-		return out, nil, err
-	}
-	out.InputDigest, err = allInputDigest(source, inventory.matched)
-	if err != nil {
-		return out, nil, err
-	}
-	if err := carryStandingAllAssignments(source, inventory.registered, &out); err != nil {
-		return out, nil, err
-	}
-	if err := assignMatchedMembers(inventory.matched, out.Assignments); err != nil {
-		return out, nil, err
+	proposal.InputDigest = digest
+	if err := initializeAllAssignments(source, inventory, &proposal); err != nil {
+		return proposal, nil, err
 	}
 	desired, err := r.derivedFor(source)
 	if err != nil {
-		return out, nil, err
+		return proposal, nil, err
 	}
+	holds, pending := r.resolveAllAssignments(ctx, source, desired, inventory, eligible, &proposal)
+	settleAllAdoption(&proposal, inventory.matched, pending)
+	return proposal, holds, nil
+}
+
+func readAllProposalInputs(source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster) (allInventory, string, error) {
+	selector, err := placementSelector(source)
+	if err != nil {
+		return allInventory{}, "", err
+	}
+	inventory, err := allRegistrations(clusters, selector)
+	if err != nil {
+		return allInventory{}, "", err
+	}
+	digest, err := allInputDigest(source, inventory.matched)
+	if err != nil {
+		return allInventory{}, "", err
+	}
+	return inventory, digest, nil
+}
+
+// Check the accepted assignments before adding members so a changed registration
+// cannot replace the identity that the source recorded.
+func initializeAllAssignments(source *v1beta1.InferenceService, inventory allInventory, proposal *plan.Proposal) error {
+	if err := carryStandingAllAssignments(source, inventory.registered, proposal); err != nil {
+		return err
+	}
+	return assignMatchedMembers(inventory.matched, proposal.Assignments)
+}
+
+// Reading in name order also keeps the member errors in a stable order in status.
+func (r *Reconciler) resolveAllAssignments(ctx context.Context, source, desired *v1beta1.InferenceService, inventory allInventory, eligible []string, proposal *plan.Proposal) ([]string, bool) {
 	var holds []string
 	pending := false
-	adopting := out.AdoptionDigest != ""
-	for _, name := range slices.Sorted(maps.Keys(out.Assignments)) {
-		a, hold := r.resolveAllAssignment(ctx, source, desired, name, out.Assignments[name], inventory, eligible, out.InputDigest, adopting)
+	adopting := proposal.AdoptionDigest != ""
+	for _, name := range slices.Sorted(maps.Keys(proposal.Assignments)) {
+		assignment, hold := r.resolveAllAssignment(ctx, source, desired, name, proposal.Assignments[name], inventory, eligible, proposal.InputDigest, adopting)
 		if hold != "" {
 			holds = append(holds, hold)
 		}
-		pending = pending || a.InventoryPending || a.HomeInputsPending
-		out.Assignments[name] = a
+		pending = pending || assignment.InventoryPending || assignment.HomeInputsPending
+		proposal.Assignments[name] = assignment
 	}
+	return holds, pending
+}
+
+// A first plan can accept individual members while others wait only if
+// its requested policy and matched registrations still have the same digest.
+func settleAllAdoption(proposal *plan.Proposal, matched map[string]types.UID, pending bool) {
 	if !pending {
-		out.AdoptionDigest = ""
+		proposal.AdoptionDigest = ""
 	}
-	if pending && out.AdoptionDigest == out.InputDigest {
-		acceptAdditiveProvisioning(&out, inventory.matched)
+	if pending && proposal.AdoptionDigest == proposal.InputDigest {
+		acceptAdditiveProvisioning(proposal, matched)
 	}
-	return out, holds, nil
 }
 
 // allInventory is what the registrations say about the clusters: every
@@ -278,26 +305,41 @@ func (r *Reconciler) resolveAllAssignment(ctx context.Context, source, desired *
 	return a, ""
 }
 
-// acceptAdditiveProvisioning takes a first plan's resolved members as their
-// own current allocation when no unmatched member may still serve and no
-// member shrinks: new members then read as an addition, not a replacement
-// move. An unmatched member still being inventoried or holding a policy may
-// serve, so it keeps the move reading.
-func acceptAdditiveProvisioning(out *plan.Proposal, matched map[string]types.UID) {
-	for name, a := range out.Assignments {
-		if matched[name] == "" && (a.InventoryPending || a.CurrentHome != nil) {
-			return
-		}
-		if a.CurrentReplicas > a.DesiredReplicas {
-			return
+// Check every member before accepting any policy. One member that may still
+// serve or needs to shrink can prevent another from starting at its new count.
+func acceptAdditiveProvisioning(proposal *plan.Proposal, matched map[string]types.UID) {
+	if additiveProvisioningBlocked(proposal, matched) {
+		return
+	}
+	for name, assignment := range proposal.Assignments {
+		if canAdoptResolvedPolicy(assignment, proposal.InputDigest) {
+			assignment.CurrentHome, assignment.CurrentReplicas = assignment.DesiredHome.DeepCopy(), assignment.DesiredReplicas
+			proposal.Assignments[name] = assignment
 		}
 	}
-	for name, a := range out.Assignments {
-		if !a.InventoryPending && !a.HomeInputsPending && a.CurrentHome == nil && a.DesiredHome != nil && a.DesiredHome.InputDigest == out.InputDigest {
-			a.CurrentHome, a.CurrentReplicas = a.DesiredHome.DeepCopy(), a.DesiredReplicas
-			out.Assignments[name] = a
+}
+
+// additiveProvisioningBlocked reports whether any member keeps the first plan
+// waiting: an unmatched member that may still serve, or a member that runs
+// more than desired.
+func additiveProvisioningBlocked(proposal *plan.Proposal, matched map[string]types.UID) bool {
+	for name, assignment := range proposal.Assignments {
+		if unmatchedMayServe(name, assignment, matched) || assignment.CurrentReplicas > assignment.DesiredReplicas {
+			return true
 		}
 	}
+	return false
+}
+
+func unmatchedMayServe(name string, assignment v1beta1.CandidateAllocationStatus, matched map[string]types.UID) bool {
+	return matched[name] == "" && (assignment.InventoryPending || assignment.CurrentHome != nil)
+}
+
+func canAdoptResolvedPolicy(assignment v1beta1.CandidateAllocationStatus, inputDigest string) bool {
+	if assignment.InventoryPending || assignment.HomeInputsPending || assignment.CurrentHome != nil {
+		return false
+	}
+	return assignment.DesiredHome != nil && assignment.DesiredHome.InputDigest == inputDigest
 }
 
 func (r *Reconciler) resolveFullPolicy(ctx context.Context, source, desired *v1beta1.InferenceService, name string, uid types.UID, digest string) (*v1beta1.PlacementHomePolicy, error) {

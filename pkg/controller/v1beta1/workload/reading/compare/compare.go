@@ -34,17 +34,17 @@ type Disagreement struct {
 
 // Reader names, as the Reader field of a Disagreement carries them.
 const (
-	ReaderCountServingPods       = "status.CountServingPods"
-	ReaderCountReadyPods         = "status.CountReadyPods"
-	ReaderPodSetFullyServing     = "query.PodSetFullyServing"
-	ReaderPodSetServesNothing    = "evidence.PodSetServesNothing"
-	ReaderPodSetOutOfRotation    = "evidence.PodSetOutOfRotation"
-	ReaderUnavailableOnParked    = "evidence.PodSetUnavailableOnParkedMember"
-	ReaderRecreateOfUnservingRow = "types.RecreateOfUnservingRow"
-	ReaderPersistedServingPods   = "InstanceStatus.ServingPodCount"
-	ReaderPersistedAvailablePods = "InstanceStatus.AvailablePodCount"
-	ReaderPodReadyAndServing     = "coordination.PodReadyAndServing"
-	ReaderIsPodAvailable         = "podreadiness.IsPodAvailable"
+	ReaderCountServingPods         = "status.CountServingPods"
+	ReaderCountReadyPods           = "status.CountReadyPods"
+	ReaderPodSetFullyServing       = "query.PodSetFullyServing"
+	ReaderPodSetServesNothing      = "evidence.PodSetServesNothing"
+	ReaderPodSetOutOfRotation      = "evidence.PodSetOutOfRotation"
+	ReaderUnavailableOnParked      = "evidence.PodSetUnavailableOnParkedMember"
+	ReaderFreshStartOnUnservingRow = "types.FreshStartOnUnservingRow"
+	ReaderPersistedServingPods     = "InstanceStatus.ServingPodCount"
+	ReaderPersistedAvailablePods   = "InstanceStatus.AvailablePodCount"
+	ReaderPodReadyAndServing       = "coordination.PodReadyAndServing"
+	ReaderIsPodAvailable           = "podreadiness.IsPodAvailable"
 	// ReaderPodCount is the publication's per-Instance pod count.
 	ReaderPodCount = "InstanceCounters.PodCount"
 	// ReaderReadyReplicas is the Instance's term in the Component's
@@ -205,22 +205,13 @@ func appendSetReaders(out []Disagreement, pods []*corev1.Pod, desired, minReadyS
 
 // appendRowReaders compares the readers that take the row beside the pods.
 func appendRowReaders(out []Disagreement, pods []*corev1.Pod, desired int32, row *types.InstanceStatus, minReadySeconds int32, r reading.InstanceReading, ctx reading.Context) []Disagreement {
-	// A row is unserving when none of its pods serves, whatever its
-	// phase says: a Failed row whose source pod still serves is not
-	// unserving, and publishes Ready. A pod serves when its PodReady
-	// condition and the serving gate are both True, so its Service can
-	// publish it; a gang worker is never published and does not count.
-	// RecreateOfUnservingRow reads this from the persisted serving
-	// count, one pass old, on a Failed row that is not an update
-	// continuation, so the comparison is made there alone, under a
-	// non-surge strategy so the counter decides; the reading reads it
-	// from this pass's pods (OutOfRotation), with no grace and no
-	// phase.
+	// Only Failed instances starting a new update use the published serving count for this decision.
+	// That count can lag the routable pods by one pass.
 	if types.StateOf(row) == types.StateFailed && !types.UpdateContinuation(row) {
-		unserving := types.RecreateOfUnservingRow(row, types.UpdateStrategyRecreatePod)
+		unserving := types.FreshStartOnUnservingRow(row)
 		if unserving != r.OutOfRotation() {
 			out = append(out, Disagreement{
-				Reader: ReaderRecreateOfUnservingRow,
+				Reader: ReaderFreshStartOnUnservingRow,
 				Class:  fmt.Sprintf("recreateOfDarkRow/row=%t/reading=%t", unserving, r.OutOfRotation()),
 				Detail: fmt.Sprintf("the Failed row persisted %d serving pods one pass ago; this pass the pods read outOfRotation=%t",
 					row.ServingPodCount, r.OutOfRotation()),
@@ -361,9 +352,10 @@ func appendPodReaders(out []Disagreement, pods []*corev1.Pod, row *types.Instanc
 			})
 		}
 		// The publication's availability predicate reads PodReady held
-		// for the window, with no gate and no live filter; the reading's
-		// Available level needs Serving on a live pod as well. The class
-		// says which of the two the pod lacks.
+		// for the window on a pod outside a terminal phase, with no gate
+		// and no filter for a pod being deleted; the reading's Available
+		// level needs Serving on a live pod as well. The class says which
+		// of the two the pod lacks.
 		available, _ := podreadiness.IsPodAvailable(pod, minReadySeconds, ctx.Now)
 		if available != p.Available {
 			why := "not-serving"

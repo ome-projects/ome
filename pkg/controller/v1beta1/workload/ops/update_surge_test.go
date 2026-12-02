@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -3305,7 +3306,18 @@ func TestSurgeUpdate_RecyclesFailedCreateContainerTargetThenRetries(t *testing.T
 
 func TestSurgeUpdate_FailedCreateContainerTargetParksWithoutRelocationAuthorization(t *testing.T) {
 	f := newFailedCreateContainerSurgeFixture(t, []string{"previous-node-a", "previous-node-b"})
+	checkFailedTargetRemains(t, f)
+}
 
+func TestSurgeUpdate_AMoveDoesNotAuthorizeDeletingAFailedReplacement(t *testing.T) {
+	f := newFailedCreateContainerSurgeFixture(t, []string{"previous-node-a", "previous-node-b"})
+	inst := &f.plan.Instances[0]
+	inst.ExcludedNodes = append(inst.ExcludedNodes, workload.NodeExclusion{Node: f.failed.Spec.NodeName, EveryRevision: true})
+	checkFailedTargetRemains(t, f)
+}
+
+func checkFailedTargetRemains(t *testing.T, f failedCreateContainerSurgeFixture) {
+	t.Helper()
 	if _, err := surgeUpdate(context.Background(), f.deps(), f.input, f.plan, f.plan.Instances[0], f.target,
 		[]*corev1.Pod{f.source, f.failed}); err != nil {
 		t.Fatalf("park failed target: %v", err)
@@ -4805,5 +4817,64 @@ func TestSurgeUpdate_AnAttemptKeepsItsOwnWaitingReplacement(t *testing.T) {
 	}
 	if _, exists := f.podExists(t, f.replacement); !exists {
 		t.Fatalf("the attempt's own replacement must still stand")
+	}
+}
+
+func TestSurgeWindowWithTheSingleRowWriter(t *testing.T) {
+	var input workload.ReconcileInput
+	rows := []workload.InstanceStatus{
+		{Index: 0, Phase: workload.InstancePhaseUpdating, Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepSurge}},
+		{Index: 1, Phase: workload.InstancePhaseCreating, Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepGangSurgeTarget}},
+	}
+	input.ObservedState.InstanceStatuses = rows
+	changes := []int32{}
+	input.MutateInstance = func(_ context.Context, idx int32, apply func(*workload.InstanceStatus) bool) error {
+		if apply(&rows[idx]) {
+			changes = append(changes, idx)
+		}
+		return nil
+	}
+	s := singlePodSurge{input: input}
+	r := gangSurgeRoll{sourceIdx: 0, surgeIdx: 1}
+	ctx := context.Background()
+	for _, act := range []func() error{
+		func() error { return s.recordReadinessWindow(ctx) },
+		func() error { return s.releaseReadinessWindow(ctx) },
+		func() error { return r.recordReadinessWindow(ctx, input) },
+		func() error { return r.releaseReadinessWindow(ctx, input) },
+	} {
+		if err := act(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(changes, []int32{0, 0, 0, 1, 0, 1}) {
+		t.Errorf("changed records %v, want record and release for the single pod and both gangs", changes)
+	}
+}
+
+func TestGangWindowLeavesBothRecordsAloneWhenTheWriteFails(t *testing.T) {
+	rows := []workload.InstanceStatus{
+		{Index: 0, Phase: workload.InstancePhaseUpdating, Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepSurge}},
+		{Index: 1, Phase: workload.InstancePhaseCreating, Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepGangSurgeTarget}},
+	}
+	refused := errors.New("cannot save replacement record")
+	var input workload.ReconcileInput
+	input.ObservedState.InstanceStatuses = rows
+	input.MutateInstance = func(_ context.Context, index int32, change func(*workload.InstanceStatus) bool) error {
+		if index == 1 {
+			return refused
+		}
+		change(&rows[index])
+		return nil
+	}
+	input.ApplyInstanceMutationsWithRetryBlock = func(context.Context, []workload.InstanceMutation, string, func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+		return refused
+	}
+	roll := gangSurgeRoll{sourceIdx: 0, surgeIdx: 1}
+	if err := roll.recordReadinessWindow(context.Background(), input); !errors.Is(err, refused) {
+		t.Fatalf("recording the wait returned %v", err)
+	}
+	if workload.OperationReadinessWindow(rows[0].Operation) {
+		t.Error("the source reports a wait that the replacement could not save")
 	}
 }

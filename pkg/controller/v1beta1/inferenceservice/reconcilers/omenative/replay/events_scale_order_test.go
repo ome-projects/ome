@@ -271,3 +271,38 @@ func TestAScaleDownAfterAFailedGangSurgeRemovesTheHighestIndex(t *testing.T) {
 		t.Fatalf("engine rows after the scale to one = %q, want %q: a gang set back to Ready ranks with the healthy gang, and the highest index leaves", got, want)
 	}
 }
+
+func TestDelayedScaleDownReadsThePodsAtTheReplicaPass(t *testing.T) {
+	const walk = `scenario: delayed-engine-scale-down
+cells: ["run/example-cell"]
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+timeline:
+  - tick: 1
+  - tick: 2
+    events:
+      - ir.stale: {component: engine, lag: status}
+      - spec.replicas[down]: {component: engine, to: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 3
+    events:
+      - replica.scale: {component: engine, to: 1}
+`
+	_, err := runWalk(t, walk, func(v TickView) {
+		switch v.Tick {
+		case 2:
+			if got := engineRows(t, v); got != "0@v1 1@v1" {
+				t.Errorf("the service must see both published groups when it writes the count, got %q", got)
+			}
+		case 3:
+			if got := engineRows(t, v); got != "1@v1" {
+				t.Errorf("the replica must keep the group whose pod still serves, got %q", got)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

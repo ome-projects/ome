@@ -134,9 +134,9 @@ func NewObserverClient() *http.Client {
 	}
 }
 
-// Reconcile synchronously runs every due probe for one InferenceService and
-// returns the delay until its earliest absolute probe deadline. A zero delay
-// with an enabled non-empty request means the deadline is already due.
+// Reconcile runs the due probes for one InferenceService and returns the delay until its next probe.
+// On success, zero means a probe is due or none is scheduled. On error it returns zero.
+// The routing controller returns errors for retry. It reads the next deadline only after publishing the routing table.
 func (p *Prober) Reconcile(ctx context.Context, req ProbeReconcileRequest) (time.Duration, error) {
 	if err := p.checkReconcileInputs(ctx, req); err != nil {
 		return 0, err
@@ -422,6 +422,8 @@ func (p *Prober) probeOne(ctx context.Context, target Target, config ProbeConfig
 		return ProbeOutcomeInconclusive, fmt.Sprintf("probe could not run: %v", err)
 	}
 	response, err := p.Client.Do(req)
+	// A request that fails, including one whose own timeout expires, is a
+	// failed probe: the timeout is the probe's outcome, not a pass error.
 	if err != nil {
 		return ProbeOutcomeFail, fmt.Sprintf("transport error: %v", err)
 	}
@@ -443,6 +445,7 @@ func (p *Prober) probeOne(ctx context.Context, target Target, config ProbeConfig
 	}
 }
 
+// record accepts only the current probe and saves its observation and reachability history together.
 func (p *Prober) record(
 	identity probeIdentity,
 	generation uint64,
@@ -452,8 +455,8 @@ func (p *Prober) record(
 ) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	state, found := p.state[identity]
-	if !found || !state.inFlight || state.generation != generation {
+	state := p.pendingProbe(identity, generation)
+	if state == nil {
 		return false
 	}
 	state.inFlight = false
@@ -463,41 +466,69 @@ func (p *Prober) record(
 
 	switch outcome {
 	case ProbeOutcomeInconclusive:
-		state.lastResult = v1beta1.ProbeResultUnknown
+		state.recordInconclusive()
 	case ProbeOutcomeFail:
-		state.consecutivePasses = 0
-		if state.consecutiveFailures < math.MaxInt32 {
-			state.consecutiveFailures++
-		}
-		state.lastResult = v1beta1.ProbeResultFailing
-		state.hasConclusiveResult = true
-		if state.consecutiveFailures >= state.failureThreshold {
-			state.gated = true
-		}
+		state.recordFailure()
 	case ProbeOutcomePass:
-		state.consecutiveFailures = 0
-		state.lastResult = v1beta1.ProbeResultPassing
-		state.hasConclusiveResult = true
-		if !state.gated {
-			state.consecutivePasses = 0
-			break
-		}
-		if state.consecutivePasses < math.MaxInt32 {
-			state.consecutivePasses++
-		}
-		if state.consecutivePasses >= state.successThreshold {
-			state.gated = false
-			state.consecutivePasses = 0
-		}
+		state.recordPass()
 	}
 	return true
+}
+
+// pendingProbe finds the outstanding job for this exact target and generation.
+// The caller holds the prober's lock while using the state.
+func (p *Prober) pendingProbe(identity probeIdentity, generation uint64) *targetProbeState {
+	state, found := p.state[identity]
+	if !found || !state.inFlight || state.generation != generation {
+		return nil
+	}
+	return state
+}
+
+// An inconclusive probe leaves both counts and the last reachability decision intact.
+func (state *targetProbeState) recordInconclusive() {
+	state.lastResult = v1beta1.ProbeResultUnknown
+}
+
+// A failure interrupts recovery and gates the target once its failure count reaches the configured threshold.
+func (state *targetProbeState) recordFailure() {
+	state.consecutivePasses = 0
+	incrementProbeCount(&state.consecutiveFailures)
+	state.lastResult = v1beta1.ProbeResultFailing
+	state.hasConclusiveResult = true
+	if state.consecutiveFailures >= state.failureThreshold {
+		state.gated = true
+	}
+}
+
+// A pass clears the failure count. Only a gated target needs consecutive passes to allow traffic again.
+func (state *targetProbeState) recordPass() {
+	state.consecutiveFailures = 0
+	state.lastResult = v1beta1.ProbeResultPassing
+	state.hasConclusiveResult = true
+	if !state.gated {
+		state.consecutivePasses = 0
+		return
+	}
+	incrementProbeCount(&state.consecutivePasses)
+	if state.consecutivePasses >= state.successThreshold {
+		state.gated = false
+		state.consecutivePasses = 0
+	}
+}
+
+// Probe counts stop at the largest failure count the TrafficMap can publish.
+func incrementProbeCount(count *int) {
+	if *count < math.MaxInt32 {
+		(*count)++
+	}
 }
 
 func (p *Prober) abandon(identity probeIdentity, generation uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	state, found := p.state[identity]
-	if !found || !state.inFlight || state.generation != generation {
+	state := p.pendingProbe(identity, generation)
+	if state == nil {
 		return
 	}
 	state.inFlight = false
@@ -532,27 +563,51 @@ func (p *Prober) hydrate(state *targetProbeState, persisted *v1beta1.TrafficMap,
 	state.nextProbeTime = now
 }
 
+// persistedProbe returns a copy of the first result for the same map, service owner,
+// cluster, endpoint and probe policy. It returns nil when no result matches.
 func persistedProbe(persisted *v1beta1.TrafficMap, identity probeIdentity) *v1beta1.TrafficMapProbe {
-	if persisted == nil ||
-		persisted.Namespace != identity.Map.Namespace || persisted.Name != identity.Map.Name {
+	if !isStoredMapFor(persisted, identity.Map) {
 		return nil
 	}
-	ownerUID, owned := trafficMapOwnerUID(persisted)
-	if !owned || ownerUID != identity.OwnerUID {
+	if !isOwnedBy(persisted, identity.OwnerUID) {
 		return nil
 	}
-	for i := range persisted.Spec.Entries {
-		entry := &persisted.Spec.Entries[i]
-		if entry.Cluster != identity.Cluster || entry.Endpoint == nil || entry.Probe == nil ||
-			entry.Probe.PolicyDigest != identity.PolicyDigest {
-			continue
-		}
-		endpoint, err := CanonicalEndpoint(entry.Endpoint.String())
-		if err == nil && endpoint == identity.Endpoint {
-			return entry.Probe.DeepCopy()
+	return storedProbeFor(persisted.Spec.Entries, identity)
+}
+
+// isStoredMapFor checks the stored map's namespace and name.
+func isStoredMapFor(persisted *v1beta1.TrafficMap, mapKey types.NamespacedName) bool {
+	return persisted != nil &&
+		persisted.Namespace == mapKey.Namespace && persisted.Name == mapKey.Name
+}
+
+// isOwnedBy checks whether the map's controlling InferenceService has the expected unique identifier.
+func isOwnedBy(persisted *v1beta1.TrafficMap, ownerIdentity types.UID) bool {
+	storedOwner, owned := trafficMapOwnerUID(persisted)
+	return owned && storedOwner == ownerIdentity
+}
+
+// storedProbeFor reads entries in order and copies the first matching probe.
+func storedProbeFor(entries []v1beta1.TrafficMapEntry, identity probeIdentity) *v1beta1.TrafficMapProbe {
+	for index := range entries {
+		if storedEntryMatches(&entries[index], identity) {
+			return entries[index].Probe.DeepCopy()
 		}
 	}
 	return nil
+}
+
+// storedEntryMatches checks the cluster and policy digest, then compares the stored
+// endpoint's canonical form with the target's endpoint.
+func storedEntryMatches(entry *v1beta1.TrafficMapEntry, identity probeIdentity) bool {
+	if entry.Cluster != identity.Cluster || entry.Endpoint == nil || entry.Probe == nil {
+		return false
+	}
+	if entry.Probe.PolicyDigest != identity.PolicyDigest {
+		return false
+	}
+	endpoint, parseError := CanonicalEndpoint(entry.Endpoint.String())
+	return parseError == nil && endpoint == identity.Endpoint
 }
 
 // CanonicalEndpoint returns a stable identity for an absolute endpoint URL.

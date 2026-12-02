@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
@@ -20,7 +19,6 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/service"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
-	"sigs.k8s.io/ome/pkg/utils/fieldequal"
 )
 
 // prefixFor is the name prefix of the replica serving role c: the service
@@ -300,7 +298,9 @@ type serviceBuilder func(*v1beta1.InferenceService, v1beta1.ComponentType, strin
 
 // perRevisionServiceWrite is one Service of a revision's pair as a writer
 // handles it: its name, how to render the desired object, and whether it is
-// the headless one, whose ClusterIP is None and immutable once created.
+// the headless one, whose ClusterIP is None and immutable once created. The
+// inputs beside the builder are what the builder reads, so the writer can
+// tell an unchanged stored Service from the inputs without rendering.
 type perRevisionServiceWrite struct {
 	isvc         *v1beta1.InferenceService
 	component    v1beta1.ComponentType
@@ -308,6 +308,11 @@ type perRevisionServiceWrite struct {
 	name         string
 	build        serviceBuilder
 	headless     bool
+	prefix       string
+	protocol     string
+	routing      RevisionRoutingSelector
+	runnerPorts  []corev1.ContainerPort
+	appProtocols map[string]string
 }
 
 // desired renders the Service as it should be.
@@ -342,10 +347,12 @@ func resolvePerRevisionPair(ctx context.Context, reads client.Reader, isvc *v1be
 		routing: perRevisionServiceWrite{
 			isvc: isvc, component: component, revisionHash: revisionHash,
 			name: names.RoutingName, build: perRevisionRoutingBuilder(protocol, routing, runnerPorts, appProtocols),
+			prefix: prefix, protocol: protocol, routing: routing, runnerPorts: runnerPorts, appProtocols: appProtocols,
 		},
 		headless: perRevisionServiceWrite{
 			isvc: isvc, component: component, revisionHash: revisionHash,
 			name: names.HeadlessName, build: BuildPerRevisionHeadlessService, headless: true,
+			prefix: prefix,
 		},
 	}, nil
 }
@@ -535,20 +542,6 @@ func perRevisionServiceFieldsOf(svc *corev1.Service) perRevisionServiceFields {
 	}
 }
 
-// equal reads the five owned fields one by one under the rule of the
-// apiserver's semantic compare: a nil map or list equals an empty one, and
-// an app protocol set on one side alone is a difference. The writer asks it
-// for every Service of every live revision on every pass, so it reads the
-// fields directly rather than through a reflection walk over the whole
-// object.
-func (f perRevisionServiceFields) equal(other perRevisionServiceFields) bool {
-	return maps.Equal(f.Labels, other.Labels) &&
-		fieldequal.OwnerReferences(f.OwnerReferences, other.OwnerReferences) &&
-		maps.Equal(f.Selector, other.Selector) &&
-		servicePortsEqual(f.Ports, other.Ports) &&
-		f.PublishNotReadyAddresses == other.PublishNotReadyAddresses
-}
-
 // applyTo writes the owned fields onto a Service and leaves the rest as it
 // is.
 func (f perRevisionServiceFields) applyTo(svc *corev1.Service) {
@@ -559,69 +552,175 @@ func (f perRevisionServiceFields) applyTo(svc *corev1.Service) {
 	svc.Spec.PublishNotReadyAddresses = f.PublishNotReadyAddresses
 }
 
-// servicePortsEqual reads two port lists in order, every field of each
-// port; a nil list and an empty one are the same.
-func servicePortsEqual(a, b []corev1.ServicePort) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !servicePortEqual(&a[i], &b[i]) {
-			return false
-		}
-	}
-	return true
+// matchesCached compares the stored labels, owner, selector, ports and publish flag
+// with the values the writer would set. Other fields survive an update.
+func (w perRevisionServiceWrite) matchesCached(cached *corev1.Service) bool {
+	return w.labelsMatch(cached.Labels) &&
+		w.ownerMatch(cached.OwnerReferences) &&
+		w.selectorMatch(cached.Spec.Selector) &&
+		w.portsMatch(cached.Spec.Ports) &&
+		cached.Spec.PublishNotReadyAddresses == w.headless
 }
 
-// servicePortEqual reads every field of a port, the target port by its
-// kind and both of its values. A field added to the type is read here too:
-// the compare's contract test changes every leaf of a port one at a time
-// and fails on a field this function skips.
-func servicePortEqual(a, b *corev1.ServicePort) bool {
-	return a.Name == b.Name &&
-		a.Protocol == b.Protocol &&
-		fieldequal.Pointers(a.AppProtocol, b.AppProtocol) &&
-		a.Port == b.Port &&
-		a.TargetPort == b.TargetPort &&
-		a.NodePort == b.NodePort
+// labelsMatch reads the labels the routing builder sets, the revision's
+// label set with the pairing protocol beside it, or the headless builder's,
+// the set alone: the count, then every pair.
+func (w perRevisionServiceWrite) labelsMatch(labels map[string]string) bool {
+	want := 4
+	if !w.headless && w.protocol != "" {
+		want = 5
+	}
+	if len(labels) != want || !revisionBaseLabelsMatch(labels, w.prefix, w.component, w.revisionHash) {
+		return false
+	}
+	return w.headless || w.protocol == "" || labels[query.LabelPairingProtocol] == w.protocol
+}
+
+// ownerMatch reads the one owner reference the builders set, the
+// InferenceService as its own controller, every field of it.
+func (w perRevisionServiceWrite) ownerMatch(refs []metav1.OwnerReference) bool {
+	if len(refs) != 1 {
+		return false
+	}
+	ref := &refs[0]
+	return ref.APIVersion == isvcGroupVersionKind.GroupVersion().String() &&
+		ref.Kind == isvcGroupVersionKind.Kind &&
+		ref.Name == w.isvc.Name &&
+		ref.UID == w.isvc.UID &&
+		ref.Controller != nil && *ref.Controller &&
+		ref.BlockOwnerDeletion != nil && *ref.BlockOwnerDeletion
+}
+
+// selectorMatch reads the selector the builders set: the revision's label
+// set, with the leader and ordinal filters beside it on a routing Service
+// that narrows to the leader. The count, then every pair.
+func (w perRevisionServiceWrite) selectorMatch(selector map[string]string) bool {
+	want := 4
+	leader := !w.headless && w.routing.LeaderOnly
+	if leader {
+		want++
+		if w.routing.PodOrdinal {
+			want++
+		}
+	}
+	if len(selector) != want || !revisionBaseLabelsMatch(selector, w.prefix, w.component, w.revisionHash) {
+		return false
+	}
+	if !leader {
+		return true
+	}
+	if selector[query.LabelRunner] != workload.RunnerLeader {
+		return false
+	}
+	return !w.routing.PodOrdinal || selector[query.LabelPodOrdinal] == query.LeaderPodOrdinal
+}
+
+// portsMatch reads the published port the routing builder sets from the
+// serving container port, every field of it, or no port on a headless
+// Service, whose DNS resolves pod IPs directly.
+func (w perRevisionServiceWrite) portsMatch(ports []corev1.ServicePort) bool {
+	if w.headless {
+		return len(ports) == 0
+	}
+	if len(ports) != 1 {
+		return false
+	}
+	serving, ok := servingContainerPort(w.runnerPorts)
+	if !ok {
+		return false
+	}
+	protocol := serving.Protocol
+	if protocol == "" {
+		protocol = corev1.ProtocolTCP
+	}
+	target := intstr.FromInt32(serving.ContainerPort)
+	if serving.Name != "" {
+		target = intstr.FromString(serving.Name)
+	}
+	got := &ports[0]
+	if got.Name != serving.Name ||
+		got.Protocol != protocol ||
+		got.Port != serving.ContainerPort ||
+		got.TargetPort != target ||
+		got.NodePort != 0 {
+		return false
+	}
+	wantAppProtocol := w.appProtocols[serving.Name]
+	if (got.AppProtocol == nil) != (wantAppProtocol == "") {
+		return false
+	}
+	return wantAppProtocol == "" || *got.AppProtocol == wantAppProtocol
+}
+
+// revisionBaseLabelsMatch reads the four labels every per-revision
+// selector carries, the same set the builders start from. Every pair is
+// read present, so a missing entry never matches an empty expectation.
+func revisionBaseLabelsMatch(got map[string]string, prefix string, component v1beta1.ComponentType, revisionHash string) bool {
+	prefixGot, ok := got[constants.InferenceServicePodLabelKey]
+	if !ok || prefixGot != prefix {
+		return false
+	}
+	componentGot, ok := got[constants.OMEComponentLabel]
+	if !ok || componentGot != string(component) {
+		return false
+	}
+	hashGot, ok := got[query.LabelRevisionHash]
+	if !ok || hashGot != revisionHash {
+		return false
+	}
+	managedGot, ok := got[query.LabelManagedBy]
+	return ok && managedGot == query.ManagedByOMENative
 }
 
 // ensureService reads the Service from the cache and writes only when an
-// owned field differs from the rendered one: a missing Service is created,
-// a drifted one is updated as read with the owned fields replaced. The type
-// and the cluster IP are set at create alone: a headless Service's
+// owned field differs from what the inputs call for: a missing Service is
+// created, a drifted one is updated as read with the owned fields replaced.
+// The inputs are checked before the read, as the render checks them, so a
+// Service that cannot be rendered fails the same way without a read. The
+// type and the cluster IP are set at create alone: a headless Service's
 // ClusterIP is None and immutable after, so an update never touches it.
 func ensureService(ctx context.Context, c client.Client, w perRevisionServiceWrite) error {
-	desired, err := w.desired()
-	if err != nil {
+	if err := checkPerRevisionInputs(w.isvc, w.revisionHash); err != nil {
 		return fmt.Errorf("build per-revision service %s: %w", w.name, err)
 	}
-	owned := perRevisionServiceFieldsOf(desired)
+	if !w.headless {
+		if _, ok := servingContainerPort(w.runnerPorts); !ok {
+			return fmt.Errorf("build per-revision service %s: %w", w.name, ErrNoServingPort)
+		}
+	}
 	target := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      desired.Name,
-			Namespace: desired.Namespace,
+			Name:      w.name,
+			Namespace: w.isvc.Namespace,
 		},
 	}
-	err = c.Get(ctx, client.ObjectKeyFromObject(target), target)
+	err := c.Get(ctx, client.ObjectKeyFromObject(target), target)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("get per-revision service %s/%s: %w", target.Namespace, target.Name, err)
 	}
 	if err == nil {
-		if owned.equal(perRevisionServiceFieldsOf(target)) {
+		if w.matchesCached(target) {
 			return nil
 		}
-		owned.applyTo(target)
+		desired, err := w.desired()
+		if err != nil {
+			return fmt.Errorf("build per-revision service %s: %w", w.name, err)
+		}
+		perRevisionServiceFieldsOf(desired).applyTo(target)
 		if err := c.Update(ctx, target); err != nil {
 			return fmt.Errorf("update per-revision service %s/%s: %w", target.Namespace, target.Name, err)
 		}
 		return nil
 	}
+	desired, err := w.desired()
+	if err != nil {
+		return fmt.Errorf("build per-revision service %s: %w", w.name, err)
+	}
 	if w.headless {
 		target.Spec.ClusterIP = corev1.ClusterIPNone
 	}
 	target.Spec.Type = desired.Spec.Type
-	owned.applyTo(target)
+	perRevisionServiceFieldsOf(desired).applyTo(target)
 	if err := c.Create(ctx, target); err != nil {
 		return fmt.Errorf("create per-revision service %s/%s: %w", target.Namespace, target.Name, err)
 	}

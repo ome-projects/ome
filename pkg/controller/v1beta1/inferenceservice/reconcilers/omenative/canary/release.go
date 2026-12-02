@@ -38,6 +38,7 @@ func ReleaseUndeclaredUnits(isvc *v1beta1.InferenceService, policies rollout.Pol
 		if _, member := coordination.MembershipFor(owned, c); member {
 			continue
 		}
+		delete(isvc.Status.Annotations, firstWaitKey(c))
 		cs.Canary, cs.RolloutPhase = nil, ""
 		isvc.Status.Components[c] = cs
 		released = append(released, c)

@@ -42,9 +42,7 @@ func BindRun(ctx context.Context, c client.Client, isvc *v1beta1.InferenceServic
 	}
 	primary := primaryComponentOf(g)
 	if open.Adopted {
-		if cs := rollout.CanaryStatusFor(&isvc.Status, primary); cs != nil && cs.TargetID == "" {
-			cs.TargetID = targetID
-		}
+		bindSavedTarget(isvc, primary, targetID)
 		return nil
 	}
 
@@ -88,6 +86,23 @@ func BindRun(ctx context.Context, c client.Client, isvc *v1beta1.InferenceServic
 		cs.StableRevisionHash = target.StableRevision
 	}
 	return recordStableRevisions(ctx, c, isvc, g)
+}
+
+// The group target identifies every member. It can supply the primary's
+// missing revision without changing the saved traffic or step.
+func bindSavedTarget(isvc *v1beta1.InferenceService, primary v1beta1.ComponentType, targetID string) {
+	cs := rollout.CanaryStatusFor(&isvc.Status, primary)
+	if cs == nil {
+		return
+	}
+	if cs.TargetID == "" {
+		cs.TargetID = targetID
+		return
+	}
+	if cs.TargetID == targetID && cs.CanaryRevisionHash == "" {
+		target, _ := activeRunTarget(isvc, primary)
+		cs.CanaryRevisionHash = target.Revision
+	}
 }
 
 // keepRecordUnderPlan reads a kept record against the step list the fresh
@@ -161,14 +176,16 @@ func activeCanaryTargetID(isvc *v1beta1.InferenceService, group *v1beta1.Rollout
 	if isvc == nil || isvc.Status.Rollout == nil || isvc.Status.Rollout.ActiveRun == nil {
 		return ""
 	}
+	return canaryTargetIDOf(group, isvc.Status.Rollout.ActiveRun.TargetRevisions)
+}
+
+// canaryTargetIDOf identifies the group's revisions within one run.
+func canaryTargetIDOf(group *v1beta1.RolloutGroup, targets []v1beta1.RolloutRunTarget) string {
 	if group == nil {
 		return ""
 	}
 	return rollout.CanaryTargetID(group.Components, func(comp v1beta1.ComponentType) string {
-		target, ok := activeRunTarget(isvc, comp)
-		if !ok {
-			return ""
-		}
+		target, _ := runTarget(targets, comp)
 		return target.Revision
 	})
 }
@@ -177,7 +194,11 @@ func activeRunTarget(isvc *v1beta1.InferenceService, comp v1beta1.ComponentType)
 	if isvc == nil || isvc.Status.Rollout == nil || isvc.Status.Rollout.ActiveRun == nil {
 		return v1beta1.RolloutRunTarget{}, false
 	}
-	for _, target := range isvc.Status.Rollout.ActiveRun.TargetRevisions {
+	return runTarget(isvc.Status.Rollout.ActiveRun.TargetRevisions, comp)
+}
+
+func runTarget(targets []v1beta1.RolloutRunTarget, comp v1beta1.ComponentType) (v1beta1.RolloutRunTarget, bool) {
+	for _, target := range targets {
 		if target.Component == comp {
 			return target, true
 		}

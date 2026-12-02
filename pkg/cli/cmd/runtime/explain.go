@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/ome/pkg/cli/namespace"
 	"sigs.k8s.io/ome/pkg/cli/paging"
 	"sigs.k8s.io/ome/pkg/cli/printers"
+	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/runtimeinheritance"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
 )
 
@@ -102,12 +104,13 @@ func (o *explainOptions) Run(ctx context.Context, f factory.Factory) error {
 	if err := snapshot.validate(); err != nil {
 		return err
 	}
-	selector := runtimeselector.New(snapshot.client)
-	// A standalone matcher/scorer pair, built from the exact same defaults
-	// runtimeselector.New wires up internally, so explain.go can recompute
-	// compatibility/auto-select/score details for a specific spec instead of
-	// only getting a yes/no verdict out of the Selector interface.
+	// A standalone matcher/scorer pair, built from the same configuration as
+	// the selector, so explain.go can recompute compatibility/auto-select/score
+	// details for a specific spec instead of only getting a yes/no verdict out
+	// of the Selector interface.
 	cfg := runtimeselector.NewConfig(snapshot.client)
+	cfg.InheritMaxDepth = constants.RuntimeInheritMaxDepth
+	selector := runtimeselector.NewWithConfig(cfg)
 	matcherImpl := runtimeselector.NewDefaultRuntimeMatcher(cfg)
 	scorerImpl := runtimeselector.NewDefaultRuntimeScorer(cfg)
 
@@ -172,11 +175,19 @@ func (o *explainOptions) Run(ctx context.Context, f factory.Factory) error {
 		if matched[runtimeKey(c)] {
 			continue
 		}
-		spec := snapshot.rawSpec(c)
-		if spec == nil {
+		if snapshot.rawSpec(c) == nil {
 			return errRuntimeSnapshotInconsistent
 		}
-		reason := evaluateReason(matcherImpl, scorerImpl, spec, modelSpec, isvc, c.name)
+		// The selector grades a runtime merged with its inherit-from chain and
+		// skips one whose chain does not resolve, so the reason does the same.
+		spec, chainErr := snapshot.effectiveSpec(ctx, c, cfg.InheritMaxDepth)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reason := inheritanceReason(chainErr)
+		if chainErr == nil {
+			reason = evaluateReason(matcherImpl, scorerImpl, spec, modelSpec, isvc, c.name)
+		}
 		table.Rows = append(table.Rows, []string{c.name, scopeLabel(c.isCluster), "No", "-", "-", reason})
 	}
 
@@ -234,6 +245,28 @@ type runtimeKey struct {
 type runtimeCandidate struct {
 	name      string
 	isCluster bool
+}
+
+// inheritanceReason is the REASON text for a runtime whose inherit-from chain
+// does not resolve. The text is fixed for each cause, so the value of an
+// annotation never reaches the terminal.
+func inheritanceReason(err error) string {
+	var cycle *runtimeinheritance.CycleError
+	var depth *runtimeinheritance.MaxDepthExceededError
+	var parent *runtimeinheritance.ParentNotFoundError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &cycle):
+		return "inherit-from chain is a cycle, so automatic selection skips it"
+	case errors.As(err, &depth):
+		return fmt.Sprintf(
+			"inherit-from chain is longer than %d runtimes, so automatic selection skips it", depth.MaxDepth)
+	case errors.As(err, &parent):
+		return "inherit-from parent does not exist, so automatic selection skips it"
+	default:
+		return "inherit-from chain does not resolve, so automatic selection skips it"
+	}
 }
 
 // evaluateReason evaluates spec against model/isvc directly with the exported

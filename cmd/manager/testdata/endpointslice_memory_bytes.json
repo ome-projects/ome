@@ -1,0 +1,14 @@
+{
+  "recordedOn": {
+    "date": "2026-11-27",
+    "machine": "linux/amd64, 384 cores, go1.26.7"
+  },
+  "reason": "Each endpoint in this measurement names a pod. The manager keeps its conditions, target reference and first published address. OME compares that address with the pod's current IPs. The comparison caches use the same endpoints with managed fields stripped or with all fields present.",
+  "tolerancePercent": 5,
+  "budgets": {
+    "endpoint/live-heap-bytes-per-1000-endpoints/as-served": 540256,
+    "endpoint/live-heap-bytes-per-1000-endpoints/as-the-manager-caches-it": 432072,
+    "endpoint/live-heap-bytes-per-1000-endpoints/as-the-manager-caches-it/over-4000-endpoints": 435220,
+    "endpoint/live-heap-bytes-per-1000-endpoints/managed-fields-stripped-only": 541024
+  }
+}

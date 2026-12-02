@@ -61,7 +61,7 @@ func (r *Reconciler) releaseKueuePodGroups(ctx context.Context, ir *v1beta1.Infe
 	if err != nil {
 		return fmt.Errorf("list pods for Kueue pod groups: %w", err)
 	}
-	groups := kueuePodGroups(podsControlledBy(pods, ir.UID), ir.NamePrefix(), component)
+	groups := kueuePodGroups(pods, ir, component)
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
 		members := groups[name]
 		if query.AllTerminating(members) {
@@ -81,13 +81,15 @@ func (r *Reconciler) releaseKueuePodGroups(ctx context.Context, ir *v1beta1.Infe
 	return nil
 }
 
-// kueuePodGroups buckets pods by the Kueue pod group OME gave them. A pod
-// joins a bucket only when its group label is the name OME renders for the
-// pod's own Instance and build, so a group that a pod template names itself
-// is left to whoever named it.
-func kueuePodGroups(pods []*corev1.Pod, isvc string, component workloadtypes.ComponentType) map[string][]*corev1.Pod {
+// kueuePodGroups keeps the replica's pods in cache order within each group.
+// A pod belongs to the group OME manages when its label names its own Instance and build.
+func kueuePodGroups(pods []*corev1.Pod, ir *v1beta1.InferenceReplica, component workloadtypes.ComponentType) map[string][]*corev1.Pod {
+	isvc := ir.NamePrefix()
 	groups := make(map[string][]*corev1.Pod)
 	for _, pod := range pods {
+		if pod == nil || !metav1.IsControlledBy(pod, ir) {
+			continue
+		}
 		name := pod.Labels[constants.KueuePodGroupNameLabelKey]
 		if name == "" {
 			continue
