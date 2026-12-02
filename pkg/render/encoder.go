@@ -30,7 +30,8 @@ func RenderEncoder(ctx context.Context, p *Piece, service *v1beta1.InferenceServ
 	if err != nil {
 		return Rendered{}, err
 	}
-	return Rendered{Templates: Templates{ObjectMeta: meta, Primary: primary}, ComponentExt: &spec.ComponentExtensionSpec}, nil
+	t := Templates{ObjectMeta: meta, Primary: primary, PodOnlyAnnotationPrefixes: p.InferenceServiceConfig.PodOnlyPrefixes()}
+	return Rendered{Templates: t, ComponentExt: &spec.ComponentExtensionSpec}, nil
 }
 
 // EncoderPodSpec renders the encoder's pod the way a single-pod decoder's is
@@ -43,8 +44,12 @@ func EncoderPodSpec(p *Piece, isvc *v1beta1.InferenceService, spec *v1beta1.Enco
 	basePodSpec := spec.PodSpec
 	runnerSpec := spec.Runner
 	if runnerSpec != nil {
-		UpdateEnvVariables(p, isvc, &runnerSpec.Container, objectMeta)
-		UpdateVolumeMounts(p, isvc, &runnerSpec.Container, objectMeta)
+		if err := updateRunnerEnv(p, isvc, &runnerSpec.Container, objectMeta, basePodSpec.Containers); err != nil {
+			return nil, err
+		}
+		if err := UpdateVolumeMounts(p, isvc, &runnerSpec.Container, objectMeta); err != nil {
+			return nil, err
+		}
 		MergeRoleResources(p, isvc, v1beta1.EncoderComponent, &runnerSpec.Container)
 		MergeRuntimeArgumentsOverride(p, &runnerSpec.Container)
 		if !AcceleratorProvidesParallelismOverride(p) {

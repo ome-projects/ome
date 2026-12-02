@@ -8,6 +8,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 	"sigs.k8s.io/ome/pkg/utils/storage"
 )
@@ -26,6 +27,7 @@ type FineTunedAdapterInjector struct {
 	AuthType      string `json:"authType" validate:"required"`
 	Region        string `json:"region"`
 	client        client.Client
+	paths         controllerconfig.ModelPathsConfig
 }
 
 func newFineTunedAdapterInjector(configMap *v1.ConfigMap, client client.Client) (*FineTunedAdapterInjector, error) {
@@ -35,6 +37,11 @@ func newFineTunedAdapterInjector(configMap *v1.ConfigMap, client client.Client) 
 			return nil, fmt.Errorf("unable to unmarshal %v json string: %w", fineTunedAdapterConfigMapKeyName, err)
 		}
 	}
+	paths, err := controllerconfig.ParseModelPathsConfig(configMap)
+	if err != nil {
+		return nil, err
+	}
+	fineTunedAdapterInjector.paths = paths
 	fineTunedAdapterInjector.client = client
 	return fineTunedAdapterInjector, nil
 }
@@ -59,6 +66,13 @@ func (fa *FineTunedAdapterInjector) injectFineTunedAdapter(pod *v1.Pod, fineTune
 	if err := requireWorkloadIdentityServiceAccount(pod, fa.AuthType); err != nil {
 		return err
 	}
+	if fa.paths.FineTunedWeightDownloadPath == "" {
+		return controllerconfig.ModelPathNotSet("fineTunedWeightDownloadPath")
+	}
+	mountPath, err := fa.fineTunedWeightVolumeMountPath(pod)
+	if err != nil {
+		return err
+	}
 
 	fineTunedWeightUri, err := fa.getFineTunedWeightUri(pod, fineTunedWeightName)
 	if err != nil {
@@ -69,8 +83,8 @@ func (fa *FineTunedAdapterInjector) injectFineTunedAdapter(pod *v1.Pod, fineTune
 		return err
 	}
 
-	envs := fa.getModelInitEnvs(pod, fineTunedWeightUri)
-	mounts := fa.getVolumeMounts(pod)
+	envs := fa.getModelInitEnvs(mountPath, fineTunedWeightUri)
+	mounts := fa.getVolumeMounts(pod, mountPath)
 	initContainer, err := agentContainer(fa.agentContainerSpec(), envs, mounts, securityContext)
 	if err != nil {
 		return err
@@ -79,15 +93,15 @@ func (fa *FineTunedAdapterInjector) injectFineTunedAdapter(pod *v1.Pod, fineTune
 	return nil
 }
 
-func (fa *FineTunedAdapterInjector) getVolumeMounts(pod *v1.Pod) []v1.VolumeMount {
+func (fa *FineTunedAdapterInjector) getVolumeMounts(pod *v1.Pod, mountPath string) []v1.VolumeMount {
 	return []v1.VolumeMount{
 		{
 			Name:      constants.ModelEmptyDirVolumeName,
-			MountPath: constants.FineTunedWeightDownloadMountPath,
+			MountPath: fa.paths.FineTunedWeightDownloadPath,
 		},
 		{
 			Name:      constants.ModelEmptyDirVolumeName,
-			MountPath: fa.getFineTunedWeightVolumeMountPath(pod),
+			MountPath: mountPath,
 			SubPath:   fa.getFineTunedWeightVolumeMountSubPath(pod),
 		},
 	}
@@ -130,25 +144,28 @@ func (fa *FineTunedAdapterInjector) getFineTunedWeightUri(pod *v1.Pod, fineTuned
 	return osUri, nil
 }
 
-func (fa *FineTunedAdapterInjector) getModelInitEnvs(pod *v1.Pod, fineTunedWeightUri *storage.OCIStorageComponents) []v1.EnvVar {
+func (fa *FineTunedAdapterInjector) getModelInitEnvs(mountPath string, fineTunedWeightUri *storage.OCIStorageComponents) []v1.EnvVar {
 	return []v1.EnvVar{
 		{Name: constants.AgentAuthTypeEnvVarKey, Value: fa.AuthType},
 		{Name: constants.AgentCompartmentIDEnvVarKey, Value: fa.CompartmentId},
 		{Name: constants.AgentRegionEnvVarKey, Value: fa.Region},
-		{Name: constants.AgentUnzippedFineTunedWeightDirectory, Value: fa.getFineTunedWeightVolumeMountPath(pod)},
-		{Name: constants.AgentZippedFineTunedWeightDirectory, Value: constants.FineTunedWeightDownloadMountPath},
+		{Name: constants.AgentUnzippedFineTunedWeightDirectory, Value: mountPath},
+		{Name: constants.AgentZippedFineTunedWeightDirectory, Value: fa.paths.FineTunedWeightDownloadPath},
 		{Name: constants.AgentModelBucketNameEnvVarKey, Value: fineTunedWeightUri.Bucket},
 		{Name: constants.AgentModelNamespaceEnvVarKey, Value: fineTunedWeightUri.Namespace},
 		{Name: constants.AgentModelObjectName, Value: fineTunedWeightUri.Prefix},
 	}
 }
 
-func (fa *FineTunedAdapterInjector) getFineTunedWeightVolumeMountPath(pod *v1.Pod) string {
+func (fa *FineTunedAdapterInjector) fineTunedWeightVolumeMountPath(pod *v1.Pod) (string, error) {
+	name, path := "modelMountPath", fa.paths.ModelMountPath
 	if isvcutils.IsCohereCommand1TFewFTServing(&pod.ObjectMeta) {
-		return constants.CohereTFewFineTunedWeightVolumeMountPath
-	} else {
-		return constants.ModelDefaultMountPath
+		name, path = "tfewWeightMountPath", fa.paths.TFewWeightMountPath
 	}
+	if path == "" {
+		return "", controllerconfig.ModelPathNotSet(name)
+	}
+	return path, nil
 }
 
 func (fa *FineTunedAdapterInjector) getFineTunedWeightVolumeMountSubPath(pod *v1.Pod) string {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/basemodel/shared"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 func restorationModel(cluster bool) client.Object {
@@ -63,7 +65,20 @@ func TestRestorationStatusSurvivesOptionalConfigRejection(t *testing.T) {
 			return apierrors.NewForbidden(schema.GroupResource{Resource: "basemodels"}, obj.GetName(), fmt.Errorf("optional config rejected"))
 		},
 	})
-	require.NoError(t, ReconcileStatusFromConfigMaps(context.Background(), c, live, logr.Discard(), obj, false, "BaseModel"))
+	var failures []map[string]any
+	logger := funcr.NewJSON(func(line string) {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &fields))
+		if fields["error"] != nil {
+			failures = append(failures, fields)
+		}
+	}, funcr.Options{})
+	require.NoError(t, ReconcileStatusFromConfigMaps(t.Context(), c, live, logger, obj, false, "BaseModel"))
+	require.Len(t, failures, 1)
+	require.Equal(t, "Could not fill Model configuration", failures[0]["msg"])
+	require.Equal(t, "BaseModel", failures[0]["kind"])
+	require.Equal(t, node.Name, failures[0]["node"])
+	require.Contains(t, failures[0]["error"], "optional config rejected")
 	require.Positive(t, specUpdates, "the rejected spec update must be attempted")
 	require.NoError(t, live.Get(context.Background(), client.ObjectKeyFromObject(obj), obj))
 	spec, status, err := shared.ModelSpecAndStatus(obj)
@@ -140,6 +155,22 @@ func TestLegacyReportsRemainCompatibleButRejectWrongUID(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestReportListErrorsReachTheCaller(t *testing.T) {
+	for _, attempt := range []int{1, 2} {
+		t.Run(fmt.Sprintf("report read %d", attempt), func(t *testing.T) {
+			model := restorationModel(false)
+			readFailure := apierrors.NewServiceUnavailable("report store unavailable")
+			conflict := apierrors.NewConflict(schema.GroupResource{Resource: "basemodels"}, model.GetName(), fmt.Errorf("status changed"))
+			store := fakeclient.New(t, fakeclient.WithObjects(model), fakeclient.WithStatusSubresource(model),
+				fakeclient.FailingVerb(fakeclient.StatusUpdate, 1, conflict),
+				fakeclient.FailingVerb(fakeclient.List, attempt, readFailure).OnKind(&corev1.ConfigMapList{}))
+
+			result := ReconcileStatusFromConfigMaps(t.Context(), store, store, logr.Discard(), model, false, "BaseModel")
+			require.ErrorIs(t, result, readFailure)
+		})
 	}
 }
 
@@ -253,9 +284,13 @@ func requireConflictRecollects(t *testing.T, cluster bool, change string) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	err := ReconcileStatusFromConfigMaps(t.Context(), c, live, logr.Discard(), obj, cluster, "Model")
+	kind := "BaseModel"
+	if cluster {
+		kind = "ClusterBaseModel"
+	}
+	err := ReconcileStatusFromConfigMaps(t.Context(), c, live, logr.Discard(), obj, cluster, kind)
 	if change == "model" {
-		require.ErrorContains(t, err, "identity changed during reconciliation")
+		require.EqualError(t, err, "failed to update status: "+kind+" identity changed during reconciliation")
 	} else {
 		require.NoError(t, err)
 	}
@@ -408,4 +443,24 @@ func TestRestorationCompletionDoesNotReadLiveNode(t *testing.T) {
 			require.Zero(t, liveReads)
 		})
 	}
+}
+
+func TestReportStatusRecordsCurrentGenerationAndTime(t *testing.T) {
+	model := restorationModel(false).(*v1beta1.BaseModel)
+	model.Generation = 1
+	stored := model.DeepCopy()
+	stored.Generation = 2
+	previous := metav1.Unix(1, 0)
+	stored.Status.LastReconcileTime = &previous
+	stored.Status.ObservedGeneration = model.Generation
+	node := restorationNode("node-a")
+	report := restorationReport(t, model, node, shared.ModelEntry{ModelUID: model.UID, Status: shared.ModelStatusReady})
+	store := restorationClient(t, stored, node, report)
+
+	require.NoError(t, ReconcileStatusFromConfigMaps(t.Context(), store, store, logr.Discard(), model, false, "BaseModel"))
+	require.NoError(t, store.Get(t.Context(), client.ObjectKeyFromObject(model), stored))
+	require.Equal(t, v1beta1.LifeCycleStateReady, stored.Status.State)
+	require.Equal(t, stored.Generation, stored.Status.ObservedGeneration)
+	require.NotNil(t, stored.Status.LastReconcileTime)
+	require.True(t, stored.Status.LastReconcileTime.After(previous.Time), "a changed status must record a fresh time")
 }

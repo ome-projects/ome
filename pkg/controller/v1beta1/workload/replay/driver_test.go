@@ -9,8 +9,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/audit"
 	types "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -292,6 +294,33 @@ timeline:
 	}
 }
 
+func TestPodWaitingForItsKubeletShowsItsControllersFinalizers(t *testing.T) {
+	d := mustDriver(t, minimalScenario)
+	ctx := t.Context()
+	if err := d.seedPods(ctx, []PodSpec{{Index: 0, WaitForKubelet: true}}); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: d.opts.Namespace, Name: d.podName(PodRef{Index: 0})}
+	pod := &corev1.Pod{}
+	if err := d.cli.Get(ctx, key, pod); err != nil {
+		t.Fatal(err)
+	}
+	const cleanup = "example.com/cleanup"
+	pod.Finalizers = append(pod.Finalizers, cleanup)
+	if err := d.cli.Update(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.cli.Delete(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.cli.Get(ctx, key, pod); err != nil {
+		t.Fatal(err)
+	}
+	if pod.DeletionTimestamp == nil || len(pod.Finalizers) != 1 || pod.Finalizers[0] != cleanup {
+		t.Fatalf("want a terminating pod with %s, got deletion time %v and finalizers %v", cleanup, pod.DeletionTimestamp, pod.Finalizers)
+	}
+}
+
 // gangWithWindows is a one-Instance gang of a leader and two workers with
 // an availability window and a stuck-pod grace, so the view has every
 // value the reading needs to carry.
@@ -447,5 +476,45 @@ func TestRevisionTemplateListsLiteralEnvAndRequests(t *testing.T) {
 	}
 	if len(literalEnvByContainer(nil)) != 0 || len(requestsByContainer(nil)) != 0 {
 		t.Fatalf("an absent template lists nothing")
+	}
+}
+
+func TestAuditObserverReadsTheServiceHistory(t *testing.T) {
+	ctx := t.Context()
+	s, err := Parse([]byte(minimalScenario), Vocabulary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last TickView
+	d, err := newDriver(ctx, s, Options{Observer: func(v TickView) { last = v }, ReadAudit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := metav1.GetControllerOf(d.owner)
+	history := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Namespace: d.owner.Namespace, Name: audit.ConfigMapNameForOwner(&metav1.ObjectMeta{Name: parent.Name}),
+	}, Data: map[string]string{audit.LedgerKey: `{"entries":[{"component":"decoder","sourceInstance":1,"reason":"AutoRecover"}]}`}}
+	if err := d.cli.Create(ctx, history); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.runTick(ctx, s.Timeline[0]); err != nil {
+		t.Fatal(err)
+	}
+	if last.AuditReadError != nil || last.AuditConfigMap == nil || last.AuditConfigMap.Data[audit.LedgerKey] != history.Data[audit.LedgerKey] {
+		t.Fatalf("expected the decoder's recovery entry in the service history, got %v, %v", last.AuditConfigMap, last.AuditReadError)
+	}
+}
+
+func TestRunnerPodTemplateKeepsTheWorkerEnvironment(t *testing.T) {
+	d := driver{spec: SpecState{Env: map[string]string{"MODE": "exit"}, WorkerEnv: map[string]string{}}}
+	if env := d.runnerPodTemplate("example:v1", RunnerLeader).Containers[0].Env; len(env) != 1 || env[0].Value != "exit" {
+		t.Fatalf("leader environment = %v, want MODE=exit", env)
+	}
+	if env := d.runnerPodTemplate("example:v1", RunnerWorker).Containers[0].Env; len(env) != 0 {
+		t.Fatalf("worker environment = %v, want empty", env)
+	}
+	d.spec.WorkerEnv = nil
+	if env := d.runnerPodTemplate("example:v1", RunnerWorker).Containers[0].Env; len(env) != 1 || env[0].Value != "exit" {
+		t.Fatalf("shared worker environment = %v, want MODE=exit", env)
 	}
 }

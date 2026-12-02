@@ -31,12 +31,15 @@ func NewEncoder(deps *ComponentDeps, in ComponentInputs, encoderSpec *v1beta1.En
 		BaseComponentFields: base,
 		encoderSpec:         encoderSpec,
 		deploymentReconciler: &common.DeploymentReconciler{
-			Client:        deps.Client,
-			APIReader:     deps.APIReader,
-			Clientset:     deps.Clientset,
-			Scheme:        deps.Scheme,
-			StatusManager: base.StatusManager,
-			Log:           base.Log,
+			Client:                    deps.Client,
+			APIReader:                 deps.APIReader,
+			Clientset:                 deps.Clientset,
+			Scheme:                    deps.Scheme,
+			StatusManager:             base.StatusManager,
+			ScrapeConfig:              scrapeConfig(&base),
+			Log:                       base.Log,
+			PodOnlyAnnotationPrefixes: deps.Config.PodOnlyPrefixes(),
+			AutoscalerDefaults:        deps.AutoscalerDefaults,
 		},
 	}
 }

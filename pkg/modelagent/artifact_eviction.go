@@ -74,6 +74,11 @@ func (s *Gopher) validateArtifactDownload(ctx context.Context, task *GopherTask)
 // Cleanup may precede the verified receipt handoff from an old cache owner.
 // All live request checks still apply; ordinary progress also requires the UID fence.
 func (s *Gopher) validateArtifactDownloadWithUIDFence(ctx context.Context, task *GopherTask, requireUIDFence bool) error {
+	return s.validateArtifactDownloadOnNode(ctx, task, requireUIDFence, nil)
+}
+
+// Reuse a Node already read by this operation; independent checks fetch their own.
+func (s *Gopher) validateArtifactDownloadOnNode(ctx context.Context, task *GopherTask, requireUIDFence bool, node *corev1.Node) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -103,9 +108,11 @@ func (s *Gopher) validateArtifactDownloadWithUIDFence(ctx context.Context, task 
 	if s.kubeClient == nil {
 		return fmt.Errorf("Kubernetes client is required for artifact restoration")
 	}
-	node, err := s.kubeClient.CoreV1().Nodes().Get(ctx, s.configMapReconciler.nodeName, metav1.GetOptions{})
-	if err != nil {
-		return err
+	if node == nil {
+		node, err = s.kubeClient.CoreV1().Nodes().Get(ctx, s.configMapReconciler.nodeName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
 	}
 	if node.DeletionTimestamp != nil || !(&Scout{nodeInfo: node, logger: s.logger}).shouldDownloadModel(taskModelSpec(current).Storage) {
 		return fmt.Errorf("artifact restoration Node eligibility changed")
@@ -121,6 +128,21 @@ func (s *Gopher) validateArtifactDownloadWithUIDFence(ctx context.Context, task 
 		return &artifactRestoreSnapshotChanged{current: current, node: node}
 	}
 
+	// Status callbacks reconstruct model-only tasks. Keep the source subset
+	// pinned to this attempt when those callbacks run under its restore guard.
+	shapeTask := task
+	if guard, _ := ctx.Value(artifactRestoreGuardKey{}).(*artifactRestoreGuard); guard != nil && getModelUID(guard.task) == getModelUID(task) {
+		shapeTask = guard.task
+	}
+	if isDirectOCIRestoreEligible(shapeTask) && (shapeTask.TaskType == Download || shapeTask.TaskType == DownloadOverride) {
+		filter, err := ociRestoreShapeFilter(shapeTask, node)
+		if err != nil {
+			return err
+		}
+		if filter != nil && !reflect.DeepEqual(filter, shapeTask.TensorRTLLMShapeFilter) {
+			return fmt.Errorf("OCI restoration node shape filter is absent or changed")
+		}
+	}
 	return nil
 }
 
@@ -170,8 +192,9 @@ func (c *ConfigMapReconciler) validateArtifactReadyEntries(ctx context.Context, 
 // Carries this task's cleanup checks into ConfigMap updates, so each retry
 // rechecks live intent, Model identity, and Node existence.
 type artifactCleanupGuard struct {
-	gopher *Gopher
-	task   *GopherTask
+	gopher        *Gopher
+	task          *GopherTask
+	directReceipt *DirectArtifactPendingDeletion
 }
 type artifactCleanupGuardKey struct{}
 
@@ -180,43 +203,81 @@ func validateArtifactCleanup(ctx context.Context) error {
 	if guard == nil {
 		return nil
 	}
-	return guard.validate(ctx)
+	if err := guard.validate(ctx); err != nil {
+		return err
+	}
+	cm, err := guard.gopher.configMapReconciler.getConfigMap(ctx)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	key := getModelID(guard.task.BaseModel, guard.task.ClusterBaseModel)
+	if _, found := cm.Data[key]; !found {
+		return nil
+	}
+	entry, err := existingModelEntry(cm.Data, key)
+	if err != nil {
+		return err
+	}
+	if entry.DirectArtifactPendingDeletion != nil && (entry.HfArtifactKey != "" || entry.HfArtifactPendingDeletion != nil || entry.HfArtifactPendingDownload != nil) {
+		return fmt.Errorf("model has conflicting Direct and Shared cleanup ownership")
+	}
+	return nil
 }
 
 func (g *artifactCleanupGuard) validate(ctx context.Context) error {
+	return g.validateOnNode(ctx, nil)
+}
+
+func (g *artifactCleanupGuard) validateOnNode(ctx context.Context, node *corev1.Node) error {
 	s, task := g.gopher, g.task
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	current, err := liveArtifactModel(ctx, s.omeClient, task)
+	if apierrors.IsNotFound(err) && task.TaskType == Delete {
+		current, err = nil, nil
+	}
 	if err != nil {
 		return err
 	}
-	if getModelUID(task) == "" || getModelUID(task) != getModelUID(current) || !artifactEvictionRequested(current) || isModelResourceDeleting(current.BaseModel, current.ClusterBaseModel) {
+	if getModelUID(task) == "" || current != nil && getModelUID(task) != getModelUID(current) {
 		return fmt.Errorf("eviction model UID or intent changed")
 	}
-	if !hasEvictableArtifactSource(current) {
+	if task.TaskType == Evict && (!artifactEvictionRequested(current) || isModelResourceDeleting(current.BaseModel, current.ClusterBaseModel)) {
+		return fmt.Errorf("eviction model UID or intent changed")
+	}
+	if task.TaskType == Evict && !hasEvictableArtifactSource(current) {
 		return fmt.Errorf("artifact eviction requires a current Hugging Face or OCI source")
 	}
-	if s.configMapReconciler.isModelMutationBlocked(getModelID(task.BaseModel, task.ClusterBaseModel), types.UID(getModelUID(task))) {
+	if task.TaskType != Delete && s.configMapReconciler.isModelMutationBlocked(getModelID(task.BaseModel, task.ClusterBaseModel), types.UID(getModelUID(task))) {
 		return fmt.Errorf("eviction model UID is superseded in node state")
 	}
-	if !reflect.DeepEqual(downloadOverrideInputsFromSpec(taskModelSpec(task)), downloadOverrideInputsFromSpec(taskModelSpec(current))) {
+	if task.TaskType == Download || task.TaskType == DownloadOverride {
+		if err := s.validateArtifactDownloadOnNode(ctx, task, true, node); err != nil {
+			return err
+		}
+	}
+	if current != nil && !reflect.DeepEqual(downloadOverrideInputsFromSpec(taskModelSpec(task)), downloadOverrideInputsFromSpec(taskModelSpec(current))) {
 		return fmt.Errorf("eviction source or download inputs changed")
 	}
-	if task.BaseModel != nil {
+	if current != nil && task.BaseModel != nil {
 		if !reflect.DeepEqual(task.BaseModel.Labels, current.BaseModel.Labels) || !reflect.DeepEqual(task.BaseModel.Annotations, current.BaseModel.Annotations) {
 			return fmt.Errorf("eviction model metadata changed")
 		}
-	} else if !reflect.DeepEqual(task.ClusterBaseModel.Labels, current.ClusterBaseModel.Labels) || !reflect.DeepEqual(task.ClusterBaseModel.Annotations, current.ClusterBaseModel.Annotations) {
+	} else if current != nil && (!reflect.DeepEqual(task.ClusterBaseModel.Labels, current.ClusterBaseModel.Labels) || !reflect.DeepEqual(task.ClusterBaseModel.Annotations, current.ClusterBaseModel.Annotations)) {
 		return fmt.Errorf("eviction model metadata changed")
 	}
 	if s.kubeClient == nil {
 		return fmt.Errorf("Kubernetes client is required for eviction")
 	}
-	node, err := s.kubeClient.CoreV1().Nodes().Get(ctx, s.configMapReconciler.nodeName, metav1.GetOptions{})
-	if err != nil {
-		return err
+	if node == nil {
+		node, err = s.kubeClient.CoreV1().Nodes().Get(ctx, s.configMapReconciler.nodeName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
 	}
 	if node.DeletionTimestamp != nil {
 		return fmt.Errorf("eviction Node is deleting")
@@ -229,6 +290,9 @@ func (g *artifactCleanupGuard) validate(ctx context.Context) error {
 
 func (g *artifactCleanupGuard) withdrawReady(ctx context.Context) error {
 	s := g.gopher
+	if s.kubeClient == nil {
+		return fmt.Errorf("Kubernetes client is required for eviction")
+	}
 	s.configMapMutex.Lock()
 	defer s.configMapMutex.Unlock()
 	key, err := getModelLabelKey(&NodeLabelOp{BaseModel: g.task.BaseModel, ClusterBaseModel: g.task.ClusterBaseModel})
@@ -236,11 +300,11 @@ func (g *artifactCleanupGuard) withdrawReady(ctx context.Context) error {
 		return err
 	}
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		if err := g.validate(ctx); err != nil {
-			return err
-		}
 		node, err := s.kubeClient.CoreV1().Nodes().Get(ctx, s.configMapReconciler.nodeName, metav1.GetOptions{})
 		if err != nil {
+			return err
+		}
+		if err := g.validateOnNode(ctx, node); err != nil {
 			return err
 		}
 		if _, present := node.Labels[key]; !present {
@@ -298,7 +362,34 @@ func (s *Gopher) processArtifactEviction(ctx context.Context, task *GopherTask) 
 	if err != nil {
 		return false, err
 	}
-	if entry.Status == ModelStatusEvicted && entry.ModelUID == types.UID(getModelUID(task)) && entry.HfArtifactKey == "" && entry.HfArtifactPendingDeletion == nil {
+	if entry.DirectArtifactPendingDeletion != nil && (entry.HfArtifactKey != "" || entry.HfArtifactPendingDeletion != nil || entry.HfArtifactPendingDownload != nil) {
+		return false, fmt.Errorf("model has conflicting Direct and Shared cleanup ownership")
+	}
+	// A download can fail before its Shared reference is attached. Convert its
+	// intent using the same locked transition as Delete, then use Shared cleanup.
+	if pending := entry.HfArtifactPendingDownload; pending != nil {
+		uid := types.UID(getModelUID(task))
+		if pending.ModelUID != uid {
+			return false, fmt.Errorf("eviction pending download belongs to another model UID")
+		}
+		receipt := pending.deletionReceipt()
+		input := s.hfArtifactInputForChild(task, receipt.parentForChild(key))
+		unlock, acquired, err := h.tryArtifactOperation(ctx, input)
+		if err != nil {
+			return false, err
+		}
+		if !acquired {
+			err := s.requeueTaskOnWait(task, gopherTaskWait)
+			return err == nil, err
+		}
+		err = h.repository.beginPendingDownloadDeletion(ctx, key, uid, *pending, nil)
+		unlock()
+		if err != nil {
+			return false, err
+		}
+		entry.HfArtifactPendingDownload, entry.HfArtifactPendingDeletion = nil, &receipt
+	}
+	if entry.Status == ModelStatusEvicted && entry.ModelUID == types.UID(getModelUID(task)) && entry.HfArtifactKey == "" && entry.HfArtifactPendingDeletion == nil && entry.HfArtifactPendingDownload == nil && entry.DirectArtifactPendingDeletion == nil {
 		return false, guard.withdrawReady(ctx)
 	}
 	parent, found, err := h.repository.GetParentForChild(ctx, key)
@@ -306,7 +397,7 @@ func (s *Gopher) processArtifactEviction(ctx context.Context, task *GopherTask) 
 		return false, err
 	}
 	if !found {
-		return false, fmt.Errorf("eviction requires persisted Shared ownership for %s", key)
+		return s.processDirectEviction(ctx, guard, entry)
 	}
 	input := s.hfArtifactInputForChild(task, parent)
 	if pending := entry.HfArtifactPendingDeletion; pending != nil && pending.ModelUID != input.ChildModelUID {
@@ -343,7 +434,7 @@ func (s *Gopher) processArtifactEviction(ctx context.Context, task *GopherTask) 
 			if err != nil {
 				return false, err
 			}
-			if child.HfArtifactKey != "" || child.HfArtifactPendingDeletion == nil || *child.HfArtifactPendingDeletion != expected {
+			if child.DirectArtifactPendingDeletion != nil || child.HfArtifactPendingDownload != nil || child.HfArtifactKey != "" || child.HfArtifactPendingDeletion == nil || *child.HfArtifactPendingDeletion != expected {
 				return false, fmt.Errorf("eviction cleanup receipt changed")
 			}
 			child.HfArtifactPendingDeletion = nil
@@ -371,7 +462,8 @@ func (s *Gopher) sharedArtifactPathUsers(ctx context.Context, input hfArtifactTa
 	return s.artifactPathUsers(ctx, input.ChildModelKey, input.ChildModelPath, input.ModelStoreRoot, target, &input.Parent, repair)
 }
 
-// The supplied Shared parent excludes its own relationship from borrower detection.
+// A nil parent checks Direct ownership; Shared callers supply their persisted
+// parent so its own relationship is excluded from borrower detection.
 func (s *Gopher) artifactPathUsers(ctx context.Context, childKey, childPath, modelRoot, target string, sharedParent *HfArtifactEntry, repair bool) (bool, error) {
 	input := hfArtifactTaskInput{ChildModelKey: childKey, ChildModelPath: childPath, ModelStoreRoot: modelRoot}
 	if sharedParent != nil {
@@ -534,6 +626,9 @@ func (s *Gopher) artifactPathUsers(ctx context.Context, childKey, childPath, mod
 			}
 			if pending := entry.HfArtifactPendingDeletion; pending != nil {
 				paths = append(paths, pending.ChildPath, pending.ParentPath)
+			}
+			if pending := entry.DirectArtifactPendingDeletion; pending != nil {
+				paths = append(paths, pending.Path)
 			}
 			if entry.Config != nil {
 				for _, path := range entry.Config.Artifact.ParentPath {

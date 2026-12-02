@@ -15,6 +15,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/rollout"
 )
@@ -273,32 +274,36 @@ func requireParked(t *testing.T, out Outcome, isvc *v1beta1.InferenceService, re
 	}
 }
 
-// movingTargetReader moves a replica's target right after the pass read it:
-// the window between the one live read and the flush.
-type movingTargetReader struct {
+// replicaEditReader changes the stored replica after the pass reads its first copy.
+type replicaEditReader struct {
 	client.Reader
 	writer client.Client
 	name   string
-	to     string
+	edit   func(*v1beta1.InferenceReplica)
 	moved  bool
 }
 
-func (r *movingTargetReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+func (r *replicaEditReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
 		return err
 	}
 	if ir, ok := obj.(*v1beta1.InferenceReplica); ok && key.Name == r.name && !r.moved {
 		r.moved = true
 		live := ir.DeepCopy()
-		live.Status.UpdateRevision = r.to
+		r.edit(live)
 		return r.writer.Update(ctx, live)
 	}
 	return nil
 }
 
 func moveTargetAfterRead(to string) func(*Inputs) {
+	return editEngineAfterRead(func(ir *v1beta1.InferenceReplica) { ir.Status.UpdateRevision = to })
+}
+
+func editEngineAfterRead(edit func(*v1beta1.InferenceReplica)) func(*Inputs) {
 	return func(in *Inputs) {
-		in.Reader = &movingTargetReader{Reader: in.Reader, writer: in.Client, name: "llm-a-engine", to: to}
+		key := irprojector.RoleReplicaKey(in.ISVC, v1beta1.EngineComponent)
+		in.Reader = &replicaEditReader{Reader: in.Reader, writer: in.Client, name: key.Name, edit: edit}
 	}
 }
 

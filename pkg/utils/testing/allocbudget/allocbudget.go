@@ -176,6 +176,17 @@ func (f *File) CheckBytes(name string, op func()) {
 // or the bytes of an encoding, never a duration.
 func (f *File) CheckCount(name string, count int64) {
 	f.t.Helper()
+	f.checkCount(name, count, false)
+}
+
+// CheckExactCount compares a client call count on every Go release.
+func (f *File) CheckExactCount(name string, count int64) {
+	f.t.Helper()
+	f.checkCount(name, count, true)
+}
+
+func (f *File) checkCount(name string, count int64, exact bool) {
+	f.t.Helper()
 	f.measured[name] = count
 	if f.update {
 		return
@@ -183,6 +194,12 @@ func (f *File) CheckCount(name string, count int64) {
 	budget, ok := f.golden.Budgets[name]
 	if !ok {
 		f.t.Errorf("%s has no budget named %s (measured %d); rerun with -update to record it and write the reason in the file", f.path, name, count)
+		return
+	}
+	if exact {
+		if count != budget {
+			f.t.Errorf("%s: measured %d, want exactly %d", name, count, budget)
+		}
 		return
 	}
 	if !f.held {

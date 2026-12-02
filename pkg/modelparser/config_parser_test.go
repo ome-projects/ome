@@ -7,13 +7,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/modelconfig"
@@ -1069,6 +1072,39 @@ func TestParseModelConfigFromFilesRejectsEscapingPath(t *testing.T) {
 	assert.Contains(t, err.Error(), "must stay under model root")
 }
 
+func TestParseModelConfigFromFilesKeepsErrorCauses(t *testing.T) {
+	parser := NewModelConfigParser(zap.NewNop().Sugar())
+	t.Run("cancelled file selection", func(t *testing.T) {
+		fileContext, cancel := context.WithCancel(t.Context())
+		cancel()
+		files := []ModelConfigFileInput{{Path: DefaultConfigFileName}}
+		metadata, err := parser.ParseModelConfigFromFiles(fileContext, files, nil, nil)
+		require.Nil(t, metadata)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+	t.Run("malformed configuration in a subdirectory", func(t *testing.T) {
+		files := []ModelConfigFileInput{{Path: "model/config.json", Data: []byte(`{`)}}
+		metadata, err := parser.ParseModelConfigFromFiles(t.Context(), files, nil, nil)
+		require.Nil(t, metadata)
+		require.EqualError(t, err, "parse model config model/config.json: failed to parse config JSON from 'model/config.json': unexpected end of JSON input")
+		var syntaxError *json.SyntaxError
+		require.ErrorAs(t, err, &syntaxError)
+	})
+	t.Run("short weight header", func(t *testing.T) {
+		files := []ModelConfigFileInput{
+			{Path: DefaultConfigFileName, Data: []byte(`{"model_type":"llama"}`)},
+			{Path: "model.safetensors", Data: []byte{1, 2}},
+		}
+		base := &v1beta1.BaseModel{}
+		before := base.DeepCopy()
+		metadata, err := parser.ParseModelConfigFromFiles(t.Context(), files, base, nil)
+		require.Nil(t, metadata)
+		require.EqualError(t, err, "parse safetensors metadata from file inputs: failed to parse safetensors file 'model.safetensors': read header length from model.safetensors: unexpected EOF")
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.Equal(t, before, base)
+	})
+}
+
 func mustReadTestFile(t *testing.T, filePath string) []byte {
 	t.Helper()
 
@@ -1099,6 +1135,46 @@ func mustReadSafetensorsHeader(t *testing.T, filePath string) []byte {
 	data = append(data, headerLenBytes...)
 	data = append(data, header...)
 	return data
+}
+
+func TestParseModelConfigFromFilesWarnsAboutOptionalQuantization(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		configuration  string
+		quantization   string
+		wantWarning    bool
+		wantParseError bool
+	}{
+		{"valid model and malformed quantization", string(lockValidConfig), "{", true, false},
+		{"malformed model and malformed quantization", "{", "{", true, true},
+		{"empty quantization file", string(lockValidConfig), "", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			core, entries := observer.New(zap.WarnLevel)
+			parser := NewModelConfigParser(zap.New(core).Sugar())
+			files := []ModelConfigFileInput{
+				{Path: DefaultConfigFileName, Data: []byte(test.configuration)},
+				{Path: modelconfig.HFQuantConfigFileName, Data: []byte(test.quantization)},
+			}
+			metadata, err := parser.ParseModelConfigFromFiles(t.Context(), files, nil, nil)
+			if test.wantParseError {
+				require.Error(t, err)
+				require.Nil(t, metadata)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, metadata)
+			}
+			if !test.wantWarning {
+				require.Zero(t, entries.Len())
+				return
+			}
+			messages := entries.All()
+			require.Len(t, messages, 1)
+			assert.Equal(t, zap.WarnLevel, messages[0].Level)
+			assert.Equal(t, "parse hf_quant_config.json failed", messages[0].Message)
+			assert.Equal(t, "parse hf_quant_config.json: unexpected end of JSON input", messages[0].ContextMap()["error"])
+		})
+	}
 }
 
 // syntheticQuantConfig wraps a bare quant_method string in the unified
@@ -1195,4 +1271,599 @@ func TestApplyModelMetadataTwiceReportsNoSecondChange(t *testing.T) {
 	assert.False(t, parser.ApplyModelMetadata(spec, metadata), "the second apply of the same metadata must report no change")
 	assert.Nil(t, spec.ModelFramework)
 	assert.Nil(t, spec.DiffusionPipeline)
+}
+
+type fieldUpdateCase[T any] struct {
+	name    string
+	current T
+	parsed  any
+	want    T
+	changed bool
+}
+
+// checkFieldUpdates checks both the stored value and the change reported to the caller.
+func checkFieldUpdates[T any](t *testing.T, cases []fieldUpdateCase[T]) {
+	t.Helper()
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.changed, updateField(&test.current, test.parsed))
+			require.Equal(t, test.want, test.current)
+		})
+	}
+}
+
+// TestUpdateFieldScalarValues checks which parsed values can fill an unset scalar field.
+func TestUpdateFieldScalarValues(t *testing.T) {
+	checkFieldUpdates(t, []fieldUpdateCase[*string]{
+		{"empty text fills an unset field", nil, "", new(""), true},
+		{"missing text leaves the field unset", nil, nil, nil, false},
+		{"stored empty text skips the parsed value", new(""), 1, new(""), false},
+	})
+	checkFieldUpdates(t, []fieldUpdateCase[*int32]{
+		{"one token fills an unset limit", nil, int32(1), new(int32(1)), true},
+		{"zero tokens leave the limit unset", nil, int32(0), nil, false},
+		{"negative tokens leave the limit unset", nil, int32(-1), nil, false},
+		{"a different number type leaves the limit unset", nil, int64(2), nil, false},
+		{"a stored limit of zero stays set", new(int32(0)), int32(2), new(int32(0)), false},
+	})
+	quantization := v1beta1.ModelQuantization("example")
+	checkFieldUpdates(t, []fieldUpdateCase[*v1beta1.ModelQuantization]{
+		{"any named quantization fills an unset field", nil, quantization, &quantization, true},
+		{"empty quantization leaves the field unset", nil, v1beta1.ModelQuantization(""), nil, false},
+		{"stored empty quantization skips the parsed value", new(v1beta1.ModelQuantization("")), nil, new(v1beta1.ModelQuantization("")), false},
+	})
+	checkFieldUpdates(t, []fieldUpdateCase[bool]{
+		{"an unsupported field keeps its value", true, false, true, false},
+	})
+}
+
+// TestUpdateFieldModelSettings checks when a format, framework or pipeline can be filled.
+func TestUpdateFieldModelSettings(t *testing.T) {
+	format := v1beta1.ModelFormat{Name: "example", Version: new("2"), Weight: 3}
+	checkFieldUpdates(t, []fieldUpdateCase[v1beta1.ModelFormat]{
+		{"a format without a name takes all parsed fields", v1beta1.ModelFormat{Weight: 4, Operator: new(v1beta1.RuntimeSelectorOpEqual)}, format, format, true},
+		{"an empty format still counts as a write", v1beta1.ModelFormat{}, v1beta1.ModelFormat{}, v1beta1.ModelFormat{}, true},
+		{"a named format skips the parsed value", format, nil, format, false},
+	})
+	framework := &v1beta1.ModelFrameworkSpec{Name: "example"}
+	checkFieldUpdates(t, []fieldUpdateCase[*v1beta1.ModelFrameworkSpec]{
+		{"a stored framework keeps its settings", &v1beta1.ModelFrameworkSpec{}, framework, &v1beta1.ModelFrameworkSpec{}, false},
+		{"a different type leaves the framework unset", nil, "example", nil, false},
+	})
+	pipeline := &v1beta1.DiffusionPipelineSpec{ClassName: new("example")}
+	checkFieldUpdates(t, []fieldUpdateCase[*v1beta1.DiffusionPipelineSpec]{
+		{"a stored pipeline keeps its settings", &v1beta1.DiffusionPipelineSpec{}, pipeline, &v1beta1.DiffusionPipelineSpec{}, false},
+		{"a different type leaves the pipeline unset", nil, framework, nil, false},
+	})
+}
+
+// TestUpdateFieldEmptyLists checks which empty lists keep their original storage.
+func TestUpdateFieldEmptyLists(t *testing.T) {
+	checkFieldUpdates(t, []fieldUpdateCase[[]string]{
+		{"a nil list takes one entry", nil, []string{"one"}, []string{"one"}, true},
+		{"an empty list takes the parsed entries", []string{}, []string{"one", "two"}, []string{"one", "two"}, true},
+		{"an empty source keeps a nil list", nil, []string{}, nil, false},
+		{"a nil source keeps an empty list", []string{}, []string(nil), []string{}, false},
+		{"an existing entry skips the parsed value", []string{"one"}, nil, []string{"one"}, false},
+	})
+	raw := runtime.RawExtension{Raw: []byte("a")}
+	empty := runtime.RawExtension{Raw: []byte{}}
+	checkFieldUpdates(t, []fieldUpdateCase[runtime.RawExtension]{
+		{"one byte fills an empty configuration", empty, []byte("a"), raw, true},
+		{"missing data keeps an empty configuration", empty, nil, empty, false},
+		{"a nil byte slice leaves the configuration unset", runtime.RawExtension{}, []byte(nil), runtime.RawExtension{}, false},
+		{"an empty byte slice leaves the configuration unset", runtime.RawExtension{}, []byte{}, runtime.RawExtension{}, false},
+		{"stored bytes skip the parsed value", raw, "other", raw, false},
+	})
+}
+
+// TestUpdateFieldSharesParsedModelSettings checks which settings refer back to the parsed data.
+func TestUpdateFieldSharesParsedModelSettings(t *testing.T) {
+	var spec v1beta1.BaseModelSpec
+	framework := &v1beta1.ModelFrameworkSpec{}
+	require.True(t, updateField(&spec.ModelFramework, framework))
+	require.Same(t, framework, spec.ModelFramework)
+
+	pipeline := &v1beta1.DiffusionPipelineSpec{}
+	require.True(t, updateField(&spec.DiffusionPipeline, pipeline))
+	require.Same(t, pipeline, spec.DiffusionPipeline)
+
+	values := []string{"one", "two"}
+	require.True(t, updateField(&spec.ModelCapabilities, values[:1]))
+	require.Same(t, &values[0], &spec.ModelCapabilities[0])
+	require.Equal(t, cap(values), cap(spec.ModelCapabilities))
+
+	format := v1beta1.ModelFormat{Name: "example", Version: new("2"), Operator: new(v1beta1.RuntimeSelectorOpGreaterThan)}
+	require.True(t, updateField(&spec.ModelFormat, format))
+	require.Same(t, format.Version, spec.ModelFormat.Version)
+	require.Same(t, format.Operator, spec.ModelFormat.Operator)
+}
+
+// TestUpdateFieldCopiesConfigurationBytes checks that the model owns its configuration bytes.
+func TestUpdateFieldCopiesConfigurationBytes(t *testing.T) {
+	storage := []byte("stored")
+	object := &runtime.Unknown{}
+	field := runtime.RawExtension{Raw: storage[:0], Object: object}
+	parsed := []byte("new")
+	var unset runtime.RawExtension
+
+	require.True(t, updateField(&unset, parsed))
+	require.True(t, updateField(&field, parsed))
+	require.Same(t, &storage[0], &field.Raw[0])
+	parsed[0] = 'x'
+	require.Equal(t, []byte("new"), unset.Raw)
+	require.Equal(t, []byte("new"), field.Raw)
+	require.Same(t, object, field.Object)
+}
+
+// TestUpdateFieldRejectsWrongValueTypes checks the fields that require a matching parsed type.
+func TestUpdateFieldRejectsWrongValueTypes(t *testing.T) {
+	cases := []struct {
+		name   string
+		field  any
+		parsed any
+	}{
+		{"unset text requires a string", new(*string), (*string)(nil)},
+		{"an empty list requires a string slice", new([]string), nil},
+		{"an unnamed format requires a model format", new(v1beta1.ModelFormat), nil},
+		{"unset quantization requires a quantization value", new(*v1beta1.ModelQuantization), "example"},
+		{"an empty configuration requires bytes", new(runtime.RawExtension), "bytes"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			require.Panics(t, func() { updateField(test.field, test.parsed) })
+		})
+	}
+}
+
+// TestUpdateFieldMissingDestination checks when the parser first reads the destination.
+func TestUpdateFieldMissingDestination(t *testing.T) {
+	cases := []struct {
+		name   string
+		field  any
+		parsed any
+		panics bool
+	}{
+		{"missing field type skips the value", nil, 1, false},
+		{"text reads the destination before the value", (**string)(nil), nil, true},
+		{"a list reads the destination before the value", (*[]string)(nil), nil, true},
+		{"a format reads the destination before the value", (*v1beta1.ModelFormat)(nil), nil, true},
+		{"a token limit reads the destination before the value", (**int32)(nil), nil, true},
+		{"quantization reads the destination before the value", (**v1beta1.ModelQuantization)(nil), nil, true},
+		{"configuration reads the destination before the value", (*runtime.RawExtension)(nil), nil, true},
+		{"a missing framework skips the destination", (**v1beta1.ModelFrameworkSpec)(nil), (*v1beta1.ModelFrameworkSpec)(nil), false},
+		{"a supplied framework needs a destination", (**v1beta1.ModelFrameworkSpec)(nil), &v1beta1.ModelFrameworkSpec{}, true},
+		{"a missing pipeline skips the destination", (**v1beta1.DiffusionPipelineSpec)(nil), (*v1beta1.DiffusionPipelineSpec)(nil), false},
+		{"a supplied pipeline needs a destination", (**v1beta1.DiffusionPipelineSpec)(nil), &v1beta1.DiffusionPipelineSpec{}, true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if test.panics {
+				require.Panics(t, func() { updateField(test.field, test.parsed) })
+				return
+			}
+			require.False(t, updateField(test.field, test.parsed))
+		})
+	}
+}
+
+// TestSplitModelConfigFileInputsSelectsConfiguration checks which data survives competing file names.
+func TestSplitModelConfigFileInputsSelectsConfiguration(t *testing.T) {
+	manifest := ModelConfigFileInput{"nested/model_index.json", []byte("pipeline")}
+	configuration := ModelConfigFileInput{"config.json", []byte("text")}
+	quantization := ModelConfigFileInput{"other/hf_quant_config.json", []byte("quantization")}
+	cases := []struct {
+		name          string
+		files         []ModelConfigFileInput
+		configuration *modelconfig.ModelConfigInput
+		quantization  []byte
+	}{
+		{"no files leave the configuration unset", nil, nil, nil},
+		{"an unknown name leaves the configuration unset", []ModelConfigFileInput{{Path: "model.txt"}}, nil, nil},
+		{"quantization can stand alone", []ModelConfigFileInput{quantization}, nil, quantization.Data},
+		{"a nested manifest wins over a root configuration", []ModelConfigFileInput{configuration, manifest, {"nested/config_sentence_transformers.json", []byte("text settings")}, quantization},
+			&modelconfig.ModelConfigInput{Path: manifest.Path, Data: manifest.Data}, quantization.Data},
+		{"equal ranks keep the first sorted manifest and quantization", []ModelConfigFileInput{manifest, quantization, {"a/model_index.json", []byte("first")}, {"a/hf_quant_config.json", []byte("first quantization")}},
+			&modelconfig.ModelConfigInput{Path: "a/model_index.json", Data: []byte("first")}, []byte("first quantization")},
+		{"a selected empty file keeps its place", []ModelConfigFileInput{{Path: "hf_quant_config.json"}, quantization, {Path: "config.json"}, {"z/config.json", []byte("nested")}},
+			&modelconfig.ModelConfigInput{Path: "config.json"}, nil},
+	}
+	var missingContext context.Context
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			got, weights, quantization, err := splitModelConfigFileInputs(missingContext, test.files)
+			require.NoError(t, err)
+			require.Equal(t, test.configuration, got)
+			require.Equal(t, []modelconfig.SafetensorsFileInput{}, weights)
+			require.Equal(t, test.quantization, quantization)
+		})
+	}
+}
+
+// TestSplitModelConfigFileInputsOrdersWeights checks cleaned paths, original data storage and the caller's file order.
+func TestSplitModelConfigFileInputsOrdersWeights(t *testing.T) {
+	files := []ModelConfigFileInput{
+		{" /b//two.safetensors ", []byte("second")},
+		{"a/model.safetensors.index.json", []byte("index")},
+		{"a/../a/config.json", []byte("model")},
+		{"a/config_sentence_transformers.json", []byte("settings")},
+		{"b/hf_quant_config.json", []byte("quantization")},
+		{"a/one.safetensors", nil},
+		{"other.index.json", []byte("unknown")},
+		{"other.safetensors/notes", []byte("unknown")},
+	}
+	original := slices.Clone(files)
+	configuration, weights, quantization, err := splitModelConfigFileInputs(context.Background(), files)
+	require.NoError(t, err)
+	require.Equal(t, original, files)
+	require.Equal(t, &modelconfig.ModelConfigInput{Path: "a/config.json", Data: files[2].Data, SentenceTransformersConfig: files[3].Data}, configuration)
+	require.Equal(t, []modelconfig.SafetensorsFileInput{
+		{Path: "a/model.safetensors.index.json", Data: files[1].Data},
+		{Path: "a/one.safetensors"},
+		{Path: "b/two.safetensors", Data: files[0].Data},
+	}, weights)
+	require.Equal(t, files[4].Data, quantization)
+	require.Same(t, &files[0].Data[0], &weights[2].Data[0])
+	require.Same(t, &files[1].Data[0], &weights[0].Data[0])
+	require.Same(t, &files[2].Data[0], &configuration.Data[0])
+	require.Same(t, &files[3].Data[0], &configuration.SentenceTransformersConfig[0])
+	require.Same(t, &files[4].Data[0], &quantization[0])
+}
+
+// TestSplitModelConfigFileInputsKeepsWeightsWithoutConfiguration checks that each weight file is returned even when its path repeats.
+func TestSplitModelConfigFileInputsKeepsWeightsWithoutConfiguration(t *testing.T) {
+	files := []ModelConfigFileInput{
+		{"./weights.safetensors", []byte("first")},
+		{"weights.safetensors", []byte("second")},
+	}
+	configuration, weights, quantization, err := splitModelConfigFileInputs(context.Background(), files)
+	require.NoError(t, err)
+	require.Nil(t, configuration)
+	require.Nil(t, quantization)
+	require.Equal(t, []modelconfig.SafetensorsFileInput{
+		{Path: "weights.safetensors", Data: files[0].Data},
+		{Path: "weights.safetensors", Data: files[1].Data},
+	}, weights)
+}
+
+// fileCheckContext cancels at a chosen call to Err so a test can interrupt either pass over the files.
+type fileCheckContext struct {
+	context.Context
+	cancel   context.CancelFunc
+	cancelAt int
+	checks   int
+}
+
+// stopAtFileCheck returns the chosen context error starting at the given file check.
+func stopAtFileCheck(t *testing.T, check int, reason error) *fileCheckContext {
+	t.Helper()
+	parent, cancel := context.WithCancelCause(context.Background())
+	t.Cleanup(func() { cancel(nil) })
+	return &fileCheckContext{Context: parent, cancel: func() { cancel(reason) }, cancelAt: check}
+}
+
+// Err counts each file check and reports cancellation from the chosen check onward.
+func (fileContext *fileCheckContext) Err() error {
+	fileContext.checks++
+	if fileContext.checks == fileContext.cancelAt {
+		fileContext.cancel()
+	}
+	return context.Cause(fileContext.Context)
+}
+
+// TestSplitModelConfigFileInputsChecksEachFile checks when cancellation wins and whether partial results escape.
+func TestSplitModelConfigFileInputsChecksEachFile(t *testing.T) {
+	files := []ModelConfigFileInput{{"a.safetensors", []byte("weights")}, {"config.json", []byte("model")}, {"hf_quant_config.json", []byte("quantization")}, {Path: "z.txt"}}
+	cases := []struct {
+		name     string
+		files    []ModelConfigFileInput
+		cancelAt int
+		checks   int
+	}{
+		{"no files require no check", nil, 1, 0},
+		{"cancellation wins before an invalid first path", []ModelConfigFileInput{{Path: ""}}, 1, 1},
+		{"cancellation wins before an invalid second path", []ModelConfigFileInput{files[0], {Path: ".."}}, 2, 2},
+		{"cancellation stops selection at its first file", files, 5, 5},
+		{"cancellation discards all selected files", files, 8, 8},
+		{"each file is checked twice", files, 9, 8},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			checkFileInterruption(t, test.files, test.cancelAt, test.checks, context.Canceled)
+			checkFileInterruption(t, test.files, test.cancelAt, test.checks, context.DeadlineExceeded)
+		})
+	}
+}
+
+// checkFileInterruption checks the original error and all three results when a file check stops parsing.
+func checkFileInterruption(t *testing.T, files []ModelConfigFileInput, stopAt, checks int, reason error) {
+	t.Helper()
+	fileContext := stopAtFileCheck(t, stopAt, reason)
+	configuration, weights, quantization, err := splitModelConfigFileInputs(fileContext, files)
+	require.Equal(t, checks, fileContext.checks)
+	if stopAt > checks {
+		require.NoError(t, err)
+		return
+	}
+	require.Truef(t, err == reason, "file check %d returned %v, want %v", stopAt, err, reason)
+	require.Nil(t, configuration)
+	require.Nil(t, weights)
+	require.Nil(t, quantization)
+}
+
+// TestSplitModelConfigFileInputsReportsFirstInvalidPath checks the exact error and all three returned values.
+func TestSplitModelConfigFileInputsReportsFirstInvalidPath(t *testing.T) {
+	cases := []struct {
+		name    string
+		path    string
+		message string
+	}{
+		{"blank path", " ", "model parser input file path is required"},
+		{"path cleans to a directory", "folder/..", `model parser input file path is invalid: "."`},
+		{"path escapes the model", "/a/../../bad", `model parser input file path must stay under model root: "../bad"`},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			files := []ModelConfigFileInput{{Path: "a.safetensors"}, {Path: test.path}, {Path: ""}}
+			fileContext := stopAtFileCheck(t, 3, context.Canceled)
+			configuration, weights, quantization, err := splitModelConfigFileInputs(fileContext, files)
+			require.Equal(t, 2, fileContext.checks)
+			require.EqualError(t, err, test.message)
+			require.Nil(t, configuration)
+			require.Nil(t, weights)
+			require.Nil(t, quantization)
+		})
+	}
+}
+
+func TestParseModelConfigFromFilesLockRules(t *testing.T) {
+	cases := append(modelFileInputCases(t), modelFileParsingCases(t)...)
+	cases = append(cases, manifestAndModelFieldCases(t)...)
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			runFromFilesLockCase(t, test)
+		})
+	}
+}
+
+type fromFilesLockCase struct {
+	name          string
+	files         []ModelConfigFileInput
+	skipBase      bool
+	skipCluster   bool
+	fillBase      bool
+	fillCluster   bool
+	cancelContext bool
+	wantErr       string
+	wantErrPrefix string
+	wantNil       bool
+	verify        func(t *testing.T, metadata *ModelMetadata, base *v1beta1.BaseModel, cluster *v1beta1.ClusterBaseModel)
+}
+
+func runFromFilesLockCase(t *testing.T, test fromFilesLockCase) {
+	t.Helper()
+	parser := &ModelConfigParser{logger: zap.NewNop().Sugar()}
+	fileContext := context.Background()
+	if test.cancelContext {
+		cancelled, cancel := context.WithCancel(fileContext)
+		cancel()
+		fileContext = cancelled
+	}
+	var base *v1beta1.BaseModel
+	if test.skipBase || test.fillBase {
+		base = &v1beta1.BaseModel{ObjectMeta: metav1.ObjectMeta{Name: "lock"}}
+		if test.skipBase {
+			base.Annotations = map[string]string{ConfigParsingAnnotation: "true"}
+		}
+	}
+	var cluster *v1beta1.ClusterBaseModel
+	if test.skipCluster || test.fillCluster {
+		cluster = &v1beta1.ClusterBaseModel{ObjectMeta: metav1.ObjectMeta{Name: "lock"}}
+		if test.skipCluster {
+			cluster.Annotations = map[string]string{ConfigParsingAnnotation: "true"}
+		}
+	}
+	metadata, err := parser.ParseModelConfigFromFiles(fileContext, test.files, base, cluster)
+	if test.wantNil {
+		require.NoError(t, err)
+		require.Nil(t, metadata)
+		return
+	}
+	if test.wantErr != "" {
+		require.EqualError(t, err, test.wantErr)
+		require.Nil(t, metadata)
+		return
+	}
+	if test.wantErrPrefix != "" {
+		require.Error(t, err)
+		require.True(t, strings.HasPrefix(err.Error(), test.wantErrPrefix), "error %q must start with %q", err.Error(), test.wantErrPrefix)
+		require.Nil(t, metadata)
+		return
+	}
+	require.NoError(t, err)
+	require.NotNil(t, metadata)
+	if test.verify != nil {
+		test.verify(t, metadata, base, cluster)
+	}
+}
+
+var (
+	lockValidConfig       = []byte(`{"model_type":"llama","architectures":["LlamaForCausalLM"],"max_position_embeddings":4096}`)
+	lockBrokenConfig      = []byte(`{"model_type":"llama",`)
+	lockValidManifest     = []byte(`{"_class_name":"StableDiffusionPipeline","_diffusers_version":"0.24.0","scheduler":["diffusers","EulerDiscreteScheduler"],"text_encoder":["transformers","CLIPTextModel"],"tokenizer":["transformers","CLIPTokenizer"],"unet":["diffusers","UNet2DConditionModel"],"vae":["diffusers","AutoencoderKL"]}`)
+	malformedQuantization = []byte(`{"quant_method":`)
+)
+
+func lockWeightForCase(t *testing.T, rows, columns int64) []byte {
+	t.Helper()
+	return safetensorsHeaderBytesForTest(t, map[string]map[string]any{
+		"w": {"shape": []int64{rows, columns}, "dtype": "F16", "data_offsets": []int64{0, rows * columns * 2}},
+	})
+}
+
+func modelFileInputCases(t *testing.T) []fromFilesLockCase {
+	t.Helper()
+	return []fromFilesLockCase{
+		{
+			name:     "a skip annotation on the base model returns no metadata and no error",
+			files:    []ModelConfigFileInput{{Path: DefaultConfigFileName, Data: lockValidConfig}},
+			skipBase: true,
+			wantNil:  true,
+		},
+		{
+			name:        "a skip annotation on the cluster model returns no metadata and no error",
+			files:       []ModelConfigFileInput{{Path: DefaultConfigFileName, Data: lockValidConfig}},
+			skipCluster: true,
+			wantNil:     true,
+		},
+		{
+			name:     "a model marked to skip parsing accepts an empty file list",
+			skipBase: true,
+			wantNil:  true,
+		},
+		{
+			name:    "no input files at all is an error",
+			files:   nil,
+			wantErr: "model config file input set is empty",
+		},
+		{
+			name: "weights without a configuration file is an error",
+			files: []ModelConfigFileInput{
+				{Path: "model.safetensors", Data: lockWeightForCase(t, 10, 10)},
+				{Path: "notes.txt", Data: []byte("notes")},
+			},
+			wantErr: "no model_index.json or config.json found in file input set",
+		},
+		{
+			name:          "a cancelled context reports the cancellation",
+			files:         []ModelConfigFileInput{{Path: DefaultConfigFileName, Data: lockValidConfig}},
+			cancelContext: true,
+			wantErr:       "context canceled",
+		},
+	}
+}
+
+func modelFileParsingCases(t *testing.T) []fromFilesLockCase {
+	t.Helper()
+	return []fromFilesLockCase{
+		{
+			name: "a configuration file that does not parse names the file",
+			files: []ModelConfigFileInput{
+				{Path: DefaultConfigFileName, Data: lockBrokenConfig},
+			},
+			wantErrPrefix: "parse model config config.json: ",
+		},
+		{
+			name: "a quantization file that does not parse is skipped",
+			files: []ModelConfigFileInput{
+				{Path: DefaultConfigFileName, Data: lockValidConfig},
+				{Path: modelconfig.HFQuantConfigFileName, Data: malformedQuantization},
+			},
+			verify: func(t *testing.T, metadata *ModelMetadata, _ *v1beta1.BaseModel, _ *v1beta1.ClusterBaseModel) {
+				t.Helper()
+				assert.Equal(t, "llama", metadata.ModelType)
+				assert.Equal(t, v1beta1.ModelQuantization(""), metadata.Quantization)
+			},
+		},
+		{
+			name: "a weights file that does not parse names the weights",
+			files: []ModelConfigFileInput{
+				{Path: DefaultConfigFileName, Data: lockValidConfig},
+				{Path: "model.safetensors", Data: []byte("not a safetensors header at all")},
+			},
+			wantErrPrefix: "parse safetensors metadata from file inputs: ",
+		},
+		{
+			name:  "a configuration file alone sizes the model from the configuration",
+			files: []ModelConfigFileInput{{Path: DefaultConfigFileName, Data: lockValidConfig}},
+			verify: func(t *testing.T, metadata *ModelMetadata, _ *v1beta1.BaseModel, _ *v1beta1.ClusterBaseModel) {
+				t.Helper()
+				assert.Equal(t, "llama", metadata.ModelType)
+				assert.Equal(t, "0", metadata.ModelParameterSize)
+			},
+		},
+		{
+			name: "model dimensions supply a parameter count when there are no weights",
+			files: []ModelConfigFileInput{{
+				Path: "example/config.json",
+				Data: []byte(`{"model_type":"llama","hidden_size":2,"num_hidden_layers":1,"vocab_size":4}`),
+			}},
+			verify: func(t *testing.T, metadata *ModelMetadata, _ *v1beta1.BaseModel, _ *v1beta1.ClusterBaseModel) {
+				t.Helper()
+				assert.Equal(t, "56", metadata.ModelParameterSize)
+			},
+		},
+		{
+			name: "files the parser does not read are ignored",
+			files: []ModelConfigFileInput{
+				{Path: DefaultConfigFileName, Data: lockValidConfig},
+				{Path: "notes.txt", Data: []byte("notes")},
+				{Path: "data.bin", Data: []byte{0, 1, 2}},
+			},
+			verify: func(t *testing.T, metadata *ModelMetadata, _ *v1beta1.BaseModel, _ *v1beta1.ClusterBaseModel) {
+				t.Helper()
+				assert.Equal(t, "llama", metadata.ModelType)
+			},
+		},
+	}
+}
+
+func manifestAndModelFieldCases(t *testing.T) []fromFilesLockCase {
+	t.Helper()
+	return []fromFilesLockCase{
+		{
+			name: "a pipeline manifest reads weights from every directory",
+			files: []ModelConfigFileInput{
+				{Path: DefaultModelIndexFileName, Data: lockValidManifest},
+				{Path: "model.safetensors", Data: lockWeightForCase(t, 10, 10)},
+				{Path: "parts/extra.safetensors", Data: lockWeightForCase(t, 5, 10)},
+			},
+			verify: func(t *testing.T, metadata *ModelMetadata, _ *v1beta1.BaseModel, _ *v1beta1.ClusterBaseModel) {
+				t.Helper()
+				assert.Equal(t, "diffusers", metadata.ModelFormat.Name)
+				assert.Equal(t, "150", metadata.ModelParameterSize)
+			},
+		},
+		{
+			name: "a pipeline manifest wins over a text configuration",
+			files: []ModelConfigFileInput{
+				{Path: DefaultConfigFileName, Data: lockValidConfig},
+				{Path: DefaultModelIndexFileName, Data: lockValidManifest},
+			},
+			verify: func(t *testing.T, metadata *ModelMetadata, _ *v1beta1.BaseModel, _ *v1beta1.ClusterBaseModel) {
+				t.Helper()
+				assert.Equal(t, "diffusers", metadata.ModelFormat.Name)
+				require.NotNil(t, metadata.ModelFramework)
+				assert.Equal(t, "diffusers", metadata.ModelFramework.Name)
+				require.NotNil(t, metadata.DiffusionPipeline)
+			},
+		},
+		{
+			name:     "parsed fields fill an empty base model spec",
+			files:    []ModelConfigFileInput{{Path: DefaultConfigFileName, Data: lockValidConfig}},
+			fillBase: true,
+			verify: func(t *testing.T, metadata *ModelMetadata, base *v1beta1.BaseModel, _ *v1beta1.ClusterBaseModel) {
+				t.Helper()
+				require.NotNil(t, base)
+				require.NotNil(t, base.Spec.ModelType)
+				assert.Equal(t, "llama", *base.Spec.ModelType)
+				require.NotNil(t, base.Spec.MaxTokens)
+				assert.Equal(t, int32(4096), *base.Spec.MaxTokens)
+				assert.Equal(t, metadata.ModelType, *base.Spec.ModelType)
+			},
+		},
+		{
+			name:        "parsed fields fill an empty cluster model spec",
+			files:       []ModelConfigFileInput{{Path: DefaultConfigFileName, Data: lockValidConfig}},
+			fillCluster: true,
+			verify: func(t *testing.T, metadata *ModelMetadata, _ *v1beta1.BaseModel, cluster *v1beta1.ClusterBaseModel) {
+				t.Helper()
+				require.NotNil(t, cluster)
+				require.NotNil(t, cluster.Spec.ModelType)
+				assert.Equal(t, "llama", *cluster.Spec.ModelType)
+				require.NotNil(t, cluster.Spec.MaxTokens)
+				assert.Equal(t, int32(4096), *cluster.Spec.MaxTokens)
+			},
+		},
+	}
 }

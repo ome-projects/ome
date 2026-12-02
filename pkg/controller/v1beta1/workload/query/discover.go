@@ -20,6 +20,32 @@ import (
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
+// InstancePodCountEnv names the total member count OME writes into each gang pod.
+const InstancePodCountEnv = "OME_INSTANCE_POD_COUNT"
+
+// RenderedGangWidth reads the member count OME gave the containers at creation.
+func RenderedGangWidth(pod *corev1.Pod) (int32, bool) {
+	for _, container := range pod.Spec.Containers {
+		for _, env := range container.Env {
+			if env.Name == InstancePodCountEnv {
+				n, err := strconv.ParseInt(env.Value, 10, 32)
+				return int32(n), err == nil && n > 0
+			}
+		}
+	}
+	return 0, false
+}
+
+// RenderedWidthOfGang reads the size the pods of one revision were built to run.
+func RenderedWidthOfGang(members []*corev1.Pod) (int32, bool) {
+	for _, pod := range members {
+		if count, ok := RenderedGangWidth(pod); ok {
+			return count, true
+		}
+	}
+	return 0, false
+}
+
 // OMENativePodIndexField is the controller-runtime cache field-index
 // name keyed on the (isvc, component) tuple every OMENative pod carries.
 // Without it, a label-selector List scans every cached pod (~6k on a
@@ -100,12 +126,16 @@ func indexUnavailable(err error) bool {
 //
 // Both modes return the identical pod set (the index extractor mirrors the
 // label selector below) — useIndex only picks how the set is fetched.
+// The pass's shared cached list borrows its pods. Its readers must copy a pod before editing it.
 //
 // Adapters with a typed owner handle (e.g. ISVC, IR) compose the namespace
 // + name + component arguments from their own source-of-truth shape; this
 // helper stays owner-agnostic so the workload pipeline can call it from
 // either adapter path.
 func ListOMENativePodsByName(ctx context.Context, c client.Reader, namespace, isvcName string, component workload.ComponentType, useIndex bool) ([]*corev1.Pod, error) {
+	if useIndex && workload.ReadingSharedPodList(ctx) {
+		return ListCachedOMENativePodsByName(ctx, c, namespace, isvcName, component)
+	}
 	return listOMENativePodsByName(ctx, c, namespace, isvcName, component, useIndex)
 }
 

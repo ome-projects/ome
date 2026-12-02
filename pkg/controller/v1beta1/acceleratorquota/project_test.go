@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -18,6 +21,9 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workloadcluster"
+	"sigs.k8s.io/ome/pkg/quota/projection"
+	"sigs.k8s.io/ome/pkg/quota/tree"
+	"sigs.k8s.io/ome/pkg/quota/usage"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -406,7 +412,11 @@ func TestProject_MemberBeingDeregistered_DoesNotHoldTheFleet(t *testing.T) {
 // projectionOn builds a copy this plane is meant to own, as an earlier pass
 // would have left it.
 func projectionOn(name, nominal string) *v1beta1.AcceleratorQuota {
-	q := leaf(name, rootName, budget(nominal))
+	return ownedQuota(name, budget(nominal))
+}
+
+func ownedQuota(name string, assigned v1beta1.AcceleratorBudget) *v1beta1.AcceleratorQuota {
+	q := leaf(name, rootName, assigned)
 	q.Labels = map[string]string{v1beta1.AcceleratorQuotaOriginLabel: hubOrigin}
 	return q
 }
@@ -1432,5 +1442,585 @@ func TestProject_LeafBorrowsWithinTier_TierReportsZeroBorrowed(t *testing.T) {
 	// own allowance -- whatever its child had to borrow to get there.
 	if got := tier.Status.Budgets[0].Borrowed.String(); got != "0" {
 		t.Errorf("tier borrowed = %s, want 0: it is funded for more than it holds", got)
+	}
+}
+
+// ontoCluster is the member every row of the projectOnto tables drives.
+const (
+	ontoCluster        = "member-a"
+	projectionResource = "example.com/accelerator"
+	projectionFlavor   = "standard"
+)
+
+// ontoStep is what one row's check reads: the view and the member after the
+// step ran, with the counters the row attached to the member's client.
+type ontoStep struct {
+	view   fleetView
+	member workloadcluster.SelectivelyCachingClient
+	err    error
+	// calls is the counter the row attached to its member client, or nil
+	// when the row attached none. A row attaches at most one.
+	calls *fakeclient.Calls
+}
+
+func ontoTree(t *testing.T, quotas ...*v1beta1.AcceleratorQuota) *tree.Tree {
+	t.Helper()
+	vals := make([]v1beta1.AcceleratorQuota, 0, len(quotas))
+	for _, q := range quotas {
+		vals = append(vals, *q)
+	}
+	built, _, err := tree.Build(vals, tree.Options{RootName: rootName, MaxDepth: 5})
+	if err != nil {
+		t.Fatalf("Build() = %v", err)
+	}
+	return built
+}
+
+func projectionBudget(nominal string) v1beta1.AcceleratorBudget {
+	return v1beta1.AcceleratorBudget{ResourceName: projectionResource, ResourceFlavor: projectionFlavor, Nominal: resource.MustParse(nominal)}
+}
+
+func projectionRoot() *v1beta1.AcceleratorQuota {
+	root := memberRoot("1")
+	capacity := &root.Status.Capacity[0]
+	capacity.ResourceName = projectionResource
+	capacity.ResourceFlavor = projectionFlavor
+	return root
+}
+
+func ontoShare(node, nominal string) projection.Allowance {
+	return projection.Allowance{
+		Node:           node,
+		ResourceName:   projectionResource,
+		ResourceFlavor: projectionFlavor,
+		Nominal:        resource.MustParse(nominal),
+	}
+}
+
+// ontoAssigned is the share the view holds for one node, as the hub decided.
+func ontoAssigned(view fleetView, node string) string {
+	b := view[node][ontoCluster].budgets[budgetKey(projectionResource, projectionFlavor)]
+	return b.nominal.String()
+}
+
+// ontoCopyNominal reads one copy's nominal off the member, or reports it
+// absent.
+func ontoCopyNominal(t *testing.T, m workloadcluster.SelectivelyCachingClient, name string) (string, bool) {
+	t.Helper()
+	var q v1beta1.AcceleratorQuota
+	if err := m.Get(context.Background(), types.NamespacedName{Name: name}, &q); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", false
+		}
+		t.Fatalf("reading %s on the member: %v", name, err)
+	}
+	for _, assigned := range q.Spec.Budgets {
+		if assigned.ResourceName == projectionResource && assigned.ResourceFlavor == projectionFlavor {
+			return assigned.Nominal.String(), true
+		}
+	}
+	return "", true
+}
+
+// ontoReportedCopy is a stale copy whose member controller already wrote what
+// it sees onto the status, the way a live member would.
+func ontoReportedCopy() *v1beta1.AcceleratorQuota {
+	assigned := projectionBudget("40")
+	quota := leaf("departed", rootName, assigned)
+	quota.Labels = map[string]string{v1beta1.AcceleratorQuotaOriginLabel: hubOrigin}
+	quota.Status.SourceGeneration = 7
+	quota.Status.Budgets = budgetStatus(&tree.Node{Quota: quota}, map[usage.Key]usage.Total{
+		totalsKey(assigned): {
+			Admitted: resource.MustParse("30"),
+			Reserved: resource.MustParse("40"),
+			Borrowed: resource.MustParse("5"),
+		},
+	})
+	return quota
+}
+
+type ontoCase struct {
+	name       string
+	quotas     []*v1beta1.AcceleratorQuota
+	allowances []projection.Allowance
+	held       []string
+	seed       []client.Object
+	extra      []fakeclient.Option
+	// noScheme leaves the reconciler unable to resolve a kind, so every
+	// copy fails before its write is attempted.
+	noScheme bool
+	// goneClient calls the step for a cluster the transport cannot hand
+	// out, which is what a drop between the two calls looks like.
+	goneClient bool
+	// seedMessage is a failure left on the view by an earlier pass.
+	seedMessage string
+	check       func(t *testing.T, got ontoStep)
+}
+
+// Assignments describe the hub's decision even when the member cannot receive the quota.
+func TestProjectOnto_ClientShareAndRender_HoldsEveryRule(t *testing.T) {
+	refused := errors.New("denied by the member")
+	tests := []ontoCase{
+		{
+			name: "a cluster whose client is gone ends the step quietly",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "100")},
+			seed:       []client.Object{projectionRoot()},
+			goneClient: true,
+			check:      checkOntoClientGone,
+		},
+		{
+			name: "the assigned share is recorded even when every apply fails",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "100")},
+			seed:       []client.Object{projectionRoot()},
+			extra: []fakeclient.Option{
+				fakeclient.FailingVerb(fakeclient.Patch, fakeclient.EveryCall, refused),
+			},
+			check: checkOntoAssignedShare,
+		},
+		{
+			name: "a render failure keeps the assigned share and names rendering",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("unknown-leaf", "100")},
+			seed:       []client.Object{projectionRoot()},
+			check:      checkOntoRenderFailure,
+		},
+	}
+	runOntoCases(t, tests)
+}
+
+// Each quota has its own write outcome on the member.
+func TestProjectOnto_ApplyLoop_HoldsEveryRule(t *testing.T) {
+	refused := errors.New("denied by the member")
+	patchCalls := fakeclient.CountingVerb(fakeclient.Patch)
+	tests := []ontoCase{
+		{
+			name: "a failed apply is recorded and the next copy is still applied",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				cohort("group", rootName),
+				leaf("team", "group", projectionBudget("120")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "90")},
+			seed:       []client.Object{projectionRoot()},
+			extra: []fakeclient.Option{
+				fakeclient.FailingVerb(fakeclient.Patch, 1, refused),
+			},
+			check: checkOntoFailedApply,
+		},
+		{
+			name: "a stale copy is still removed when an apply fails",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "100")},
+			seed:       []client.Object{projectionRoot(), ownedQuota("departed", projectionBudget("40")), ownedQuota("team", projectionBudget("60"))},
+			extra: []fakeclient.Option{
+				fakeclient.FailingVerb(fakeclient.Patch, fakeclient.EveryCall, refused),
+			},
+			check: checkOntoStaleRemoved,
+		},
+		{
+			name: "copies with no registered kind are all reported and none is applied",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				cohort("group", rootName),
+				leaf("team", "group", projectionBudget("120")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "90")},
+			seed:       []client.Object{projectionRoot()},
+			extra:      []fakeclient.Option{patchCalls},
+			noScheme:   true,
+			check:      checkOntoKindFailure,
+		},
+	}
+	runOntoCases(t, tests)
+}
+
+// The hub tries the desired writes before deciding which copies to remove.
+func TestProjectOnto_SweepOrder_HoldsEveryRule(t *testing.T) {
+	orderWrites := fakeclient.CountingWrites()
+	tests := []ontoCase{
+		{
+			name: "removal runs after the writes",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "100")},
+			seed:       []client.Object{projectionRoot(), ownedQuota("departed", projectionBudget("40"))},
+			extra:      []fakeclient.Option{orderWrites},
+			check:      checkOntoRemovalOrder,
+		},
+		{
+			name: "a refused delete is reported and the writes stand",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "100")},
+			seed:       []client.Object{projectionRoot(), ownedQuota("departed", projectionBudget("40"))},
+			extra: []fakeclient.Option{
+				fakeclient.FailingVerb(fakeclient.Delete, fakeclient.EveryCall, errors.New("deletion refused")),
+			},
+			check: checkOntoRefusedDelete,
+		},
+		{
+			name: "a held copy survives the sweep",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "100")},
+			held:       []string{"kept"},
+			seed:       []client.Object{projectionRoot(), ownedQuota("kept", projectionBudget("40")), ownedQuota("departed", projectionBudget("40"))},
+			check:      checkOntoHeldCopy,
+		},
+	}
+	runOntoCases(t, tests)
+}
+
+// A member's reported usage still counts in the pass that removes its copy.
+func TestProjectOnto_StatusReports_HoldsEveryRule(t *testing.T) {
+	refused := errors.New("denied by the member")
+	listFailure := errors.New("connection refused")
+	changedFlavor := ontoReportedCopy()
+	changedFlavor.Spec.Budgets[0].ResourceFlavor = "alternate"
+	tests := []ontoCase{
+		{
+			name: "a clean pass records generations and clears the last message",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances:  []projection.Allowance{ontoShare("team", "100")},
+			seed:        []client.Object{projectionRoot()},
+			seedMessage: "denied by the member",
+			check:       checkOntoCleanPass,
+		},
+		{
+			name: "what a listed copy reports is read back even when it is swept",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "100")},
+			seed:       []client.Object{projectionRoot(), ontoReportedCopy()},
+			extra:      []fakeclient.Option{fakeclient.CountingVerb(fakeclient.List)},
+			check:      checkOntoReadBack,
+		},
+		{
+			name: "a list failure joins the apply errors and skips the sweep",
+			quotas: []*v1beta1.AcceleratorQuota{
+				cohort(rootName, "", projectionBudget("128")),
+				leaf("team", rootName, projectionBudget("100")),
+			},
+			allowances: []projection.Allowance{ontoShare("team", "100")},
+			seed:       []client.Object{projectionRoot(), ontoReportedCopy()},
+			extra: []fakeclient.Option{
+				fakeclient.FailingVerb(fakeclient.Patch, fakeclient.EveryCall, refused),
+				fakeclient.FailingVerb(fakeclient.List, fakeclient.EveryCall, listFailure),
+			},
+			check: func(t *testing.T, result ontoStep) { checkOntoListFailure(t, result, refused, listFailure) },
+		},
+		{
+			name:   "the last usage report still counts after the quota flavor changes",
+			quotas: []*v1beta1.AcceleratorQuota{cohort(rootName, "")},
+			seed:   []client.Object{changedFlavor},
+			extra:  []fakeclient.Option{fakeclient.CountingVerb(fakeclient.List)},
+			check:  checkOntoReadBack,
+		},
+	}
+	runOntoCases(t, tests)
+}
+
+// runOntoCases runs every row of one projectOnto table against a fresh
+// member. Counters travel on the row's own client options; the runner hands
+// each row the counters it attached so its check can read them.
+func runOntoCases(t *testing.T, tests []ontoCase) {
+	t.Helper()
+	for _, row := range tests {
+		t.Run(row.name, func(t *testing.T) {
+			requestContext := context.Background()
+			built := ontoTree(t, row.quotas...)
+			options := []fakeclient.Option{
+				fakeclient.WithTypes(kueuev1beta2.AddToScheme),
+				fakeclient.WithObjects(row.seed...),
+				fakeclient.WithStatusSubresource(&v1beta1.AcceleratorQuota{}),
+			}
+			options = append(options, row.extra...)
+			memberClient := cachingClient{fakeclient.New(t, options...)}
+			fleet := &fakeFleet{members: map[string]workloadcluster.SelectivelyCachingClient{ontoCluster: memberClient}}
+			target := ontoCluster
+			if row.goneClient {
+				fleet.missing = "member-gone"
+				target = "member-gone"
+			}
+			reconciler, _ := projectingReconciler(t, fleet)
+			if row.noScheme {
+				reconciler.Scheme = runtime.NewScheme()
+			}
+			view := fleetView{}
+			if row.seedMessage != "" {
+				view.note("team", ontoCluster, func(state *clusterState) { state.message = row.seedMessage })
+			}
+			err := reconciler.projectOnto(requestContext, built, target, row.allowances, sets.New(row.held...), view)
+			row.check(t, ontoStep{view: view, member: memberClient, err: err, calls: ontoCounter(row.extra)})
+		})
+	}
+}
+
+// ontoCounter finds the call counter a row attached to its member client,
+// or nil when the row attached none.
+func ontoCounter(extra []fakeclient.Option) *fakeclient.Calls {
+	for _, o := range extra {
+		if c, ok := o.(*fakeclient.Calls); ok {
+			return c
+		}
+	}
+	return nil
+}
+
+func checkOntoClientGone(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err != nil {
+		t.Errorf("projectOnto() = %v, want the drop tolerated", got.err)
+	}
+	if len(got.view) != 0 {
+		t.Errorf("view holds %d nodes, want nothing recorded for a cluster that is gone", len(got.view))
+	}
+}
+
+func checkOntoFailedApply(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err == nil || !strings.Contains(got.err.Error(), "applying group: denied by the member") {
+		t.Errorf("projectOnto() = %v, want the refused write on group surfaced", got.err)
+	}
+	if message := got.view["group"][ontoCluster].message; message != "denied by the member" {
+		t.Errorf("group message = %q, want the refusal recorded", message)
+	}
+	if generation := got.view["group"][ontoCluster].appliedGeneration; generation != 0 {
+		t.Errorf("group applied generation = %d, want 0 for a copy that never landed", generation)
+	}
+	if nominal, ok := ontoCopyNominal(t, got.member, "team"); !ok || nominal != "90" {
+		t.Errorf("team copy = (%q, %v), want the next copy applied at 90", nominal, ok)
+	}
+	if state := got.view["team"][ontoCluster]; state.appliedGeneration == 0 || state.message != "" {
+		t.Errorf("team state = (%d, %q), want applied and clean", state.appliedGeneration, state.message)
+	}
+}
+
+func checkOntoAssignedShare(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err == nil {
+		t.Error("projectOnto() = nil, want the refused writes surfaced")
+	}
+	if share := ontoAssigned(got.view, "team"); share != "100" {
+		t.Errorf("assigned share = %q, want 100: assigned 100 and could not write it is not assigned nothing", share)
+	}
+	if message := got.view["team"][ontoCluster].message; message != "denied by the member" {
+		t.Errorf("team message = %q, want the refusal recorded", message)
+	}
+}
+
+func checkOntoRemovalOrder(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err != nil {
+		t.Fatalf("projectOnto() = %v", got.err)
+	}
+	if _, ok := ontoCopyNominal(t, got.member, "departed"); ok {
+		t.Error("the stale copy survived the pass")
+	}
+	if nominal, ok := ontoCopyNominal(t, got.member, "team"); !ok || nominal != "100" {
+		t.Errorf("team copy = (%q, %v), want applied at 100", nominal, ok)
+	}
+	lastPatch, firstDelete := ontoWriteOrder(t, got.calls)
+	if lastPatch > firstDelete {
+		t.Error("the member deleted an obsolete quota before writing its assigned share")
+	}
+}
+
+// ontoWriteOrder is where the last write and the first delete stand in the
+// recorded calls. It fails the test when the pair is missing, since there is
+// then no order to hold.
+func ontoWriteOrder(t *testing.T, calls *fakeclient.Calls) (int, int) {
+	t.Helper()
+	lastPatch, firstDelete := -1, len(calls.All())+1
+	for i, c := range calls.All() {
+		switch c.Options.(type) {
+		case client.PatchOptions:
+			lastPatch = i
+		case client.DeleteOptions:
+			if firstDelete > i {
+				firstDelete = i
+			}
+		}
+	}
+	if lastPatch < 0 || firstDelete > len(calls.All()) {
+		t.Fatalf("writes hold no patch and delete pair to order: %d calls", len(calls.All()))
+	}
+	return lastPatch, firstDelete
+}
+
+func checkOntoStaleRemoved(t *testing.T, got ontoStep) {
+	t.Helper()
+	if nominal, present := ontoCopyNominal(t, got.member, "team"); !present || nominal != "60" {
+		t.Errorf("team copy = (%q, %v), want the previous share of 60 after the refused write", nominal, present)
+	}
+	if got.err == nil || !strings.Contains(got.err.Error(), "applying team") {
+		t.Errorf("projectOnto() = %v, want the refused write surfaced", got.err)
+	}
+	if _, ok := ontoCopyNominal(t, got.member, "departed"); ok {
+		t.Error("the stale copy survived because an apply failed")
+	}
+	if share := ontoAssigned(got.view, "team"); share != "100" {
+		t.Errorf("assigned share = %q, want 100", share)
+	}
+}
+
+func checkOntoRenderFailure(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err == nil || !strings.Contains(got.err.Error(), "rendering:") {
+		t.Errorf("projectOnto() = %v, want the render failure surfaced", got.err)
+	}
+	if share := ontoAssigned(got.view, "unknown-leaf"); share != "100" {
+		t.Errorf("assigned share = %q, want 100", share)
+	}
+	if _, ok := ontoCopyNominal(t, got.member, "team"); ok {
+		t.Error("a copy landed although nothing rendered")
+	}
+}
+
+func checkOntoListFailure(t *testing.T, got ontoStep, writeFailure, listFailure error) {
+	t.Helper()
+	want := "applying team: " + writeFailure.Error() + "\nlisting projections on " + ontoCluster + ": " + listFailure.Error()
+	if got.err == nil || got.err.Error() != want {
+		t.Errorf("projectOnto() = %v, want %q", got.err, want)
+	}
+	if !errors.Is(got.err, writeFailure) || !errors.Is(got.err, listFailure) {
+		t.Errorf("projectOnto() = %v, want both original failures", got.err)
+	}
+	if _, ok := ontoCopyNominal(t, got.member, "departed"); !ok {
+		t.Error("the stale copy was swept without a listing to sweep from")
+	}
+	if _, ok := got.view["departed"]; ok {
+		t.Error("the view holds a report although the listing failed")
+	}
+}
+
+func checkOntoRefusedDelete(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err == nil || !strings.Contains(got.err.Error(), "reaping departed on member-a") {
+		t.Errorf("projectOnto() = %v, want the refused delete surfaced", got.err)
+	}
+	if nominal, ok := ontoCopyNominal(t, got.member, "team"); !ok || nominal != "100" {
+		t.Errorf("team copy = (%q, %v), want applied at 100", nominal, ok)
+	}
+	if st := got.view["team"][ontoCluster]; st.appliedGeneration == 0 {
+		t.Error("team reports no applied generation although its copy landed")
+	}
+}
+
+func checkOntoHeldCopy(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err != nil {
+		t.Fatalf("projectOnto() = %v", got.err)
+	}
+	if _, ok := ontoCopyNominal(t, got.member, "kept"); !ok {
+		t.Error("a held copy was swept; a hold preserves, it does not delete")
+	}
+	if _, ok := ontoCopyNominal(t, got.member, "departed"); ok {
+		t.Error("the stale copy survived the pass")
+	}
+}
+
+func checkOntoCleanPass(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err != nil {
+		t.Fatalf("projectOnto() = %v", got.err)
+	}
+	st := got.view["team"][ontoCluster]
+	if st.appliedGeneration != 1 {
+		t.Errorf("applied generation = %d, want the source generation 1", st.appliedGeneration)
+	}
+	if st.appliedTime == nil {
+		t.Error("no applied time recorded for a copy that landed")
+	}
+	if st.message != "" {
+		t.Errorf("message = %q, want the last failure cleared", st.message)
+	}
+	if share := ontoAssigned(got.view, "team"); share != "100" {
+		t.Errorf("assigned share = %q, want 100", share)
+	}
+}
+
+func checkOntoReadBack(t *testing.T, got ontoStep) {
+	t.Helper()
+	if count := got.calls.Count(); count != 1 {
+		t.Errorf("member received %d list calls, want 1 for both status and removal", count)
+	}
+	if got.err != nil {
+		t.Fatalf("projectOnto() = %v", got.err)
+	}
+	st := got.view["departed"][ontoCluster]
+	if st.materializedGeneration != 7 {
+		t.Errorf("materialized generation = %d, want the reported 7", st.materializedGeneration)
+	}
+	read := st.budgets[budgetKey(projectionResource, projectionFlavor)]
+	if read.admitted.String() != "30" || read.reserved.String() != "40" || read.borrowed.String() != "5" {
+		t.Errorf("read back = (%s, %s, %s), want (30, 40, 5)",
+			read.admitted.String(), read.reserved.String(), read.borrowed.String())
+	}
+	if _, ok := ontoCopyNominal(t, got.member, "departed"); ok {
+		t.Error("the stale copy survived the pass")
+	}
+}
+
+func checkOntoKindFailure(t *testing.T, got ontoStep) {
+	t.Helper()
+	if got.err == nil || strings.Count(got.err.Error(), "resolving kind") != 2 {
+		t.Errorf("projectOnto() = %v, want one kind failure per copy", got.err)
+	}
+	if got.calls.Count() != 0 {
+		t.Errorf("%d writes attempted, want none applied", got.calls.Count())
+	}
+	if share := ontoAssigned(got.view, "team"); share != "90" {
+		t.Errorf("assigned share = %q, want 90", share)
+	}
+}
+
+func TestProjectOnto_WritesWithConfiguredOwnership(t *testing.T) {
+	const fieldManager = "quota-test-owner"
+	patches := fakeclient.CountingVerb(fakeclient.Patch)
+	memberClient := cachingClient{fakeclient.New(t, patches)}
+	fleet := &fakeFleet{members: map[string]workloadcluster.SelectivelyCachingClient{ontoCluster: memberClient}}
+	reconciler, _ := projectingReconciler(t, fleet)
+	reconciler.Project.FieldManager = fieldManager
+
+	share := ontoShare("team", "40")
+	source := v1beta1.AcceleratorBudget{
+		ResourceName: share.ResourceName, ResourceFlavor: share.ResourceFlavor, Nominal: share.Nominal,
+	}
+	built := ontoTree(t, cohort(rootName, ""), leaf(share.Node, rootName, source))
+	if err := reconciler.projectOnto(t.Context(), built, ontoCluster, []projection.Allowance{share}, nil, fleetView{}); err != nil {
+		t.Fatal(err)
+	}
+	options := fakeclient.OptionsOf[client.PatchOptions](patches)
+	if len(options) != 1 {
+		t.Fatalf("member received %d quota writes, want 1", len(options))
+	}
+	if options[0].FieldManager != fieldManager || options[0].Force == nil || !*options[0].Force {
+		t.Errorf("quota write options = %+v, want field manager %q with forced ownership", options[0], fieldManager)
 	}
 }

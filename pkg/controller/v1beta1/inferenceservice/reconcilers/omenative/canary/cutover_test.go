@@ -383,3 +383,80 @@ func fmtPartition(p *int32) string {
 	}
 	return strconv.Itoa(int(*p))
 }
+
+// All four engines serve version 2 when version 3 is requested. The service records version 2 first.
+func TestDispatch_CutoverPastTheLastStepLandsOnTheRecordsRevisionAfterAPush(t *testing.T) {
+	ns := "default"
+	n4 := 4
+	isvc := canaryISVC(twoStep(), i32(60))
+	isvc.Namespace, isvc.Name = ns, "cutover-after-push"
+	isvc.Spec.Engine = &v1beta1.EngineSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: &n4}}
+	g := rollout.CanaryGroup(isvc, rollout.Policies{})
+	// The run that presented version 2 closed Completed on the push.
+	presented := []v1beta1.RolloutRunTarget{{Component: v1beta1.EngineComponent, Revision: "new", StableRevision: "old"}}
+	isvc.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{Outcome: v1beta1.RolloutRunCompleted, TargetRevisions: presented}}
+	start := time.Unix(1000, 0)
+	rollout.SetCanaryStatusFor(&isvc.Status, v1beta1.EngineComponent, &v1beta1.CanaryStatus{
+		TargetID:              rollout.CanaryTargetID(g.Components, func(v1beta1.ComponentType) string { return "new" }),
+		CanaryRevisionHash:    "new",
+		StableRevisionHash:    "old",
+		CurrentStep:           2,
+		StepEnteredTime:       &metav1.Time{Time: start},
+		ObservedTrafficWeight: 100,
+	})
+	setPhase(isvc, v1beta1.EngineComponent, v1beta1.RolloutPhasePromoting)
+	setTraffic(isvc, v1beta1.EngineComponent, coordination.BuildTrafficTargets(isvc.Name, v1beta1.EngineComponent,
+		canaryWeights("new", "old", "", "", 100)))
+	engine := isvc.Status.Components[v1beta1.EngineComponent]
+	engine.LatestRolledoutRevision = coordination.PerRevisionServiceName(isvc.Name, v1beta1.EngineComponent, "old")
+	engine.LatestReadyRevision = coordination.PerRevisionServiceName(isvc.Name, v1beta1.EngineComponent, "new")
+	isvc.Status.Components[v1beta1.EngineComponent] = engine
+
+	// The replica promoted version 2 and its spec moved on to version 3.
+	engineIR := ir(ns, isvc.Name, v1beta1.EngineComponent, "next")
+	engineIR.Status.CurrentRevision = isvc.Name + "-engine-new"
+	objs := []runtime.Object{isvc, engineIR,
+		canaryPod(ns, isvc.Name, "engine", "new", isvc.Name+"-engine-0"),
+		canaryPod(ns, isvc.Name, "engine", "new", isvc.Name+"-engine-1"),
+		canaryPod(ns, isvc.Name, "engine", "new", isvc.Name+"-engine-2"),
+		canaryPod(ns, isvc.Name, "engine", "new", isvc.Name+"-engine-3"),
+		canaryControllerRevision(ns, isvc.Name, "engine", "old", 1),
+		canaryControllerRevision(ns, isvc.Name, "engine", "new", 2),
+		canaryControllerRevision(ns, isvc.Name, "engine", "next", 3),
+	}
+	dispatch := func(svc *v1beta1.InferenceService) {
+		t.Helper()
+		c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithRuntimeObjects(objs...).Build()
+		syncInstanceRows(t, c, svc, v1beta1.EngineComponent)
+		deps := DispatchDeps{Client: c, Reader: c, ISVC: svc, ComponentRunnerPorts: canaryRunnerPorts(), Group: g, Now: start.Add(time.Minute)}
+		if _, err := Dispatch(context.Background(), deps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := isvc.DeepCopy()
+	rollout.CanaryStatusFor(&other.Status, v1beta1.EngineComponent).TargetID = "another-target"
+	dispatch(other)
+	if got := other.Status.Components[v1beta1.EngineComponent]; got.LatestRolledoutRevision != engine.LatestRolledoutRevision || got.RolloutPhase == v1beta1.RolloutPhaseStable {
+		t.Fatalf("a different run cannot complete this cutover, got %+v", got)
+	}
+	older := isvc.DeepCopy()
+	rollout.CanaryStatusFor(&older.Status, v1beta1.EngineComponent).TargetID = ""
+	dispatch(older)
+	if got := older.Status.Components[v1beta1.EngineComponent].RolloutPhase; got != v1beta1.RolloutPhaseStable {
+		t.Fatalf("the older record identifies version 2 by the engine revision, got phase %q", got)
+	}
+	dispatch(isvc)
+	if got := isvc.Status.Components[v1beta1.EngineComponent].RolloutPhase; got != v1beta1.RolloutPhaseStable {
+		t.Fatalf("every Instance serves the completed run's revision, got phase %q", got)
+	}
+	rec := isvc.Status.Components[v1beta1.EngineComponent]
+	if want := coordination.PerRevisionServiceName(isvc.Name, v1beta1.EngineComponent, "new"); rec.LatestRolledoutRevision != want {
+		t.Fatalf("LatestRolledoutRevision = %q, want the cutover's revision %q", rec.LatestRolledoutRevision, want)
+	}
+	if want := coordination.PerRevisionServiceName(isvc.Name, v1beta1.EngineComponent, "old"); rec.PreviousRolledoutRevision != want {
+		t.Fatalf("PreviousRolledoutRevision = %q, want the revision the cutover replaced %q", rec.PreviousRolledoutRevision, want)
+	}
+	if cs := rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent); cs == nil || cs.CurrentStep != 2 || cs.StableRevisionHash != "" {
+		t.Fatalf("completion keeps the record past its last step and drops the pre-canary identity, got %+v", cs)
+	}
+}

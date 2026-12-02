@@ -2,18 +2,22 @@ package coordination
 
 import (
 	"fmt"
+	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
+	workloadstatus "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -80,9 +84,10 @@ type RatioState struct {
 	// reads as 0.
 	Creating map[v1beta1.ComponentType]int32
 
-	// InFlightSurge maps Component to active SurgeThenDrain operations, including
-	// operations persisted in IR status and operations started in this reconcile
-	// wake-up. Recovery pacing admits at most one outstanding capacity-restoring
+	// InFlightSurge maps Component to active SurgeThenDrain operations, each
+	// counted once: the rows outside this pass plus the starts this pass
+	// admitted. The surge band stacks them on the serving baseline, and
+	// recovery pacing admits at most one outstanding capacity-restoring
 	// surge per Component.
 	InFlightSurge map[v1beta1.ComponentType]int32
 
@@ -107,6 +112,10 @@ type RatioState struct {
 	// peer is held still, which is every start outside a pairing-protocol
 	// change.
 	HeldStillPeer v1beta1.ComponentType
+
+	// Partition records the setting for a peer whose instances have reached
+	// the versions its partition allows. A missing entry keeps the general wait message.
+	Partition map[v1beta1.ComponentType]int32
 }
 
 // RatioDecision is the answer for "may we surge new-revision pods for
@@ -170,7 +179,7 @@ func EvaluateSurge(pacing v1beta1.CoordinationPacing, state RatioState, componen
 		// admits the step rather than inventing a bound.
 		return RatioDecision{AllowedSurgeDelta: proposedDelta, Reason: "no ratio tolerance resolved; drift bound disabled"}
 	}
-	band := float64(*pacing.RatioTolerancePercent) / 100.0
+	tolerance := *pacing.RatioTolerancePercent
 
 	// Project against live Serving counts. Falls back to NewPods for
 	// backward compat with callers that haven't populated Serving yet.
@@ -192,15 +201,16 @@ func EvaluateSurge(pacing v1beta1.CoordinationPacing, state RatioState, componen
 		// peer lags. A Component whose drain would carry it past its
 		// allowance ahead of a peer waits; the lagging one proceeds, so the
 		// pair never waits on itself.
-		if outpacesPeerProgress(state.lockstepReference(), state.NewPods, state.OpenAttempts, component, *pacing.RatioTolerancePercent) {
+		reference := state.lockstepReference()
+		if outpacesPeerProgress(reference, state.NewPods, state.OpenAttempts, component, *pacing.RatioTolerancePercent) {
 			return RatioDecision{
 				AllowedSurgeDelta: 0,
 				SkewRejected:      true,
-				Reason:            "drain would outpace peer new-revision rollout past tolerance",
+				Reason:            lockstepHoldReason("drain would outpace peer new-revision rollout past tolerance", reference, state, component, *pacing.RatioTolerancePercent),
 			}
 		}
 		projected := projectedServing(baseline, component, proposedDelta)
-		if respectsBand(state.Original, projected, band) {
+		if respectsBand(state.Original, projected, tolerance) {
 			return RatioDecision{
 				AllowedSurgeDelta: proposedDelta,
 				Reason:            "drain within tolerance",
@@ -236,10 +246,10 @@ func EvaluateSurge(pacing v1beta1.CoordinationPacing, state RatioState, componen
 		// runs ahead by more than the tolerance and one step.
 		oneStepOpen := state.InFlightUnavail[component] == 0 &&
 			baseline[component] >= state.Original[component] &&
-			respectsBand(state.Original, baseline, band) &&
+			respectsBand(state.Original, baseline, tolerance) &&
 			(projected[component] >= 1 || state.Original[component] == 1)
 		switch {
-		case oneStepOpen && projected[component] >= 1 && respectsBand(state.Original, projected, band*2):
+		case oneStepOpen && projected[component] >= 1 && respectsBand(state.Original, projected, tolerance*2):
 			return RatioDecision{
 				AllowedSurgeDelta: proposedDelta,
 				Reason:            "drain allowed by discrete-granularity tiebreaker (1 pod, rounding-error overshoot)",
@@ -271,11 +281,12 @@ func EvaluateSurge(pacing v1beta1.CoordinationPacing, state RatioState, componen
 	// past its allowance ahead of a peer. A Component that is level with
 	// (or behind) every peer always proceeds, so the pair advances in
 	// lockstep and never waits on itself.
-	if outpacesPeerProgress(state.lockstepReference(), state.NewPods, state.OpenAttempts, component, *pacing.RatioTolerancePercent) {
+	reference := state.lockstepReference()
+	if outpacesPeerProgress(reference, state.NewPods, state.OpenAttempts, component, *pacing.RatioTolerancePercent) {
 		held := RatioDecision{
 			AllowedSurgeDelta: 0,
 			SkewRejected:      true,
-			Reason:            "surge would outpace peer new-revision rollout past tolerance",
+			Reason:            lockstepHoldReason("surge would outpace peer new-revision rollout past tolerance", reference, state, component, *pacing.RatioTolerancePercent),
 		}
 		// Capacity recovery refills pods a Component has lost since the roll
 		// began; it never buys a lead over a still-rolling peer. A Component
@@ -286,9 +297,17 @@ func EvaluateSurge(pacing v1beta1.CoordinationPacing, state RatioState, componen
 		}
 		return recoverySurgeFallback(state, baseline, component, held)
 	}
+	// A surge adds its pod before its source drains, so every surge already
+	// open stacks its transient on live serving beside this step's: the
+	// projection carries the open ones with the proposed delta.
+	committed := state.InFlightSurge[component]
 	for delta := proposedDelta; delta > 0; delta-- {
 		projected := projectedServing(baseline, component, delta)
-		if respectsBand(state.Original, projected, band) {
+		if !respectsBand(state.Original, projected, tolerance) {
+			continue
+		}
+		// An open replacement can serve later than this one, or finish first.
+		if committed == 0 || respectsBand(state.Original, projectedServing(projected, component, committed), tolerance) {
 			return RatioDecision{
 				AllowedSurgeDelta: delta,
 				Reason:            "within tolerance",
@@ -316,8 +335,12 @@ func EvaluateSurge(pacing v1beta1.CoordinationPacing, state RatioState, componen
 	// surging. Since a surge can't starve a peer (the rationale above) and is
 	// transient, capping its appearance contradicts that rationale; MaxSurge
 	// (CheckSurge) already bounds how many surges run at once.
-	if baseline[component] >= state.Original[component] &&
-		respectsBand(state.Original, baseline, band) {
+	//   (c) no surge of the Component is already open: the tiebreaker
+	//       releases the first start only, and the strict band above
+	//       paces a second concurrent surge as mid-roll skew.
+	if state.InFlightSurge[component] == 0 &&
+		baseline[component] >= state.Original[component] &&
+		respectsBand(state.Original, baseline, tolerance) {
 		return RatioDecision{
 			AllowedSurgeDelta: 1,
 			Reason:            "surge allowed (minimal transient +1 on a balanced baseline; a surge cannot starve a peer)",
@@ -326,8 +349,17 @@ func EvaluateSurge(pacing v1beta1.CoordinationPacing, state RatioState, componen
 	return recoverySurgeFallback(state, baseline, component, RatioDecision{
 		AllowedSurgeDelta: 0,
 		SkewRejected:      true,
-		Reason:            "surge would skew cross-Component serving ratio past tolerance",
+		Reason:            servingLimitReason(component, baseline[component], committed, tolerance),
 	})
+}
+
+func servingLimitReason(component v1beta1.ComponentType, serving, open, tolerance int32) string {
+	noun := "replacements"
+	if open == 1 {
+		noun = "replacement"
+	}
+	return fmt.Sprintf("surge would skew cross-Component serving ratio past tolerance: %s has %d serving and %d %s open at %d%% tolerance. Wait for the current replacements to finish or for serving capacity to recover.",
+		component, serving, open, noun, tolerance)
 }
 
 // oneStepOutsideToleranceReason words the band's admission of a drain no
@@ -484,12 +516,20 @@ func recoverySurgeAllowed(state RatioState, serving map[v1beta1.ComponentType]in
 // as all-zero (no progress yet), the correct default for the first
 // reconcile and for unit callers that don't populate them.
 func outpacesPeerProgress(reference, newPods, open map[v1beta1.ComponentType]int32, component v1beta1.ComponentType, tolerancePercent int32) bool {
+	return len(lockstepPacingPeers(reference, newPods, open, component, tolerancePercent)) > 0
+}
+
+// lockstepPacingPeers returns the peers the Component's next step would
+// lead past their share by more than its allowance, in name order: the
+// peers the lockstep paces by, named for the hold reason.
+func lockstepPacingPeers(reference, newPods, open map[v1beta1.ComponentType]int32, component v1beta1.ComponentType, tolerancePercent int32) []v1beta1.ComponentType {
 	refC := reference[component]
 	if refC <= 0 {
-		return false
+		return nil
 	}
 	afterStep := int64(newPods[component]) + int64(open[component]) + 1
 	allowance := lockstepAllowance(tolerancePercent, refC)
+	var pacing []v1beta1.ComponentType
 	for peer, refP := range reference {
 		if peer == component || refP <= 0 {
 			continue
@@ -504,10 +544,51 @@ func outpacesPeerProgress(reference, newPods, open map[v1beta1.ComponentType]int
 		// by the peer's count so the comparison stays in integers.
 		lead := afterStep*int64(refP) - int64(newPods[peer])*int64(refC)
 		if lead > allowance*int64(refP) {
-			return true
+			pacing = append(pacing, peer)
 		}
 	}
-	return false
+	sort.Slice(pacing, func(i, j int) bool { return pacing[i] < pacing[j] })
+	return pacing
+}
+
+// A partition explains the wait only after the peer's allowed updates have finished.
+func lockstepHoldReason(base string, reference map[v1beta1.ComponentType]int32, state RatioState, component v1beta1.ComponentType, tolerancePercent int32) string {
+	var partitions, otherPeers []string
+	for _, peer := range lockstepPacingPeers(reference, state.NewPods, state.OpenAttempts, component, tolerancePercent) {
+		old := reference[peer] - state.NewPods[peer]
+		partition := state.Partition[peer]
+		if old > partition || state.OpenAttempts[peer] != 0 || state.Creating[peer] != 0 {
+			otherPeers = append(otherPeers, string(peer))
+			continue
+		}
+		partitions = append(partitions, fmt.Sprintf("The %s partition of %d keeps %d of %d instances on the old version. Lower that partition to let more %s instances update.",
+			peer, partition, old, reference[peer], peer))
+	}
+	if len(partitions) == 0 {
+		return base
+	}
+	for _, peer := range otherPeers {
+		partitions = append(partitions, fmt.Sprintf("This start also needs more %s instances on the new version.", peer))
+	}
+	return base + ". " + strings.Join(partitions, " ")
+}
+
+// Only a current observation of the full group of instances can identify how many the partition keeps.
+func settledRatioPartition(isvc *v1beta1.InferenceService, ir *v1beta1.InferenceReplica, desired int32) int32 {
+	partition := irprojector.IRPartition(ir)
+	old := desired - ir.Status.UpdatedReplicas
+	if old <= 0 || old > partition || ir.Status.UpdateRevision == "" {
+		return 0
+	}
+	if !StatusObservedTemplates(ir) || SpecTrailsService(isvc, ir) || rollTarget(ir) != ir.Status.UpdateRevision {
+		return 0
+	}
+	rows := v1beta1convert.InstanceStatusSliceToWorkload(ir.Status.InstanceStatuses)
+	if workloadstatus.ReachedDesiredShape(rows, ir.Status.UpdateRevision, partition, desired) &&
+		workloadstatus.HeldInstanceCount(rows, ir.Status.UpdateRevision) == old {
+		return partition
+	}
+	return 0
 }
 
 // lockstepAllowance is how many Instances a Component may stand ahead of a
@@ -581,8 +662,9 @@ func LockstepHold(pacing v1beta1.CoordinationPacing, state RatioState, component
 	if pacing.Type != v1beta1.CoordinationPacingRatioBalanced || len(state.Original) <= 1 || pacing.RatioTolerancePercent == nil {
 		return false, ""
 	}
-	if outpacesPeerProgress(state.lockstepReference(), state.NewPods, state.OpenAttempts, component, *pacing.RatioTolerancePercent) {
-		return true, "in-place update would outpace peer new-revision rollout past tolerance"
+	reference := state.lockstepReference()
+	if outpacesPeerProgress(reference, state.NewPods, state.OpenAttempts, component, *pacing.RatioTolerancePercent) {
+		return true, lockstepHoldReason("in-place update would outpace peer new-revision rollout past tolerance", reference, state, component, *pacing.RatioTolerancePercent)
 	}
 	return false, ""
 }
@@ -604,21 +686,20 @@ func projectedServing(in map[v1beta1.ComponentType]int32, component v1beta1.Comp
 }
 
 // respectsBand reports whether the projected live serving counts, taken
-// pairwise as larger/smaller ratios, stay within `band` of the original
-// pairwise ratio at rollout start.
+// pairwise as larger/smaller ratios, stay within `tolerancePercent` of the
+// original pairwise ratio at rollout start.
 //
 // Semantic: the "RatioBalanced" name promises the live cross-Component
 // capacity ratio (e.g., prefill:decode) stays in band, not per-Component
 // rollout progress drift. Convention: for each pair, larger original on
 // top so the ratio is always >= 1 and bands are symmetric multiplicatively.
 //
-// For each pair (a, b) with originals OA, OB (assume OA >= OB):
+// For each pair (a, b) with originals OA, OB (assume OA >= OB) and
+// projections PA, PB (assume PA >= PB):
 //
-//	originalRatio = OA / OB
-//	bandLow       = originalRatio * (1 - band)
-//	bandHigh      = originalRatio * (1 + band)
-//	projRatio     = max(proj[a], proj[b]) / min(proj[a], proj[b])
-//	require: bandLow <= projRatio <= bandHigh
+//	require: OA*(100-tol)/(OB*100) <= PA/PB <= OA*(100+tol)/(OB*100)
+//
+// The comparison uses whole numbers so either boundary includes an exact match.
 //
 // A component projected to zero serving makes the ratio undefined /
 // infinite → out of band → reject. This is what blocks the mass-drain
@@ -626,9 +707,9 @@ func projectedServing(in map[v1beta1.ComponentType]int32, component v1beta1.Comp
 //
 // Pairwise so 3+-way topologies (engine + decoder + router) are
 // constrained against every pair, not just the largest.
-func respectsBand(original, projected map[v1beta1.ComponentType]int32, band float64) bool {
-	if band < 0 {
-		band = 0
+func respectsBand(original, projected map[v1beta1.ComponentType]int32, tolerancePercent int32) bool {
+	if tolerancePercent < 0 {
+		tolerancePercent = 0
 	}
 	type entry struct {
 		comp v1beta1.ComponentType
@@ -653,9 +734,6 @@ func respectsBand(original, projected map[v1beta1.ComponentType]int32, band floa
 			if a.orig < b.orig {
 				a, b = b, a
 			}
-			origRatio := float64(a.orig) / float64(b.orig)
-			bandLow := origRatio * (1 - band)
-			bandHigh := origRatio * (1 + band)
 			// Project pairwise live serving counts (already after the
 			// proposed action — see EvaluateSurge).
 			pa, pb := a.proj, b.proj
@@ -667,13 +745,22 @@ func respectsBand(original, projected map[v1beta1.ComponentType]int32, band floa
 				// This is the mass-drain failure mode the gate must block.
 				return false
 			}
-			projRatio := float64(pa) / float64(pb)
-			if projRatio < bandLow || projRatio > bandHigh {
+			live := uint64(pa) * uint64(b.orig)
+			wanted := uint64(a.orig) * uint64(pb)
+			if !withinRatioPercent(live, wanted, uint64(tolerancePercent)) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// Multiplying the difference by 100 can exceed 64 bits for two int32 counts.
+func withinRatioPercent(live, wanted, percent uint64) bool {
+	difference := max(live, wanted) - min(live, wanted)
+	high, low := bits.Mul64(difference, 100)
+	limitHigh, limitLow := bits.Mul64(wanted, percent)
+	return high < limitHigh || (high == limitHigh && low <= limitLow)
 }
 
 // SnapshotOriginal records the desired replica counts the ratio reference
@@ -865,7 +952,7 @@ func (ctx GateContext) checkRatio(inFlightSurge, inFlightUnavail, projDelta int3
 	if ctx.ShortCircuit {
 		return true, ctx.ShortReason, false
 	}
-	state, decided, allowed, reason := ctx.ratioState(inFlightSurge, inFlightUnavail)
+	state, decided, allowed, reason := ctx.ratioState(inFlightSurge, inFlightUnavail, nil)
 	if decided {
 		return allowed, reason, false
 	}
@@ -902,7 +989,7 @@ func (ctx GateContext) checkRatioLockstep(heldStillPeer v1beta1.ComponentType) (
 	if ctx.ShortCircuit {
 		return true, ctx.ShortReason
 	}
-	state, decided, allowed, reason := ctx.ratioState(0, 0)
+	state, decided, allowed, reason := ctx.ratioState(0, 0, nil)
 	if decided {
 		return allowed, reason
 	}
@@ -918,7 +1005,7 @@ func (ctx GateContext) checkRatioLockstep(heldStillPeer v1beta1.ComponentType) (
 // decided is true when the prelude already answers the gate (no
 // RatioBalanced pacing, a single member, no anchor yet, or a failed read),
 // with allowed and reason set for the caller to return as they are.
-func (ctx GateContext) ratioState(inFlightSurge, inFlightUnavail int32) (state RatioState, decided bool, allowed bool, reason string) {
+func (ctx GateContext) ratioState(inFlightSurge, inFlightUnavail int32, replicas map[v1beta1.ComponentType]*v1beta1.InferenceReplica) (state RatioState, decided bool, allowed bool, reason string) {
 	group := ctx.Group
 	isvc := ctx.ISVC
 	component := ctx.Component
@@ -942,18 +1029,10 @@ func (ctx GateContext) ratioState(inFlightSurge, inFlightUnavail int32) (state R
 		Creating:         make(map[v1beta1.ComponentType]int32, len(group.Components)),
 		InFlightSurge:    make(map[v1beta1.ComponentType]int32, len(group.Components)),
 		InFlightUnavail:  make(map[v1beta1.ComponentType]int32, len(group.Components)),
+		Partition:        make(map[v1beta1.ComponentType]int32, len(group.Components)),
 	}
-	var groupStatus *v1beta1.RolloutCoordinationGroupStatus
-	if isvc.Status.RolloutCoordination != nil {
-		for i := range isvc.Status.RolloutCoordination.Groups {
-			gs := &isvc.Status.RolloutCoordination.Groups[i]
-			if gs.Name == group.Name {
-				groupStatus = gs
-				break
-			}
-		}
-	}
-	hasObservedRatio := groupStatus != nil && groupStatus.ObservedRatio != nil && len(groupStatus.ObservedRatio.Original) > 0
+	groupStatus, known := previousGroupStatus(isvc, group.Name)
+	hasObservedRatio := known && groupStatus.ObservedRatio != nil && len(groupStatus.ObservedRatio.Original) > 0
 	if !hasObservedRatio {
 		return RatioState{}, true, true, "no ObservedRatio snapshot yet (first reconcile)"
 	}
@@ -970,41 +1049,13 @@ func (ctx GateContext) ratioState(inFlightSurge, inFlightUnavail int32) (state R
 		// transient apiserver blip feeds a phantom zero-serving peer into
 		// EvaluateSurge and disables the ratio band exactly when the
 		// cluster is unhealthy.
-		ir, _, err := irprojector.DecodedComponentIRFor(ctx.Ctx, ctx.Reads, isvc, c)
+		ir, err := ctx.ratioReplica(c, replicas)
 		if err != nil {
 			return RatioState{}, true, false, fmt.Sprintf("cannot read %s IR status, failing closed: %v", c, err)
 		}
-		if ir == nil {
-			recoveryObservable = false
-			continue
-		}
-		summary := &ir.Status
-		desired := int32(1)
-		if ir.Spec.Replicas != nil {
-			desired = *ir.Spec.Replicas
-		}
-		if summary.Replicas <= 0 || desired <= 0 {
+		if !ctx.observeRatioMember(&state, c, ir) {
 			recoveryObservable = false
 		}
-		state.Current[c] = summary.Replicas
-		state.Desired[c] = desired
-		state.NewPods[c] = summary.UpdatedReplicas
-		// Serving is what the band check projects against: live traffic
-		// capacity in Instances, not rollout progress.
-		serving := servingInstanceCount(summary)
-		state.Serving[c] = serving
-		state.RecoveryEligible[c] = desired > 0 && serving < desired
-		state.Creating[c] = creatingInstances(summary.InstanceStatuses)
-		state.InFlightSurge[c] = surgeInFlight(summary.InstanceStatuses)
-		// Operation-tracked in-flight drains (fresh; see RatioState doc).
-		state.InFlightUnavail[c] = unavailableInFlight(summary.InstanceStatuses)
-		// Moves under way toward the revision the member's roll moves to;
-		// the acting Component's toward the one this pass moves it to.
-		target := rollTarget(ir)
-		if c == component && ctx.TargetRevision != nil {
-			target = ctx.TargetRevision.Name
-		}
-		state.OpenAttempts[c] = openAttempts(summary.InstanceStatuses, target)
 	}
 	if !recoveryObservable {
 		clear(state.RecoveryEligible)
@@ -1026,49 +1077,66 @@ func (ctx GateContext) ratioState(inFlightSurge, inFlightUnavail int32) (state R
 	return state, false, true, ""
 }
 
-// CheckUnavailability is the consumer side of MaxUnavailable pacing.
-// The OMENative ops dispatcher calls it before kicking off a disruptive
-// operation (Update recreate, in-place drain, Restart) to ask: "given
-// the live pod observation PLUS the in-flight count from this wake-up,
-// may this Component take one more pod offline without exceeding the
-// group's MaxUnavailable budget?" See GateContext / CheckRatio for the
-// pre-resolve pattern the dispatcher uses to pay the prelude once per
-// per-Instance tick.
-//
-// inFlightDelta is the number of pods the dispatcher has ALREADY
-// flipped to NotServing in this wake-up. Status counters from
-// isvc.Status reflect the prior reconcile pass — they don't see
-// in-wake-up writes — so the dispatcher must thread the running count
-// in or every gate decision in one wake-up shares the same stale
-// snapshot answer and the whole Component drains at once.
-//
-// Returns allowed=true when:
-//   - The Component is not in any coord group,
-//   - The component has no observed status yet (first reconcile),
-//   - OR (currentUnavailable + inFlightDelta + 1) stays within
-//     MaxUnavailableBudget for the Component, scaled against the Instance
-//     count the Component's spec asks for (desiredInstanceCount), the
-//     same base currentUnavailable is read against.
-//
-// Counts Instances serving traffic (servingInstanceCount: the serving rows,
-// a replacement gang serving beside its source counted once with it), NOT
-// pods with merely running containers (ReadyReplicas). The two diverge
-// during in-place updates: kubelet still reports ContainersReady while the
-// controller has flipped the serving gate to False; using ReadyReplicas
-// would mislead the gate into letting every pod get pulled from traffic at
-// once. The published count carries an Instance as serving whenever its
-// pods were in rotation at the last status write, a crash-looping one
-// between two of its crashes included, so the gate also reads the
-// Component's pods now: an Instance the counters carry as serving whose
-// routed pod restarted or was rebuilt and has not held Ready for the
-// proven window since, or with an attempt opened since the write, counts
-// as out of rotation too, and the hold names it (servingInstancesDown).
-//
-// Honest semantic: with MaxUnavailable=0 and an update strategy that
-// requires drain-first (in-place, recreate without surge), this gate
-// will deadlock rollouts. SurgeThenDrain side-steps the gate by
-// creating new pods within the surge budget instead of taking old
-// ones offline.
+// Recovery needs a replica and a positive observed and desired count for every member.
+func (ctx GateContext) observeRatioMember(state *RatioState, c v1beta1.ComponentType, ir *v1beta1.InferenceReplica) bool {
+	if ir == nil {
+		return false
+	}
+	summary := &ir.Status
+	desired := int32(1)
+	if ir.Spec.Replicas != nil {
+		desired = *ir.Spec.Replicas
+	}
+	state.Current[c] = summary.Replicas
+	state.Desired[c] = desired
+	state.NewPods[c] = summary.UpdatedReplicas
+	state.Partition[c] = settledRatioPartition(ctx.ISVC, ir, desired)
+	serving := servingInstanceCount(summary)
+	state.Serving[c] = serving
+	state.RecoveryEligible[c] = desired > 0 && serving < desired
+	rows := summary.InstanceStatuses
+	state.Creating[c] = creatingInstances(rows)
+	state.InFlightUnavail[c] = unavailableInFlight(rows)
+	target := rollTarget(ir)
+	if c == ctx.Component && ctx.TargetRevision != nil {
+		target = ctx.TargetRevision.Name
+	}
+	state.OpenAttempts[c] = openAttempts(rows, target)
+	// The pass already counts its own starts, including any seen on the replica.
+	if c == ctx.Component {
+		rows = ctx.rowsOutsideThePass(rows)
+	}
+	state.InFlightSurge[c] = surgeInFlight(rows)
+	return summary.Replicas > 0 && desired > 0
+}
+
+// The batch already read and decoded its replicas for this start.
+func (ctx GateContext) ratioReplica(comp v1beta1.ComponentType, replicas map[v1beta1.ComponentType]*v1beta1.InferenceReplica) (*v1beta1.InferenceReplica, error) {
+	if replicas != nil {
+		return replicas[comp], nil
+	}
+	ir, _, err := irprojector.DecodedComponentIRFor(ctx.Ctx, ctx.Reads, ctx.ISVC, comp)
+	return ir, err
+}
+
+// rowsOutsideThePass keeps rows whose starts the pass has not charged to its counters.
+func (ctx GateContext) rowsOutsideThePass(rows []v1beta1.OMENativeInstanceStatus) []v1beta1.OMENativeInstanceStatus {
+	if len(ctx.InFlightInstances) == 0 {
+		return rows
+	}
+	startedIndices := sets.New(ctx.InFlightInstances...)
+	keep := make([]v1beta1.OMENativeInstanceStatus, 0, len(rows))
+	for i := range rows {
+		if !startedIndices.Has(rows[i].Index) {
+			keep = append(keep, rows[i])
+		}
+	}
+	return keep
+}
+
+// CheckUnavailability charges a proposed drain against instances that served and are now down,
+// including losses since the last status write and drains already admitted in this pass.
+// The desired size sets the percentage budget.
 func (ctx GateContext) CheckUnavailability(inFlightDelta int32) (allowed bool, reason string) {
 	if ctx.ShortCircuit {
 		return true, ctx.ShortReason
@@ -1092,33 +1160,90 @@ func (ctx GateContext) CheckUnavailability(inFlightDelta int32) (allowed bool, r
 	}
 
 	desired := desiredInstanceCount(ir)
-	// The Instances out of rotation are the count the spec asks for less
-	// the Instances serving traffic, not merely running containers: an
-	// in-place drain takes a pod out of rotation before the kubelet sees a
-	// restart, and a replacement gang serving beside its source is one
-	// Instance with that source. A replica that records no count is read
-	// over its rows on both sides, the replacement row among them.
-	serving := servingInstanceCount(&ir.Status)
-	if !specRecordsInstanceCount(ir) {
-		serving = ir.Status.ServingReplicas
+	statuses := ir.Status.InstanceStatuses
+	rows := v1beta1convert.InstanceStatusSliceToWorkload(statuses)
+	// The pod list also carries the gang width OME rendered for each revision.
+	var byIndex map[int32][]*corev1.Pod
+	var byRevision map[string]int32
+	if len(rows) != 0 {
+		listed, err := ctx.componentPods()
+		if err != nil {
+			return false, fmt.Sprintf("cannot list %s pods, failing closed: %v", ctx.Component, err)
+		}
+		byIndex = make(map[int32][]*corev1.Pod, len(rows))
+		for _, pod := range listed {
+			if idx, ok := query.InstanceIdxFromLabels(pod); ok {
+				byIndex[idx] = append(byIndex[idx], pod)
+			}
+		}
+		byRevision, err = ctx.completePairWidths(ir, rows, readRevisionWidths(listed))
+		if err != nil {
+			return false, fmt.Sprintf("cannot check the unavailable budget for %s: %v", ctx.Component, err)
+		}
 	}
-	currentUnavailable := max(desired-serving, 0)
-	down, notServing, err := ctx.servingInstancesDown(ir)
-	if err != nil {
-		return false, fmt.Sprintf("cannot list %s pods, failing closed: %v", ctx.Component, err)
+	// The replica reads the target separately from the other versions.
+	// Its worker count still applies when the live replica asks for a different size.
+	targetWorkers, targetSizeKnown := revision.WorkerSizeFromRevision(ctx.TargetRevision)
+	versionWidth := func(version string) int32 {
+		workers, known := ctx.workerSizeByRevision[version]
+		if targetSizeKnown && version == ctx.TargetRevision.Name {
+			workers, known = targetWorkers, true
+		}
+		return podsAtWorkerSize(ir, workers, known)
 	}
+	width := func(row *workloadtypes.InstanceStatus) int32 {
+		if len(byRevision) > 0 {
+			if w := byRevision[query.RevisionHashFromControllerRevisionName(budgetRowRevision(row))]; w > 0 {
+				return w
+			}
+		}
+		// A gang keeps the size of its version when the operator changes
+		// the worker count, in every phase: a row still draining at its
+		// old width serves at that width, and the pass's own starts are
+		// charged through the in-flight count, not here.
+		return versionWidth(budgetRowRevision(row))
+	}
+	serves := func(row *workloadtypes.InstanceStatus) bool {
+		return workloadstatus.InstanceMeetsThreshold(row.PodCount, row.ServingPodCount, width(row))
+	}
+	published := servingCountForBudget(rows, ir.Status.ServingReplicas, serves)
+	serving := max(published-servingSurgePeakInFlight(statuses), 0)
+	currentUnavailable, covered := workloadtypes.UnavailableServingInstances(rows, desired, published, serves)
+	var first FirstRebuilds
+	if specRecordsInstanceCount(ir) {
+		first = FirstRebuildsOutsideBudget(rows, byIndex, desired, serving, width)
+	}
+	down, notServing := ctx.servingInstancesDown(ir, rows, byIndex, width, serves, first)
 	currentUnavailable += int32(len(down))
 	inFlightDelta = max(inFlightDelta, 0)
 	budget := MaxUnavailableBudget(ctx.Group.Pacing, desired)
 	if currentUnavailable+inFlightDelta+1 > budget {
-		// The hold names the Instances the count stands for, by ordinal and
-		// with why: a scale-up's Instances still being created, an Instance
-		// down beside the roll, one up only between its crashes. The numbers
-		// alone read as a budget spent by nothing the operator can see.
 		return false, UnavailableBudgetHold(budget, currentUnavailable, inFlightDelta,
-			unavailableInstancesClause(ir.Status.InstanceStatuses, desired, podsPerInstance(ir)), notServing)
+			unavailableInstancesClause(statuses, rows, covered, desired, serves), notServing)
+	}
+	room := budget - currentUnavailable - inFlightDelta - 1
+	if reason := ctx.firstRebuildRetryHold(ir, first, room); reason != "" {
+		return false, reason
 	}
 	return true, "within unavailable budget"
+}
+
+func (ctx GateContext) firstRebuildRetryHold(ir *v1beta1.InferenceReplica, first FirstRebuilds, room int32) string {
+	if ctx.TargetRevision == nil || int32(len(first)) <= room {
+		return ""
+	}
+	b, ok := irprojector.RetryBlockFor(&ir.Status, ctx.TargetRevision.Name)
+	if !ok {
+		return ""
+	}
+	block := workloadtypes.RetryBlock{
+		TargetRevision: b.TargetRevision, State: workloadtypes.RetryBlockState(b.State), NextRetryAt: b.NextRetryAt,
+	}
+	var partition *int32
+	if ir.Spec.Pacing != nil {
+		partition = ir.Spec.Pacing.Partition
+	}
+	return first.RetryHold(room, &block, ir.Status.CurrentRevision, partition, time.Now())
 }
 
 // UnavailableBudgetHold is the Budget hold's text on the group's
@@ -1137,44 +1262,28 @@ func UnavailableBudgetHold(budget, current, inFlight int32, rowsClause string, n
 	return reason
 }
 
-// servingInstancesDown lists the Instances the replica's counters carry as
-// serving whose own pods, read now, say otherwise: a routed pod that
-// restarted or was rebuilt and has not held Ready for the proven window
-// since, or one that left rotation since the counters were written
-// (workloadops.ServingInstancesDown, the reading the Component's own
-// budget takes). The window is the Component's minReadySeconds or the
-// operator's grace for a pod the kubelet keeps restarting, whichever is
-// longer; the pods are the ones the caller handed the gate for the pass,
-// else they are listed under the Component's replica prefix through the
-// reader the gate reads the replica with. A replica with no rows has nothing
-// to read.
-func (ctx GateContext) servingInstancesDown(ir *v1beta1.InferenceReplica) ([]int32, []string, error) {
-	if len(ir.Status.InstanceStatuses) == 0 {
-		return nil, nil, nil
-	}
-	rows := make([]workloadtypes.InstanceStatus, 0, len(ir.Status.InstanceStatuses))
-	for i := range ir.Status.InstanceStatuses {
-		rows = append(rows, v1beta1convert.InstanceStatusToWorkload(ir.Status.InstanceStatuses[i]))
-	}
-	pods, err := ctx.componentPods()
-	if err != nil {
-		return nil, nil, err
-	}
-	byInstance := make(map[int32][]*corev1.Pod, len(rows))
-	for _, pod := range pods {
-		if idx, ok := query.InstanceIdxFromLabels(pod); ok {
-			byInstance[idx] = append(byInstance[idx], pod)
-		}
-	}
-	perInstance := podsPerInstance(ir)
+// A restarted pod or an open drain can take a serving gang out between status writes.
+func (ctx GateContext) servingInstancesDown(ir *v1beta1.InferenceReplica, rows []workloadtypes.InstanceStatus, byIndex map[int32][]*corev1.Pod, width func(*workloadtypes.InstanceStatus) int32, serves func(*workloadtypes.InstanceStatus) bool, first FirstRebuilds) ([]int32, []string) {
 	window := workloadops.ProvenWindowSeconds(ir.Spec.MinReadySeconds, ctx.Defaults.ProvingGrace)
 	target, born := "", time.Time{}
 	if ctx.TargetRevision != nil {
 		target, born = ctx.TargetRevision.Name, ctx.TargetRevision.CreationTimestamp.Time
 	}
-	indices, reasons, _ := workloadops.ServingInstancesDown(rows, byInstance,
-		func(*workloadtypes.InstanceStatus) int32 { return perInstance }, target, born, window, time.Now())
-	return indices, reasons, nil
+	// The pass already charged the starts it admitted to the budget,
+	// so the down reading skips those rows and counts each start once.
+	outside := rows
+	if len(ctx.InFlightInstances) > 0 {
+		started := sets.New(ctx.InFlightInstances...)
+		outside = make([]workloadtypes.InstanceStatus, 0, len(rows))
+		for i := range rows {
+			if !started.Has(rows[i].Index) {
+				outside = append(outside, rows[i])
+			}
+		}
+	}
+	indices, reasons, _ := workloadops.ServingInstancesDown(outside, byIndex, width, target, born, window, time.Now())
+	stopped, why := workloadops.StoppedGroupInstances(rows, byIndex, desiredInstanceCount(ir), serves, first)
+	return append(indices, stopped...), append(reasons, why...)
 }
 
 // componentPods is the Component's own pods the unavailability gate reads:
@@ -1253,7 +1362,7 @@ func (ctx GateContext) CheckSurge(inFlightDelta int32) (allowed bool, reason str
 	}
 
 	desired := desiredInstanceCount(ir)
-	currentInFlight := surgeInFlight(ir.Status.InstanceStatuses)
+	currentInFlight := surgeInFlight(ctx.rowsOutsideThePass(ir.Status.InstanceStatuses))
 	if inFlightDelta < 0 {
 		inFlightDelta = 0
 	}

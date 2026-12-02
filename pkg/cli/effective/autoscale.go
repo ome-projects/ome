@@ -1096,6 +1096,12 @@ func reservedHPANameCollision(autoscaler *v1beta1.ComponentAutoscaler, name stri
 	return autoscaler.Keda.Advanced.HorizontalPodAutoscalerConfig.Name == name
 }
 
+// assumedReplicaMinimum is the minimum the CLI applies to a component that sets none.
+// The controller reads deploy.replicas.defaultMinReplicas from its configuration.
+var assumedReplicaMinimum = 1
+
+var assumedAutoscalerDefaults = controllerautoscaler.Defaults{MinReplicas: &assumedReplicaMinimum}
+
 func resolveAutoscalingBounds(mode constants.DeploymentModeType, ext *v1beta1.ComponentExtensionSpec) AutoscalingBounds {
 	if ext == nil || !replicaBoundsFitInt32(ext) {
 		return AutoscalingBounds{State: AutoscalingBoundsInvalid}
@@ -1112,9 +1118,9 @@ func resolveAutoscalingBounds(mode constants.DeploymentModeType, ext *v1beta1.Co
 		if err := validation.ValidateReplicaBounds(ext.MinReplicas, max); err != nil {
 			return AutoscalingBounds{State: AutoscalingBoundsInvalid}
 		}
-		bounds = controllerautoscaler.RawEffectiveComponentBounds(ext)
+		bounds = controllerautoscaler.RawEffectiveComponentBounds(ext, assumedAutoscalerDefaults)
 	} else {
-		bounds = controllerautoscaler.EffectiveComponentBounds(ext)
+		bounds = controllerautoscaler.EffectiveComponentBounds(ext, assumedAutoscalerDefaults)
 	}
 	return AutoscalingBounds{
 		State:       AutoscalingBoundsAvailable,

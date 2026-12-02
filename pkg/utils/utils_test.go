@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/ome/pkg/constants"
+	testingutils "sigs.k8s.io/ome/pkg/utils/testing"
 )
 
 func TestFilter_PredicateAlwaysTrueOrFalse_KeepsAllOrNoEntries(t *testing.T) {
@@ -503,7 +504,7 @@ func TestFilterPodOnlyAnnotations_MixedOrNoKeys_DropsOnlyThePodOnlyKeys(t *testi
 
 	for name, scenario := range scenarios {
 		t.Run(name, func(t *testing.T) {
-			result := FilterPodOnlyAnnotations(scenario.annotations)
+			result := FilterPodOnlyAnnotations(scenario.annotations, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
 			if diff := cmp.Diff(scenario.expected, result); diff != "" {
 				t.Errorf("Test %q unexpected result (-want +got): %v", name, diff)
 			}

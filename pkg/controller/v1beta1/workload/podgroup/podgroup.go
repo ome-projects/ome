@@ -224,7 +224,7 @@ func GroupSettled(
 	index := indexText(inst.Index)
 	return labelsSettled(existing.Labels, ownerName, plan.Component, &index) &&
 		controllerReferenceSettled(existing.OwnerReferences, owner, ownerGVK) &&
-		topologySettled(existing, plan.TopologyKeyForInstance(inst.Index), ownerName, plan.Component, &index, pods)
+		topologySettled(existing, plan.TopologyKeyForInstanceAndPods(inst.Index, len(pods)), ownerName, plan.Component, &index, pods)
 }
 
 // timeoutSettled reports whether a group's timeout is the one the grace
@@ -319,12 +319,12 @@ func topologySettled(existing *schedulingv1alpha1.PodGroup, planKey, ownerName s
 	if len(pods) == 0 {
 		return set == (planKey != "") && recorded == planKey
 	}
-	keys := provenTopologyKey(ownerName, component, index, pods)
+	keys := gangPlacementKeys(ownerName, component, index, pods)
 	switch {
 	case keys.conflict():
 		return false
 	case keys.proven:
-		return set && recorded == keys.key
+		return recorded == keys.key && set == (keys.key != "")
 	case set && recorded != "":
 		return true
 	case planKey != "":
@@ -333,11 +333,8 @@ func topologySettled(existing *schedulingv1alpha1.PodGroup, planKey, ownerName s
 	return !set
 }
 
-// topologyKeys is what the generated worker-to-leader terms of some pods
-// say about a gang's topology key: the one key they name, none, or two or
-// more, which no PodGroup can describe. Naming keys that agree allocates
-// nothing; the keys are collected, for the error that names every one of
-// them, only once two disagree.
+// The pods can agree on one placement key. The first disagreement starts
+// a list so the error can name every key the controller found.
 type topologyKeys struct {
 	key    string
 	proven bool
@@ -346,7 +343,7 @@ type topologyKeys struct {
 	disputed []string
 }
 
-// name records one key a generated term carries.
+// name records a key from a gang member.
 func (k *topologyKeys) name(key string) {
 	switch {
 	case !k.proven:
@@ -377,13 +374,11 @@ func (k *topologyKeys) result() (string, bool, error) {
 	return k.key, k.proven, nil
 }
 
-// generatedTerm reads one required affinity term of a worker as the term
-// the renderer writes: the topology key it names and the index of the
-// leader its selector names. ok is false for a term with no key, or one
-// whose selector does not name a leader of the owner and the Component by
-// equality, which a hand-written term never does.
+// OME's worker rule selects a leader in the worker's own namespace.
+// Namespace or pod label filters can direct a template rule to a different pod.
 func generatedTerm(term *corev1.PodAffinityTerm, ownerName string, component workload.ComponentType) (key, index string, ok bool) {
-	if term.TopologyKey == "" {
+	if term.TopologyKey == "" || len(term.Namespaces) != 0 || term.NamespaceSelector != nil ||
+		len(term.MatchLabelKeys) != 0 || len(term.MismatchLabelKeys) != 0 {
 		return "", "", false
 	}
 	index, ok = leaderIndexSelected(term.LabelSelector, ownerName, component)
@@ -404,6 +399,36 @@ func provenTopologyKey(ownerName string, component workload.ComponentType, index
 		}
 	}
 	return keys
+}
+
+// A worker may have its own rule on the same label as the gang. The pod's creation
+// record supplies the gang's choice when no worker term identifies its leader.
+func gangPlacementKeys(ownerName string, component workload.ComponentType, index *instanceIndexText, pods []*corev1.Pod) topologyKeys {
+	var records topologyKeys
+	for _, pod := range pods {
+		if pod == nil {
+			continue
+		}
+		key, set := pod.Annotations[query.AnnotationGangPlacementKey]
+		if set && index.is(pod.Labels[query.LabelInstanceIdx]) &&
+			labelIs(pod.Labels, constants.InferenceServicePodLabelKey, ownerName) &&
+			labelIs(pod.Labels, constants.OMEComponentLabel, string(component)) &&
+			labelIs(pod.Labels, query.LabelManagedBy, query.ManagedByOMENative) {
+			records.name(key)
+		}
+	}
+	if !records.conflict() {
+		if keys := provenTopologyKey(ownerName, component, index, pods); keys.proven {
+			return keys
+		}
+	}
+	return records
+}
+
+func gangPlacementKey(ownerName string, component workload.ComponentType, instanceIdx int32, pods []*corev1.Pod) (string, bool, error) {
+	index := indexText(instanceIdx)
+	keys := gangPlacementKeys(ownerName, component, &index, pods)
+	return keys.result()
 }
 
 // ownLeaderTopologyKey is what the pods of a whole Component prove: a term
@@ -455,8 +480,14 @@ func DesiredPodGroup(
 			return nil, err
 		}
 	}
-	if len(pods) > 0 {
-		if err := reconcileDesiredTopologyWithLivePods(desired, existing, found, ownerName, plan.Component, inst.Index, pods); err != nil {
+	if len(pods) == 0 {
+		// An empty gang starts the desired contract. A revision override held
+		// only while its immutable members were live must not set this key.
+		setTopologyKeyAnnotation(desired, plan.TopologyKey, plan.TopologyKey != "")
+	} else {
+		_, recorded := plan.InstanceTopologyKeys[inst.Index]
+		if err := reconcileDesiredTopologyWithLivePods(desired, existing, found, ownerName,
+			plan.Component, inst.Index, pods, recorded); err != nil {
 			return nil, fmt.Errorf("EnsurePodGroup: reconcile live topology: %w", err)
 		}
 	}
@@ -526,22 +557,29 @@ func IsNotFound(err error) bool {
 	return apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err)
 }
 
-// EffectiveTopologyKeyForPods returns the topology contract that is safe for
-// an Instance when no PodGroup exists to retain prior controller state. Empty
-// pods use the current desired key. Once any immutable pod is live, only an
-// exact controller-generated worker-to-leader term proves the active key. If
-// desired topology is nonempty and no key can be proven, return an error so
-// callers hold pod creation instead of silently rendering a split gang.
+// An empty gang uses the requested key. Live workers' terms and the key recorded
+// when OME created each member can establish the gang's placement without a PodGroup.
 func EffectiveTopologyKeyForPods(desiredKey, ownerName string, component workload.ComponentType, instanceIdx int32, pods []*corev1.Pod) (string, error) {
+	return EffectiveTopologyKeyForPodsWithRecord(desiredKey, ownerName, component, instanceIdx, pods, false)
+}
+
+// EffectiveTopologyKeyForPodsWithRecord is EffectiveTopologyKeyForPods with
+// topologyRecorded reporting whether desiredKey came from the Instance's
+// revision or another already-established per-Instance contract. Live proof
+// still wins, and conflicting generated terms still fail closed.
+func EffectiveTopologyKeyForPodsWithRecord(desiredKey, ownerName string, component workload.ComponentType, instanceIdx int32, pods []*corev1.Pod, topologyRecorded bool) (string, error) {
 	if len(pods) == 0 {
 		return desiredKey, nil
 	}
-	key, ok, err := TopologyKeyProvenByPods(ownerName, component, instanceIdx, pods)
+	key, ok, err := gangPlacementKey(ownerName, component, instanceIdx, pods)
 	if err != nil {
 		return "", err
 	}
 	if ok {
 		return key, nil
+	}
+	if topologyRecorded {
+		return desiredKey, nil
 	}
 	if desiredKey != "" {
 		return "", fmt.Errorf("cannot prove active topology for %s instance %d from %d live pod(s)", component, instanceIdx, len(pods))
@@ -582,32 +620,30 @@ func workerAffinityTerms(pod *corev1.Pod) []corev1.PodAffinityTerm {
 	return pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 }
 
-// leaderIndexSelected is the Instance index a term's selector names, "" for
-// none, and whether the term otherwise selects a leader pod the way the
-// renderer writes it: the owner, the Component and the leader runner, each
-// by equality.
+// The renderer selects the leader by service, component, instance and runner.
+// An extra requirement can exclude the local leader even when these labels match.
 func leaderIndexSelected(selector *metav1.LabelSelector, ownerName string, component workload.ComponentType) (index string, ok bool) {
-	if selector == nil {
+	if selector == nil || len(selector.MatchExpressions) != 0 {
 		return "", false
 	}
-	labels := selector.MatchLabels
-	return labels[query.LabelInstanceIdx], labels[constants.InferenceServicePodLabelKey] == ownerName &&
-		labels[constants.OMEComponentLabel] == string(component) &&
-		labels[query.LabelRunner] == workload.RunnerLeader
+	index = selector.MatchLabels[query.LabelInstanceIdx]
+	return index, maps.Equal(selector.MatchLabels, map[string]string{
+		constants.InferenceServicePodLabelKey: ownerName,
+		constants.OMEComponentLabel:           string(component),
+		query.LabelInstanceIdx:                index,
+		query.LabelRunner:                     workload.RunnerLeader,
+	})
 }
 
-// reconcileDesiredTopologyWithLivePods aligns desired metadata with immutable
-// affinity already carried by the group. Only an exact OME-generated
-// worker-to-leader term or the existing controller-owned PodGroup annotation is
-// trusted. Arbitrary user affinity may express a different relationship and
-// must never be promoted into the gang scheduler's topology contract.
-func reconcileDesiredTopologyWithLivePods(desired, existing *schedulingv1alpha1.PodGroup, existingFound bool, ownerName string, component workload.ComponentType, instanceIdx int32, pods []*corev1.Pod) error {
-	key, ok, err := TopologyKeyProvenByPods(ownerName, component, instanceIdx, pods)
+// The workers' rules for their leader and the key OME recorded at creation describe the live gang.
+// When neither supplies a key, the PodGroup or a known revision can supply it.
+func reconcileDesiredTopologyWithLivePods(desired, existing *schedulingv1alpha1.PodGroup, existingFound bool, ownerName string, component workload.ComponentType, instanceIdx int32, pods []*corev1.Pod, topologyRecorded bool) error {
+	key, ok, err := gangPlacementKey(ownerName, component, instanceIdx, pods)
 	if err != nil {
 		return err
 	}
 	if ok {
-		setTopologyKeyAnnotation(desired, key, true)
+		setTopologyKeyAnnotation(desired, key, key != "")
 		return nil
 	}
 	if existingFound {
@@ -618,7 +654,10 @@ func reconcileDesiredTopologyWithLivePods(desired, existing *schedulingv1alpha1.
 		}
 	}
 	if desired.Annotations[query.AnnotationTopologyKey] != "" {
-		return fmt.Errorf("cannot prove active topology for %s instance %d from %d live pod(s) and no PodGroup annotation", component, instanceIdx, len(pods))
+		if !topologyRecorded {
+			return fmt.Errorf("cannot prove active topology for %s instance %d from %d live pod(s) and no PodGroup annotation", component, instanceIdx, len(pods))
+		}
+		return nil
 	}
 	// Topology was intentionally left unset. Preserve that non-topology behavior
 	// even when live pods carry unrelated user affinity.

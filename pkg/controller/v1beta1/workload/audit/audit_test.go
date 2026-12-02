@@ -296,7 +296,7 @@ func TestEntry_TerminalAndInFlight(t *testing.T) {
 	}
 }
 
-// Ledger round-trip + annotation-parsing tests. The ledger is
+// Record round-trip and annotation-parsing tests. The record is
 // audit-only; dedup and trim behavior guard the history surface.
 
 func TestExtractRequestUUID(t *testing.T) {
@@ -336,7 +336,7 @@ func TestParseMigrationRequest_UnsupportedSchema(t *testing.T) {
 	}
 }
 
-func TestAuditLedger_TrimDropsOldestTerminalButKeepsStarted(t *testing.T) {
+func TestAuditRecord_TrimDropsOldestTerminalButKeepsStarted(t *testing.T) {
 	l := &Ledger{}
 	// Seed an in-flight entry first — must survive trim.
 	l.UpsertEntry(Entry{RequestUUID: "in-flight-pinned", Phase: PhaseStarted})
@@ -362,7 +362,7 @@ func TestAuditLedger_TrimDropsOldestTerminalButKeepsStarted(t *testing.T) {
 		t.Errorf("terminal entries: got %d want %d", terminalCount, maxTerminalEntries)
 	}
 	if !startedSurvived {
-		t.Errorf("Started entry must survive trim; ledger=%v", l.Entries)
+		t.Errorf("Started entry must survive trim; audit record=%v", l.Entries)
 	}
 	// The oldest terminal (done-0000) should have been dropped.
 	for _, e := range l.Entries {
@@ -372,23 +372,23 @@ func TestAuditLedger_TrimDropsOldestTerminalButKeepsStarted(t *testing.T) {
 	}
 }
 
-func TestAuditLedger_DedupAcrossPersist(t *testing.T) {
+func TestAuditRecord_DedupAcrossPersist(t *testing.T) {
 	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
 		Name: "llama-70b", Namespace: "prod", UID: apitypes.UID("owner-uid"),
 	}}
 	c := fakeclient.New(t, fakeclient.WithObjects(owner))
 	gvk := corev1.SchemeGroupVersion.WithKind("ConfigMap")
 
-	ledger, err := LoadLedgerForOwner(context.Background(), c, owner)
+	record, err := LoadLedgerForOwner(context.Background(), c, owner)
 	if err != nil {
-		t.Fatalf("load empty ledger: %v", err)
+		t.Fatalf("load empty audit record: %v", err)
 	}
-	if len(ledger.Entries) != 0 {
-		t.Fatalf("expected empty ledger, got %d entries", len(ledger.Entries))
+	if len(record.Entries) != 0 {
+		t.Fatalf("expected an empty record, got %d entries", len(record.Entries))
 	}
 
-	ledger.UpsertEntry(Entry{RequestUUID: "abc", Phase: PhaseCompleted})
-	if err := PersistLedgerForOwner(context.Background(), c, owner, gvk, ledger); err != nil {
+	record.UpsertEntry(Entry{RequestUUID: "abc", Phase: PhaseCompleted})
+	if err := PersistLedgerForOwner(context.Background(), c, owner, gvk, record); err != nil {
 		t.Fatalf("persist: %v", err)
 	}
 
@@ -397,14 +397,14 @@ func TestAuditLedger_DedupAcrossPersist(t *testing.T) {
 		t.Fatalf("reload: %v", err)
 	}
 	if !reloaded.HasCompletedOrFailedRequest("abc") {
-		t.Errorf("expected reloaded ledger to record abc as completed")
+		t.Errorf("expected the reloaded record to list abc as completed")
 	}
 	if reloaded.HasCompletedOrFailedRequest("xyz") {
 		t.Errorf("unrelated UUID should not be flagged")
 	}
 }
 
-func newLedgerTestClient(t *testing.T) (client.Client, *corev1.ConfigMap, schema.GroupVersionKind) {
+func newRecordTestClient(t *testing.T) (client.Client, *corev1.ConfigMap, schema.GroupVersionKind) {
 	t.Helper()
 	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
 		Name: "llama-70b", Namespace: "prod", UID: apitypes.UID("owner-uid"),
@@ -414,7 +414,7 @@ func newLedgerTestClient(t *testing.T) (client.Client, *corev1.ConfigMap, schema
 }
 
 func TestPersistLedgerForOwner_ConflictOnConcurrentUpdate(t *testing.T) {
-	c, owner, gvk := newLedgerTestClient(t)
+	c, owner, gvk := newRecordTestClient(t)
 	ctx := context.Background()
 
 	seed, err := LoadLedgerForOwner(ctx, c, owner)
@@ -467,7 +467,7 @@ func TestPersistLedgerForOwner_ConflictOnConcurrentUpdate(t *testing.T) {
 }
 
 func TestPersistLedgerForOwner_ConflictOnCreateRace(t *testing.T) {
-	c, owner, gvk := newLedgerTestClient(t)
+	c, owner, gvk := newRecordTestClient(t)
 	ctx := context.Background()
 
 	// Loaded before the CM existed.
@@ -501,7 +501,7 @@ func TestPersistLedgerForOwner_ConflictOnCreateRace(t *testing.T) {
 }
 
 func TestPersistLedgerForOwner_SequentialPersistsSamePass(t *testing.T) {
-	c, owner, gvk := newLedgerTestClient(t)
+	c, owner, gvk := newRecordTestClient(t)
 	ctx := context.Background()
 
 	l, err := LoadLedgerForOwner(ctx, c, owner)
@@ -512,7 +512,7 @@ func TestPersistLedgerForOwner_SequentialPersistsSamePass(t *testing.T) {
 	if err := PersistLedgerForOwner(ctx, c, owner, gvk, l); err != nil {
 		t.Fatalf("first persist: %v", err)
 	}
-	// Same in-memory ledger persisted again (migrate.go's Started →
+	// Same in-memory record persisted again (migrate.go's Started →
 	// Completed tail within one pass) must chain, not self-conflict.
 	l.UpsertEntry(Entry{RequestUUID: "u1", Phase: PhaseCompleted})
 	if err := PersistLedgerForOwner(ctx, c, owner, gvk, l); err != nil {
@@ -523,12 +523,12 @@ func TestPersistLedgerForOwner_SequentialPersistsSamePass(t *testing.T) {
 		t.Fatalf("final load: %v", err)
 	}
 	if !final.HasCompletedOrFailedRequest("u1") {
-		t.Errorf("second persist of the same ledger did not land")
+		t.Errorf("second persist of the same audit record did not land")
 	}
 }
 
 func TestPersistLedgerForOwner_ConflictWhenDeletedSinceLoad(t *testing.T) {
-	c, owner, gvk := newLedgerTestClient(t)
+	c, owner, gvk := newRecordTestClient(t)
 	ctx := context.Background()
 
 	l, err := LoadLedgerForOwner(ctx, c, owner)
@@ -552,7 +552,7 @@ func TestPersistLedgerForOwner_ConflictWhenDeletedSinceLoad(t *testing.T) {
 }
 
 func TestPersistLedgerForOwner_ReplacesStaleControllerRef(t *testing.T) {
-	c, owner, gvk := newLedgerTestClient(t)
+	c, owner, gvk := newRecordTestClient(t)
 	ctx := context.Background()
 
 	// A predecessor owner (same name, different UID) left its
@@ -624,7 +624,7 @@ func TestInFlightEntry_ReturnsCopyNotAlias(t *testing.T) {
 	}
 	e.Phase = PhaseFailed
 	if l.Entries[0].Phase != PhaseStarted {
-		t.Errorf("mutating InFlightEntry result leaked into the ledger: %+v", l.Entries[0])
+		t.Errorf("mutating InFlightEntry result leaked into the audit record: %+v", l.Entries[0])
 	}
 
 	// Compaction must not re-point a held result at a different row.

@@ -60,6 +60,9 @@ type Placer struct {
 	// vetted holds, by UID, each slice the pass vetted. Sweep releases the
 	// slices whose vetting says so.
 	vetted map[types.UID]vetting
+	// queue, when set, says which Instances wait on a Kueue queue that
+	// lists the slice admission check, and what it says about each slot.
+	queue Queue
 }
 
 // vetting is a slice's vetting in one pass. A non-empty reason withholds its
@@ -123,6 +126,73 @@ func NewPlacer(p *Provisioner, nodes client.Reader, pods func(context.Context) (
 	}
 }
 
+// SetQueue makes the Placer consult q: an Instance q governs has its pods
+// created before their slice, and a slot of such pods gets a slice only once
+// its quota is reserved.
+func (pl *Placer) SetQueue(q Queue) { pl.queue = q }
+
+// Queued reports whether inst's pods are created before their slice: false
+// with no queue set.
+func (pl *Placer) Queued(ctx context.Context, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan) (bool, error) {
+	if pl.queue == nil {
+		return false, nil
+	}
+	return pl.queue.Governs(ctx, input, plan, inst)
+}
+
+// Confine confines the pod at ordinal in a queued Instance to its slot's
+// slice by name, and marks it as created before its slice. It reads and
+// creates no slice. A pod on no provision-only pool is created unconfined,
+// and a pod whose Instance cannot fill a provisionable slice is withheld
+// with the warning Place records.
+func (pl *Placer) Confine(ctx context.Context, input workload.ReconcileInput, _ workload.ComponentPlan, inst workload.InstancePlan, _ workload.RunnerPlan, ordinal int32) (map[string]string, map[string]string, bool, error) {
+	r, err := pl.resolve(ctx, input, inst)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if r.err != nil {
+		pl.warnInvalid(input, inst, r)
+		return nil, nil, false, nil
+	}
+	if !r.needed {
+		return nil, nil, true, nil
+	}
+	return map[string]string{pl.p.cfg.NodeLabels.Slice: pl.p.Name(SlotFor(inst, ordinal))},
+		map[string]string{AnnotationAfterQuota: "true"}, true, nil
+}
+
+// warnInvalid records, once per pass, that inst's demand cannot fill a
+// provisionable slice.
+func (pl *Placer) warnInvalid(input workload.ReconcileInput, inst workload.InstancePlan, r *resolution) {
+	if r.warned {
+		return
+	}
+	r.warned = true
+	workload.RecordWarning(pl.recorder, workload.EventTarget(input), EventReasonSliceDemandInvalid,
+		"OMENative %s withheld: %v", workload.InstanceKey(input.Key.Component, inst.Index), r.err)
+}
+
+// waitsForQuota reports whether slot holds pods created before their slice
+// and has no quota reserved: such a slot gets no slice.
+func (pl *Placer) waitsForQuota(slot Slot) bool {
+	if pl.queue == nil {
+		return false
+	}
+	q := pl.queue.Slot(slot)
+	return q.AfterQuota && !q.Reserved
+}
+
+// quotaDeclined reports whether slot's pods wait for quota Kueue has tried
+// and not reserved. Until Kueue has tried, the slot keeps the slice it has,
+// so an Instance rebuilt on free quota reuses a ready slice.
+func (pl *Placer) quotaDeclined(slot Slot) bool {
+	if pl.queue == nil {
+		return false
+	}
+	q := pl.queue.Slot(slot)
+	return q.AfterQuota && !q.Reserved && q.Declined
+}
+
 // Place ensures the slice of the pod's slot and confines the pod to it once
 // the slice is ready. A pod on no provision-only pool is placed unconfined.
 // A pod whose Instance cannot fill a provisionable slice, or whose slot's
@@ -138,11 +208,7 @@ func (pl *Placer) Place(ctx context.Context, input workload.ReconcileInput, _ wo
 		return nil, false, err
 	}
 	if r.err != nil {
-		if !r.warned {
-			r.warned = true
-			workload.RecordWarning(pl.recorder, workload.EventTarget(input), EventReasonSliceDemandInvalid,
-				"OMENative %s withheld: %v", workload.InstanceKey(input.Key.Component, inst.Index), r.err)
-		}
+		pl.warnInvalid(input, inst, r)
 		return nil, false, nil
 	}
 	if !r.needed {
@@ -176,7 +242,7 @@ func (pl *Placer) Place(ctx context.Context, input workload.ReconcileInput, _ wo
 // request more than chips, a ready slice's healthy hosts also cost a live
 // read each of the pods bound to them; a ready slice with a host that cannot
 // take the pods also costs a live read of the owner's pods.
-func (pl *Placer) Pending(ctx context.Context, input workload.ReconcileInput, _ workload.ComponentPlan, inst workload.InstancePlan, _ workload.RunnerPlan, ordinal int32) (string, bool, error) {
+func (pl *Placer) Pending(ctx context.Context, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan, _ workload.RunnerPlan, ordinal int32) (string, bool, error) {
 	r, err := pl.resolve(ctx, input, inst)
 	if err != nil {
 		return "", false, err
@@ -186,6 +252,9 @@ func (pl *Placer) Pending(ctx context.Context, input workload.ReconcileInput, _ 
 	}
 	if !r.needed {
 		return "", false, nil
+	}
+	if queued, err := pl.Queued(ctx, input, plan, inst); err != nil || queued {
+		return "", false, err
 	}
 	placement, err := pl.p.Observe(ctx, r.demand, SlotFor(inst, ordinal))
 	if errors.Is(err, gke.ErrOwnershipConflict) {
@@ -200,11 +269,50 @@ func (pl *Placer) Pending(ctx context.Context, input workload.ReconcileInput, _ 
 	return placement.Reason, !placement.Ready, nil
 }
 
+// Answer is the state the admission check of the pod at ordinal in inst
+// takes: Ready when its pods need no provisioned slice or its slot's slice
+// is ready with every host visible and able to take them; Retry, which hands
+// the quota back, when another owner holds a slice at the slot's name or the
+// pass releases the slot's slice; Pending with the reason otherwise. A slice
+// read or write that fails is a Pending answer naming the failure, returned
+// with the error. It ensures and vets the slot's slice as Place does, once
+// per slot per pass, and records no warning: Place records those.
+func (pl *Placer) Answer(ctx context.Context, input workload.ReconcileInput, inst workload.InstancePlan, ordinal int32) (CheckAnswer, error) {
+	r, err := pl.resolve(ctx, input, inst)
+	if err != nil {
+		return CheckAnswer{}, err
+	}
+	if r.err != nil {
+		return CheckAnswer{State: CheckPending, Message: r.err.Error()}, nil
+	}
+	if !r.needed {
+		return CheckAnswer{State: CheckReady, Message: "the pods need no provisioned TPU slice"}, nil
+	}
+	slot := SlotFor(inst, ordinal)
+	if pl.waitsForQuota(slot) {
+		return CheckAnswer{State: CheckPending, Message: fmt.Sprintf("TPU slice %s is provisioned once Kueue reserves quota", pl.p.Name(slot))}, nil
+	}
+	e, err := pl.ensure(ctx, r, slot, input.Now())
+	if err != nil {
+		return CheckAnswer{State: CheckPending, Message: fmt.Sprintf("TPU slice %s: %v", pl.p.Name(slot), err)}, err
+	}
+	if e.err != nil {
+		return CheckAnswer{State: CheckRetry, Message: e.err.Error()}, nil
+	}
+	if e.vetting.release {
+		return CheckAnswer{State: CheckRetry, Message: e.placement.Reason}, nil
+	}
+	if !e.placement.Ready {
+		return CheckAnswer{State: CheckPending, Message: e.placement.Reason}, nil
+	}
+	return CheckAnswer{State: CheckReady, Message: fmt.Sprintf("TPU slice %s is ready", e.placement.Slice.Name)}, nil
+}
+
 // Sweep releases the owner's slices that no pod is pinned to and on which no
 // pod may be created. A slice is kept for a slot the pass placed pods on, or
 // a slot a planned Instance or the target of a row's surge may create a pod
 // at, while it has the shape that slot's pods ask for, unless the pass's
-// vetting releases it.
+// vetting releases it or Kueue declined the quota the slot's pods wait for.
 func (pl *Placer) Sweep(ctx context.Context, input workload.ReconcileInput, plan workload.ComponentPlan) error {
 	wanted := map[Slot][]Demand{}
 	for placed := range pl.ensured {
@@ -224,7 +332,7 @@ func (pl *Placer) Sweep(ctx context.Context, input workload.ReconcileInput, plan
 		}
 	}
 	return pl.p.Sweep(ctx, func(slot Slot, s gke.Slice) bool {
-		if pl.vetted[s.UID].release {
+		if pl.vetted[s.UID].release || pl.quotaDeclined(slot) {
 			return false
 		}
 		for _, d := range wanted[slot] {
@@ -462,6 +570,17 @@ func liveInstances(input workload.ReconcileInput, plan workload.ComponentPlan) [
 		live = append(live, inst)
 	}
 	return live
+}
+
+// LiveInstance returns the Instance at index among those whose pods the
+// engine may create: a planned one, or the target of a row's surge.
+func LiveInstance(input workload.ReconcileInput, plan workload.ComponentPlan, index int32) (workload.InstancePlan, bool) {
+	for _, inst := range liveInstances(input, plan) {
+		if inst.Index == index {
+			return inst, true
+		}
+	}
+	return workload.InstancePlan{}, false
 }
 
 // liveOrdinals are the ordinals inst's pods may be created at. A single-pod

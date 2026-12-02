@@ -390,6 +390,7 @@ func rollbackModelRunner() huntModelRunner {
 // no two sides wait on each other, no budget is exceeded, and every batch
 // gap and share gap has a known cause.
 func TestBatchStepRollback_ReferenceShapesRolledBackAndPausedUnderAPartition(t *testing.T) {
+	t.Parallel()
 	runner := rollbackModelRunner()
 	runner.explore(t, rollbackModelConfigs(runner.full()))
 }
@@ -407,6 +408,7 @@ func TestBatchStepRollback_ReferenceShapesRolledBackAndPausedUnderAPartition(t *
 // rebuilt-after-a-rollback-read-as-serving; this test fails the day the
 // step reads such an Instance as still coming up.
 func TestBatchStepRollback_ARecreateTurnedAroundIsReadAsServingWhileItIsRebuilt(t *testing.T) {
+	t.Parallel()
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	cfg := pair([2]int32{12, 8}, recreate, recreate, "10%", GroupDefaults{}, false)
 	cfg.fails, cfg.parks, cfg.scales, cfg.rollbacks = 0, 0, 0, 1
@@ -459,6 +461,7 @@ func TestBatchStepRollback_ARecreateTurnedAroundIsReadAsServingWhileItIsRebuilt(
 // it took the step's, so every Instance returns to version 1 while the
 // operator's partition of 2 stays written on the prefill side.
 func TestBatchStepRollback_TheCanarysRollbackReturnsEveryInstanceWithTheOperatorsPartitionSetAside(t *testing.T) {
+	t.Parallel()
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	cfg := rollbackModelCanaryConfig([2]int32{12, 8}, recreate, recreate, []string{"25%", "100%"}, 0, false)
 	cfg.fails, cfg.pauses, cfg.probes = 0, 0, false

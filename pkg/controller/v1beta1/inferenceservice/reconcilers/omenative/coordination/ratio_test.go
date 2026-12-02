@@ -162,6 +162,7 @@ func fakeClientForISVCWithDesiredAndInstances(
 }
 
 func TestEvaluateSurge_NoSurgeRequested(t *testing.T) {
+	t.Parallel()
 	d := EvaluateSurge(v1beta1.CoordinationPacing{Type: v1beta1.CoordinationPacingRatioBalanced}, RatioState{}, v1beta1.EngineComponent, 0)
 	if d.AllowedSurgeDelta != 0 {
 		t.Errorf("zero delta: got %d want 0", d.AllowedSurgeDelta)
@@ -172,6 +173,7 @@ func TestEvaluateSurge_NoSurgeRequested(t *testing.T) {
 }
 
 func TestEvaluateSurge_PerComponentPassThrough(t *testing.T) {
+	t.Parallel()
 	d := EvaluateSurge(v1beta1.CoordinationPacing{Type: v1beta1.CoordinationPacingPerComponent}, RatioState{}, v1beta1.EngineComponent, 3)
 	if d.AllowedSurgeDelta != 3 {
 		t.Errorf("PerComponent should pass through: got %d want 3", d.AllowedSurgeDelta)
@@ -179,6 +181,7 @@ func TestEvaluateSurge_PerComponentPassThrough(t *testing.T) {
 }
 
 func TestEvaluateSurge_SingleComponentGroupAllowsSurge(t *testing.T) {
+	t.Parallel()
 	state := RatioState{
 		Original: map[v1beta1.ComponentType]int32{v1beta1.EngineComponent: 10},
 		NewPods:  map[v1beta1.ComponentType]int32{},
@@ -195,6 +198,7 @@ func TestEvaluateSurge_SingleComponentGroupAllowsSurge(t *testing.T) {
 }
 
 func TestEvaluateSurge_2to1RatioWithinTolerance(t *testing.T) {
+	t.Parallel()
 	tol := int32(5)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -219,6 +223,7 @@ func TestEvaluateSurge_2to1RatioWithinTolerance(t *testing.T) {
 }
 
 func TestEvaluateSurge_AlreadySkewedRejectsAnyFurtherSurge(t *testing.T) {
+	t.Parallel()
 	tol := int32(5)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -250,6 +255,7 @@ func TestEvaluateSurge_AlreadySkewedRejectsAnyFurtherSurge(t *testing.T) {
 }
 
 func TestEvaluateSurge_NilToleranceDisablesDriftBound(t *testing.T) {
+	t.Parallel()
 	// A RatioBalanced pacing whose tolerance never resolved (group omitted it
 	// and the operator configured no default) has no band to enforce: the
 	// guard admits the surge instead of inventing a bound. Same skewed state
@@ -293,6 +299,7 @@ func TestEvaluateSurge_NilToleranceDisablesDriftBound(t *testing.T) {
 }
 
 func TestEvaluateSurge_BacksOffWhenLiveRatioWouldExceedBand(t *testing.T) {
+	t.Parallel()
 	tol := int32(5)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -322,6 +329,7 @@ func TestEvaluateSurge_BacksOffWhenLiveRatioWouldExceedBand(t *testing.T) {
 }
 
 func TestEvaluateSurge_AllowsSurgeWhenLiveRatioStaysInBand(t *testing.T) {
+	t.Parallel()
 	tol := int32(20)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -353,6 +361,7 @@ func TestEvaluateSurge_AllowsSurgeWhenLiveRatioStaysInBand(t *testing.T) {
 }
 
 func TestEvaluateSurge_RejectsWhenPeerSerivngWouldBeZero(t *testing.T) {
+	t.Parallel()
 	tol := int32(50)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -378,6 +387,7 @@ func TestEvaluateSurge_RejectsWhenPeerSerivngWouldBeZero(t *testing.T) {
 }
 
 func TestEvaluateSurge_3WayRatioIsPairwise(t *testing.T) {
+	t.Parallel()
 	tol := int32(5)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -401,6 +411,7 @@ func TestEvaluateSurge_3WayRatioIsPairwise(t *testing.T) {
 }
 
 func TestEvaluateSurge_ZeroOriginalReplicasIgnored(t *testing.T) {
+	t.Parallel()
 	tol := int32(5)
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -422,6 +433,7 @@ func TestEvaluateSurge_ZeroOriginalReplicasIgnored(t *testing.T) {
 }
 
 func TestSnapshotOriginal(t *testing.T) {
+	t.Parallel()
 	in := map[v1beta1.ComponentType]int32{
 		v1beta1.EngineComponent:  40,
 		v1beta1.DecoderComponent: 0,
@@ -444,6 +456,7 @@ func TestSnapshotOriginal(t *testing.T) {
 // =============================================================================
 
 func TestCheckRatioGate_NilISVC(t *testing.T) {
+	t.Parallel()
 	allowed, _ := CheckRatioGate(nil, v1beta1.EngineComponent, 0)
 	if !allowed {
 		t.Errorf("nil ISVC should be allowed (no-op gate)")
@@ -451,6 +464,7 @@ func TestCheckRatioGate_NilISVC(t *testing.T) {
 }
 
 func TestCheckRatioGate_NoCoordBlock(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{}
 	allowed, reason := CheckRatioGate(isvc, v1beta1.EngineComponent, 0)
 	if !allowed {
@@ -459,6 +473,7 @@ func TestCheckRatioGate_NoCoordBlock(t *testing.T) {
 }
 
 func TestCheckRatioGate_PerComponentPacingBypasses(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
 			Rollout: &v1beta1.RolloutSpec{
@@ -477,6 +492,7 @@ func TestCheckRatioGate_PerComponentPacingBypasses(t *testing.T) {
 }
 
 func TestCheckRatioGate_NoAnchorWithCompleteIRAllowed(t *testing.T) {
+	t.Parallel()
 	// RatioBalanced configured with complete positive IR observations but no
 	// ObservedRatio snapshot yet. There is no stable ratio anchor to enforce.
 	isvc := &v1beta1.InferenceService{
@@ -504,6 +520,7 @@ func TestCheckRatioGate_NoAnchorWithCompleteIRAllowed(t *testing.T) {
 }
 
 func TestCheckRatioGate_NoAnchorAllowsWithoutIR(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
 			Rollout: &v1beta1.RolloutSpec{
@@ -523,6 +540,7 @@ func TestCheckRatioGate_NoAnchorAllowsWithoutIR(t *testing.T) {
 }
 
 func TestCheckRatioGate_PDScenarioEngineMustWaitForDecoder(t *testing.T) {
+	t.Parallel()
 	// Canonical PD: engine 20 pods, decoder 5 pods (4:1, decoder=25%).
 	// Tolerance 5%. After engine surges 1 pod (1/20 = 5%) and decoder is
 	// still at 0/5 (0%), the next engine surge would push 2/20 = 10%
@@ -550,6 +568,7 @@ func TestCheckRatioGate_PDScenarioEngineMustWaitForDecoder(t *testing.T) {
 }
 
 func TestCheckRatioGate_PDScenarioDecoderAllowedToCatchUp(t *testing.T) {
+	t.Parallel()
 	// Same PD setup; ask whether decoder can move. decoder going from
 	// 0/5 to 1/5 = 20% is a 15pp leap from 5% (engine), beyond 5%
 	// tolerance — so the strict band-check rejects decoder too. This is
@@ -581,6 +600,7 @@ func TestCheckRatioGate_PDScenarioDecoderAllowedToCatchUp(t *testing.T) {
 }
 
 func TestCheckRatioGate_PDScenarioWiderToleranceAllowsDrain(t *testing.T) {
+	t.Parallel()
 	// Wider tolerance lets an engine drain through that tighter tolerance
 	// would block. Setup: engine 20, decoder 5 → orig_ratio=4.0,
 	// tol=20% → band [3.2, 4.8].
@@ -612,6 +632,7 @@ func TestCheckRatioGate_PDScenarioWiderToleranceAllowsDrain(t *testing.T) {
 }
 
 func TestCheckRatioGate_SingleComponentGroupBypasses(t *testing.T) {
+	t.Parallel()
 	// A single-Component group has no peer to ratio-balance against, so the
 	// gate bypasses. (v2: single-Component groups can't carry MaintainRatio
 	// meaningfully — and rollingUpdate, the MaintainRatio carrier, requires
@@ -634,6 +655,7 @@ func TestCheckRatioGate_SingleComponentGroupBypasses(t *testing.T) {
 }
 
 func TestCheckRatioGate_ComponentNotInAnyGroup(t *testing.T) {
+	t.Parallel()
 	// router not in declared group → no gate, allowed.
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
@@ -662,6 +684,7 @@ func TestCheckRatioGate_ComponentNotInAnyGroup(t *testing.T) {
 // caller asks for one more drain; gate must REJECT because
 // (27-1)/10 = 2.6 sits outside the band.
 func TestCheckRatioGate_InFlightProjectionTightensBand(t *testing.T) {
+	t.Parallel()
 	tol := int32(10)
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
@@ -741,6 +764,7 @@ func TestCheckRatioGate_InFlightProjectionTightensBand(t *testing.T) {
 // matches the cluster's actual 4:2 shape — the property that broke
 // when buildRatioState snapshotted from an empty status.
 func TestCheckRatioGate_BlueGreenRatioBalancedDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
 	tol := int32(25)
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
@@ -801,6 +825,7 @@ func TestCheckRatioGate_BlueGreenRatioBalancedDoesNotDeadlock(t *testing.T) {
 // mode so an empty-status snapshot trips here and in the
 // cluster-level suite alike.
 func TestCheckRatioGate_BogusOnePerComponentAnchorReproducesDeadlock(t *testing.T) {
+	t.Parallel()
 	tol := int32(25)
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
@@ -906,6 +931,7 @@ func int32Ptr(v int32) *int32 { return &v }
 // =============================================================================
 
 func TestCheckUnavailabilityGate_NilISVC(t *testing.T) {
+	t.Parallel()
 	allowed, _ := CheckUnavailabilityGate(nil, v1beta1.EngineComponent, 0)
 	if !allowed {
 		t.Errorf("nil ISVC should bypass the gate")
@@ -913,6 +939,7 @@ func TestCheckUnavailabilityGate_NilISVC(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_NoCoordBlock(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{}
 	allowed, _ := CheckUnavailabilityGate(isvc, v1beta1.EngineComponent, 0)
 	if !allowed {
@@ -921,6 +948,7 @@ func TestCheckUnavailabilityGate_NoCoordBlock(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_ComponentNotInAnyGroup(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{
 		Spec: v1beta1.InferenceServiceSpec{
 			Rollout: &v1beta1.RolloutSpec{
@@ -938,6 +966,7 @@ func TestCheckUnavailabilityGate_ComponentNotInAnyGroup(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_NoObservationYet(t *testing.T) {
+	t.Parallel()
 	isvc := mkUnavailFixture(iosInt(1))
 	// No Status.Components populated.
 	allowed, _ := CheckUnavailabilityGate(isvc, v1beta1.EngineComponent, 0)
@@ -947,6 +976,7 @@ func TestCheckUnavailabilityGate_NoObservationYet(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_WithinBudget(t *testing.T) {
+	t.Parallel()
 	// MaxUnavailable=1, 5 replicas, 5 Ready → currentUnavailable=0,
 	// projected=1, budget=1 → ALLOWED.
 	isvc := mkUnavailFixture(iosInt(1))
@@ -966,6 +996,7 @@ func TestCheckUnavailabilityGate_WithinBudget(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_BudgetExhausted(t *testing.T) {
+	t.Parallel()
 	// MaxUnavailable=1, 5 replicas, 4 Ready → currentUnavailable=1,
 	// projected=2, budget=1 → DENIED.
 	isvc := mkUnavailFixture(iosInt(1))
@@ -985,6 +1016,7 @@ func TestCheckUnavailabilityGate_BudgetExhausted(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_ZeroBudgetDeadlocks(t *testing.T) {
+	t.Parallel()
 	// MaxUnavailable=0 + 5 Ready/5 Replicas → projected=1 > budget=0 → DENIED.
 	// This is the documented honest semantic: zero maxUnavailable without
 	// surge-then-drain support deadlocks rollouts.
@@ -1005,6 +1037,7 @@ func TestCheckUnavailabilityGate_ZeroBudgetDeadlocks(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_PercentBudget(t *testing.T) {
+	t.Parallel()
 	// MaxUnavailable=20%, 10 replicas → budget=2. 0 unavailable, projected=1
 	// → ALLOWED.
 	pct := intstr.FromString("20%")
@@ -1025,6 +1058,7 @@ func TestCheckUnavailabilityGate_PercentBudget(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_InFlightDeltaCharges(t *testing.T) {
+	t.Parallel()
 	// MaxUnavailable=2, 10 replicas, all serving. Budget=2.
 	// inFlightDelta=0 → projected=1 → allowed.
 	// inFlightDelta=1 → projected=2 → allowed (boundary).
@@ -1060,6 +1094,7 @@ func TestCheckUnavailabilityGate_InFlightDeltaCharges(t *testing.T) {
 }
 
 func TestCheckUnavailabilityGate_ServingDivergesFromReady(t *testing.T) {
+	t.Parallel()
 	// ReadyReplicas=10 but ServingReplicas=7 — simulates the in-place
 	// drain mid-rollout state where containers are still Ready but the
 	// controller has flipped serving=False on 3 pods. The gate must
@@ -1138,6 +1173,7 @@ func mkSurgeFixture(maxSurge *intstr.IntOrString) *v1beta1.InferenceService {
 }
 
 func TestCheckSurgeGate_NilISVC(t *testing.T) {
+	t.Parallel()
 	allowed, _ := CheckSurgeGate(nil, v1beta1.EngineComponent, 0)
 	if !allowed {
 		t.Errorf("nil ISVC: allow (bypass)")
@@ -1145,6 +1181,7 @@ func TestCheckSurgeGate_NilISVC(t *testing.T) {
 }
 
 func TestCheckSurgeGate_NoCoordBlock(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{}
 	allowed, _ := CheckSurgeGate(isvc, v1beta1.EngineComponent, 0)
 	if !allowed {
@@ -1153,6 +1190,7 @@ func TestCheckSurgeGate_NoCoordBlock(t *testing.T) {
 }
 
 func TestCheckSurgeGate_NoObservationYet(t *testing.T) {
+	t.Parallel()
 	isvc := mkSurgeFixture(iosInt(1))
 	allowed, _ := CheckSurgeGate(isvc, v1beta1.EngineComponent, 0)
 	if !allowed {
@@ -1161,6 +1199,7 @@ func TestCheckSurgeGate_NoObservationYet(t *testing.T) {
 }
 
 func TestCheckSurgeGate_NoInFlight_WithinBudget(t *testing.T) {
+	t.Parallel()
 	// MaxSurge=1, 5 replicas, no in-flight surge → projected=1, budget=1
 	// → ALLOWED.
 	isvc := mkSurgeFixture(iosInt(1))
@@ -1174,6 +1213,7 @@ func TestCheckSurgeGate_NoInFlight_WithinBudget(t *testing.T) {
 }
 
 func TestCheckSurgeGate_OneInFlight_BudgetExhausted(t *testing.T) {
+	t.Parallel()
 	// MaxSurge=1, 5 replicas, ONE instance already on Step=Surge → projected=2 > budget=1
 	// → DENIED.
 	isvc := mkSurgeFixture(iosInt(1))
@@ -1192,6 +1232,7 @@ func TestCheckSurgeGate_OneInFlight_BudgetExhausted(t *testing.T) {
 }
 
 func TestCheckSurgeGate_SurgeDrainStepAlsoCounts(t *testing.T) {
+	t.Parallel()
 	// SurgeDrain is the Phase 2 step (surge ready, draining old). Pod
 	// still counts as in-flight surge for budget purposes — the extra
 	// pod is alive until old is deleted.
@@ -1211,6 +1252,7 @@ func TestCheckSurgeGate_SurgeDrainStepAlsoCounts(t *testing.T) {
 }
 
 func TestCheckSurgeGate_SurgeDrainSettleStepAlsoCounts(t *testing.T) {
+	t.Parallel()
 	isvc := mkSurgeFixture(iosInt(1))
 	insts := []v1beta1.OMENativeInstanceStatus{{
 		Index:     0,
@@ -1227,6 +1269,7 @@ func TestCheckSurgeGate_SurgeDrainSettleStepAlsoCounts(t *testing.T) {
 }
 
 func TestCheckSurgeGate_OtherStepsDoNotCount(t *testing.T) {
+	t.Parallel()
 	// Step=Drain (recreate) and Step=InPlace are NOT surge — they don't
 	// add an extra pod. Gate must not count them.
 	for _, step := range []string{"Drain", "InPlace"} {
@@ -1247,6 +1290,7 @@ func TestCheckSurgeGate_OtherStepsDoNotCount(t *testing.T) {
 }
 
 func TestCheckSurgeGate_InFlightDeltaProjection(t *testing.T) {
+	t.Parallel()
 	// No status in-flight, but dispatcher's wake-up tally says we already
 	// kicked off 1 surge this wake-up. With MaxSurge=1, projected=2 → DENIED.
 	isvc := mkSurgeFixture(iosInt(1))
@@ -1260,6 +1304,7 @@ func TestCheckSurgeGate_InFlightDeltaProjection(t *testing.T) {
 }
 
 func TestCheckSurgeGate_PercentBudget(t *testing.T) {
+	t.Parallel()
 	// MaxSurge=25%, 8 replicas → ceil(8*0.25)=2 budget. 0 in-flight,
 	// projected=1 → ALLOWED. inFlightDelta=2 would project=3 → DENIED.
 	pct := intstr.FromString("25%")
@@ -1327,6 +1372,7 @@ func mkSymmetricRatioFixture(tol int32) *v1beta1.InferenceService {
 // start. Asymmetric large skews still stay denied — see
 // ratio_drain_tiebreaker_test.go.
 func TestCheckRatio_SurgeVsDrainProjection_SymmetricBand(t *testing.T) {
+	t.Parallel()
 	isvc := mkSymmetricRatioFixture(25)
 	ctx := ResolveGateContext(context.Background(), fakeClientForISVC(isvc), isvc, v1beta1.EngineComponent)
 
@@ -1343,6 +1389,7 @@ func TestCheckRatio_SurgeVsDrainProjection_SymmetricBand(t *testing.T) {
 // symmetric 4:4 RatioBalanced group must NOT be blocked by the gate
 // stack (it would be if CheckRatio projected -1 for it).
 func TestEvaluateUpdateGate_RatioBalancedSurgeNotDeadlocked(t *testing.T) {
+	t.Parallel()
 	isvc := mkSymmetricRatioFixture(25)
 	client := fakeClientForISVC(isvc)
 
@@ -1416,6 +1463,7 @@ func mkRatioProgressFixture(tol, origE, newE, origR, newR int32) *v1beta1.Infere
 // `comp` start its next surge?" through the production decision site
 // (EvaluateUpdateGate with SurgeThenDrain).
 func TestEvaluateUpdateGate_RatioBalancedHoldsLeadingComponent(t *testing.T) {
+	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
 	cases := []struct {
 		name                     string
@@ -1487,6 +1535,7 @@ func TestEvaluateUpdateGate_RatioBalancedHoldsLeadingComponent(t *testing.T) {
 // group's RatioSkewRejected event fires only while the group reads Surging
 // or Waiting, so between steps the hold is visible on the replica alone.
 func TestEvaluateUpdateGate_RatioLockstepDecidesWhileTheGroupReadsScalingDown(t *testing.T) {
+	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	members := map[v1beta1.ComponentType]batchMemberFixture{
@@ -1521,6 +1570,7 @@ func TestEvaluateUpdateGate_RatioLockstepDecidesWhileTheGroupReadsScalingDown(t 
 // the engine's next surge is held because it runs ahead of the router by
 // more than the tolerance, and the router's next surge is admitted.
 func TestEvaluateUpdateGate_RatioLockstepDecidesWhileTheGroupReadsShifting(t *testing.T) {
+	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	members := map[v1beta1.ComponentType]batchMemberFixture{
@@ -1558,6 +1608,7 @@ func TestEvaluateUpdateGate_RatioLockstepDecidesWhileTheGroupReadsShifting(t *te
 // tolerance, with the failed Instance counting for nothing on the router's
 // side, and the router's next surge on another Instance is admitted.
 func TestEvaluateUpdateGate_RatioGateDecidesBesideAFailedMember(t *testing.T) {
+	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	members := map[v1beta1.ComponentType]batchMemberFixture{
@@ -1611,6 +1662,7 @@ func mkRatioLockstepFixture(tol, origE, newE, origD, newD int32) *v1beta1.Infere
 // start its next step?" through the production decision site, once per
 // lifecycle strategy.
 func TestEvaluateUpdateGate_LockstepHoldsEveryStrategy(t *testing.T) {
+	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
 	strategies := []workloadtypes.UpdateStrategyType{
 		workloadtypes.UpdateStrategyRecreatePod,
@@ -1693,6 +1745,7 @@ func TestEvaluateUpdateGate_LockstepHoldsEveryStrategy(t *testing.T) {
 // lockstep reason before the band is consulted, the lagging peer's drain
 // is admitted by the band, and a fully rolled peer stops pacing.
 func TestEvaluateSurge_DrainLockstep(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -1725,6 +1778,7 @@ func TestEvaluateSurge_DrainLockstep(t *testing.T) {
 // new revision and the lockstep alone decides. The preconditions that admit
 // a step outright in EvaluateSurge admit it here too.
 func TestLockstepHold(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	ratio := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -1769,6 +1823,7 @@ func TestLockstepHold(t *testing.T) {
 // surge at small N / tight band (N=1 2:1, tol 10% at N=4 5:4) — a roll
 // that can only proceed by surging.
 func TestEvaluateSurge_SurgeTiebreaker(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	cases := []struct {
 		name        string
@@ -1833,6 +1888,7 @@ func TestEvaluateSurge_SurgeTiebreaker(t *testing.T) {
 // could keep inside the tolerance, read as outside it; the same drain with
 // the decoder already a pod short, or with one drain open, stays refused.
 func TestEvaluateSurge_DrainKeepsItsOwnBounds(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -1871,6 +1927,7 @@ func TestEvaluateSurge_DrainKeepsItsOwnBounds(t *testing.T) {
 // already-skewed baseline, and a drain on a side of two short of a pod,
 // which would empty it, are refused.
 func TestEvaluateSurge_DrainTiebreaker(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -1951,6 +2008,7 @@ func TestEvaluateSurge_DrainTiebreaker(t *testing.T) {
 // unavailability gate permits the pod, must be allowed — the ratio
 // tiebreaker clears the drain that would otherwise deadlock.
 func TestEvaluateUpdateGate_RecreatePodSymmetricCleared(t *testing.T) {
+	t.Parallel()
 	isvc := mkSymmetricRatioFixture(25)
 	mu := intstr.FromInt(3)
 	isvc.Spec.Rollout.Groups[0].RollingUpdate.MaxUnavailable = &mu
@@ -1974,6 +2032,7 @@ func TestEvaluateUpdateGate_RecreatePodSymmetricCleared(t *testing.T) {
 // A recreate that stays in band (the engine's, 3:2 = 1.5) is admitted,
 // so the mechanism decides which check runs, not whether the start runs.
 func TestEvaluateUpdateGate_RatioWaiverFollowsTheMechanism(t *testing.T) {
+	t.Parallel()
 	isvc := mkRatioProgressFixture(25, 4, 0, 2, 0)
 	mu := intstr.FromInt(1)
 	isvc.Spec.Rollout.Groups[0].RollingUpdate.MaxUnavailable = &mu
@@ -2037,6 +2096,7 @@ func TestEvaluateUpdateGate_RatioWaiverFollowsTheMechanism(t *testing.T) {
 // would let a SECOND pod drain (2:4, past the band) during a recreate burst.
 // The fresh op count is what catches it; stale Serving alone does not.
 func TestEvaluateSurge_DrainTiebreaker_InFlightOpBoundsAcrossWakeups(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	pacing := v1beta1.CoordinationPacing{
 		Type:                  v1beta1.CoordinationPacingRatioBalanced,
@@ -2142,6 +2202,7 @@ func mkPDGroupSurge(pacingType v1beta1.CoordinationPacingType, decoderSurgesInFl
 // SurgeThenDrain maxSurge=1 decoder under RatioBalanced pacing surges EXACTLY
 // once (peak N+1 = 5) and no more.
 func TestDecoderSurgeBudget_RatioBalanced(t *testing.T) {
+	t.Parallel()
 	// First surge: no decoder surge in flight → the gate stack (CheckRatio
 	// +1 projects 5:4 = 1.25, in band [0.75,1.25]; CheckSurge 0+0+1 <=
 	// budget 1) must ALLOW. This is the surge that takes the decoder to
@@ -2170,6 +2231,7 @@ func TestDecoderSurgeBudget_RatioBalanced(t *testing.T) {
 // surges exactly once to peak 5 — governed solely by the group MaxSurge
 // budget (defaulted "25%" = 1 at N=4).
 func TestDecoderSurgeBudget_PerComponent(t *testing.T) {
+	t.Parallel()
 	isvc, decInsts := mkPDGroupSurge(v1beta1.CoordinationPacingPerComponent, 0)
 	client := fakeClientForISVCWithInstances(isvc, map[v1beta1.ComponentType][]v1beta1.OMENativeInstanceStatus{v1beta1.DecoderComponent: decInsts})
 	if allowed, _, reason := EvaluateUpdateGate(context.Background(), client, isvc, v1beta1.DecoderComponent, "", forwardTarget(isvc, v1beta1.DecoderComponent), nil, GroupDefaults{},
@@ -2192,6 +2254,7 @@ func TestDecoderSurgeBudget_PerComponent(t *testing.T) {
 // "decoder peak never exceeds 5" — the stale-snapshot hole that would
 // otherwise let the dispatcher fire two decoder surges in one pass.
 func TestDecoderSurgeBudget_InWakeUpDeltaGatesSecondSurge(t *testing.T) {
+	t.Parallel()
 	for _, pt := range []v1beta1.CoordinationPacingType{
 		v1beta1.CoordinationPacingRatioBalanced,
 		v1beta1.CoordinationPacingPerComponent,
@@ -2295,6 +2358,7 @@ func mkGangSurgeFixture() (*v1beta1.InferenceService, []v1beta1.OMENativeInstanc
 // projects 1:3 (out of band) → DENIED. Single-pod is unaffected: it has no
 // GangSurgeTarget Instance, so nothing is netted.
 func TestCheckRatioGate_GangSurgePeakDoesNotAuthorizeDrain(t *testing.T) {
+	t.Parallel()
 	isvc, engInsts := mkGangSurgeFixture()
 	allowed, reason := CheckRatioGate(isvc, v1beta1.EngineComponent, 0, engInsts...)
 	if allowed {
@@ -2311,6 +2375,7 @@ func TestCheckRatioGate_GangSurgePeakDoesNotAuthorizeDrain(t *testing.T) {
 // from rotation. Counting it would poison the drain-side tiebreaker's
 // "no pod already out of rotation" guard during every gang surge.
 func TestUnavailableInFlight_GangSurgeTargetNotCountedUnavailable(t *testing.T) {
+	t.Parallel()
 	statuses := []v1beta1.OMENativeInstanceStatus{
 		{Index: 0, Operation: &v1beta1.InstanceOperation{Step: "Surge"}},
 		{Index: 1, Operation: &v1beta1.InstanceOperation{Step: workloadtypes.UpdateStepGangSurgeTarget}},
@@ -2410,6 +2475,7 @@ func mkGangSurgeDrainedFixture() (*v1beta1.InferenceService, []v1beta1.OMENative
 // 2, and the decoder drain is admitted by the one-step rule at 2:2, not read
 // as within tolerance.
 func TestCheckRatioGate_DrainedGangSurgeNotANetTrough(t *testing.T) {
+	t.Parallel()
 	isvc, engInsts := mkGangSurgeDrainedFixture()
 	if got := servingSurgePeakInFlight(engInsts); got != 0 {
 		t.Fatalf("once the surge source is drained the target is the steady "+
@@ -2456,6 +2522,7 @@ func CheckSurgeGate(isvc *v1beta1.InferenceService, component v1beta1.ComponentT
 // surge and unavailability gates retain their first-observation behavior.
 
 func TestCheckRatio_ReadErrorFailsClosed(t *testing.T) {
+	t.Parallel()
 	isvc := mkPDFixture(nil)
 	reader := &failingIRClient{Client: fakeClientForISVC(isvc)}
 	allowed, reason := ResolveGateContext(context.Background(), reader, isvc, v1beta1.EngineComponent).CheckRatio(0, 0, -1)
@@ -2468,6 +2535,7 @@ func TestCheckRatio_ReadErrorFailsClosed(t *testing.T) {
 }
 
 func TestCheckUnavailability_ReadErrorFailsClosed(t *testing.T) {
+	t.Parallel()
 	mu := intstr.FromInt32(2)
 	isvc := mkUnavailFixture(&mu)
 	reader := &failingIRClient{Client: fakeClientForISVC(isvc)}
@@ -2481,6 +2549,7 @@ func TestCheckUnavailability_ReadErrorFailsClosed(t *testing.T) {
 }
 
 func TestCheckSurge_ReadErrorFailsClosed(t *testing.T) {
+	t.Parallel()
 	ms := intstr.FromInt32(2)
 	isvc := mkSurgeFixture(&ms)
 	reader := &failingIRClient{Client: fakeClientForISVC(isvc)}
@@ -2498,6 +2567,7 @@ func TestCheckSurge_ReadErrorFailsClosed(t *testing.T) {
 // run pins the effective plan — the gate denies with RolloutHoldGatePlan.
 // Pinning the run restores the normal allowed path.
 func TestEvaluateUpdateGate_PlanGateHoldsWithoutRun(t *testing.T) {
+	t.Parallel()
 	isvc := mkUnavailFixture(iosInt(1))
 	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
 		v1beta1.EngineComponent: {
@@ -2528,6 +2598,7 @@ func TestEvaluateUpdateGate_PlanGateHoldsWithoutRun(t *testing.T) {
 // the same invariant: group membership with no active run resolves to a Hold
 // (not a ShortCircuit, not a resolved group).
 func TestResolveGateContext_HoldsWithoutActiveRun(t *testing.T) {
+	t.Parallel()
 	isvc := mkUnavailFixture(iosInt(1))
 	isvc.Status.Rollout = nil
 	ctx := ResolveGateContext(context.Background(), nil, isvc, v1beta1.EngineComponent)

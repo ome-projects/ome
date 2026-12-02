@@ -101,6 +101,9 @@ func NewReplicaAgent(config *Config) (*ReplicaAgent, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := config.validateTransfer(); err != nil {
+		return nil, err
+	}
 
 	return &ReplicaAgent{
 		Logger: config.AnotherLogger,

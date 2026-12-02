@@ -120,14 +120,17 @@ func (r *Reconciler) buildReconcileInput(ctx context.Context, ir *v1beta1.Infere
 		eventTarget = parent
 	}
 	applyInstanceMutationsWithRetryBlock := buildApplyInstanceMutationsWithRetryBlockFromReader(r.statusWriter(), r.liveReader(), ir, settings.RetryBlockHistoryLimit)
+	writeInstance := newInstanceRowWriter(r.statusWriter(), r.liveReader(), ir)
 	input := workloadtypes.ReconcileInput{
 		OwnerObject:                          ir,
 		OwnerGVK:                             irGVK,
 		EventTarget:                          eventTarget,
 		Key:                                  buildKey(ir),
 		DesiredSpec:                          desired,
+		RequireRoutedEndpoint:                ir.ParentName() != "" && len(coordination.ServingPortsFromRunners(runners)) > 0,
 		ObservedState:                        observed,
-		MutateInstance:                       buildMutateInstance(r.statusWriter(), r.liveReader(), ir),
+		MutateInstance:                       writeInstance.mutate,
+		MutateInstanceWithCurrentRevision:    writeInstance,
 		ApplyInstanceMutations:               instanceOnlyMutationAdapter(applyInstanceMutationsWithRetryBlock),
 		ApplyInstanceMutationsWithRetryBlock: applyInstanceMutationsWithRetryBlock,
 		RemoveInstance:                       buildRemoveInstance(r.statusWriter(), r.liveReader(), ir, r.Expectations),
@@ -255,16 +258,18 @@ func (r *Reconciler) wireCoordinationGates(ctx context.Context, input *workloadt
 		// pods are the cache's, as its own budget reads them, listed once
 		// for every consult of the pass.
 		componentPods := podsOncePerPass(func() ([]*corev1.Pod, error) { return listComponentPods(ctx, r.Client, ir) })
-		input.UpdateGate = func(fromRevision string, strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (bool, workloadtypes.RolloutHoldGate, string) {
-			allowed, gate, reason := coordination.EvaluateUpdateGateWithPods(ctx, r.liveReader(), parent, ir.Spec.Component, fromRevision, target, r.Recorder, coordDefaults, strategy, inFlightSurge, inFlightUnavail, componentPods)
+		input.UpdateGate = func(index int32, fromRevision string, strategy workloadtypes.UpdateStrategyType, inFlight workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
+			observed := coordination.PassObservation{Pods: componentPods, WorkerSizeByRevision: input.ObservedState.WorkerSizeByRevision}
+			allowed, gate, reason := observed.CheckUpdateStart(ctx, r.liveReader(), parent, ir.Spec.Component, &index, fromRevision, target, r.Recorder, coordDefaults, strategy, inFlight)
 			return allowed, workloadtypes.RolloutHoldGate(gate), reason
 		}
-		// The pin alone, for the starts the workload admits without the
-		// capacity consult: an Instance that serves nothing still rolls on
-		// the plan. A spec the service has already changed is no plan
-		// either, so the gate also holds until the changed spec arrives.
+		input.PauseGate = func() bool {
+			return coordination.EvaluatePauseGate(ctx, r.liveReader(), parent, ir.Spec.Component, target, coordDefaults)
+		}
+		// A replacement for a lost pod still needs the current plan and the
+		// starting counts for its rollback, even when it costs no serving capacity.
 		input.PlanGate = func() (bool, workloadtypes.RolloutHoldGate, string) {
-			allowed, gate, reason := coordination.EvaluateReplicaPlanGate(parent, ir)
+			allowed, gate, reason := coordination.EvaluateReplicaPlanGateForTarget(ctx, parent, ir, target)
 			return allowed, workloadtypes.RolloutHoldGate(gate), reason
 		}
 		// The drain-time half of the pair floor: a surge update asks it with
@@ -279,19 +284,42 @@ func (r *Reconciler) wireCoordinationGates(ctx context.Context, input *workloadt
 	}
 	if policy := ir.Spec.PlacementExecution; policy != nil {
 		coordinationGate := input.UpdateGate
-		input.UpdateGate = func(fromRevision string, strategy workloadtypes.UpdateStrategyType, surge, unavailable int32) (bool, workloadtypes.RolloutHoldGate, string) {
-			if err := protocol.Validate(policy); err != nil {
-				return false, workloadtypes.RolloutHoldGateBudget, err.Error()
-			}
-			if policy.PauseSurge && strategy == workloadtypes.UpdateStrategySurgeThenDrain {
-				return false, workloadtypes.RolloutHoldGateBudget, "placement transition holds new member surge"
+		input.UpdateGate = func(index int32, fromRevision string, strategy workloadtypes.UpdateStrategyType, inFlight workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
+			if reason := placementUpdateHold(policy, strategy); reason != "" {
+				return false, workloadtypes.RolloutHoldGateBudget, reason
 			}
 			if coordinationGate != nil {
-				return coordinationGate(fromRevision, strategy, surge, unavailable)
+				return coordinationGate(index, fromRevision, strategy, inFlight)
 			}
 			return true, "", ""
 		}
 	}
+	if parent != nil || ir.Spec.PlacementExecution != nil {
+		input.RecoverySurgeCapacity = func() (bool, string) {
+			if reason := placementUpdateHold(ir.Spec.PlacementExecution, workloadtypes.UpdateStrategySurgeThenDrain); reason != "" {
+				return false, reason
+			}
+			group := coordination.ResolveGateContextWithDefaults(ctx, r.liveReader(), parent, ir.Spec.Component, coordDefaults)
+			if group.Scope != coordination.CoordinationGroup {
+				return true, ""
+			}
+			// Each accepted surge writes its source row before the next start reads the live replica.
+			return group.CheckSurge(0)
+		}
+	}
+}
+
+func placementUpdateHold(policy *v1beta1.PlacementExecutionPolicy, strategy workloadtypes.UpdateStrategyType) string {
+	if policy == nil {
+		return ""
+	}
+	if err := protocol.Validate(policy); err != nil {
+		return err.Error()
+	}
+	if policy.PauseSurge && strategy == workloadtypes.UpdateStrategySurgeThenDrain {
+		return "placement transition holds new member surge"
+	}
+	return ""
 }
 
 // podsOncePerPass lists the pods on the first call and answers that list to
@@ -409,7 +437,7 @@ func buildHeadlessServiceSpec(ir *v1beta1.InferenceReplica) workloadtypes.PerCom
 // ObjectMeta so user-intent pod-template labels/annotations land on
 // every emitted pod.
 func desiredFromIR(ir *v1beta1.InferenceReplica, runners []v1beta1.Runner) workloadtypes.WorkloadDesiredSpec {
-	replicas := int32(1)
+	replicas := constants.InferenceReplicaCountWhenUnset
 	if ir.Spec.Replicas != nil && (*ir.Spec.Replicas > 0 || *ir.Spec.Replicas == 0 && protocol.HasZeroReplicaFloor(ir.Spec.PlacementExecution, ir.Spec.Component)) {
 		replicas = *ir.Spec.Replicas
 	}
@@ -561,21 +589,22 @@ func buildKey(ir *v1beta1.InferenceReplica) workloadtypes.Key {
 	}
 }
 
-// buildMutateInstance wraps the workload-typed mutate callback with an
-// IR-typed apiserver round-trip: re-read under retry.RetryOnConflict,
-// locate/append the (idx) InstanceStatus, hand the workload-typed mirror
-// to the caller, convert back to v1beta1 if the caller reported a real
-// change, and persist via Status().Update().
-//
-// The boolean return lets the workload caller skip the apiserver
-// round-trip when nothing changed, so per-op writers stay idempotent.
-//
-// Owner disappearance or replacement returns ErrStatusOwnerGone so callers
-// stop before applying effects selected from the stale snapshot.
+type instanceRowWriter func(context.Context, int32, func(*workloadtypes.InstanceStatus, string) bool) error
+
+func (write instanceRowWriter) mutate(ctx context.Context, idx int32, change func(*workloadtypes.InstanceStatus) bool) error {
+	return write(ctx, idx, func(row *workloadtypes.InstanceStatus, _ string) bool { return change(row) })
+}
+
 func buildMutateInstance(writer statusWriter, reads client.Reader, ir *v1beta1.InferenceReplica) func(ctx context.Context, idx int32, mutate func(*workloadtypes.InstanceStatus) bool) error {
+	return newInstanceRowWriter(writer, reads, ir).mutate
+}
+
+// Every write attempt reads the instance and the component version from the same replica.
+// A replaced replica ends the attempt. A change that leaves the row alone needs no write.
+func newInstanceRowWriter(writer statusWriter, reads client.Reader, ir *v1beta1.InferenceReplica) instanceRowWriter {
 	key := client.ObjectKeyFromObject(ir)
 	ownerUID := ir.UID
-	return func(ctx context.Context, idx int32, mutate func(*workloadtypes.InstanceStatus) bool) error {
+	return func(ctx context.Context, idx int32, mutate func(*workloadtypes.InstanceStatus, string) bool) error {
 		var committed *v1beta1.OMENativeInstanceStatus
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			committed = nil
@@ -590,50 +619,49 @@ func buildMutateInstance(writer statusWriter, reads client.Reader, ir *v1beta1.I
 			if ownerUID == "" || fresh.UID != ownerUID {
 				return workloadtypes.ErrStatusOwnerGone
 			}
-			insts := fresh.Status.InstanceStatuses
-			pos := -1
-			for i, s := range insts {
-				if s.Index == idx {
-					pos = i
-					break
-				}
-			}
-			var slot *v1beta1.OMENativeInstanceStatus
-			if pos == -1 {
-				insts = append(insts, v1beta1.OMENativeInstanceStatus{Index: idx})
-				slot = &insts[len(insts)-1]
-			} else {
-				slot = &insts[pos]
-			}
-			w := v1beta1convert.InstanceStatusToWorkload(*slot)
-			read := w.Phase
-			if !mutate(&w) {
-				return nil
-			}
-			*slot = encodeMutatedInstance(slot.Phase, read, w)
-			fresh.Status.InstanceStatuses = insts
-			if err := updateInferenceReplicaStatus(ctx, writer, fresh, source); err != nil {
-				if apierrors.IsNotFound(err) {
-					return workloadtypes.ErrStatusOwnerGone
-				}
-				return fmt.Errorf("update IR status: %w", err)
-			}
-			for i := range fresh.Status.InstanceStatuses {
-				if fresh.Status.InstanceStatuses[i].Index == idx {
-					committed = fresh.Status.InstanceStatuses[i].DeepCopy()
-					break
-				}
-			}
-			return nil
-		})
-		if err != nil {
+			committed, err = writeInstanceRow(ctx, writer, fresh, source, idx, mutate)
 			return err
-		}
-		if committed != nil {
+		})
+		if err == nil && committed != nil {
 			mirrorInstanceStatus(ir, *committed)
 		}
-		return nil
+		return err
 	}
+}
+
+// Return the row the API saved so later work in the pass sees its stored values.
+func writeInstanceRow(ctx context.Context, writer statusWriter, fresh *v1beta1.InferenceReplica, source irstatus.Encoding, idx int32, mutate func(*workloadtypes.InstanceStatus, string) bool) (*v1beta1.OMENativeInstanceStatus, error) {
+	insts := fresh.Status.InstanceStatuses
+	pos := len(insts)
+	for i := range insts {
+		if insts[i].Index == idx {
+			pos = i
+			break
+		}
+	}
+	if pos == len(insts) {
+		insts = append(insts, v1beta1.OMENativeInstanceStatus{Index: idx})
+	}
+	slot := &insts[pos]
+	row := v1beta1convert.InstanceStatusToWorkload(*slot)
+	read := row.Phase
+	if !mutate(&row, fresh.Status.CurrentRevision) {
+		return nil, nil
+	}
+	*slot = encodeMutatedInstance(slot.Phase, read, row)
+	fresh.Status.InstanceStatuses = insts
+	if err := updateInferenceReplicaStatus(ctx, writer, fresh, source); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, workloadtypes.ErrStatusOwnerGone
+		}
+		return nil, fmt.Errorf("update IR status: %w", err)
+	}
+	for i := range fresh.Status.InstanceStatuses {
+		if fresh.Status.InstanceStatuses[i].Index == idx {
+			return fresh.Status.InstanceStatuses[i].DeepCopy(), nil
+		}
+	}
+	return nil, nil
 }
 
 // buildApplyInstanceMutations exposes the instance-only view of the atomic
@@ -842,7 +870,7 @@ func (r *instanceRows) snapshot(owner *v1beta1.InferenceReplica) workloadtypes.I
 		Instances:       make(map[int32]workloadtypes.InstanceStatus, len(r.byInstance)),
 	}
 	for index, row := range r.byInstance {
-		snapshot.Instances[index] = v1beta1convert.InstanceStatusToWorkload(*row.DeepCopy())
+		snapshot.Instances[index] = v1beta1convert.InstanceStatusToWorkload(row)
 	}
 	return snapshot
 }

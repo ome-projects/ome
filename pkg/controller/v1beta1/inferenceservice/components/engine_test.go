@@ -573,7 +573,7 @@ func TestEngineReconcile(t *testing.T) {
 
 			// Create engine using the constructor
 			engine := NewEngine(
-				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: &controllerconfig.InferenceServicesConfig{}},
+				&ComponentDeps{Client: c, Clientset: clientset, Scheme: scheme, Config: testModelPathsConfig(t)},
 				ComponentInputs{
 					DeploymentMode: tt.deploymentMode,
 					BaseModel:      tt.baseModel,

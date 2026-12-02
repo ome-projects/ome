@@ -878,3 +878,129 @@ func TestPlaceReprovisionsAStuckSlice(t *testing.T) {
 		})
 	}
 }
+
+func answer(t *testing.T, pl *Placer, input workload.ReconcileInput, inst workload.InstancePlan, ordinal int32) CheckAnswer {
+	t.Helper()
+	a, err := pl.Answer(context.Background(), input, inst, ordinal)
+	if err != nil {
+		t.Fatalf("Answer: %v", err)
+	}
+	return a
+}
+
+func TestAnswerReadyOnceTheSliceIsReady(t *testing.T) {
+	f := provisioning(t)
+	input := placerInput(podSpec("tpu-a", "2x2x1", 4), nil)
+	inst := singlePod(2)
+	name := f.p.Name(Slot{Instance: 2, Ordinal: 1})
+
+	if a := answer(t, f.placer(), input, inst, 1); a.State != CheckPending || !strings.Contains(a.Message, name) {
+		t.Fatalf("Answer before the slice exists = %+v, want Pending naming slice %s", a, name)
+	}
+	if _, found := getSlice(t, f.slices, name); !found {
+		t.Fatalf("Answer did not create slice %s", name)
+	}
+
+	f.update(t, name, withState("ACTIVATING", "binding partitions"))
+	if a := answer(t, f.placer(), input, inst, 1); a.State != CheckPending || !strings.Contains(a.Message, "binding partitions") {
+		t.Fatalf("Answer while the slice activates = %+v, want Pending with the slice's state", a)
+	}
+
+	f.addNodes(t, sliceNode("node-b", name))
+	f.update(t, name, withState("ACTIVE", ""))
+	if a := answer(t, f.placer(), input, inst, 1); a.State != CheckReady || !strings.Contains(a.Message, name) {
+		t.Fatalf("Answer on a ready slice = %+v, want Ready naming slice %s", a, name)
+	}
+	if got := f.events(); len(got) != 0 {
+		t.Fatalf("events = %v, want none", got)
+	}
+}
+
+func TestAnswerReadyWhenThePodsNeedNoSlice(t *testing.T) {
+	f := newPlacerFixture(t, node("node-a", map[string]string{keyAccelerator: "tpu-a"}))
+	input := placerInput(podSpec("tpu-a", "2x2x1", 4), nil)
+	if a := answer(t, f.placer(), input, singlePod(0), 0); a.State != CheckReady {
+		t.Fatalf("Answer on a static pool = %+v, want Ready", a)
+	}
+	if held, err := f.p.Holds(context.Background()); err != nil || held {
+		t.Fatalf("Holds = %v, %v; want no slice created", held, err)
+	}
+}
+
+func TestAnswerPendingForAnInvalidDemand(t *testing.T) {
+	f := provisioning(t)
+	input := placerInput(podSpec("tpu-a", "2x2x2", 4), nil)
+	if a := answer(t, f.placer(), input, singlePod(0), 0); a.State != CheckPending || !strings.Contains(a.Message, "2x2x2") {
+		t.Fatalf("Answer on an invalid demand = %+v, want Pending with the demand's error", a)
+	}
+	if got := f.events(); len(got) != 0 {
+		t.Fatalf("events = %v, want none: Place records the warning", got)
+	}
+}
+
+func TestAnswerRetriesOnOwnershipConflict(t *testing.T) {
+	f := provisioning(t)
+	f.seed(t, stored(t, f.p, demand(t, "2x2x1"), Slot{}, withState("ACTIVE", ""), withLabel(LabelOwnerUID, "uid-b")))
+	input := placerInput(podSpec("tpu-a", "2x2x1", 4), nil)
+	if a := answer(t, f.placer(), input, singlePod(0), 0); a.State != CheckRetry || !strings.Contains(a.Message, f.p.Name(Slot{})) {
+		t.Fatalf("Answer on a slice another owner holds = %+v, want Retry naming the slice", a)
+	}
+}
+
+// A slice create the API server refuses is a Pending answer carrying the
+// failure, so the provision timeout still applies to it, and the error is
+// returned for the pass to report.
+func TestAnswerReportsAFailedCreateAsPending(t *testing.T) {
+	boom := errors.New("boom")
+	f := provisioning(t)
+	f.p = newProvisioner(t, fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error { return boom },
+	}).Build(), testOwner)
+	input := placerInput(podSpec("tpu-a", "2x2x1", 4), nil)
+	a, err := f.placer().Answer(context.Background(), input, singlePod(0), 0)
+	if !errors.Is(err, boom) {
+		t.Fatalf("Answer error = %v, want the create failure", err)
+	}
+	if a.State != CheckPending || !strings.Contains(a.Message, "boom") || !strings.Contains(a.Message, f.p.Name(Slot{})) {
+		t.Fatalf("Answer = %+v, want Pending naming the slice and the failure", a)
+	}
+}
+
+// A slice the pass releases, here one not ready within the ready timeout, cannot
+// become ready for the reservation that holds it: the check hands the quota
+// back.
+func TestAnswerRetriesWhenTheSliceIsReleased(t *testing.T) {
+	f := provisioning(t)
+	cfg := testConfig()
+	cfg.Slice.ReadyTimeout = "10m"
+	p, err := New(cfg, f.slices, f.slices, f.slices, testOwner)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	f.p = p
+	f.seed(t, stored(t, f.p, demand(t, "2x2x1"), Slot{}, withReadiness("ACTIVATING", "False", time.Now().Add(-15*time.Minute)), withPartitions("p-1")))
+	input := placerInput(podSpec("tpu-a", "2x2x1", 4), nil)
+	if a := answer(t, f.placer(), input, singlePod(0), 0); a.State != CheckRetry || !strings.Contains(a.Message, "ready timeout") {
+		t.Fatalf("Answer on a slice the pass releases = %+v, want Retry with the reason", a)
+	}
+}
+
+func TestLiveInstance(t *testing.T) {
+	target := int32(5)
+	input := placerInput(nil, nil, workload.InstanceStatus{Index: 0, Operation: &workload.InstanceOperation{SurgeIndex: &target}})
+	plan := workload.ComponentPlan{Instances: []workload.InstancePlan{leaderWorkers(0, 2), singlePod(1)}}
+	for _, tc := range []struct {
+		index int32
+		want  workload.InstancePlan
+		found bool
+	}{
+		{index: 1, want: singlePod(1), found: true},
+		{index: 5, want: leaderWorkers(5, 2), found: true},
+		{index: 7},
+	} {
+		got, found := LiveInstance(input, plan, tc.index)
+		if found != tc.found || !cmp.Equal(got, tc.want) {
+			t.Errorf("LiveInstance(%d) = %+v, %v; want %+v, %v", tc.index, got, found, tc.want, tc.found)
+		}
+	}
+}

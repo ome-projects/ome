@@ -3,12 +3,14 @@ package canary
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -175,15 +177,95 @@ func handleResume(ctx context.Context, in ReconcileInputs, cs *v1beta1.CanarySta
 		return false, consume()
 	}
 
-	// A live rollback verb would re-arm the hold on the very next pass, so the
-	// resume takes it with the phase it is clearing. This one is removed
-	// durably before the flush: the resume decision does not depend on it,
-	// and a copy that outlived the flush would roll the resumed canary back.
-	if err := consumeAnnotation(ctx, in.Client, in.ISVC, constants.RolloutRollbackAnnotation); err != nil {
+	if err := consumeResumeRequests(ctx, in, cs.CanaryRevisionHash); err != nil {
 		return false, err
 	}
 	applyResume(in, cs, plan, phase)
 	return true, consume()
+}
+
+// A resume clears the rollback and both kinds of approval together. A change
+// to the service between the read and the write leaves them for the next pass.
+func consumeResumeRequests(ctx context.Context, in ReconcileInputs, revision string) error {
+	keys := requestsBeforeResume(in.ISVC.Annotations, revision)
+	if len(keys) == 0 {
+		return checkForPendingRequests(ctx, in, revision)
+	}
+	if in.Client != nil {
+		base, err := resumeWriteBase(ctx, in)
+		if err != nil {
+			return err
+		}
+		updated := base.DeepCopy()
+		for _, key := range keys {
+			delete(updated.Annotations, key)
+		}
+		patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+		if err := in.Client.Patch(ctx, updated, patch); err != nil {
+			return fmt.Errorf("clear rollout requests before resuming: %w", err)
+		}
+	}
+	for _, key := range keys {
+		delete(in.ISVC.Annotations, key)
+	}
+	return nil
+}
+
+// A copy without a version can use the stored version only while the same
+// service still carries the requests that the pass read.
+func resumeWriteBase(ctx context.Context, in ReconcileInputs) (*v1beta1.InferenceService, error) {
+	if in.ISVC.ResourceVersion != "" {
+		return in.ISVC, nil
+	}
+	stored, err := readServiceForResume(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if stored.UID != in.ISVC.UID || stored.Generation != in.ISVC.Generation || !maps.Equal(stored.Annotations, in.ISVC.Annotations) {
+		return nil, fmt.Errorf("the service changed before resume, the controller will retry")
+	}
+	return stored, nil
+}
+
+func requestsBeforeResume(annotations map[string]string, revision string) []string {
+	var keys []string
+	if _, present := annotations[constants.RolloutRollbackAnnotation]; present {
+		keys = append(keys, constants.RolloutRollbackAnnotation)
+	}
+	for _, key := range promoteKeys {
+		if annotations[key] == revision {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// With no requests to remove, a live read checks for an approval that arrived
+// while the cached service still showed the step as stopped.
+func checkForPendingRequests(ctx context.Context, in ReconcileInputs, revision string) error {
+	if in.Reader == nil && in.Client == nil {
+		return nil
+	}
+	stored, err := readServiceForResume(ctx, in)
+	if err != nil {
+		return err
+	}
+	if stored.ResourceVersion != in.ISVC.ResourceVersion && len(requestsBeforeResume(stored.Annotations, revision)) > 0 {
+		return fmt.Errorf("rollout requests changed before resume, the controller will retry")
+	}
+	return nil
+}
+
+func readServiceForResume(ctx context.Context, in ReconcileInputs) (*v1beta1.InferenceService, error) {
+	reads := in.Reader
+	if reads == nil {
+		reads = in.Client
+	}
+	stored := &v1beta1.InferenceService{}
+	if err := reads.Get(ctx, client.ObjectKeyFromObject(in.ISVC), stored); err != nil {
+		return nil, fmt.Errorf("check rollout requests before resuming: %w", err)
+	}
+	return stored, nil
 }
 
 // resumeRefusal is why a resume addressed to a stopped unit cannot be taken,
@@ -246,38 +328,40 @@ func applyResume(in ReconcileInputs, cs *v1beta1.CanaryStatus, plan *v1beta1.Gro
 		in.Component, phase, resumedAt, step, len(plan.Steps), heldMembers(in))
 }
 
-// resumeStep is the step a stopped unit continues at: the step the stop
-// interrupted, raised to the first later step whose staged count covers the
-// Instances each member already runs on the canary revision, so a resumed
-// step never stages less than the fleet serves. The final step covers
-// everything a stop can leave behind.
+// resumeStep picks the first step that fits all changed members, or the final
+// step if none fits. A fixed count and a percentage can fit different members.
 func resumeStep(in ReconcileInputs, steps []v1beta1.RolloutGroupStep, stopped int32) int32 {
 	last := int32(len(steps)) - 1
-	step := stopped
-	if step > last {
-		step = last
-	}
-	raise := func(desired, onCanary int32) {
-		for step < last && stepStagedCount(steps[step], desired) < onCanary {
-			step++
+	for step := max(stopped, 0); step < last; step++ {
+		if resumeStepFits(in, steps[step]) {
+			return step
 		}
 	}
-	raise(in.DesiredReplicas, readyCanaryCapacity(in))
-	for _, m := range in.Secondaries {
-		if m.retargeted() {
-			raise(m.DesiredReplicas, m.ReadyCanaryCapacity)
-		}
-	}
-	return step
+	return last
 }
 
-// resumeCanaryStatus starts a stopped or rolled-back record again at step
-// toward the revision it already names, keeping the identity pair and the
-// weight the split carries. The step's clock starts now and the capacity wait
-// is clocked again by the first short pass; every other field belonged to the
-// hold and goes with it.
+func resumeStepFits(in ReconcileInputs, step v1beta1.RolloutGroupStep) bool {
+	if in.CanaryRevisionHash != "" && in.CanaryRevisionHash != in.StableRevisionHash &&
+		readyCanaryCapacity(in) > stepStagedCount(step, in.DesiredReplicas) {
+		return false
+	}
+	for _, m := range in.Secondaries {
+		if m.retargeted() && m.ReadyCanaryCapacity > stepStagedCount(step, m.DesiredReplicas) {
+			return false
+		}
+	}
+	return true
+}
+
+// A resumed step gets a fresh wait. When it continues the same rollout,
+// instances that served before the stop still count toward that target.
 func resumeCanaryStatus(isvc *v1beta1.InferenceService, c v1beta1.ComponentType, cs *v1beta1.CanaryStatus, targetID string, step, weight int32, now time.Time) {
+	var progress *v1beta1.CanaryCapacityProgress
+	if cs.RolledBackRevisionHash == "" && cs.TargetID == targetID {
+		progress = cs.CapacityProgress
+	}
 	resetCanaryStatus(isvc, c, cs, targetID, cs.CanaryRevisionHash, now)
+	cs.CapacityProgress = progress
 	cs.CurrentStep, cs.ObservedTrafficWeight = step, weight
 }
 

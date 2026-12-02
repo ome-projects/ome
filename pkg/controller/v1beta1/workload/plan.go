@@ -1,10 +1,12 @@
 package workload
 
 import (
+	"context"
 	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
@@ -28,43 +30,10 @@ func BuildPlan(component types.ComponentType, desired types.WorkloadDesiredSpec,
 		replicas = 1
 	}
 
-	workerSize := types.WorkerSizeOf(desired.Runners)
-
-	// Compute the plan's Instance index set. Existing InstanceStatus
-	// entries — including any migration-surge index above the replica
-	// count — are preserved so the reconcile loop keeps driving them.
-	// The plan grows beyond replicas during the surge phase of a
-	// migration; scale-down logic is responsible for picking the right
-	// deletion target after that surge resolves.
-	indices := instancePlanIndices(observed.InstanceStatuses, replicas, observed.RetryBlocks, observed.CordonedInstances, observed.RollTarget)
-	// The rows are indexed once here, so each planned Instance finds its
-	// row in one read whatever the fleet's size.
-	observed.IndexRows()
-	instances := make([]types.InstancePlan, len(indices))
-	runners := runnersForInstance(desired.MultiPod, workerSize)
-	layout := types.ComponentPlan{Runners: runners, WorkerSizeByRevision: observed.WorkerSizeByRevision}
-	for i, idx := range indices {
-		// An Instance renders the width its own revision recorded, so a gang
-		// settled on an older revision keeps its layout until the roll takes it,
-		// and a new Instance the width of the revision it is built on.
-		instances[i] = types.InstancePlan{
-			Index:       idx,
-			Incarnation: incarnationForIndex(&observed, idx),
-			Runners:     layout.RunnersFor(types.InstancePlan{Runners: runners}, renderedRevision(desired, &observed, idx)),
-			// Relocation-directive memory: the adapter projects the
-			// per-instance node-exclusion list from the audit ledger;
-			// Render turns it into a required NotIn hostname term so
-			// the rebuild lands off the recorded suspect node(s).
-			ExcludedNodes: append([]types.NodeExclusion(nil), observed.ExcludedNodesByInstance[idx]...),
-		}
-	}
-
 	lifecycle := desired.Lifecycle
-
-	return types.ComponentPlan{
+	plan := types.ComponentPlan{
 		Component:      component,
 		Replicas:       replicas,
-		Instances:      instances,
 		RestartPolicy:  restartPolicyOrDefault(lifecycle.RestartPolicy, desired.MultiPod),
 		UpdateStrategy: updateStrategyWithDefaults(lifecycle.UpdateStrategy),
 		ReadyPolicy:    readyPolicyOrDefault(lifecycle.ReadyPolicy, desired.MultiPod),
@@ -81,20 +50,105 @@ func BuildPlan(component types.ComponentType, desired types.WorkloadDesiredSpec,
 		TopologySpread:       desired.TopologySpread,
 		TopologySpreadKey:    desired.TopologySpreadKey,
 		PairingProtocol:      desired.PairingProtocol,
-		Runners:              runners,
+		Runners:              runnersForInstance(desired.MultiPod, types.WorkerSizeOf(desired.Runners)),
 		WorkerSizeByRevision: observed.WorkerSizeByRevision,
-	}, nil
+	}
+	plan.Instances, plan.InstanceTopologyKeys = plannedInstances(desired, observed, plan, nil)
+	excludePendingMoveNodes(&plan, observed.Migrations)
+	return plan, nil
 }
 
-// renderedRevision names the revision the pods of the row at idx render
-// at: the revision it runs, else the one it converges to, else the one its
-// attempt names; the row a migration's surge claims renders the revision
-// its operation names (the roll's target, for a move admitted while the
-// roll could take the source), else its source's. A row that records no
-// revision, and an index with no row, render the revision a new Instance
-// is built on, read from the same function the Create pass reads: the
-// stable side of a canary step that holds the Component, else the roll
-// target, which an empty name renders.
+// A rollout or repair can satisfy a move while the request waits to start its own copy.
+func excludePendingMoveNodes(plan *types.ComponentPlan, records []types.MigrationRecord) {
+	if plan.MigrationMode == types.MigrationModeNever {
+		return
+	}
+	seen := make(map[int32]bool)
+	for _, rec := range types.ManualMigrationsOldestFirst(records) {
+		if seen[rec.SourceInstance] {
+			continue
+		}
+		// Each instance answers its first open request before the next can guide its rebuild.
+		seen[rec.SourceInstance] = true
+		if rec.SurgeAllocated() || rec.FromNode == "" {
+			continue
+		}
+		if inst := plan.InstanceAt(rec.SourceInstance); inst != nil {
+			inst.ExcludedNodes = append(inst.ExcludedNodes, types.NodeExclusion{Node: rec.FromNode, EveryRevision: true})
+		}
+	}
+}
+
+func plannedInstances(desired types.WorkloadDesiredSpec, observed types.WorkloadObservedState, layout types.ComponentPlan, serving map[int]bool) ([]types.InstancePlan, map[int32]string) {
+	indices := plannedInstanceIndices(&observed, layout.Replicas, serving)
+	observed.IndexRows()
+	instances := make([]types.InstancePlan, len(indices))
+	var instanceTopologyKeys map[int32]string
+	for i, idx := range indices {
+		// An Instance renders the layout and the topology contract its own
+		// revision recorded, so a gang settled on an older revision keeps
+		// both until the roll takes it, and a new Instance renders the
+		// ones of the revision it is built on.
+		rev := renderedRevision(desired, &observed, idx)
+		instances[i] = types.InstancePlan{
+			Index:       idx,
+			Incarnation: incarnationForIndex(&observed, idx),
+			Runners:     layout.RunnersFor(types.InstancePlan{}, rev),
+			// Each plan owns its list so a pending move cannot change the observed exclusions.
+			ExcludedNodes: append([]types.NodeExclusion(nil), observed.ExcludedNodesByInstance[idx]...),
+		}
+		if key, recorded := observed.TopologyKeyByRevision[rev]; recorded {
+			if instanceTopologyKeys == nil {
+				instanceTopologyKeys = make(map[int32]string)
+			}
+			// Preserve empty entries so the gang can check the revision against its live pods.
+			instanceTopologyKeys[idx] = key
+		}
+	}
+	return instances, instanceTopologyKeys
+}
+
+// RankScaleDownInstances keeps the groups whose pods still serve when a scale-down
+// has a choice. The same live pod list also tells the controller which pods to delete.
+func RankScaleDownInstances(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan *types.ComponentPlan) error {
+	rows := input.ObservedState.InstanceStatuses
+	if input.Teardown || len(ScaleDownExtras(rows, *plan)) == 0 {
+		return nil
+	}
+	snapshot := NewObservedSnapshot(deps, input, plan.Component, rows)
+	pods, err := snapshot.LivePods(ctx)
+	if err != nil {
+		return err
+	}
+	// Only rows whose pods disagree with the published counts can change the choice.
+	serving := make(map[int]bool)
+	for i := range rows {
+		row := &rows[i]
+		if row.Phase != types.InstancePhaseReady {
+			continue
+		}
+		current := ops.ServesWithRunningPods(input.Key, *plan, row, pods[row.Index])
+		if current != keepsPreference(row) {
+			serving[i] = current
+		}
+	}
+	if len(serving) > 0 {
+		next := *plan
+		// The replan carries its own per-Instance topology contracts: it
+		// can keep a different extra index, which renders its own
+		// revision's contract rather than another index's.
+		next.Instances, next.InstanceTopologyKeys = plannedInstances(input.DesiredSpec, input.ObservedState, *plan, serving)
+		excludePendingMoveNodes(&next, input.ObservedState.Migrations)
+		if scaleDownKeepsServingPartners(input, *plan, next, pods) {
+			plan.Instances = next.Instances
+			plan.InstanceTopologyKeys = next.InstanceTopologyKeys
+		}
+	}
+	return nil
+}
+
+// A migration's replacement uses the revision chosen for its move. Other gangs
+// use their own recorded revision, or the revision chosen for a new instance.
 func renderedRevision(desired types.WorkloadDesiredSpec, observed *types.WorkloadObservedState, idx int32) string {
 	row := observed.Instance(idx)
 	if row != nil && migrationSurgeRow(row) {
@@ -106,12 +160,14 @@ func renderedRevision(desired types.WorkloadDesiredSpec, observed *types.Workloa
 	return query.NewInstanceRevision(desired, observed, observed.RollTarget)
 }
 
-// recordedRevision names the revision a row records for its pods: the one
-// it runs, else the one it converges to, else the one its attempt names.
-// Empty for no row and for a row that records none.
+// A gang being rebuilt needs a PodGroup sized for the revision its new pods
+// will run. A settled gang keeps the width of its running revision.
 func recordedRevision(row *types.InstanceStatus) string {
 	if row == nil {
 		return ""
+	}
+	if rev := rebuildingAttemptRevision(row.Operation); rev != "" {
+		return rev
 	}
 	if row.RunningRevision != "" {
 		return row.RunningRevision
@@ -121,6 +177,16 @@ func recordedRevision(row *types.InstanceStatus) string {
 	}
 	if row.Operation != nil {
 		return row.Operation.TargetRevision
+	}
+	return ""
+}
+
+// Create and recreate build all pods on the revision named by the operation.
+// A stopped update keeps the pods that its named revision built.
+func rebuildingAttemptRevision(op *types.InstanceOperation) string {
+	if op != nil && (op.Type == types.InstanceOperationCreate ||
+		(op.Type == types.InstanceOperationUpdate && (op.Step == types.UpdateStepDrain || op.Step == types.UpdateStepParked))) {
+		return op.TargetRevision
 	}
 	return ""
 }
@@ -228,27 +294,10 @@ func MigrationModeOrDefault(p *types.MigrationPolicy) types.MigrationMode {
 	return p.Mode
 }
 
-// instancePlanIndices computes the per-Instance index set the plan should
-// drive, in three steps over one reading of the rows. Keep: a surge pair
-// in flight stays whatever the count, the source charged to it and the
-// replacement the transient extra over it. Rank: the steady rows fill
-// the rest of the count in rank order (scaleDownRank), lowest index first
-// within a rank, so a scale-down removes the highest ranks first; a
-// source whose replacement is proven promoted is terminal cleanup and
-// fills no slot. Add: new indexes round a scale-up out, lowest unused
-// first. blocks lists the Component's retry blocks, which the rank reads a
-// row's revision by; cordoned holds the indices with a pod on a cordoned
-// node, which rank below every other row; rollTarget names the revision
-// the roll converges to, which the rank keeps the rows already on ahead
-// of the rest.
-//
-// A gang surge whose source has failed keeps nothing by itself: the pair
-// competes for the count behind the Ready rows as one unit, the source
-// charged like any steady row and its replacement row following it in or
-// out, so a scale-down retires the two together instead of taking a
-// healthy sibling. The pair counts as cordoned when either half is.
-func instancePlanIndices(instances []types.InstanceStatus, replicas int32, blocks []types.RetryBlock, cordoned map[int32]struct{}, rollTarget string) []int32 {
-	sel := readIndexSelection(instances, replicas, blocks, cordoned, rollTarget)
+// plannedInstanceIndices keeps a group and its replacement together during a move.
+// The remaining groups fill the requested count by rank, lowest index first among equals.
+func plannedInstanceIndices(observed *types.WorkloadObservedState, replicas int32, serving map[int]bool) []int32 {
+	sel := readIndexSelection(observed, replicas, serving)
 	sel.keepPairsInFlight()
 	sel.fillCountByRank()
 	sel.addNewIndexes()
@@ -257,7 +306,7 @@ func instancePlanIndices(instances []types.InstanceStatus, replicas int32, block
 }
 
 // indexSelection is one plan's choice of Instance indexes, read once from
-// the rows and filled by the three steps of instancePlanIndices.
+// the rows and filled by the three steps of plannedInstanceIndices.
 type indexSelection struct {
 	replicas int32
 	// existing lists every recorded index, ascending.
@@ -290,7 +339,8 @@ type indexSelection struct {
 // readIndexSelection reads the rows once: where each index's row sits, the
 // surge pairs in flight and the rank of every row. The failed gang surge
 // sources are read once and handed to every reading that excludes them.
-func readIndexSelection(instances []types.InstanceStatus, replicas int32, blocks []types.RetryBlock, cordoned map[int32]struct{}, rollTarget string) *indexSelection {
+func readIndexSelection(observed *types.WorkloadObservedState, replicas int32, serving map[int]bool) *indexSelection {
+	instances := observed.InstanceStatuses
 	position := rowPositions(instances)
 	sel := &indexSelection{
 		replicas:    replicas,
@@ -316,7 +366,7 @@ func readIndexSelection(instances []types.InstanceStatus, replicas int32, blocks
 	}
 	sel.failedTargetOf, sel.failedSourceOf = failedGangSurgeFollowers(instances, unpinned, position)
 	claims := sel.claimReplacements(instances, unpinned)
-	sel.rankRows(instances, blocks, cordoned, rollTarget)
+	sel.rankRows(observed, serving)
 	sel.releasePromotedSources(instances, claims)
 	return sel
 }
@@ -364,16 +414,21 @@ func (sel *indexSelection) claimReplacements(instances []types.InstanceStatus, f
 
 // rankRows ranks every row for a scale-down. A failed gang surge pair
 // counts as cordoned when either half has a pod on a cordoned node.
-func (sel *indexSelection) rankRows(instances []types.InstanceStatus, blocks []types.RetryBlock, cordoned map[int32]struct{}, rollTarget string) {
-	for i := range instances {
-		s := &instances[i]
+func (sel *indexSelection) rankRows(observed *types.WorkloadObservedState, serving map[int]bool) {
+	cordoned := observed.CordonedInstances
+	for i := range observed.InstanceStatuses {
+		s := &observed.InstanceStatuses[i]
 		_, onCordonedNode := cordoned[s.Index]
 		if target, paired := sel.failedTargetOf[s.Index]; paired {
 			if _, targetCordoned := cordoned[target]; targetCordoned {
 				onCordonedNode = true
 			}
 		}
-		sel.rank[s.Index] = scaleDownRank(s, blocks, onCordonedNode, rollTarget)
+		current, known := serving[i]
+		if !known {
+			current = keepsPreference(s)
+		}
+		sel.rank[s.Index] = scaleDownRank(s, observed.RetryBlocks, onCordonedNode, observed.RollTarget, current)
 	}
 }
 
@@ -492,30 +547,9 @@ func (sel *indexSelection) addNewIndexes() {
 	}
 }
 
-// scaleDownRank orders the steady rows a scale-down keeps, lowest kept
-// first. A scale-down removes the Instances the roll has yet to move
-// before the ones it has moved, and never throws a replacement or a
-// rebuild in progress away for an Instance that still owes the same
-// work. A source whose SurgeThenDrain replacement is coming up on a sound
-// revision ranks above every other row: the steady Instance kept in its
-// place still owes a surge and a drain. Then, on a sound revision: a
-// serving row on the roll's target; a row whose rebuild is coming up (the
-// scale-down wave keeps a serving Instance it retires in rotation until
-// that rebuild serves, ops.DeleteBatch, so the Component never serves
-// less through the scale than the roll alone would leave it); a Ready row
-// on the roll's target whose published counts fall short of its pods (the
-// counts trail the pods by a pass after a promotion, and a set broken
-// after it is the repair's); a serving row on any other revision; then
-// the rest. A row on a failing revision ranks below every row on a sound
-// one: its Ready is the pause between crashes of a revision the retry
-// schedule reads as failed, not capacity the Component can keep. A row
-// with a pod on a cordoned node ranks below every row without one: its
-// node is being emptied, so keeping it means moving it later, while
-// dropping it frees the node now; a rebuild coming up keeps its place
-// whatever old set it leaves there. A row left Creating with no operation
-// ranks below every other row: nothing drives it and it has never served,
-// so keeping it would retire an Instance whose pod still runs.
-func scaleDownRank(s *types.InstanceStatus, blocks []types.RetryBlock, onCordonedNode bool, rollTarget string) int {
+// scaleDownRank protects work already in progress and the groups that serve the target revision.
+// For otherwise equal groups, a full set of serving pods earns the better rank.
+func scaleDownRank(s *types.InstanceStatus, blocks []types.RetryBlock, onCordonedNode bool, rollTarget string, serving bool) int {
 	if creatingWithNoOperation(s) {
 		return lowestScaleDownRank
 	}
@@ -526,12 +560,12 @@ func scaleDownRank(s *types.InstanceStatus, blocks []types.RetryBlock, onCordone
 	onTarget := rollTarget != "" && s.Phase == types.InstancePhaseReady && s.RunningRevision == rollTarget
 	rank := 1
 	switch {
-	case onTarget && keepsPreference(s):
+	case onTarget && serving:
 	case types.RebuildComingUp(s) && !failing:
 		return 2
 	case onTarget:
 		rank = 3
-	case keepsPreference(s):
+	case serving:
 		rank = 4
 	default:
 		rank = 5
@@ -670,7 +704,7 @@ func migrationSourceIndices(instances []types.InstanceStatus) map[int32]struct{}
 // surge-target row is left for the scale-down pipeline to reap. A source
 // in unpinned (failedGangSurgeSources) keeps nothing, itself included: the
 // failed pair competes for the steady budget as one unit
-// (instancePlanIndices).
+// (plannedInstanceIndices).
 func updateSurgeInFlightIndices(instances []types.InstanceStatus, unpinned map[int32]struct{}) map[int32]struct{} {
 	out := map[int32]struct{}{}
 	referenced := map[int32]struct{}{}

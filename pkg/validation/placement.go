@@ -28,30 +28,71 @@ func ValidatePlacement(spec *v1beta1.InferenceServiceSpec) error {
 	if spec == nil || spec.Placement == nil {
 		return nil
 	}
-	p := spec.Placement
-	if !p.UsesClusterAffinity() {
-		return fmt.Errorf("spec.placement.policy must be ClusterAffinity; %s", placementPolicyRemedy)
-	}
-	split := p.Mode == v1beta1.PlacementModeSplit || p.Mode == v1beta1.PlacementModeSplitByCapacity
-	if !split && p.Mode != v1beta1.PlacementModeSingle && p.Mode != v1beta1.PlacementModeAll {
-		return fmt.Errorf("spec.placement.mode must explicitly select Single, All, Split, or SplitByCapacity")
-	}
-	if err := ValidateRatioForm(p); err != nil {
+	placement := spec.Placement
+	if err := validatePlacementPolicy(placement); err != nil {
 		return err
 	}
-	if _, err := affinity.Compile(p.ClusterAffinity, p.Mode == v1beta1.PlacementModeSplit); err != nil {
-		return fmt.Errorf("spec.placement.%w", err)
+	if err := validatePlacementMode(placement.Mode); err != nil {
+		return err
 	}
-	if p.ReplacementTimeout != nil && (p.Mode != v1beta1.PlacementModeSingle || p.ReplacementTimeout.Duration <= 0) {
-		return fmt.Errorf("spec.placement.replacementTimeout must be positive and is permitted only for Single")
+	if err := ValidateRatioForm(placement); err != nil {
+		return err
 	}
-	if err := validateSplit(p, split); err != nil {
+	if err := validatePlacementTerms(placement); err != nil {
+		return err
+	}
+	if err := validateReplacementTimeout(placement); err != nil {
+		return err
+	}
+	if err := validateSplit(placement); err != nil {
 		return err
 	}
 	if err := validateSplitCeilings(spec); err != nil {
 		return err
 	}
 	return validateComponentWeights(spec)
+}
+
+// validatePlacementPolicy requires an explicit ClusterAffinity policy.
+func validatePlacementPolicy(placement *v1beta1.PlacementSpec) error {
+	if placement.UsesClusterAffinity() {
+		return nil
+	}
+	return fmt.Errorf("spec.placement.policy must be ClusterAffinity; %s", placementPolicyRemedy)
+}
+
+// validatePlacementMode refuses a placement whose mode is not Single, All,
+// Split, or SplitByCapacity.
+func validatePlacementMode(mode v1beta1.PlacementMode) error {
+	if mode == v1beta1.PlacementModeSingle || mode == v1beta1.PlacementModeAll || placementSplits(mode) {
+		return nil
+	}
+	return fmt.Errorf("spec.placement.mode must explicitly select Single, All, Split, or SplitByCapacity")
+}
+
+// placementSplits reports whether clusters share the requested replicas.
+func placementSplits(mode v1beta1.PlacementMode) bool {
+	return mode == v1beta1.PlacementModeSplit || mode == v1beta1.PlacementModeSplitByCapacity
+}
+
+// validatePlacementTerms adds the service's placement path to affinity errors.
+func validatePlacementTerms(placement *v1beta1.PlacementSpec) error {
+	if _, err := affinity.Compile(placement.ClusterAffinity, placement.Mode == v1beta1.PlacementModeSplit); err != nil {
+		return fmt.Errorf("spec.placement.%w", err)
+	}
+	return nil
+}
+
+// validateReplacementTimeout refuses a replacement timeout outside Single,
+// or one that is not positive.
+func validateReplacementTimeout(placement *v1beta1.PlacementSpec) error {
+	if placement.ReplacementTimeout == nil {
+		return nil
+	}
+	if placement.Mode != v1beta1.PlacementModeSingle || placement.ReplacementTimeout.Duration <= 0 {
+		return fmt.Errorf("spec.placement.replacementTimeout must be positive and is permitted only for Single")
+	}
+	return nil
 }
 
 // ValidateRatioForm refuses a source whose terms set weights outside Split or
@@ -70,17 +111,15 @@ func ValidateRatioForm(p *v1beta1.PlacementSpec) error {
 	return nil
 }
 
-// validateSplit checks the fleet floor and per-cluster ceiling, which only the
-// two Split modes accept.
-func validateSplit(p *v1beta1.PlacementSpec, split bool) error {
-	if p.Split == nil {
+// validateSplit allows an optional positive replica count when clusters share replicas.
+func validateSplit(placement *v1beta1.PlacementSpec) error {
+	if placement.Split == nil {
 		return nil
 	}
-	if !split {
+	if !placementSplits(placement.Mode) {
 		return fmt.Errorf("spec.placement.split is permitted only for Split and SplitByCapacity")
 	}
-	s := p.Split
-	if s.Replicas != nil && *s.Replicas < 1 {
+	if placement.Split.Replicas != nil && *placement.Split.Replicas < 1 {
 		return fmt.Errorf("spec.placement.split.replicas must be positive when specified")
 	}
 	return nil

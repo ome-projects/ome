@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,7 +16,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	nodeutil "k8s.io/component-helpers/node/util"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -24,8 +27,11 @@ import (
 	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/replay/podimage"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/replay/runner"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	types "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // eventApplier turns one timeline event into the cluster or spec change
@@ -39,6 +45,7 @@ var eventAppliers map[string]eventApplier
 
 func init() {
 	eventAppliers = map[string]eventApplier{
+		podimage.Event:             applyPodImage,
 		"pod.scheduled":            applyPodScheduled,
 		"pod.containersReady":      applyContainersReady,
 		"pod.containersNotReady":   applyContainersNotReady,
@@ -51,14 +58,18 @@ func init() {
 		"pod.uidRotated":           applyUIDRotated,
 		"pod.phaseTerminal":        applyPhaseTerminal,
 		"pod.admissionRejected":    applyAdmissionRejected,
+		podRefusalStatus:           applyRefusalStatus,
 		"pod.evicted":              applyEvicted,
 		"pod.nodeLost":             applyNodeLost,
+		NodeRecovered:              applyNodeRecovered,
+		nodeUncordoned:             applyNodeUncordoned,
 		"pod.nodeCordoned":         applyNodeCordoned,
 		"pod.waiting":              applyPodWaiting,
 		"pod.unschedulable":        applyUnschedulable,
 		"pod.schedulingGated":      applySchedulingGated,
 		"pod.admitted":             applyAdmitted,
 		"pod.containerRestart":     applyContainerRestart,
+		"pod.causeRemoved":         applyCauseRemoved,
 		"pod.runningNotReady":      applyRunningNotReady,
 		"endpoint.rotationIn":      applyRotation(true),
 		"endpoint.rotationOut":     applyRotation(false),
@@ -72,10 +83,12 @@ func init() {
 		"api.admissionUnavailable": applyAdmissionUnavailable,
 		"api.admissionRestored":    applyAdmissionRestored,
 		"spec.revision":            applySpecRevision,
+		PairingProtocolEdit:        applyPairingProtocol,
 		"spec.annotationOnly":      applyAnnotationOnly,
 		"spec.strategy":            applySpecStrategy,
 		"spec.replicasUp":          applyReplicas,
 		"spec.replicasDown":        applyReplicas,
+		ReplicaScale:               applyReplicas,
 		"spec.pauseTrue":           applyPause(true, false),
 		"spec.pauseFreeze":         applyPause(true, true),
 		"spec.unpause":             applyPause(false, false),
@@ -117,6 +130,9 @@ func (d *driver) apply(ctx context.Context, ev TimelineEvent) error {
 	if !ok {
 		return fmt.Errorf("replay: no applier for event %s", ev.ID)
 	}
+	if err := d.checkPlacementEvent(ctx, ev); err != nil {
+		return err
+	}
 	detail, err := applier(ctx, d, ev)
 	if err != nil {
 		return err
@@ -149,16 +165,48 @@ func requirePod(ev TimelineEvent) (PodRef, error) {
 	return *ev.Args.Pod, nil
 }
 
-// applyGateDeny stages a coordination gate's answer. The Pairing answer
-// is the drain-time one, for one pod: the other pairing Component, which
-// this lane does not model, still needs the pod in rotation, so every
-// drain question naming it is held under the Pairing gate with the reason
-// the scenario states. The start-time gates (Ratio, Sequential, Budget)
-// answer a fresh start, so their answer names no pod: from then on every
-// fresh start the update gate is asked about is held under that gate with
-// the reason, the way a group holds a side for its peer; a start the
-// engine exempts from the consult never meets it. The plan gate's and the
-// retry record's answers are the engine's own and cannot be staged.
+func applyPodImage(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
+	ref, err := requirePod(ev)
+	if err != nil {
+		return "", err
+	}
+	pod, err := d.getPod(ctx, d.podName(ref))
+	if err != nil {
+		return "", err
+	}
+	runner := d.containerName()
+	previous := podImage(pod, runner)
+	if err := d.staging(func() error {
+		return podimage.Patch(ctx, d.cli, pod, runner, ev.Args.Image, ev.Args.UID)
+	}); err != nil {
+		return "", err
+	}
+	if previous != ev.Args.Image {
+		d.recordImageWrite(pod, runner, previous, ev.Args.Image)
+	}
+	return "pod=" + pod.Name + " image=" + ev.Args.Image, nil
+}
+
+func (d *driver) recordImageWrite(pod *corev1.Pod, runner, previous, image string) {
+	if d.imageWrites == nil {
+		d.imageWrites = make(map[k8stypes.UID]podImageWrite)
+	}
+	label := pod.Labels[query.LabelRevisionHash]
+	edit := d.imageWrites[pod.UID]
+	if edit.label != label || edit.container != runner || edit.image != previous {
+		edit = podImageWrite{label: label, container: runner, previous: previous}
+	}
+	if image == edit.previous {
+		delete(d.imageWrites, pod.UID)
+		return
+	}
+	edit.image = image
+	d.imageWrites[pod.UID] = edit
+}
+
+// Pairing keeps one pod in service. A start-time answer stands for the
+// group, including a peer that has exhausted its retries. The engine
+// reads the local retry record and plan itself.
 func applyGateDeny(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
 	if ev.Args.Message == "" {
 		return "", fmt.Errorf("replay: %s: needs the reason the gate would give (message)", ev.Key())
@@ -176,14 +224,14 @@ func applyGateDeny(_ context.Context, d *driver, ev TimelineEvent) (string, erro
 		name := d.podName(ref)
 		d.pairingHolds[name] = ev.Args.Message
 		return "pod=" + name, nil
-	case types.RolloutHoldGateRatio, types.RolloutHoldGateSequential, types.RolloutHoldGateBudget:
+	case types.RolloutHoldGateRatio, types.RolloutHoldGateSequential, types.RolloutHoldGateBudget, types.RolloutHoldGateHeld:
 		if ev.Args.Pod != nil {
 			return "", fmt.Errorf("replay: %s: a start-time answer holds every fresh start and names no pod", ev.Key())
 		}
 		d.startHold = startTimeHold{gate: gate, reason: ev.Args.Message}
 		return "gate=" + ev.Variant, nil
 	}
-	return "", fmt.Errorf("replay: %s: only the Pairing answer (for a pod) and the start-time answers Ratio, Sequential and Budget can be staged; the plan gate's and the retry record's are the engine's own", ev.Key())
+	return "", fmt.Errorf("replay: %s: only Pairing, Ratio, Sequential, Budget and a peer's Held answer can be staged", ev.Key())
 }
 
 // applyGateAllow ends a staged answer: with a pod, the pairing hold on
@@ -207,19 +255,27 @@ func applyGateAllow(_ context.Context, d *driver, ev TimelineEvent) (string, err
 	return "pod=" + name, nil
 }
 
+func eventNode(ev TimelineEvent) string {
+	if ev.Args.Message != "" {
+		return ev.Args.Message
+	}
+	return fmt.Sprintf("node-%d", ev.Args.Pod.Index)
+}
+
 func applyPodScheduled(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	ref, err := requirePod(ev)
 	if err != nil {
 		return "", err
 	}
-	node := ev.Args.Message
-	if node == "" {
-		node = fmt.Sprintf("node-%d", ref.Index)
-	}
+	node := eventNode(ev)
 	name := d.podName(ref)
 	return "pod=" + name + " node=" + node, d.patchPod(ctx, name, func(pod *corev1.Pod) {
 		pod.Spec.NodeName = node
 		setPodCondition(pod, corev1.PodScheduled, corev1.ConditionTrue, d.clock.Now())
+		if d.nodesSeeded {
+			cond := findCondition(pod, corev1.PodScheduled)
+			cond.Reason, cond.Message = "", ""
+		}
 	})
 }
 
@@ -229,11 +285,63 @@ func applyContainersReady(ctx context.Context, d *driver, ev TimelineEvent) (str
 		return "", err
 	}
 	name := d.podName(ref)
+	start, err := observedRunStart(ctx, d, ev, name)
+	if err != nil {
+		return "", err
+	}
 	return "pod=" + name, d.patchPod(ctx, name, func(pod *corev1.Pod) {
 		pod.Status.Phase = corev1.PodRunning
 		setPodCondition(pod, corev1.ContainersReady, corev1.ConditionTrue, d.clock.Now())
-		setContainerStatusesReady(pod)
+		setContainerStatusesReady(pod, start)
+		if ev.Args.ObserveReadinessGates {
+			reportPodReadinessGates(pod, d.clock.Now())
+		}
 	})
+}
+
+// Healthy containers can serve once the kubelet observes every readiness gate open.
+func reportPodReadinessGates(pod *corev1.Pod, now time.Time) {
+	ready := corev1.ConditionTrue
+	var reason, message string
+	for _, gate := range pod.Spec.ReadinessGates {
+		if condition := findCondition(pod, gate.ConditionType); condition == nil || condition.Status != corev1.ConditionTrue {
+			ready = corev1.ConditionFalse
+			reason = "ReadinessGatesNotReady"
+			message = fmt.Sprintf("readiness gate %q is not True", gate.ConditionType)
+			break
+		}
+	}
+	setPodCondition(pod, corev1.PodReady, ready, now)
+	condition := findCondition(pod, corev1.PodReady)
+	condition.Reason, condition.Message = reason, message
+}
+
+func observedRunStart(ctx context.Context, d *driver, ev TimelineEvent, name string) (time.Time, error) {
+	now := d.clock.Now()
+	if ev.Args.RunningFor == "" {
+		return now, nil
+	}
+	elapsed, err := ParseDuration("pod.containersReady.runningFor", ev.Args.RunningFor)
+	if err != nil {
+		return time.Time{}, err
+	}
+	pod, err := d.getPod(ctx, name)
+	if err != nil {
+		return time.Time{}, err
+	}
+	start := now.Add(-elapsed)
+	if elapsed < 0 || start.Before(pod.CreationTimestamp.Time) {
+		return time.Time{}, fmt.Errorf("replay: %s: the run must start between pod creation and this observation", ev.Key())
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if exit := cs.LastTerminationState.Terminated; exit != nil && start.Before(exit.FinishedAt.Time) {
+			return time.Time{}, fmt.Errorf("replay: %s: container %s cannot start before its previous exit", ev.Key(), cs.Name)
+		}
+		if r := cs.State.Running; r != nil && !r.StartedAt.Time.Equal(start) {
+			return time.Time{}, fmt.Errorf("replay: %s: container %s already has a different start time", ev.Key(), cs.Name)
+		}
+	}
+	return start, nil
 }
 
 // applyContainersNotReady is a running pod's readiness regressing: the
@@ -283,9 +391,12 @@ func applyPodReady(ctx context.Context, d *driver, ev TimelineEvent) (string, er
 	name := d.podName(ref)
 	return "pod=" + name, d.patchPod(ctx, name, func(pod *corev1.Pod) {
 		pod.Status.Phase = corev1.PodRunning
-		setPodCondition(pod, corev1.ContainersReady, corev1.ConditionTrue, d.clock.Now())
-		setPodCondition(pod, corev1.PodReady, corev1.ConditionTrue, d.clock.Now())
-		setContainerStatusesReady(pod)
+		for _, kind := range []corev1.PodConditionType{corev1.ContainersReady, corev1.PodReady} {
+			setPodCondition(pod, kind, corev1.ConditionTrue, d.clock.Now())
+			condition := findCondition(pod, kind)
+			condition.Reason, condition.Message = "", ""
+		}
+		setContainerStatusesReady(pod, d.clock.Now())
 	})
 }
 
@@ -347,6 +458,15 @@ func applyPodDeleted(ctx context.Context, d *driver, ev TimelineEvent) (string, 
 		return "", err
 	}
 	name := d.podName(ref)
+	if ev.Args.AfterRequest {
+		pod, err := d.getPod(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		if pod.DeletionTimestamp == nil {
+			return "", fmt.Errorf("pod %s has no deletion request", name)
+		}
+	}
 	return "pod=" + name, d.removePod(ctx, name)
 }
 
@@ -423,10 +543,6 @@ func applyPhaseTerminal(ctx context.Context, d *driver, ev TimelineEvent) (strin
 	})
 }
 
-// nodeNotReadyReason is the reason the node lifecycle controller writes on
-// a pod's Ready condition when the node under it stops reporting.
-const nodeNotReadyReason = "NodeNotReady"
-
 // applyNodeCordoned is an operator cordoning the node under a pod: the
 // Node is marked unschedulable and nothing else changes, the pod keeps
 // running. The engine reads the cordon only while the Component holds more
@@ -451,6 +567,20 @@ func applyNodeCordoned(ctx context.Context, d *driver, ev TimelineEvent) (string
 	return "pod=" + name + " node=" + nodeName + " unschedulable=true", nil
 }
 
+// An operator can reopen a cordoned node without changing its taints or kubelet status.
+func applyNodeUncordoned(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
+	node := &corev1.Node{}
+	if err := d.cli.Get(ctx, client.ObjectKey{Name: ev.Args.Node}, node); err != nil {
+		return "", err
+	}
+	if !node.Spec.Unschedulable {
+		return "", fmt.Errorf("replay: %s: node %s already accepts pods", ev.ID, node.Name)
+	}
+	next := node.DeepCopy()
+	next.Spec.Unschedulable = false
+	return "node=" + node.Name + " unschedulable=false", d.staging(func() error { return d.updateNode(ctx, node, next) })
+}
+
 // applyNodeLost is the node under a bound pod dying, in the three forms
 // the force-delete evidence tells apart: the Node object gone, the
 // unreachable taint with its TimeAdded, and NodeReady False with its
@@ -472,6 +602,7 @@ func applyNodeLost(ctx context.Context, d *driver, ev TimelineEvent) (string, er
 	}
 	nodeName := pod.Spec.NodeName
 	now := metav1.NewTime(d.clock.Now())
+	var since metav1.Time
 	switch ev.Variant {
 	case "NodeGone":
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
@@ -485,13 +616,16 @@ func applyNodeLost(ctx context.Context, d *driver, ev TimelineEvent) (string, er
 		return "pod=" + name + " node=" + nodeName + " evidence=gone", nil
 	case "UnreachableTaint":
 		err = d.writeNode(ctx, nodeName, func(node *corev1.Node) {
-			node.Spec.Taints = append(node.Spec.Taints, corev1.Taint{
-				Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoExecute, TimeAdded: &now,
-			})
-			setNodeReady(node, corev1.ConditionUnknown, now)
+			taint := corev1.Taint{Key: corev1.TaintNodeUnreachable, Effect: corev1.TaintEffectNoExecute, TimeAdded: &now}
+			if !slices.ContainsFunc(node.Spec.Taints, func(t corev1.Taint) bool { return t.MatchTaint(&taint) }) {
+				node.Spec.Taints = append(node.Spec.Taints, taint)
+			}
+			since = setNodeReady(node, corev1.ConditionUnknown, now)
 		})
 	case "NodeNotReady":
-		err = d.writeNode(ctx, nodeName, func(node *corev1.Node) { setNodeReady(node, corev1.ConditionFalse, now) })
+		err = d.writeNode(ctx, nodeName, func(node *corev1.Node) {
+			since = setNodeReady(node, corev1.ConditionFalse, now)
+		})
 	default:
 		return "", fmt.Errorf("replay: pod.nodeLost needs a variant: NodeGone, UnreachableTaint or NodeNotReady")
 	}
@@ -499,16 +633,49 @@ func applyNodeLost(ctx context.Context, d *driver, ev TimelineEvent) (string, er
 		return "", err
 	}
 	if err := d.patchPod(ctx, name, func(pod *corev1.Pod) {
-		setPodCondition(pod, corev1.PodReady, corev1.ConditionFalse, now.Time)
-		for i := range pod.Status.Conditions {
-			if pod.Status.Conditions[i].Type == corev1.PodReady {
-				pod.Status.Conditions[i].Reason = nodeNotReadyReason
-			}
+		if findCondition(pod, corev1.PodReady) != nil {
+			setPodCondition(pod, corev1.PodReady, corev1.ConditionFalse, now.Time)
 		}
 	}); err != nil {
 		return "", err
 	}
-	return "pod=" + name + " node=" + nodeName + " evidence=" + ev.Variant + " since=" + d.norm.at(now.Time), nil
+	return "pod=" + name + " node=" + nodeName + " evidence=" + ev.Variant + " since=" + d.norm.at(since.Time), nil
+}
+
+// The kubelet posts Ready before the node controller clears the outage taints.
+// Each pod and endpoint reports its own recovery on a separate watch.
+func applyNodeRecovered(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
+	node := &corev1.Node{}
+	if err := d.cli.Get(ctx, client.ObjectKey{Name: ev.Args.Node}, node); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", fmt.Errorf("replay: %s: node %q has no Node object to report on", ev.ID, ev.Args.Node)
+		}
+		return "", err
+	}
+	next := node.DeepCopy()
+	_, ready := nodeutil.GetNodeCondition(&next.Status, corev1.NodeReady)
+	if ready == nil {
+		return "", fmt.Errorf("replay: %s: node %s has no Ready condition showing a loss", ev.ID, node.Name)
+	}
+	next.Spec.Taints = slices.DeleteFunc(next.Spec.Taints, func(t corev1.Taint) bool {
+		return (t.Key == corev1.TaintNodeUnreachable || t.Key == corev1.TaintNodeNotReady) &&
+			(t.Effect == corev1.TaintEffectNoExecute || t.Effect == corev1.TaintEffectNoSchedule)
+	})
+	switch ready.Status {
+	case corev1.ConditionFalse, corev1.ConditionUnknown:
+		now := metav1.NewTime(d.clock.Now())
+		*ready = corev1.NodeCondition{
+			Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady",
+			Message: "kubelet is posting ready status", LastHeartbeatTime: now, LastTransitionTime: now,
+		}
+	case corev1.ConditionTrue:
+		if len(next.Spec.Taints) == len(node.Spec.Taints) {
+			return "", fmt.Errorf("replay: %s: node %s is already Ready and has no outage taint to clear", ev.ID, node.Name)
+		}
+	default:
+		return "", fmt.Errorf("replay: %s: node %s has an invalid Ready status %q", ev.ID, node.Name, ready.Status)
+	}
+	return "node=" + node.Name + " ready=True", d.staging(func() error { return d.updateNode(ctx, node, next) })
 }
 
 // writeNode creates the Node if the cluster holds none and applies the
@@ -528,24 +695,44 @@ func (d *driver) writeNode(ctx context.Context, name string, mutate func(*corev1
 		case err != nil:
 			return fmt.Errorf("replay: get node %s: %w", name, err)
 		}
-		mutate(node)
-		return d.cli.Update(ctx, node)
+		next := node.DeepCopy()
+		mutate(next)
+		return d.updateNode(ctx, node, next)
 	})
+}
+
+// The API accepts conditions through the status subresource and taints through the Node itself.
+func (d *driver) updateNode(ctx context.Context, node, next *corev1.Node) error {
+	if !reflect.DeepEqual(node.Status, next.Status) {
+		node.Status = next.Status
+		if err := d.cli.Status().Update(ctx, node); err != nil {
+			return fmt.Errorf("replay: update status of node %s: %w", node.Name, err)
+		}
+	}
+	if reflect.DeepEqual(node.Spec, next.Spec) {
+		return nil
+	}
+	node.Spec = next.Spec
+	return d.cli.Update(ctx, node)
 }
 
 // setNodeReady writes the NodeReady condition with its transition time,
 // which is what the node-death evidence ages.
-func setNodeReady(node *corev1.Node, status corev1.ConditionStatus, at metav1.Time) {
-	for i := range node.Status.Conditions {
-		if node.Status.Conditions[i].Type == corev1.NodeReady {
-			node.Status.Conditions[i].Status = status
-			node.Status.Conditions[i].LastTransitionTime = at
-			return
-		}
+func setNodeReady(node *corev1.Node, status corev1.ConditionStatus, at metav1.Time) metav1.Time {
+	_, ready := nodeutil.GetNodeCondition(&node.Status, corev1.NodeReady)
+	if ready == nil {
+		node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeReady})
+		ready = &node.Status.Conditions[len(node.Status.Conditions)-1]
 	}
-	node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
-		Type: corev1.NodeReady, Status: status, LastTransitionTime: at,
-	})
+	if ready.Status != status {
+		ready.LastTransitionTime, ready.Status = at, status
+	}
+	if status == corev1.ConditionUnknown {
+		ready.Reason, ready.Message = "NodeStatusUnknown", "Kubelet stopped posting node status."
+	} else {
+		ready.LastHeartbeatTime, ready.Reason, ready.Message = at, "KubeletNotReady", ""
+	}
+	return ready.LastTransitionTime
 }
 
 // evictedReason is the pod-level reason the kubelet writes when it evicts
@@ -557,25 +744,8 @@ const evictedReason = "Evicted"
 // its containers killed. An eviction through the Eviction API is a
 // graceful delete and is staged as pod.terminating instead.
 func applyEvicted(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
-	ref, err := requirePod(ev)
-	if err != nil {
-		return "", err
-	}
-	name := d.podName(ref)
-	pod, err := d.getPod(ctx, name)
-	if err != nil {
-		return "", err
-	}
-	if pod.Spec.NodeName == "" {
-		return "", fmt.Errorf("replay: pod.evicted: pod %s is not bound to a node, and only a node evicts under pressure", name)
-	}
-	return "pod=" + name + " reason=" + evictedReason, d.patchPod(ctx, name, func(pod *corev1.Pod) {
+	return patchPodRefusal(ctx, d, ev, func(pod *corev1.Pod) {
 		now := metav1.NewTime(d.clock.Now())
-		pod.Status.Phase = corev1.PodFailed
-		pod.Status.Reason = evictedReason
-		pod.Status.Message = ev.Args.Message
-		setPodCondition(pod, corev1.ContainersReady, corev1.ConditionFalse, now.Time)
-		setPodCondition(pod, corev1.PodReady, corev1.ConditionFalse, now.Time)
 		for i := range pod.Status.ContainerStatuses {
 			cs := &pod.Status.ContainerStatuses[i]
 			cs.Ready = false
@@ -593,49 +763,28 @@ func applyEvicted(ctx context.Context, d *driver, ev TimelineEvent) (string, err
 // is the family the engine's admission-rejection predicate recognizes.
 const outOfResourceReasonPrefix = "OutOf"
 
-// applyAdmissionRejected is the kubelet refusing a scheduled pod: the pod
-// goes Failed with the refusal as its pod-level reason and no container
-// ever runs. UnexpectedAdmissionError is the reason itself; OutOfResource
-// stands for the kubelet's OutOf<resource> family and names the resource
-// through `resource:`, as in OutOfcpu. Only a bound pod can be refused by
-// its node, so an unscheduled one fails the run.
+// A kubelet that refuses admission before any container starts reports no container statuses.
 func applyAdmissionRejected(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
-	ref, err := requirePod(ev)
-	if err != nil {
-		return "", err
-	}
-	var reason string
-	switch ev.Variant {
-	case "UnexpectedAdmissionError":
-		if ev.Args.Resource != "" {
-			return "", fmt.Errorf("replay: pod.admissionRejected[UnexpectedAdmissionError] names no resource")
-		}
-		reason = query.ReasonUnexpectedAdmissionError
-	case "OutOfResource":
-		if ev.Args.Resource == "" {
-			return "", fmt.Errorf("replay: pod.admissionRejected[OutOfResource] needs the resource the node ran out of, as in cpu or nvidia.com/gpu")
-		}
-		reason = outOfResourceReasonPrefix + ev.Args.Resource
-	default:
-		return "", fmt.Errorf("replay: pod.admissionRejected needs a variant: UnexpectedAdmissionError or OutOfResource")
-	}
-	name := d.podName(ref)
-	pod, err := d.getPod(ctx, name)
-	if err != nil {
-		return "", err
-	}
-	if pod.Spec.NodeName == "" {
-		return "", fmt.Errorf("replay: pod.admissionRejected: pod %s is not bound to a node, and only a node refuses admission", name)
-	}
-	return "pod=" + name + " reason=" + reason, d.patchPod(ctx, name, func(pod *corev1.Pod) {
-		now := d.clock.Now()
-		pod.Status.Phase = corev1.PodFailed
-		pod.Status.Reason = reason
-		pod.Status.Message = ev.Args.Message
-		setPodCondition(pod, corev1.ContainersReady, corev1.ConditionFalse, now)
-		setPodCondition(pod, corev1.PodReady, corev1.ConditionFalse, now)
+	return patchPodRefusal(ctx, d, ev, func(pod *corev1.Pod) {
 		pod.Status.ContainerStatuses = nil
 	})
+}
+
+type waitingRunnerExit struct {
+	uid       k8stypes.UID
+	container string
+	restarts  int32
+}
+
+func (d *driver) rememberWaitingExit(name string, exit waitingRunnerExit) {
+	if exit.uid == "" {
+		delete(d.waitingExits, name)
+		return
+	}
+	if d.waitingExits == nil {
+		d.waitingExits = make(map[string]waitingRunnerExit)
+	}
+	d.waitingExits[name] = exit
 }
 
 func applyPodWaiting(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
@@ -651,8 +800,15 @@ func applyPodWaiting(ctx context.Context, d *driver, ev TimelineEvent) (string, 
 		container = d.containerName()
 	}
 	name := d.podName(ref)
-	return "pod=" + name + " reason=" + ev.Variant, d.patchPod(ctx, name, func(pod *corev1.Pod) {
-		pod.Status.Phase = corev1.PodPending
+	if err := validateWaitingExit(ctx, d, ev, name, container); err != nil {
+		return "", err
+	}
+	code, err := runner.ResolveExitCode(ev.Args.Reason, ev.Args.ExitCode)
+	if err != nil {
+		return "", fmt.Errorf("replay: %s: %w", ev.Key(), err)
+	}
+	var observed waitingRunnerExit
+	err = d.patchPod(ctx, name, func(pod *corev1.Pod) {
 		// A kubelet reports ContainersReady=False with a pod's first status,
 		// so a pod that never served has held it since its creation; only a
 		// pod that served transitions now. PodReady follows ContainersReady
@@ -661,8 +817,6 @@ func applyPodWaiting(ctx context.Context, d *driver, ev TimelineEvent) (string, 
 		if !hasPodCondition(pod, corev1.ContainersReady) && !pod.CreationTimestamp.IsZero() {
 			notReadySince = pod.CreationTimestamp.Time
 		}
-		setPodCondition(pod, corev1.ContainersReady, corev1.ConditionFalse, notReadySince)
-		setPodCondition(pod, corev1.PodReady, corev1.ConditionFalse, notReadySince)
 		waiting := corev1.ContainerStatus{
 			Name:  container,
 			Image: podImage(pod, container),
@@ -671,17 +825,70 @@ func applyPodWaiting(ctx context.Context, d *driver, ev TimelineEvent) (string, 
 				Message: ev.Args.Message,
 			}},
 		}
-		// The kubelet keeps a container's restart count and last termination
-		// through a waiting episode, so a runner that restarted before it
-		// parked still reads as restarted.
-		for i := range pod.Status.ContainerStatuses {
-			if cs := &pod.Status.ContainerStatuses[i]; cs.Name == container {
-				waiting.RestartCount = cs.RestartCount
-				waiting.LastTerminationState = cs.LastTerminationState
+		// The kubelet keeps the previous run on record while the runner waits.
+		cs, _ := podContainerStatus(pod, container)
+		if ev.Args.Reason != "" {
+			runner.RecordExitWithCode(&cs, ev.Args.Reason, ev.Args.ExitMessage, code, d.clock.Now())
+			observed = waitingRunnerExit{pod.UID, container, cs.RestartCount}
+		} else if cs.State.Waiting != nil {
+			observed = d.waitingExits[name]
+		}
+		waiting.RestartCount = cs.RestartCount
+		waiting.LastTerminationState = cs.LastTerminationState
+		for _, kind := range []corev1.PodConditionType{corev1.ContainersReady, corev1.PodReady} {
+			setPodCondition(pod, kind, corev1.ConditionFalse, notReadySince)
+			if last := waiting.LastTerminationState.Terminated; last != nil && last.Reason == runner.StartError {
+				condition := findCondition(pod, kind)
+				condition.Reason = containersNotReadyReason
+				condition.Message = fmt.Sprintf(containersNotReadyMessage, []string{container})
 			}
+		}
+		pod.Status.Phase = corev1.PodPending
+		if waiting.LastTerminationState.Terminated != nil || waiting.RestartCount > 0 {
+			pod.Status.Phase = corev1.PodRunning
 		}
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{waiting}
 	})
+	if err == nil {
+		d.rememberWaitingExit(name, observed)
+	}
+	return "pod=" + name + " reason=" + ev.Variant, err
+}
+
+func validateWaitingExit(ctx context.Context, d *driver, ev TimelineEvent, name, container string) error {
+	if ev.Args.Reason == "" {
+		if ev.Args.ExitMessage != "" {
+			return fmt.Errorf("replay: %s: an exit message needs the reason for the observed exit", ev.Key())
+		}
+		if ev.Args.ExitCode != nil {
+			return fmt.Errorf("replay: %s: an exit code needs the reason for the observed exit", ev.Key())
+		}
+		return nil
+	}
+	pod, err := d.getPod(ctx, name)
+	if err != nil {
+		return err
+	}
+	if podImage(pod, container) == "" {
+		return fmt.Errorf("replay: %s: pod %s declares no container %q", ev.Key(), name, container)
+	}
+	if ev.Args.Reason == runner.StartError {
+		return nil
+	}
+	cs, ok := podContainerStatus(pod, container)
+	if !ok || cs.State.Running == nil {
+		return fmt.Errorf("replay: %s: container %s has no running process to exit", ev.Key(), container)
+	}
+	return nil
+}
+
+func podContainerStatus(pod *corev1.Pod, name string) (corev1.ContainerStatus, bool) {
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name == name {
+			return cs, true
+		}
+	}
+	return corev1.ContainerStatus{}, false
 }
 
 // hasPodCondition reports whether the pod carries a condition of the
@@ -728,7 +935,14 @@ func applyContainerRestart(ctx context.Context, d *driver, ev TimelineEvent) (st
 	default:
 		return "", fmt.Errorf("replay: pod.containerRestart: termination %q is not one the driver stages; omit it or name %q", ev.Args.Termination, terminationUnpublished)
 	}
+	if unpublished && ev.Args.ExitCode != nil {
+		return "", fmt.Errorf("replay: pod.containerRestart: an exit code needs the termination published; drop the code or the %q termination", terminationUnpublished)
+	}
 	name := d.podName(ref)
+	code, err := restartExitCode(ctx, d, ev, name, container)
+	if err != nil {
+		return "", fmt.Errorf("replay: pod.containerRestart: %w", err)
+	}
 	found := false
 	if err := d.patchPod(ctx, name, func(pod *corev1.Pod) {
 		now := metav1.NewTime(d.clock.Now())
@@ -738,14 +952,13 @@ func applyContainerRestart(ctx context.Context, d *driver, ev TimelineEvent) (st
 				continue
 			}
 			found = true
-			cs.RestartCount++
-			if !unpublished {
-				cs.LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
-					ExitCode:   1,
-					Reason:     reason,
-					FinishedAt: now,
-				}}
+			pod.Status.Phase = corev1.PodRunning
+			if !unpublished && (cs.State.Waiting == nil || cs.LastTerminationState.Terminated == nil || ev.Args.Message != "") {
+				runner.RecordExitWithCode(cs, reason, ev.Args.ExitMessage, code, now.Time)
+			} else if !unpublished {
+				reason = cs.LastTerminationState.Terminated.Reason
 			}
+			cs.RestartCount++
 			cs.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: now}}
 			cs.Ready = true
 		}
@@ -760,6 +973,36 @@ func applyContainerRestart(ctx context.Context, d *driver, ev TimelineEvent) (st
 		detail += " termination=" + terminationUnpublished
 	}
 	return detail, nil
+}
+
+// A runner that resumes after backoff keeps the earlier exit and its timestamps.
+func restartExitCode(ctx context.Context, d *driver, ev TimelineEvent, name, container string) (int32, error) {
+	code, err := runner.ResolveExitCode(ev.Args.Message, ev.Args.ExitCode)
+	observed, reported := d.waitingExits[name]
+	describesReportedExit := reported && ev.Args.Message != "" && ev.Args.Message != runner.StartError && ev.Args.Termination != terminationUnpublished
+	if err != nil || (ev.Args.ExitCode == nil && !describesReportedExit) {
+		return code, err
+	}
+	pod, err := d.getPod(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	cs, _ := podContainerStatus(pod, container)
+	sameWait := cs.State.Waiting != nil && observed == (waitingRunnerExit{pod.UID, container, cs.RestartCount})
+	if cs.State.Running == nil && (ev.Args.ExitCode != nil || sameWait) {
+		return 0, fmt.Errorf("container %s has no running process to exit", container)
+	}
+	return code, nil
+}
+
+// The operator clears the fault for the original pod. A repair may already
+// have replaced it, so this event records the action without changing a pod.
+func applyCauseRemoved(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+	ref, err := requirePod(ev)
+	if err != nil {
+		return "", err
+	}
+	return "pod=" + d.podName(ref), nil
 }
 
 // containersNotReadyReason and containersNotReadyMessage are the reason and
@@ -821,7 +1064,7 @@ func applyRunningNotReady(ctx context.Context, d *driver, ev TimelineEvent) (str
 			}
 			status.Ready = false
 			if status.State.Running == nil {
-				status.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+				status.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(d.clock.Now())}}
 			}
 			statuses = append(statuses, status)
 			names = append(names, c.Name)
@@ -958,6 +1201,9 @@ func applyRotation(ready bool) eventApplier {
 			return "", err
 		}
 		name := d.podName(ref)
+		if ev.Args.PublishEmptySlice {
+			return "pod=" + name, d.publishFirstEmptySlice(ctx, name)
+		}
 		return "pod=" + name, d.setRotation(ctx, name, ready)
 	}
 }
@@ -1191,8 +1437,9 @@ func invalidPodSpec(resource, name string) error {
 // is not allowed to converge on, and the kinds are spelled apart so a
 // scenario says which kind of edit it is making.
 func applySpecRevision(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
-	if ev.Args.Image == "" && ev.Args.Env == nil && ev.Args.Requests == nil && ev.Args.Annotations == nil {
-		return "", fmt.Errorf("replay: spec.revision needs a template edit: the new image, the new env, the new requests, the new annotations, or several")
+	editProbe := ev.Args.ReadinessProbe != nil || ev.Args.clearReadinessProbe
+	if ev.Args.Image == "" && ev.Args.Env == nil && ev.Args.Requests == nil && ev.Args.Annotations == nil && !editProbe {
+		return "", fmt.Errorf("replay: spec.revision needs a template edit: image, env, requests, annotations or readinessProbe")
 	}
 	if err := validRequests(ev.Args.Requests); err != nil {
 		return "", fmt.Errorf("replay: spec.revision: %w", err)
@@ -1214,12 +1461,23 @@ func applySpecRevision(ctx context.Context, d *driver, ev TimelineEvent) (string
 		d.spec.PodAnnotations = ev.Args.Annotations
 		detail += "annotations=" + renderMap(ev.Args.Annotations) + " "
 	}
+	if editProbe {
+		d.spec.ReadinessProbe = ev.Args.ReadinessProbe.DeepCopy()
+		detail += fmt.Sprintf("readinessProbe=%t ", d.spec.ReadinessProbe != nil)
+	}
 	switch ev.Args.RenderedFrom {
 	case "":
-		if err := d.bumpGeneration(ctx); err != nil {
+		if err := d.writeRunners(ctx); err != nil {
 			return "", err
 		}
 	case "runtime":
+		if d.runtimeScheduler != "" {
+			runners, err := d.renderRunners(ctx)
+			if err != nil {
+				return "", err
+			}
+			d.runtimeRunners = runners
+		}
 		// A replica that renders from the runtime it names gets the new
 		// template with no write of its own spec, so its generation stands.
 		detail += "renderedFrom=runtime "
@@ -1257,7 +1515,7 @@ func applyAnnotationOnly(ctx context.Context, d *driver, ev TimelineEvent) (stri
 		d.spec.PodLabels, d.spec.PodAnnotations = labels, annotations
 		return "", fmt.Errorf("replay: spec.annotationOnly: the edit moves the revision hash %s→%s, so it is a template change; stage it as spec.revision", before, after)
 	}
-	if err := d.bumpGeneration(ctx); err != nil {
+	if err := d.writeRunners(ctx); err != nil {
 		return "", err
 	}
 	detail := ""
@@ -1336,10 +1594,16 @@ func applyReplicas(ctx context.Context, d *driver, ev TimelineEvent) (string, er
 	if ev.Args.To == nil {
 		return "", fmt.Errorf("replay: %s needs the new replica count", ev.Key())
 	}
-	d.spec.Replicas = *ev.Args.To
-	if err := d.bumpGeneration(ctx); err != nil {
-		return "", err
+	if d.ownerGone {
+		return "", fmt.Errorf("replay: %s: the replica was deleted and has no /scale subresource", ev.Key())
 	}
+	ir := d.owner.DeepCopy()
+	patch := fakeclient.ReplicaScale(*ev.Args.To)
+	if err := d.cli.SubResource("scale").Patch(ctx, ir, patch); err != nil {
+		return "", fmt.Errorf("replay: %s: write %s/scale: %w", ev.Key(), ir.Name, err)
+	}
+	d.owner = ir
+	d.spec.Replicas = *ir.Spec.Replicas
 	return fmt.Sprintf("replicas=%d generation=%d", d.spec.Replicas, d.owner.Generation), nil
 }
 
@@ -1410,7 +1674,7 @@ func applyGangWidth(ctx context.Context, d *driver, ev TimelineEvent) (string, e
 		d.spec.Workers = previous
 		return "", fmt.Errorf("replay: %s: the edit left the revision hash at %s, so it is not a template change", ev.Key(), before)
 	}
-	if err := d.bumpGeneration(ctx); err != nil {
+	if err := d.writeRunners(ctx); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("workers=%d generation=%d", d.spec.Workers, d.owner.Generation), nil
@@ -1453,19 +1717,23 @@ func applyRollbackTarget(ctx context.Context, d *driver, ev TimelineEvent) (stri
 		if ev.Args.Image == "" {
 			return "", fmt.Errorf("replay: spec.rollbackTarget[set] needs the image of the stored revision to roll back to")
 		}
-		d.rollbackImage = ev.Args.Image
+		target, image, err := d.rollbackTarget(ctx, ev.Args.Image)
+		if err != nil {
+			return "", err
+		}
+		d.rollbackRevision, d.rollbackImage = target, image
 	case "clear":
 		if ev.Args.Image != "" {
 			return "", fmt.Errorf("replay: spec.rollbackTarget[clear] releases the pin and takes no image")
 		}
-		d.rollbackImage = ""
+		d.rollbackRevision, d.rollbackImage = nil, ""
 	default:
 		return "", fmt.Errorf("replay: spec.rollbackTarget needs a variant: set or clear")
 	}
 	if err := d.bumpGeneration(ctx); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("rollbackTo=%s generation=%d", orNil(d.rollbackImage), d.owner.Generation), nil
+	return fmt.Sprintf("rollbackTo=%s generation=%d", orNil(ev.Args.Image), d.owner.Generation), nil
 }
 
 // applyPolicyTuning rewrites one lifecycle knob outside the pod template,
@@ -1482,6 +1750,9 @@ func applyPolicyTuning(ctx context.Context, d *driver, ev TimelineEvent) (string
 	}
 	switch ev.Variant {
 	case "restartPolicy":
+		if !slices.Contains(restartPolicies, types.RestartPolicy(value)) {
+			return "", fmt.Errorf("replay: spec.policyTuning[restartPolicy]: policy %q is not one of %v", value, restartPolicies)
+		}
 		d.spec.RestartPolicy = value
 	case "migrationPolicy":
 		d.spec.MigrationMode = value
@@ -2067,6 +2338,9 @@ func (d *driver) earliestNodeEvidence(ctx context.Context, pods []*corev1.Pod, t
 				continue
 			}
 			return time.Time{}, fmt.Errorf("replay: get node %s: %w", nodeName, err)
+		}
+		if _, ready := nodeutil.GetNodeCondition(&node.Status, corev1.NodeReady); ready != nil && ready.Status == corev1.ConditionTrue {
+			continue
 		}
 		consider := func(at time.Time) {
 			due := at.Add(threshold)

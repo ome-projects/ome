@@ -131,33 +131,50 @@ type readySincePlan struct {
 // base is the earliest time. An absent set returns a nil plan.
 func validateReadySinceColumns(columns *v1beta1.InstanceStatusColumns, members indexSet) (*readySincePlan, error) {
 	base, raw, offsets := columns.ReadySinceBase, columns.ReadySinceIndexes, columns.ReadySinceOffsets
-	if base == nil && raw == nil && offsets == nil {
+	if readySinceColumnsAbsent(base, raw, offsets) {
 		return nil, nil
 	}
-	if base == nil || raw == nil || offsets == nil {
+	if anyReadySinceColumnMissing(base, raw, offsets) {
 		return nil, newCodecError(ErrorReasonValueDomain)
 	}
 	indexes, err := validateOptionalIndexSet(raw, members)
 	if err != nil {
 		return nil, err
 	}
-	if len(offsets) == 0 {
-		return nil, newCodecError(ErrorReasonValueDomain)
-	}
-	if uint64(len(offsets)) != indexes.Cardinality() {
-		return nil, newCodecError(ErrorReasonCoverage)
-	}
-	earliestIsZero := false
-	for _, offset := range offsets {
-		if offset < 0 {
-			return nil, newCodecError(ErrorReasonValueDomain)
-		}
-		earliestIsZero = earliestIsZero || offset == 0
-	}
-	if !earliestIsZero {
-		return nil, newCodecError(ErrorReasonCanonicalOrder)
+	if err := checkReadySinceOffsets(offsets, indexes.Cardinality()); err != nil {
+		return nil, err
 	}
 	return &readySincePlan{indexes: *indexes, offsets: offsets, base: *base}, nil
+}
+
+// readySinceColumnsAbsent reports whether no time is stored in the columns.
+func readySinceColumnsAbsent(base *metav1.Time, raw *string, offsets []int32) bool {
+	return base == nil && raw == nil && offsets == nil
+}
+
+// anyReadySinceColumnMissing includes the case where all three columns are absent.
+// The reader accepts that case before checking for a missing column.
+func anyReadySinceColumnMissing(base *metav1.Time, raw *string, offsets []int32) bool {
+	return base == nil || raw == nil || offsets == nil
+}
+
+// checkReadySinceOffsets checks the offsets against the named Instance
+// count: one offset per Instance, none negative, and a zero one, since the
+// base is the earliest time.
+func checkReadySinceOffsets(offsets []int32, count uint64) error {
+	if len(offsets) == 0 {
+		return newCodecError(ErrorReasonValueDomain)
+	}
+	if uint64(len(offsets)) != count {
+		return newCodecError(ErrorReasonCoverage)
+	}
+	if slices.ContainsFunc(offsets, func(offset int32) bool { return offset < 0 }) {
+		return newCodecError(ErrorReasonValueDomain)
+	}
+	if !slices.Contains(offsets, 0) {
+		return newCodecError(ErrorReasonCanonicalOrder)
+	}
+	return nil
 }
 
 // expand gives each named row its time, the base plus its offset. The times

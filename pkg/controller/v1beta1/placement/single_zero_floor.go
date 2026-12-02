@@ -55,49 +55,68 @@ func (r *Reconciler) retainZeroFloorWinner(ctx context.Context, source *v1beta1.
 	return false, nil
 }
 
-// refreshSingleMovementFloor applies an authored positive floor to the retained
-// member before it can reserve availability for a placement move.
+// refreshSingleMovementFloor updates the chosen member's replica minimums before a move can start.
 func (r *Reconciler) refreshSingleMovementFloor(ctx context.Context, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, standing *placementObservations) (bool, ctrl.Result, error) {
-	winner := winnerCluster(source)
-	if source.Status.Placement == nil || source.Status.Placement.Plan == nil || source.Status.Placement.Plan.SingleMove != nil {
+	chosen := winnerCluster(source)
+	if !needsMinimumBeforeMove(source.Status.Placement, chosen) {
 		return false, ctrl.Result{}, nil
 	}
-	for _, candidate := range source.Status.Placement.Candidates {
-		if candidate.Cluster != winner || candidate.Allocation == nil || !hasZeroReplicaFloor(candidate.Allocation.CurrentHome) {
+	result, err := r.updateMinimumBeforeMove(ctx, source, clusters, standing, chosen)
+	return true, result, err
+}
+
+// needsMinimumBeforeMove checks for a zero component minimum on the chosen member
+// before its plan starts a move.
+func needsMinimumBeforeMove(placement *v1beta1.PlacementStatus, chosen string) bool {
+	if placement == nil || placement.Plan == nil || placement.Plan.SingleMove != nil {
+		return false
+	}
+	for _, candidate := range placement.Candidates {
+		if candidate.Cluster == chosen && candidate.Allocation != nil && hasZeroReplicaFloor(candidate.Allocation.CurrentHome) {
+			return true
+		}
+	}
+	return false
+}
+
+// updateMinimumBeforeMove saves the positive minimums before changing the member.
+// Once the member accepts the update, cleanup and a fresh observation precede the status report.
+func (r *Reconciler) updateMinimumBeforeMove(ctx context.Context, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, standing *placementObservations, chosen string) (ctrl.Result, error) {
+	proposal, err := r.singleProposal(ctx, source, clusters, chosen, []string{chosen})
+	if err == nil {
+		err = positiveMovementFloor(proposal.Assignments[chosen].CurrentHome)
+	}
+	if err != nil {
+		reason := reasonClusterPolicyUnresolved
+		if errors.Is(err, errPositiveMovementFloor) {
+			reason = reasonPositiveMinimumRequired
+		}
+		return r.writeSplitHold(ctx, source, standing, reason, err)
+	}
+	accepted, err := (plan.Store{Client: r.Client, Reader: r.APIReader}).Persist(ctx, source, proposal)
+	if err != nil {
+		return r.writeSplitHold(ctx, source, standing, reasonPlanNotPersisted, err)
+	}
+	if err := r.applyMinimumToChosenMember(ctx, accepted, chosen); err != nil {
+		return r.writeSplitHold(ctx, accepted, standing, reasonMemberApplicationFailed, err)
+	}
+	r.sweepPlannedRace(ctx, accepted)
+	standing.refresh(ctx, r, accepted, chosen)
+	return r.writeSinglePlanStatus(ctx, accepted, standing, reasonAwaitingMemberConvergence, "")
+}
+
+// applyMinimumToChosenMember updates the existing copy in the chosen cluster within its configured time limit.
+func (r *Reconciler) applyMinimumToChosenMember(ctx context.Context, accepted *v1beta1.InferenceService, chosen string) error {
+	for _, candidate := range accepted.Status.Placement.Candidates {
+		if candidate.Cluster != chosen {
 			continue
 		}
-		proposal, err := r.singleProposal(ctx, source, clusters, winner, []string{winner})
-		if err == nil {
-			err = positiveMovementFloor(proposal.Assignments[winner].CurrentHome)
-		}
+		memberContext, cancel := context.WithTimeout(ctx, r.placeTimeout())
+		err := r.placePlannedMember(memberContext, accepted, candidate, true, nil)
+		cancel()
 		if err != nil {
-			reason := reasonClusterPolicyUnresolved
-			if errors.Is(err, errPositiveMovementFloor) {
-				reason = reasonPositiveMinimumRequired
-			}
-			result, writeErr := r.writeSplitHold(ctx, source, standing, reason, err)
-			return true, result, writeErr
+			return err
 		}
-		accepted, err := (plan.Store{Client: r.Client, Reader: r.APIReader}).Persist(ctx, source, proposal)
-		if err != nil {
-			result, writeErr := r.writeSplitHold(ctx, source, standing, reasonPlanNotPersisted, err)
-			return true, result, writeErr
-		}
-		for _, target := range accepted.Status.Placement.Candidates {
-			if target.Cluster == winner {
-				cctx, cancel := context.WithTimeout(ctx, r.placeTimeout())
-				err = r.placePlannedMember(cctx, accepted, target, true, nil)
-				cancel()
-				if err != nil {
-					result, writeErr := r.writeSplitHold(ctx, accepted, standing, reasonMemberApplicationFailed, err)
-					return true, result, writeErr
-				}
-			}
-		}
-		r.sweepPlannedRace(ctx, accepted)
-		standing.refresh(ctx, r, accepted, winner)
-		result, err := r.writeSinglePlanStatus(ctx, accepted, standing, reasonAwaitingMemberConvergence, "")
-		return true, result, err
 	}
-	return false, ctrl.Result{}, nil
+	return nil
 }

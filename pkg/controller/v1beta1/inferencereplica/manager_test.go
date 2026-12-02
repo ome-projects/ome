@@ -27,12 +27,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceadmission"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceprovision"
 	workloadgang "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/gang"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
@@ -89,6 +91,7 @@ func newSetupManager(t *testing.T, skipNameValidation bool) ctrl.Manager {
 	for name, add := range map[string]func(*k8sruntime.Scheme) error{
 		"autoscalingv2": autoscalingv2.AddToScheme,
 		"kedav1":        kedav1.AddToScheme,
+		"kueue":         kueue.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
 			t.Fatalf("%s.AddToScheme: %v", name, err)
@@ -103,6 +106,7 @@ func newSetupManager(t *testing.T, skipNameValidation bool) ctrl.Manager {
 		discoveryv1.SchemeGroupVersion.WithKind("EndpointSlice"),
 		schedulingv1alpha1.SchemeGroupVersion.WithKind(constants.PodGroupKind),
 		kedav1.SchemeGroupVersion.WithKind(constants.KEDAScaledObjectKind),
+		kueue.SchemeGroupVersion.WithKind("Workload"),
 	} {
 		mapper.Add(gvk, meta.RESTScopeNamespace)
 	}
@@ -359,6 +363,53 @@ func TestSetupWithManager_TPUSlicesFollowTheSliceCRD(t *testing.T) {
 			}
 			if got := createdSliceSeries(t, sliceType); !slices.Equal(got, wantSeries) {
 				t.Fatalf("created series of the configured topologies = %v, want %v", got, wantSeries)
+			}
+		})
+	}
+}
+
+// TestSetupWithManager_SliceChecksFollowTheWorkloadCRD checks when the
+// controller answers TPU slice admission checks: only when slices are
+// provisioned, an admission check is configured and the Workload CRD is
+// installed. Then setup registers the index that finds a pod's Workload.
+func TestSetupWithManager_SliceChecksFollowTheWorkloadCRD(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		check       bool
+		workloadCRD bool
+		want        bool
+	}{
+		{name: "configured, Workload CRD installed", check: true, workloadCRD: true, want: true},
+		{name: "configured, Workload CRD absent", check: true},
+		{name: "unconfigured, Workload CRD installed", workloadCRD: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seedCRDDiscovery(false, false)
+			utils.SetAvailableResourcesForApi(gke.GroupVersion.String(), &metav1.APIResourceList{
+				GroupVersion: gke.GroupVersion.String(), APIResources: []metav1.APIResource{{Kind: gke.Kind}}})
+			workloads := &metav1.APIResourceList{GroupVersion: kueue.SchemeGroupVersion.String()}
+			if tc.workloadCRD {
+				workloads.APIResources = []metav1.APIResource{{Kind: "Workload"}}
+			}
+			utils.SetAvailableResourcesForApi(kueue.SchemeGroupVersion.String(), workloads)
+			mgr := newSetupManager(t, true)
+			r := wiredReconciler(mgr)
+			r.TPUSliceProvisioning = sliceTestConfig()
+			if tc.check {
+				r.TPUSliceProvisioning.AdmissionCheck = &controllerconfig.TPUSliceAdmissionCheck{ControllerName: "ome.io/tpu-slice"}
+			}
+			if err := r.SetupWithManager(mgr); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			if got := r.sliceChecks != nil; got != tc.want {
+				t.Fatalf("answers slice admission checks = %v, want %v", got, tc.want)
+			}
+			if got := tc.want && r.sliceChecks.ControllerName != "ome.io/tpu-slice"; got {
+				t.Fatalf("checks answered for controller %q, want ome.io/tpu-slice", r.sliceChecks.ControllerName)
+			}
+			err := sliceadmission.IndexWorkloadOwnerPods(context.Background(), mgr.GetFieldIndexer())
+			if got := err != nil; got != tc.want {
+				t.Fatalf("Workload owner pod index registered = %v, want %v (second registration: %v)", got, tc.want, err)
 			}
 		})
 	}

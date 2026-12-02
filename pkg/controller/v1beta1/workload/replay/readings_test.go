@@ -83,9 +83,8 @@ func TestCompareReadings_CraftedPodsDisagreePerReader(t *testing.T) {
 		{
 			name: "a terminal pod whose conditions still read healthy",
 			pod:  terminalPod("p-0"),
-			want: []string{"servingCount/status>reading", "readyCount/status>reading", "podCount/status>reading[terminal]",
-				"readyReplicas/status=true/reading=false[dead-pod]", "podReadyAndServing/coordination=false/podreadiness=true",
-				"podAvailable/podreadiness=true/reading=false[not-live]", "gateWritten/podreadiness=true/reading=false[not-live]"},
+			want: []string{"readyCount/status>reading", "podCount/status>reading[terminal]",
+				"readyReplicas/status=true/reading=false[dead-pod]", "gateWritten/podreadiness=true/reading=false[not-live]"},
 		},
 		{
 			name: "the gate condition absent, PodReady true",
@@ -168,12 +167,11 @@ func TestCompareReadings_ListsInstancesInOrder(t *testing.T) {
 		indexes = append(indexes, f.Index)
 		readers = append(readers, f.Reader)
 	}
-	if want := []int32{2, 2, 2, 7, 7, 7, 7, 7, 7, 7}; !reflect.DeepEqual(indexes, want) {
+	if want := []int32{2, 2, 2, 7, 7, 7, 7}; !reflect.DeepEqual(indexes, want) {
 		t.Fatalf("indexes %v, want %v\n%+v", indexes, want, got)
 	}
 	if want := []string{compare.ReaderPodSetFullyServing, compare.ReaderReadyReplicas, compare.ReaderIsServing,
-		compare.ReaderCountServingPods, compare.ReaderCountReadyPods, compare.ReaderPodCount, compare.ReaderReadyReplicas,
-		compare.ReaderPodReadyAndServing, compare.ReaderIsPodAvailable, compare.ReaderIsServing}; !reflect.DeepEqual(readers, want) {
+		compare.ReaderCountReadyPods, compare.ReaderPodCount, compare.ReaderReadyReplicas, compare.ReaderIsServing}; !reflect.DeepEqual(readers, want) {
 		t.Fatalf("readers %v, want %v", readers, want)
 	}
 	if got := CompareReadings(TickView{}); got != nil {

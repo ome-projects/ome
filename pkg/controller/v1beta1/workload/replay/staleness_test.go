@@ -41,6 +41,16 @@ timeline:
 		t.Fatalf("stage: (%q, %v)", detail, err)
 	}
 	cached, live := d.cachedClient(), d.cli
+	t.Run("snapshot reuses the listed pod", func(t *testing.T) {
+		d.reads.CompareWithStore(t)
+		defer d.reads.BeginPass()()
+		if err := cached.List(ctx, &corev1.PodList{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cached.Get(ctx, key, &corev1.Pod{}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	stale, fresh := &corev1.Pod{}, &corev1.Pod{}
 	if err := cached.Get(ctx, key, stale); err != nil {
 		t.Fatal(err)

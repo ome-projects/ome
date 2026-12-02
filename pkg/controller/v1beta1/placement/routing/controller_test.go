@@ -194,8 +194,8 @@ func controllerProbeSpec(config ProbeConfig) *v1beta1.RoutingProbeSpec {
 		Method:           config.Method,
 		AcceptStatuses:   acceptStatuses,
 		GateStatuses:     gateStatuses,
-		Period:           metav1.Duration{Duration: config.Period},
-		Timeout:          metav1.Duration{Duration: config.Timeout},
+		Period:           &metav1.Duration{Duration: config.Period},
+		Timeout:          &metav1.Duration{Duration: config.Timeout},
 		FailureThreshold: int32(config.FailureThreshold),
 		SuccessThreshold: int32(config.SuccessThreshold),
 		AllFailedPolicy:  v1beta1.RoutingAllFailedPolicy(config.AllFailedPolicy),
@@ -209,11 +209,11 @@ func controllerCapacitySpec(config CapacityConfig) *v1beta1.RoutingCapacitySpec 
 		Method:  config.Method,
 		Format:  string(config.Format),
 		Options: config.Options,
-		Period:  metav1.Duration{Duration: config.Period},
-		Timeout: metav1.Duration{Duration: config.Timeout},
+		Period:  &metav1.Duration{Duration: config.Period},
+		Timeout: &metav1.Duration{Duration: config.Timeout},
 		Samples: int32(config.Samples),
 		Quorum:  int32(config.Quorum),
-		MaxAge:  metav1.Duration{Duration: config.MaxAge},
+		MaxAge:  &metav1.Duration{Duration: config.MaxAge},
 	}
 }
 

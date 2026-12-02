@@ -192,7 +192,7 @@ const (
 	runRetryBackoff           // a failure was recorded; no fresh start until the backoff ends
 	runRetryDue               // the backoff ended; the next pass admits a wave of starts
 	runRetryRetrying          // one wave at a time while an attempt is in flight
-	runRetryHeld              // the retries are spent; no fresh start until a new revision or a release
+	runRetryHeld              // the record blocks new starts after the last attempt fails
 )
 
 var runRetryNames = [...]string{"", "backoff", "due", "retrying", "held"}
@@ -1376,9 +1376,6 @@ func (w *runWorld) pass(st *runState, i int) (admitted int, hold *runHold) {
 	if int32(len(m.rows)) > m.replicas {
 		m.rows = m.rows[:m.replicas]
 	}
-	if st.paused {
-		return 0, &runHold{reason: "paused by the operator"}
-	}
 	switch {
 	case m.retry == runRetryHeld:
 		return 0, &runHold{gate: v1beta1.RolloutHoldGateHeld, reason: fmt.Sprintf("update held after %d failed attempt(s)", m.attempts)}
@@ -1449,7 +1446,11 @@ func (w *runWorld) pass(st *runState, i int) (admitted int, hold *runHold) {
 		// gate: its outage is already in the gate's serving count.
 		exempt := r.kind == runFailedUnserving
 		var h *runHold
-		if mechanism == workloadtypes.UpdateStrategySurgeThenDrain {
+		switch {
+		case st.paused && !coordination.EvaluatePauseGate(w.ctx, reads, st.service, mc.comp, target, w.cfg.setting.defaults()):
+			// Only starts in the open batch reach the budget and update gates.
+			h = &runHold{reason: "paused by the operator"}
+		case mechanism == workloadtypes.UpdateStrategySurgeThenDrain:
 			prior := m.count(runSurge, runFailedSurge)
 			if r.kind == runFailedSurge {
 				prior-- // the retry takes its own failed pod's slot
@@ -1457,8 +1458,10 @@ func (w *runWorld) pass(st *runState, i int) (admitted int, hold *runHold) {
 			if prior+inFlightSurge+1 > own {
 				h = &runHold{gate: v1beta1.RolloutHoldGateBudget, reason: fmt.Sprintf("per-Component surge budget %d exhausted (would become %d)", own, prior+inFlightSurge+1)}
 			}
-		} else if prior := m.count(runDrain); prior+inFlightUnavail+1 > own {
-			h = &runHold{gate: v1beta1.RolloutHoldGateBudget, reason: fmt.Sprintf("per-Component unavailability budget %d exhausted (would become %d)", own, prior+inFlightUnavail+1)}
+		default:
+			if prior := m.count(runDrain); prior+inFlightUnavail+1 > own {
+				h = &runHold{gate: v1beta1.RolloutHoldGateBudget, reason: fmt.Sprintf("per-Component unavailability budget %d exhausted (would become %d)", own, prior+inFlightUnavail+1)}
+			}
 		}
 		if h == nil && exempt && w.planGateForExemptStarts {
 			if allowed, gate, reason := coordination.EvaluatePlanGate(st.service, mc.comp); !allowed {
@@ -1467,7 +1470,7 @@ func (w *runWorld) pass(st *runState, i int) (admitted int, hold *runHold) {
 		}
 		if h == nil && !exempt {
 			w.gateCalls++
-			allowed, gate, reason := coordination.EvaluateUpdateGate(w.ctx, reads, st.service, mc.comp, runRevisionName(mc.comp, r.rev), target, nil, w.cfg.setting.defaults(), mechanism, inFlightSurge, gateUnavail)
+			allowed, gate, reason := coordination.EvaluateInstanceUpdateGate(w.ctx, reads, st.service, mc.comp, ptr.To(int32(idx)), runRevisionName(mc.comp, r.rev), target, nil, w.cfg.setting.defaults(), mechanism, inFlightSurge, gateUnavail, nil)
 			if !allowed {
 				h = &runHold{gate: gate, reason: reason}
 			}
@@ -1650,9 +1653,10 @@ func (w *runWorld) progressMoves(st *runState) []runMove {
 		switch {
 		case m.retry == runRetryBackoff:
 			out = append(out, runMove{kind: "backoff", member: i})
-		case m.retry != runRetryNone && m.retry != runRetryHeld && !m.inFlight() && m.count(runFailedUnserving, runFailedSurge) == 0:
-			// Every row outlived the failure the record counts: the record is
-			// removed once the rows have stood Ready for the window.
+		case m.retry != runRetryNone && !m.inFlight() && m.count(runFailedUnserving, runFailedSurge) == 0 &&
+			(m.retry != runRetryHeld || m.readyOn(m.retryRev) == int32(len(m.rows))):
+			// A held record can clear once every remaining Instance serves its revision
+			// for the readiness window. Starting another attempt would serve no purpose.
 			out = append(out, runMove{kind: "prune", member: i})
 		}
 	}
@@ -1928,7 +1932,6 @@ var runKnownClasses = map[string]string{
 	"known-failed-replacement-under-a-held-instance":                 "a surge replacement fails while its old pod serves and the partition then holds that Instance: the roll never retries a held Instance, the row keeps its target and reads Failed to the shape reading, the failed replacement keeps its surge slot against the member's own budget, and the member never reads done (the Sequential model's gap, seen here on a prefill/decode group)",
 	"known-failed-replacement-under-a-held-instance-holds-the-group": "the same picture with the other members waiting on that member's batch under the batch step",
 	"known-retries-spent-holds-the-group":                            "a member's retries are spent and the other members wait on its batch under the batch step; the hold names the batch, not the spent retries; a new revision or a release of the held revision ends it",
-	"known-held-record-outlives-the-retired-instance":                "an Instance whose retries are spent is retired by a scale-down, and its Held retry record stays: the member's every Instance runs the new version, its current revision never moves, it reads \"update held after N failed attempt(s)\" for a failure no Instance carries, and the run never closes until a new revision or a release of the held revision (the Sequential model's gap, seen here on a prefill/decode group)",
 	"known-retries-spent":                                            "a member's retries are spent with Instances left on the old version and nothing else can move; a new revision or a release of the held revision ends it",
 	"known-budget-after-a-scale":                                     "an attempt that started before a scale-down counts against the smaller budget until it ends (by design)",
 }
@@ -2059,12 +2062,6 @@ func (w *runWorld) classifyStopped(st *runState) (class, message string) {
 		run := st.activeRun()
 		if run == nil {
 			return "no-way-out", "the roll is at its end with no run open and still reads incomplete: " + st.String()
-		}
-		for i := range st.members {
-			m := &st.members[i]
-			if m.retry == runRetryHeld && m.current != m.target {
-				return "known-held-record-outlives-the-retired-instance", fmt.Sprintf("%s runs version %d on every Instance under a Held record (%s) and the run %s stays open with the group reading %s", w.cfg.members[i].comp, st.rev, st.holds[i], run.RunID, w.groupPhases(st))
-			}
 		}
 		for i := range st.members {
 			if w.wholeSideHeld(&st.members[i], st.rev) {

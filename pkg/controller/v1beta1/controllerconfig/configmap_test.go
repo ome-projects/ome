@@ -641,11 +641,29 @@ func TestNewIngressConfig(t *testing.T) {
 			expectedError: true,
 		},
 		{
-			name: "missing required fields",
+			name: "gateway without service",
 			configMapData: map[string]string{
-				IngressConfigKeyName: `{
-					"ingressDomain": "example.com"
-				}`,
+				IngressConfigKeyName: `{"ingressGateway": "gateway-a"}`,
+			},
+			validateConfig: func(t *testing.T, cfg *IngressConfig) {
+				assert.Equal(t, "gateway-a", cfg.IngressGateway)
+				assert.Empty(t, cfg.IngressServiceName)
+			},
+		},
+		{
+			name: "service without gateway",
+			configMapData: map[string]string{
+				IngressConfigKeyName: `{"ingressService": "service-a"}`,
+			},
+			validateConfig: func(t *testing.T, cfg *IngressConfig) {
+				assert.Empty(t, cfg.IngressGateway)
+				assert.Equal(t, "service-a", cfg.IngressServiceName)
+			},
+		},
+		{
+			name: "malformed path template without gateway keys",
+			configMapData: map[string]string{
+				IngressConfigKeyName: `{"ingressDomain": "models.example.com", "pathTemplate": "{{"}`,
 			},
 			expectedError: true,
 		},
@@ -701,6 +719,30 @@ func TestNewIngressConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An ingress block without the gateway keys still loads: no reconciler
+// reads those keys, so a block that names only its domain is usable.
+func TestNewIngressConfigWithoutGatewayKeys(t *testing.T) {
+	clientset := fake.NewSimpleClientset()
+	configMap := &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      constants.InferenceServiceConfigMapName,
+			Namespace: constants.OMENamespace,
+		},
+		Data: map[string]string{
+			IngressConfigKeyName: `{"ingressDomain": "models.example.com"}`,
+		},
+	}
+	_, err := clientset.CoreV1().ConfigMaps(constants.OMENamespace).Create(context.TODO(), configMap, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	cfg, err := NewIngressConfig(clientset)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	assert.Empty(t, cfg.IngressGateway)
+	assert.Empty(t, cfg.IngressServiceName)
+	assert.Equal(t, "models.example.com", cfg.IngressDomain)
 }
 
 func TestNewDeployConfig(t *testing.T) {

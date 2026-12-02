@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -476,6 +478,69 @@ func TestQuotaShortOfSet(t *testing.T) {
 				t.Fatalf("got room for the set want short %q", tt.short)
 			case tt.short != "" && short.String() != tt.short:
 				t.Fatalf("got %q want %q", short, tt.short)
+			}
+		})
+	}
+}
+
+// A quota counts only matching pods and can report any resource that falls short.
+func TestQuotaShortfallForMatchingPods(t *testing.T) {
+	member := podWithRequests(corev1.ResourceList{corev1.ResourceCPU: quantity("2")})
+	pods := []*corev1.Pod{member, {}, member}
+	pending := quotaWith("pending", nil, nil)
+	pending.Spec.Hard = corev1.ResourceList{corev1.ResourcePods: quantity("0")}
+	limit := quantity("1.5")
+	limit.AsDec()
+	fractional := quotaWith("compute", corev1.ResourceList{corev1.ResourceCPU: limit},
+		corev1.ResourceList{corev1.ResourceCPU: quantity("500m")})
+	twoLimits := quotaWith("compute", corev1.ResourceList{corev1.ResourcePods: quantity("2"), corev1.ResourceCPU: quantity("3")}, nil)
+	for _, testCase := range []struct {
+		name  string
+		quota *corev1.ResourceQuota
+		pods  []*corev1.Pod
+		want  []string
+	}{
+		{"limits awaiting enforcement leave the pods unread", pending, []*corev1.Pod{nil}, nil},
+		{"an unknown scope leaves later pods unread", scopedQuota("scoped", "0", "unknown"), []*corev1.Pod{member, nil}, nil},
+		{"an empty set fits a full quota", scopedQuota("pods", "0"), nil, nil},
+		{"pods do not use service quota", quotaWith("services", corev1.ResourceList{corev1.ResourceServices: quantity("0")}, nil), pods, nil},
+		{"a zero request fits a full quota", quotaWith("compute", corev1.ResourceList{corev1.ResourceCPU: quantity("0")}, nil),
+			[]*corev1.Pod{podWithRequests(corev1.ResourceList{corev1.ResourceCPU: quantity("0")})}, nil},
+		{"only matching pods count", scopedQuota("scoped", "1", corev1.ResourceQuotaScopeNotBestEffort), pods,
+			[]string{"quota scoped leaves room for 1 pods, the 2 members need 2"}},
+		{"subtracting usage preserves the enforced limit", fractional, pods,
+			[]string{"quota compute leaves room for 1 cpu, the 3 members need 4"}},
+		{"either short resource describes this set", twoLimits, pods,
+			[]string{"quota compute leaves room for 2 pods, the 3 members need 3", "quota compute leaves room for 3 cpu, the 3 members need 4"}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			before := testCase.quota.DeepCopy()
+			short := quotaShortOfSet(testCase.quota, testCase.pods)
+			if short == nil && len(testCase.want) > 0 {
+				t.Fatalf("got room for all pods, want one of %q", testCase.want)
+			}
+			if short != nil && !slices.Contains(testCase.want, short.String()) {
+				t.Fatalf("got %q, want one of %q", short, testCase.want)
+			}
+			if !reflect.DeepEqual(testCase.quota, before) {
+				t.Fatalf("checking the pods changed the quota from %v to %v", before.Status, testCase.quota.Status)
+			}
+		})
+	}
+}
+
+func TestQuotaShortfallWithAnUnusedLimit(t *testing.T) {
+	pods := []*corev1.Pod{podWithRequests(corev1.ResourceList{corev1.ResourceCPU: quantity("0")}), podWithRequests(nil)}
+	for _, unused := range []corev1.ResourceName{corev1.ResourceServices, corev1.ResourceRequestsCPU} {
+		t.Run(string(unused), func(t *testing.T) {
+			quota := quotaWith("compute", corev1.ResourceList{unused: quantity("5"), corev1.ResourcePods: quantity("1")}, nil)
+			want := "quota compute leaves room for 1 pods, the 2 members need 2"
+			// The quota can visit the unused limit before or after the pod limit.
+			for range 128 {
+				short := quotaShortOfSet(quota, pods)
+				if short == nil || short.String() != want {
+					t.Fatalf("got %v, want %q", short, want)
+				}
 			}
 		})
 	}

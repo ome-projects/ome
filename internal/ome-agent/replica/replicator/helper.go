@@ -19,11 +19,6 @@ import (
 )
 
 const (
-	DefaultUploadChunkSizeInMB   = 50
-	DefaultUploadThreads         = 10
-	DefaultDownloadChunkSizeInMB = 20
-	DefaultDownloadThreads       = 20
-
 	ReplicaWorkspacePath = "replica"
 
 	MD5ChecksumAlgorithm       = "md5"

@@ -2,8 +2,11 @@ package status
 
 import (
 	"context"
+	"slices"
 	"strings"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -52,6 +55,16 @@ import (
 // is recorded even when another authority holds the token: the wait
 // belongs to the attempt, whichever authority reports it.
 func RecordWaiting(
+	ctx context.Context, input types.ReconcileInput, idx int32, token string,
+	mayOwn func(types.RowOwner) bool, takes func(token, current string) bool,
+	evidence *types.InstanceTermination, placementSince *metav1.Time,
+) (entered, held bool, err error) {
+	return RecordWaitingWithPodWrite(ctx, input, idx, token, mayOwn, takes, evidence, placementSince, nil)
+}
+
+// RecordWaitingWithPodWrite saves the refused pod request alongside the admission wait.
+// A container exit on the same instance keeps its own diagnostic.
+func RecordWaitingWithPodWrite(
 	ctx context.Context,
 	input types.ReconcileInput,
 	idx int32,
@@ -60,45 +73,121 @@ func RecordWaiting(
 	takes func(token, current string) bool,
 	evidence *types.InstanceTermination,
 	placementSince *metav1.Time,
+	podWrite *metav1.Condition,
 ) (entered, held bool, err error) {
-	err = input.MutateInstance(ctx, idx, func(s *types.InstanceStatus) bool {
-		if s.Phase == "" || s.Operation == nil {
-			return false
-		}
-		if !mayOwn(types.OwnerOfOperation(s.Operation)) {
-			return false
-		}
-		placing := placementSince != nil && s.Operation.PlacementWaitSince == nil
-		current := s.Operation.Waiting
-		if !takes(token, current) {
-			if !placing {
-				return false
-			}
-			op := *s.Operation
-			op.PlacementWaitSince = placementSince.DeepCopy()
-			s.Operation = &op
-			return true
-		}
-		held = true
-		kept := deathRecordKept(s.LastFailure, evidence)
-		unchanged := current == token && (kept || sameEvidence(s.LastFailure, evidence))
-		if unchanged && !placing {
-			return false
-		}
-		op := *s.Operation
-		op.Waiting = token
-		if placing {
-			op.PlacementWaitSince = placementSince.DeepCopy()
-		}
-		s.Operation = &op
-		entered = current != token
-		if evidence != nil && !kept && !unchanged {
-			captured := *evidence
-			s.LastFailure = &captured
-		}
-		return true
+	write := waitingWrite{
+		token: token, reading: evidence, placementSince: placementSince,
+		podWrite: podWrite, mayOwn: mayOwn, takes: takes,
+	}
+	err = input.MutateInstance(ctx, idx, func(row *types.InstanceStatus) bool {
+		return write.recordIfAllowed(&input.ObservedState, idx, row, &entered, &held)
 	})
 	return entered, held, err
+}
+
+// waitingWrite carries one report through any status update retries.
+type waitingWrite struct {
+	token          string
+	reading        *types.InstanceTermination
+	placementSince *metav1.Time
+	podWrite       *metav1.Condition
+	mayOwn         func(types.RowOwner) bool
+	takes          func(token, current string) bool
+}
+
+// Each attempt checks who owns the freshly read operation before reporting its wait.
+func (write waitingWrite) recordIfAllowed(observed *types.WorkloadObservedState, index int32, row *types.InstanceStatus, entered, held *bool) bool {
+	if !rowCanReportWait(row, write.mayOwn) {
+		return false
+	}
+	placing := startsPlacementWait(row.Operation, write.placementSince)
+	current := row.Operation.Waiting
+	if !write.takes(write.token, current) {
+		return recordPlacementWaitAlone(row, write.placementSince, placing)
+	}
+	*held = true
+	if write.refusalDiffersFromObservation(observed, index, row, current) {
+		*entered = false
+		return false
+	}
+	kept := deathRecordKept(row.LastFailure, write.reading)
+	unchanged := waitAlreadyRecorded(current, write.token, kept, row.LastFailure, write.reading)
+	requestUpdated := recordPodCondition(row, write.podWrite, write.token, current)
+	if unchanged && !placing {
+		return requestUpdated
+	}
+	*entered = recordWaitToken(row, write.token, write.placementSince, placing, current)
+	recordWaitReading(row, write.reading, kept, unchanged)
+	return true
+}
+
+// Only an authority for the operation may report its wait.
+func rowCanReportWait(row *types.InstanceStatus, mayOwn func(types.RowOwner) bool) bool {
+	return row.Phase != "" && row.Operation != nil && mayOwn(types.OwnerOfOperation(row.Operation))
+}
+
+// An operation keeps the first placement wait time it receives.
+func startsPlacementWait(operation *types.InstanceOperation, placementSince *metav1.Time) bool {
+	return placementSince != nil && operation.PlacementWaitSince == nil
+}
+
+// The placement wait belongs to the operation even while another authority reports its wait.
+func recordPlacementWaitAlone(row *types.InstanceStatus, placementSince *metav1.Time, placing bool) bool {
+	if !placing {
+		return false
+	}
+	operation := *row.Operation
+	operation.PlacementWaitSince = placementSince.DeepCopy()
+	row.Operation = &operation
+	return true
+}
+
+// An earlier read cannot authorize replacing a different refusal for the same wait.
+func (write waitingWrite) refusalDiffersFromObservation(observed *types.WorkloadObservedState, index int32, row *types.InstanceStatus, current string) bool {
+	return write.podWrite != nil && current == write.token && !sameInPlaceRefusal(observed.Instance(index), row)
+}
+
+// A repeated wait keeps a container exit and ignores changes to the diagnostic message alone.
+func waitAlreadyRecorded(current, token string, kept bool, recorded, reading *types.InstanceTermination) bool {
+	return current == token && (kept || sameEvidence(recorded, reading))
+}
+
+// recordPodCondition reports whether setting the supplied request needs a write.
+// A new admission wait clears an earlier refusal in the same write as its token.
+func recordPodCondition(row *types.InstanceStatus, podWrite *metav1.Condition, token, current string) bool {
+	if podWrite != nil {
+		conditions := slices.Clone(row.Conditions)
+		changed := meta.SetStatusCondition(&conditions, *podWrite)
+		if changed {
+			row.Conditions = conditions
+		}
+		return changed
+	}
+	if current != token && token == types.RejectionReasonAdmissionUnavailable {
+		clearInPlacePodRefusal(row)
+	}
+	return false
+}
+
+// recordWaitToken writes the token, with the placement wait start when
+// one begins, and reports whether the row entered the wait.
+func recordWaitToken(row *types.InstanceStatus, token string, placementSince *metav1.Time, placing bool, current string) bool {
+	operation := *row.Operation
+	operation.Waiting = token
+	if placing {
+		operation.PlacementWaitSince = placementSince.DeepCopy()
+	}
+	row.Operation = &operation
+	return current != token
+}
+
+// recordWaitReading stores the wait's reading as the row's LastFailure,
+// unless the row keeps an exit record or already carries this wait.
+func recordWaitReading(row *types.InstanceStatus, reading *types.InstanceTermination, kept, unchanged bool) {
+	if reading != nil && !kept && !unchanged {
+		captured := *reading
+		row.LastFailure = &captured
+	}
 }
 
 // deathRecordKept reports whether a wait's reading leaves the row's
@@ -123,14 +212,42 @@ func ReleaseWaiting(ctx context.Context, input types.ReconcileInput, idx int32, 
 		if s.Phase == "" || s.Operation == nil || s.Operation.Waiting != token {
 			return false
 		}
+		if token == types.RejectionReasonAdmissionUnavailable && !sameInPlaceRefusal(input.ObservedState.Instance(idx), s) {
+			return false
+		}
 		op := *s.Operation
 		op.Waiting = ""
+		if token == types.RejectionReasonAdmissionUnavailable {
+			clearInPlacePodRefusal(s)
+		}
 		if clearPlacement {
 			op.PlacementWaitSince = nil
 		}
 		s.Operation = &op
 		return true
 	})
+}
+
+// A cached replica can still report a refused drain after Kubernetes has refused the template patch.
+// A pass may change or clear a recorded pod refusal only while the live instance still reports the same request.
+func sameInPlaceRefusal(observed, current *types.InstanceStatus) bool {
+	var read *metav1.Condition
+	if observed != nil {
+		read = meta.FindStatusCondition(observed.Conditions, types.InPlacePodWriteRefused)
+	}
+	stored := meta.FindStatusCondition(current.Conditions, types.InPlacePodWriteRefused)
+	if read == nil && stored == nil {
+		return true
+	}
+	return observed != nil && Capture(observed).Matches(*current) && apiequality.Semantic.DeepEqual(read, stored)
+}
+
+// A new admission wait may belong to a different write than the one this instance last reported.
+func clearInPlacePodRefusal(s *types.InstanceStatus) {
+	if meta.FindStatusCondition(s.Conditions, types.InPlacePodWriteRefused) != nil {
+		s.Conditions = slices.Clone(s.Conditions)
+		meta.RemoveStatusCondition(&s.Conditions, types.InPlacePodWriteRefused)
+	}
 }
 
 // RecordDatedFailure stamps the row's LastFailure with the captured

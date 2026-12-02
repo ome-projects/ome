@@ -22,6 +22,8 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workloadcluster"
+	"sigs.k8s.io/ome/pkg/runtimeselector"
+	isvcadmission "sigs.k8s.io/ome/pkg/webhook/admission/isvc"
 )
 
 // The placement pass reads one source and ends at the first step that decides
@@ -553,42 +555,89 @@ func (p passOutcome) hardwarePending() bool {
 func TestPlacementPass(t *testing.T) {
 	for _, row := range placementPassRows {
 		t.Run(row.name, func(t *testing.T) {
-			s := testScheme(t)
-			workers := map[string]client.WithWatch{}
-			if row.workers != nil {
-				workers = row.workers(t, s)
-			}
-			connections := fakeClusters{m: map[string]workloadcluster.SelectivelyCachingClient{}}
-			for name, worker := range workers {
-				connections.m[name] = workloadcluster.NewNeverCachingClient(worker)
-			}
-			objects := append([]client.Object{}, row.objects...)
-			if row.source != nil {
-				objects = append(objects, row.source())
-			}
-			for _, cluster := range row.clusters {
-				objects = append(objects, cluster)
-			}
-			reconciler, control := newPlacer(s, connections, objects...)
-			if row.reader != nil {
-				reconciler.APIReader = row.reader(t, s)
-			}
-			if row.edit != nil {
-				row.edit(reconciler)
-			}
-
-			result, err := reconciler.reconcile(context.Background(), req())
-
-			if row.wantErr != "" {
-				require.Error(t, err)
-				assert.True(t, strings.Contains(err.Error(), row.wantErr), "error %q lacks %q", err, row.wantErr)
-			} else {
-				require.NoError(t, err)
-			}
-			assert.Equal(t, row.wantResult, result)
-			if row.check != nil {
-				row.check(t, passOutcome{reconciler: reconciler, control: control, workers: workers})
-			}
+			runPassRow(t, row)
 		})
 	}
+}
+
+// runPassRow runs one placement pass from the row's source and fleet and
+// checks the result and what the pass left behind.
+func runPassRow(t *testing.T, row passRow) {
+	t.Helper()
+	s := testScheme(t)
+	workers := map[string]client.WithWatch{}
+	if row.workers != nil {
+		workers = row.workers(t, s)
+	}
+	connections := fakeClusters{m: map[string]workloadcluster.SelectivelyCachingClient{}}
+	for name, worker := range workers {
+		connections.m[name] = workloadcluster.NewNeverCachingClient(worker)
+	}
+	objects := append([]client.Object{}, row.objects...)
+	if row.source != nil {
+		objects = append(objects, row.source())
+	}
+	for _, cluster := range row.clusters {
+		objects = append(objects, cluster)
+	}
+	reconciler, control := newPlacer(s, connections, objects...)
+	if row.reader != nil {
+		reconciler.APIReader = row.reader(t, s)
+	}
+	if row.edit != nil {
+		row.edit(reconciler)
+	}
+
+	result, err := reconciler.reconcile(context.Background(), req())
+
+	if row.wantErr != "" {
+		require.Error(t, err)
+		assert.True(t, strings.Contains(err.Error(), row.wantErr), "error %q lacks %q", err, row.wantErr)
+	} else {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, row.wantResult, result)
+	if row.check != nil {
+		row.check(t, passOutcome{reconciler: reconciler, control: control, workers: workers})
+	}
+}
+
+// A stored source can reach placement after bypassing admission. Its member
+// copy carries the queue on both declared components.
+func TestPlacementPass_MemberCopyLabelsTheEncoderWithTheQueue(t *testing.T) {
+	runPassRow(t, passRow{
+		source: func() *v1beta1.InferenceService {
+			isvc := srcISVC("metadata.name=a")
+			isvc.Annotations[LocalQueueAnnotation] = "serving-lq"
+			isvc.Spec.Encoder = &v1beta1.EncoderSpec{Runner: isvc.Spec.Engine.Runner.DeepCopy()}
+			isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+				Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.EncoderComponent},
+				BlueGreen:  &v1beta1.GroupBlueGreen{},
+			}}}
+			return isvc
+		},
+		clusters:   []*v1beta1.WorkloadCluster{readyWC("a", nil)},
+		workers:    emptyWorkers("a"),
+		wantResult: pollCadence,
+		check: func(t *testing.T, p passOutcome) {
+			got := p.source(t)
+			require.NotNil(t, got.Status.Placement)
+			assert.Equal(t, v1beta1.PlacementPhaseAdmitting, got.Status.Placement.Phase)
+			derived := &v1beta1.InferenceService{}
+			worker := p.workers["a"]
+			require.NoError(t, worker.Get(t.Context(), req().NamespacedName, derived))
+			validator := isvcadmission.InferenceServiceValidator{
+				Client: worker, Reader: worker, RuntimeSelector: runtimeselector.New(worker),
+			}
+			_, err := validator.ValidateCreate(t.Context(), derived)
+			require.NoError(t, err)
+			require.NotNil(t, derived.Spec.Encoder)
+			for name, labels := range map[string]map[string]string{
+				"engine":  derived.Spec.Engine.Labels,
+				"encoder": derived.Spec.Encoder.Labels,
+			} {
+				assert.Equalf(t, "serving-lq", labels[constants.KueueQueueLabelKey], "%s misses the queue label", name)
+			}
+		},
+	})
 }

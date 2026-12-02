@@ -89,6 +89,7 @@ const (
 // serving counts say; a start that lands exactly on the allowance is
 // admitted.
 func TestEvaluateUpdateGate_LockstepProjectsTheStartItAdmits(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	inPlace, recreate := workloadtypes.UpdateStrategyInPlaceIfPossible, workloadtypes.UpdateStrategyRecreatePod
 	eight := int32Ptr(8)
@@ -221,6 +222,7 @@ func TestEvaluateUpdateGate_LockstepProjectsTheStartItAdmits(t *testing.T) {
 // already exceeds the tolerance, so one patch is admitted; at 20 and at 25
 // two; at 50 four.
 func TestEvaluateUpdateGate_LockstepStopsAPassAtTheSidesAllowance(t *testing.T) {
+	t.Parallel()
 	eng := v1beta1.EngineComponent
 	eight := int32Ptr(8)
 	for _, tc := range []struct {

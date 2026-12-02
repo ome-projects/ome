@@ -37,10 +37,27 @@ func RecordUpdateFailureInRetryBlockAt(ctx context.Context, input ReconcileInput
 		disposition, heldAttempts = ApplyUpdateFailureToRetryBlock(b, input.UpdateRetryPolicy, now, reason, cause)
 		return disposition
 	})
-	if err == nil && heldAttempts > 0 && input.WarnRetryHeld != nil {
-		input.WarnRetryHeld(targetRev, heldAttempts, reason)
+	if err == nil {
+		input.RetryHoldCommitted(targetRev, heldAttempts, reason)
+		if heldAttempts > 0 && input.NewRetryHolds != nil {
+			input.NewRetryHolds[targetRev] = now
+		}
 	}
 	return err
+}
+
+// RetryHoldCommitted reports a new hold to later operations and to the operator.
+// The status writer returns the attempt count when it sets the hold and zero otherwise.
+func (in ReconcileInput) RetryHoldCommitted(revision string, attempts int32, reason string) {
+	if attempts == 0 {
+		return
+	}
+	if in.RetryHolds != nil {
+		in.RetryHolds[revision] = attempts
+	}
+	if in.WarnRetryHeld != nil {
+		in.WarnRetryHeld(revision, attempts, reason)
+	}
 }
 
 // ApplyUpdateFailureToRetryBlock applies one terminal failure wave to a

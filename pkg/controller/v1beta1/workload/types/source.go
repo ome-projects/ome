@@ -85,11 +85,9 @@ type WorkloadDesiredSpec struct {
 	// means "no pacing constraint" (treated as allowed).
 	Pacing *WorkloadPacing
 
-	// Paused, when true, stops the reconciler from starting a new Update,
-	// Create, or Migration operation and from starting a new step of one
-	// already in flight, which runs the step it is on to that step's
-	// boundary. The RestartPolicy keeps repairing existing Instances
-	// unless PauseFreeze is also set.
+	// Paused holds fresh updates outside the group's open prefill and decode batch.
+	// Work already in progress can finish its current step. Scale-down can release capacity.
+	// Existing Instances may be repaired at their running revision unless PauseFreeze is set.
 	Paused bool
 
 	// PauseFreeze deepens Paused onto the restart pass: no repair starts,
@@ -158,6 +156,10 @@ type WorkloadObservedState struct {
 	// from the ControllerRevisions. A revision absent here records no width
 	// and renders the desired one.
 	WorkerSizeByRevision map[string]int32
+
+	// TopologyKeyByRevision lists the key in each saved gang revision.
+	// An empty entry can come from an older revision that omitted the field.
+	TopologyKeyByRevision map[string]string
 
 	// rowIndex is where each row sits in InstanceStatuses, built by IndexRows
 	// at the start of a pass and shared by every copy of the state made after

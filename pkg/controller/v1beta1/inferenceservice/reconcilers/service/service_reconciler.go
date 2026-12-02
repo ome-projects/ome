@@ -29,18 +29,19 @@ type ServiceReconciler struct {
 	componentExt *v1beta1.ComponentExtensionSpec
 }
 
-// NewServiceReconciler creates a new ServiceReconciler instance
+// NewServiceReconciler builds the Service for a component.
 func NewServiceReconciler(client client.Client,
 	scheme *runtime.Scheme,
 	componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
 	podSpec *corev1.PodSpec,
 	Selector map[string]string,
+	podOnlyAnnotationPrefixes []string,
 ) *ServiceReconciler {
 	return &ServiceReconciler{
 		client:       client,
 		scheme:       scheme,
-		Service:      buildService(componentMeta, componentExt, podSpec, Selector),
+		Service:      buildService(componentMeta, componentExt, podSpec, Selector, podOnlyAnnotationPrefixes),
 		componentExt: componentExt,
 	}
 }
@@ -90,19 +91,14 @@ func buildServiceWithLoadBalancer(
 	return service
 }
 
-// buildService constructs a Service object from the given specifications.
-// It filters out pod-only annotations (e.g., Grafana scraping, GKE networking, container injection)
-// that should not be applied to Services. These annotations are defined in component specs
-// (like engineConfig.annotations) for pod-level configurations but have no effect on Services.
+// buildService omits OME's pod settings and configured pod-only annotations from the new Service.
 func buildService(componentMeta metav1.ObjectMeta,
 	componentExt *v1beta1.ComponentExtensionSpec,
 	podSpec *corev1.PodSpec,
 	selector map[string]string,
+	podOnlyAnnotationPrefixes []string,
 ) *corev1.Service {
-	// Create a copy to avoid mutating the original componentMeta, then filter pod-only annotations.
-	// The original componentMeta with all annotations is still used for Deployment/Pod creation.
 	serviceMeta := componentMeta.DeepCopy()
-	serviceMeta.Annotations = utils.FilterPodOnlyAnnotations(componentMeta.Annotations)
 
 	var appProtocols map[string]string
 	if componentExt != nil {
@@ -114,7 +110,10 @@ func buildService(componentMeta metav1.ObjectMeta,
 		selector = map[string]string{"app": constants.TruncateNameWithMaxLength(serviceMeta.Name, 63)}
 	}
 
-	return buildServiceWithLoadBalancer(*serviceMeta, serviceType, servicePorts, selector)
+	// Read the requested type and address before selecting the annotations to publish.
+	service := buildServiceWithLoadBalancer(*serviceMeta, serviceType, servicePorts, selector)
+	service.Annotations = utils.FilterPodOnlyAnnotations(componentMeta.Annotations, podOnlyAnnotationPrefixes)
+	return service
 }
 
 // buildServicePorts creates service ports configuration from pod spec

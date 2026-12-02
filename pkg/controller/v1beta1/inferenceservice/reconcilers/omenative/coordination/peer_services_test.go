@@ -12,6 +12,7 @@ import (
 )
 
 func TestRoutingSelectorForRunners(t *testing.T) {
+	t.Parallel()
 	single := []v1beta1.Runner{{Name: v1beta1.RunnerNameDefault, Size: 1}}
 	if got := RoutingSelectorForRunners(single); got != (RevisionRoutingSelector{}) {
 		t.Errorf("single default Runner: got %+v want the broad selector", got)
@@ -26,6 +27,7 @@ func TestRoutingSelectorForRunners(t *testing.T) {
 }
 
 func TestServingPortsFromRunners(t *testing.T) {
+	t.Parallel()
 	leaderPorts := []corev1.ContainerPort{{Name: "http", ContainerPort: 8000}}
 	workerPorts := []corev1.ContainerPort{{Name: "dist", ContainerPort: 5000}}
 	runners := []v1beta1.Runner{
@@ -59,6 +61,7 @@ func TestServingPortsFromRunners(t *testing.T) {
 // revision with no pods, selected by revision hash only, and a second call
 // leaves an existing (drifted) Service exactly as found.
 func TestCreatePerRevisionServicesIfAbsent_CreatesBothThenLeavesThem(t *testing.T) {
+	t.Parallel()
 	isvc := testISVC()
 	c := fakeClient()
 	routing := RevisionRoutingSelector{LeaderOnly: true, PodOrdinal: true}
@@ -108,6 +111,7 @@ func TestCreatePerRevisionServicesIfAbsent_CreatesBothThenLeavesThem(t *testing.
 // ensure path's degrade: no serving port means no routing Service, but the
 // headless Service is still created so peer DNS resolves.
 func TestCreatePerRevisionServicesIfAbsent_NoPortSkipsRoutingOnly(t *testing.T) {
+	t.Parallel()
 	isvc := testISVC()
 	c := fakeClient()
 	if err := CreatePerRevisionServicesIfAbsent(context.Background(), c, isvc, v1beta1.DecoderComponent, "dec1", RevisionRoutingSelector{}, nil, nil); err != nil {
@@ -125,6 +129,7 @@ func TestCreatePerRevisionServicesIfAbsent_NoPortSkipsRoutingOnly(t *testing.T) 
 // TestCreatePerRevisionServicesIfAbsent_NilInputs checks the no-op contract
 // for an empty hash and the error for a nil client.
 func TestCreatePerRevisionServicesIfAbsent_NilInputs(t *testing.T) {
+	t.Parallel()
 	if err := CreatePerRevisionServicesIfAbsent(context.Background(), fakeClient(), testISVC(), v1beta1.DecoderComponent, "", RevisionRoutingSelector{}, nil, nil); err != nil {
 		t.Errorf("empty hash must be a no-op, got %v", err)
 	}

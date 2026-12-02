@@ -9,6 +9,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -55,7 +57,9 @@ type inPlaceRoll struct {
 	targetRevision query.RevisionID
 	// markNotReady: the strategy takes a pod out of rotation before its
 	// images move and returns it once the kubelet runs the new images.
-	markNotReady bool
+	markNotReady       bool
+	refusedPod         string
+	drainWriteAccepted bool
 
 	// template is what the patch moves a pod onto (loadTemplate).
 	template podTemplateChanges
@@ -112,7 +116,10 @@ func newInPlaceRoll(deps workload.Deps, input workload.ReconcileInput, plan work
 //	serving; wait for the promote bar; promote.
 func inPlaceUpdate(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, inst workload.InstancePlan, target *appsv1.ControllerRevision, targetSpec *corev1.PodSpec, pods []*corev1.Pod) (bool, error) {
 	roll := newInPlaceRoll(deps, input, plan, inst, target, targetSpec, pods)
-	if len(pods) == 0 {
+	if err := roll.readPodsForRefusedWrite(ctx); err != nil {
+		return false, err
+	}
+	if len(roll.pods) == 0 {
 		return roll.recreateWhenNoPodStands(ctx)
 	}
 	return runInPlacePhases(ctx, []inPlacePhase{
@@ -130,6 +137,40 @@ func inPlaceUpdate(ctx context.Context, deps workload.Deps, input workload.Recon
 		roll.waitForPromoteBar,
 		roll.promote,
 	})
+}
+
+const (
+	drainPodWrite    = "RemoveFromService"
+	deletePodWrite   = "DeleteExtraPod"
+	templatePodWrite = "PatchPod"
+)
+
+func (r *inPlaceRoll) refusedWrite() string {
+	row := r.input.ObservedState.Instance(r.inst.Index)
+	if row == nil || !workload.OperationWaitingOn(row.Operation, workload.RejectionReasonAdmissionUnavailable) ||
+		row.Operation.Step != workload.UpdateStepInPlace || row.Operation.TargetRevision != r.target.Name {
+		return ""
+	}
+	if cond := meta.FindStatusCondition(row.Conditions, workload.InPlacePodWriteRefused); cond != nil && cond.Status == metav1.ConditionTrue {
+		return cond.Reason
+	}
+	return ""
+}
+
+// A saved wait can outlive the pod write it describes. Read this instance's pods
+// before deciding whether the refused deletion or serving-condition write still needs to run.
+func (r *inPlaceRoll) readPodsForRefusedWrite(ctx context.Context) error {
+	switch r.refusedWrite() {
+	case deletePodWrite, drainPodWrite:
+	default:
+		return nil
+	}
+	pods, err := query.LiveListPodsForInstance(ctx, r.deps.Reader(), r.input.Key.Namespace, r.input.Key.OwnerName, r.input.Key.Component, r.inst.Index)
+	if err != nil {
+		return fmt.Errorf("read pods for refused write on instance %d: %w", r.inst.Index, err)
+	}
+	r.pods = pods
+	return nil
 }
 
 // recreateWhenNoPodStands re-resolves the roll to recreate when the
@@ -182,7 +223,54 @@ func (r *inPlaceRoll) openAttempt(ctx context.Context) (bool, error) {
 			"OMENative %s in-place update to revision %s",
 			workload.InstanceKey(r.input.Key.Component, r.inst.Index), r.target.Name)
 	}
+	return r.removeExtraPod(ctx, entry.ActiveOrdinal)
+}
+
+// A failed surge can leave a second pod with a different readiness probe or environment.
+// A Ready pod or one with a serving condition follows the usual in-place update and drain policy.
+func (r *inPlaceRoll) removeExtraPod(ctx context.Context, activeOrdinal int32) (bool, error) {
+	other := podSetNamesOf(r.input, r.plan, r.inst)
+	other.ordinal = 1 - activeOrdinal
+	for _, pod := range r.pods {
+		if pod == nil || !other.holds(pod.Name) {
+			continue
+		}
+		if !podreadiness.IsPodReady(pod) && !podHasServingCondition(pod) {
+			return r.deleteExtraPod(ctx, pod)
+		}
+		if pod.DeletionTimestamp != nil {
+			return false, nil
+		}
+	}
 	return true, nil
+}
+
+func (r *inPlaceRoll) deleteExtraPod(ctx context.Context, pod *corev1.Pod) (bool, error) {
+	if pod.DeletionTimestamp != nil {
+		// The pod can start terminating before OME saves the end of its admission wait.
+		return false, r.finishExtraPodDeletion(ctx, pod)
+	}
+	opts := append(abandonedReplacementDeleteOptions(r.input, pod), client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion})
+	refused := func(p *corev1.Pod, err error) (bool, error) {
+		if handled, waitErr := r.waitForAdmission(ctx, p, err, deletePodWrite); handled {
+			return true, waitErr
+		}
+		return disposeRejectedRowWrite(ctx, r.deps, r.input, r.inst.Index, p.Name, err)
+	}
+	deleted, err := deletePodsOutsideRotation(ctx, r.deps, r.input, r.inst.Index, []*corev1.Pod{pod}, refused, opts...)
+	if deleted > 0 {
+		workload.RecordNormal(r.deps.Recorder, workload.EventTarget(r.input), workload.EventReasonExtraPodRemovalRequested,
+			"Wait for extra pod %s to finish terminating. OME will then update the serving pod to revision %s.", pod.Name, r.target.Name)
+		return false, r.finishExtraPodDeletion(ctx, pod)
+	}
+	return false, err
+}
+
+func (r *inPlaceRoll) finishExtraPodDeletion(ctx context.Context, pod *corev1.Pod) error {
+	if r.keepsPendingWrite(pod, deletePodWrite) {
+		return nil
+	}
+	return releaseAdmissionWait(ctx, r.input, r.inst.Index)
 }
 
 // oldCopyHold is the hold the pass reports for an Instance it left as it
@@ -334,15 +422,20 @@ func (r *inPlaceRoll) takePodsOutOfRotation(ctx context.Context) (bool, error) {
 	if !r.markNotReady {
 		return true, nil
 	}
+	r.refusedPod = r.podAwaitingAdmission()
 	for _, pod := range r.pods {
 		if !podreadiness.IsServing(pod) || r.onTarget(pod) {
 			continue
 		}
-		if err := podreadiness.MarkPodNotServing(ctx, r.deps.Client, r.deps.Reader(), pod, podreadiness.WriterUpdateInPlace, updateDrainKey(r.inst.Index, r.inst.Incarnation)); err != nil {
-			if handled, herr := r.waitForAdmission(ctx, pod, err); handled {
+		wrote, err := podreadiness.MarkPodNotServingWithChange(ctx, r.deps.Client, r.deps.Reader(), pod, podreadiness.WriterUpdateInPlace, updateDrainKey(r.inst.Index, r.inst.Incarnation))
+		if err != nil {
+			if handled, herr := r.waitForAdmission(ctx, pod, err, drainPodWrite); handled {
 				return false, herr
 			}
 			return false, fmt.Errorf("mark not serving (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, err)
+		}
+		if wrote && (r.refusedPod == "" || r.refusedPod == pod.Name) {
+			r.drainWriteAccepted = true
 		}
 	}
 	return true, nil
@@ -357,22 +450,102 @@ func (r *inPlaceRoll) waitForPodsToDrain(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	for _, pod := range r.pods {
-		if r.onTarget(pod) {
-			continue
-		}
-		serviceName := drainServiceForPod(r.input, r.plan, pod)
+		serviceName := r.routedServiceToDrain(pod)
 		if serviceName == "" {
 			continue
 		}
-		drained, err := drain.IsPodDrained(ctx, r.deps.Reader(), r.input.Key.Namespace, serviceName, pod)
+		drained, published, err := r.readPodDrain(ctx, serviceName, pod)
 		if err != nil {
-			return false, fmt.Errorf("check drain (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, err)
+			return false, err
 		}
 		if !drained {
-			return false, nil
+			return false, r.releaseCompletedAdmissionWait(ctx, published)
 		}
 	}
 	return true, nil
+}
+
+// Pods carrying the target revision label can keep serving while the others update.
+// Workers and pods without a revision label have no routed Service.
+func (r *inPlaceRoll) routedServiceToDrain(pod *corev1.Pod) string {
+	if r.onTarget(pod) {
+		return ""
+	}
+	return drainServiceForPod(r.input, r.plan, pod)
+}
+
+// Each pod needs a fresh endpoint list. An empty list also requires checking whether the Service exists.
+func (r *inPlaceRoll) readPodDrain(request context.Context, serviceName string, pod *corev1.Pod) (drained, published bool, readError error) {
+	drained, published, readError = drain.NewBatcher(r.deps.Reader(), r.input.Key.Namespace).PodDrainState(request, serviceName, pod)
+	if readError != nil {
+		return false, false, fmt.Errorf("check drain (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, readError)
+	}
+	return drained, published, nil
+}
+
+// While a pod drains, a saved wait may still refer to a write that needs admission.
+func (r *inPlaceRoll) releaseCompletedAdmissionWait(request context.Context, published bool) error {
+	if r.canReleaseAdmissionWait(published) {
+		return releaseAdmissionWait(request, r.input, r.inst.Index)
+	}
+	return nil
+}
+
+// A delete or drain request finishes before this check. A template write still has to run after the drain.
+func (r *inPlaceRoll) canReleaseAdmissionWait(published bool) bool {
+	switch r.refusedWrite() {
+	case deletePodWrite, drainPodWrite:
+		return true
+	case templatePodWrite:
+		return false
+	}
+	if r.admissionWaitHasNoPod() {
+		return false
+	}
+	// Once the named pod leaves, a published endpoint can account for the remaining wait on traffic.
+	return r.drainWriteAccepted || (published && r.refusedPod == "")
+}
+
+// A container exit can occupy the failure record while the update waits for admission.
+// Without the refused pod's name, another pod's drain cannot confirm that request.
+func (r *inPlaceRoll) admissionWaitHasNoPod() bool {
+	row := r.input.ObservedState.Instance(r.inst.Index)
+	return row != nil && workload.OperationWaitingOn(row.Operation, workload.RejectionReasonAdmissionUnavailable) &&
+		(row.LastFailure == nil || row.LastFailure.Reason != workload.RejectionReasonAdmissionUnavailable || row.LastFailure.PodName == "")
+}
+
+// Deleting an extra pod or starting a drain can succeed while a later write still needs admission.
+// When an older record omits the request, only work on its named pod can confirm progress.
+func (r *inPlaceRoll) keepsPendingWrite(pod *corev1.Pod, action string) bool {
+	row := r.input.ObservedState.Instance(r.inst.Index)
+	if row == nil || !workload.OperationWaitingOn(row.Operation, workload.RejectionReasonAdmissionUnavailable) || action == templatePodWrite {
+		return false
+	}
+	switch r.refusedWrite() {
+	case templatePodWrite:
+		return true
+	case drainPodWrite:
+		return action == deletePodWrite
+	case deletePodWrite:
+		return false
+	default:
+		return r.admissionWaitHasNoPod() || row.LastFailure.PodName != pod.Name
+	}
+}
+
+// podAwaitingAdmission names the pod whose refused write still matters to this update.
+func (r *inPlaceRoll) podAwaitingAdmission() string {
+	row := r.input.ObservedState.Instance(r.inst.Index)
+	if row == nil || !workload.OperationWaitingOn(row.Operation, workload.RejectionReasonAdmissionUnavailable) ||
+		row.LastFailure == nil || row.LastFailure.Reason != workload.RejectionReasonAdmissionUnavailable {
+		return ""
+	}
+	for _, pod := range r.pods {
+		if pod.Name == row.LastFailure.PodName && !r.onTarget(pod) {
+			return pod.Name
+		}
+	}
+	return ""
 }
 
 // readLivePods re-reads every pod of the Instance from the apiserver. The
@@ -434,7 +607,7 @@ func (r *inPlaceRoll) patchPod(ctx context.Context, pod *corev1.Pod) (issued, ne
 	imagePatches := imagePatchTargets(pod, r.targetSpec)
 	if r.markNotReady && len(imagePatches) > 0 && podreadiness.IsServing(pod) {
 		if merr := podreadiness.MarkPodNotServing(ctx, r.deps.Client, r.deps.Reader(), pod, podreadiness.WriterUpdateInPlace, updateDrainKey(r.inst.Index, r.inst.Incarnation)); merr != nil {
-			if handled, herr := r.waitForAdmission(ctx, pod, merr); handled {
+			if handled, herr := r.waitForAdmission(ctx, pod, merr, drainPodWrite); handled {
 				return false, false, herr
 			}
 			return false, false, fmt.Errorf("re-mark not serving (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, merr)
@@ -555,12 +728,20 @@ func (r *inPlaceRoll) onTarget(pod *corev1.Pod) bool {
 // to admission, that the row waits on it, in the apiserver's words, and
 // reports the write handled: the pass ends with no error for the ordinary
 // retry, as a refused create does. Any other refusal is left to the caller.
-func (r *inPlaceRoll) waitForAdmission(ctx context.Context, pod *corev1.Pod, err error) (bool, error) {
+func (r *inPlaceRoll) waitForAdmission(ctx context.Context, pod *corev1.Pod, err error, action string) (bool, error) {
 	rejection := evidence.ClassifyAPIError(err)
 	if rejection.Class != workload.APIRejectionAdmissionUnavailable {
 		return false, nil
 	}
-	if rerr := recordAdmissionWait(ctx, r.deps, r.input, r.plan, r.inst.Index, pod.Name, rejection); rerr != nil {
+	if r.keepsPendingWrite(pod, action) {
+		return true, nil
+	}
+	pending := metav1.Condition{
+		Type: workload.InPlacePodWriteRefused, Status: metav1.ConditionTrue, Reason: action,
+		Message:            fmt.Sprintf("Kubernetes could not send the request for pod %s to its admission webhook.", pod.Name),
+		LastTransitionTime: metav1.NewTime(r.input.Now()),
+	}
+	if rerr := recordAdmissionWait(ctx, r.deps, r.input, r.plan, r.inst.Index, pod.Name, rejection, &pending); rerr != nil {
 		return true, fmt.Errorf("record admission wait (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, rerr)
 	}
 	return true, nil
@@ -573,7 +754,7 @@ func (r *inPlaceRoll) waitForAdmission(ctx context.Context, pod *corev1.Pod, err
 // create is, so the corrected revision is admitted at once. Reports whether
 // the refusal was handled; any other error is left to the caller.
 func (r *inPlaceRoll) recordRefusedPatch(ctx context.Context, pod *corev1.Pod, err error) (bool, error) {
-	if handled, herr := r.waitForAdmission(ctx, pod, err); handled {
+	if handled, herr := r.waitForAdmission(ctx, pod, err, templatePodWrite); handled {
 		return true, herr
 	}
 	rejection := evidence.ClassifyAPIError(err)
@@ -830,7 +1011,8 @@ func patchInPlaceImageTransition(ctx context.Context, c client.Client, pod *core
 	if err != nil {
 		return fmt.Errorf("marshal in-place image transition for pod %s/%s: %w", pod.Namespace, pod.Name, err)
 	}
-	base := pod.DeepCopy()
+	base := pod
+	pod = pod.DeepCopy()
 	if pod.Annotations == nil {
 		pod.Annotations = map[string]string{}
 	}
@@ -861,7 +1043,7 @@ func removeInPlaceImageTransition(ctx context.Context, c client.Client, pod *cor
 	if err != nil {
 		return fmt.Errorf("marshal in-place image transition removal for pod %s/%s: %w", pod.Namespace, pod.Name, err)
 	}
-	if err := c.Patch(ctx, pod, client.RawPatch(types.StrategicMergePatchType, raw)); err != nil {
+	if err := c.Patch(ctx, pod.DeepCopy(), client.RawPatch(types.StrategicMergePatchType, raw)); err != nil {
 		return fmt.Errorf("remove in-place image transition from pod %s/%s: %w", pod.Namespace, pod.Name, err)
 	}
 	return nil
@@ -965,7 +1147,8 @@ func patchPodTemplate(ctx context.Context, c client.Client, pod *corev1.Pod, tem
 	if pod == nil || template.spec == nil {
 		return false, fmt.Errorf("patchPodTemplate: nil pod or target")
 	}
-	base := pod.DeepCopy()
+	base := pod
+	pod = pod.DeepCopy()
 	if !template.apply(pod) {
 		return false, nil
 	}

@@ -9,52 +9,100 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// normalizeTargets checks one observation request's targets against the
-// request's owner and TrafficMap, canonicalises every endpoint and returns the
-// targets sorted by cluster name. kind names the observer in error texts.
-// policyRule, when set, runs on each target after its identity is checked and
-// before its cluster name is.
+// targetChecker remembers cluster names for one observation request.
+type targetChecker struct {
+	kind       string
+	owner      types.UID
+	mapKey     types.NamespacedName
+	policyRule func(Target) error
+	seen       map[string]struct{}
+}
+
+// normalizeTargets returns a sorted copy with canonical endpoints once every target passes.
+// The callback sees the original targets in request order.
 func normalizeTargets(kind string, ownerUID types.UID, mapKey types.NamespacedName, targets []Target, policyRule func(Target) error) ([]Target, error) {
+	checker := targetChecker{
+		kind:       kind,
+		owner:      ownerUID,
+		mapKey:     mapKey,
+		policyRule: policyRule,
+		seen:       make(map[string]struct{}, len(targets)),
+	}
 	normalized := make([]Target, len(targets))
-	seen := make(map[string]struct{}, len(targets))
 	for i, target := range targets {
-		if target.OwnerUID == "" {
-			return nil, fmt.Errorf("%s target cluster %q has an empty owner UID", kind, target.Cluster)
-		}
-		if target.OwnerUID != ownerUID {
-			return nil, fmt.Errorf("%s target cluster %q has owner UID %q, want %q",
-				kind, target.Cluster, target.OwnerUID, ownerUID)
-		}
-		if target.Map.Namespace == "" || target.Map.Name == "" {
-			return nil, fmt.Errorf("%s target cluster %q has an empty TrafficMap identity", kind, target.Cluster)
-		}
-		if target.Map != mapKey {
-			return nil, fmt.Errorf("%s target cluster %q belongs to TrafficMap %q, want %q",
-				kind, target.Cluster, target.Map.String(), mapKey.String())
-		}
-		if policyRule != nil {
-			if err := policyRule(target); err != nil {
-				return nil, err
-			}
-		}
-		if target.Cluster == "" {
-			return nil, fmt.Errorf("%s target cluster is empty", kind)
-		}
-		if _, found := seen[target.Cluster]; found {
-			return nil, fmt.Errorf("%s target cluster %q is duplicated", kind, target.Cluster)
-		}
-		seen[target.Cluster] = struct{}{}
-		endpoint, err := CanonicalEndpoint(target.URL)
+		checked, err := checker.normalizeTarget(target)
 		if err != nil {
-			return nil, fmt.Errorf("%s target cluster %q: %w", kind, target.Cluster, err)
+			return nil, err
 		}
-		target.OwnerUID = ownerUID
-		target.Map = mapKey
-		target.URL = endpoint
-		normalized[i] = target
+		normalized[i] = checked
 	}
 	slices.SortFunc(normalized, func(a, b Target) int { return strings.Compare(a.Cluster, b.Cluster) })
 	return normalized, nil
+}
+
+// normalizeTarget returns the first error for this target.
+func (checker targetChecker) normalizeTarget(target Target) (Target, error) {
+	if err := checker.checkIdentity(target); err != nil {
+		return Target{}, err
+	}
+	if err := checker.runPolicyRule(target); err != nil {
+		return Target{}, err
+	}
+	if err := checker.recordClusterName(target.Cluster); err != nil {
+		return Target{}, err
+	}
+	return checker.withCanonicalEndpoint(target)
+}
+
+// checkIdentity requires the target and request to name the same owner and TrafficMap.
+func (checker targetChecker) checkIdentity(target Target) error {
+	if target.OwnerUID == "" {
+		return fmt.Errorf("%s target cluster %q has an empty owner UID", checker.kind, target.Cluster)
+	}
+	if target.OwnerUID != checker.owner {
+		return fmt.Errorf("%s target cluster %q has owner UID %q, want %q",
+			checker.kind, target.Cluster, target.OwnerUID, checker.owner)
+	}
+	if target.Map.Namespace == "" || target.Map.Name == "" {
+		return fmt.Errorf("%s target cluster %q has an empty TrafficMap identity", checker.kind, target.Cluster)
+	}
+	if target.Map != checker.mapKey {
+		return fmt.Errorf("%s target cluster %q belongs to TrafficMap %q, want %q",
+			checker.kind, target.Cluster, target.Map.String(), checker.mapKey.String())
+	}
+	return nil
+}
+
+// runPolicyRule accepts the target when the caller supplies no rule.
+func (checker targetChecker) runPolicyRule(target Target) error {
+	if checker.policyRule == nil {
+		return nil
+	}
+	return checker.policyRule(target)
+}
+
+// recordClusterName remembers each name so the request can detect a second target for that cluster.
+func (checker targetChecker) recordClusterName(cluster string) error {
+	if cluster == "" {
+		return fmt.Errorf("%s target cluster is empty", checker.kind)
+	}
+	if _, found := checker.seen[cluster]; found {
+		return fmt.Errorf("%s target cluster %q is duplicated", checker.kind, cluster)
+	}
+	checker.seen[cluster] = struct{}{}
+	return nil
+}
+
+// withCanonicalEndpoint keeps the caller's target intact when it sets the canonical address.
+func (checker targetChecker) withCanonicalEndpoint(target Target) (Target, error) {
+	endpoint, err := CanonicalEndpoint(target.URL)
+	if err != nil {
+		return Target{}, fmt.Errorf("%s target cluster %q: %w", checker.kind, target.Cluster, err)
+	}
+	target.OwnerUID = checker.owner
+	target.Map = checker.mapKey
+	target.URL = endpoint
+	return target, nil
 }
 
 // advanceDeadline returns the next deadline of a periodic observation: one

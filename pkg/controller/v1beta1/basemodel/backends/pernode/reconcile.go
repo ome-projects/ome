@@ -19,14 +19,20 @@ func ReconcileStatusFromConfigMaps(ctx context.Context, c client.Client, nodeRea
 	if err != nil {
 		return err
 	}
+	fillModelSpecFromReports(ctx, c, log, obj, reports, kind)
+	return writeModelStatusFromReports(ctx, c, nodeReader, log, obj, reports, isClusterScoped, kind)
+}
+
+// Each report can fill empty model fields even when another report's write fails.
+func fillModelSpecFromReports(ctx context.Context, c client.Client, log logr.Logger, obj client.Object, reports []nodeEntry, kind string) {
 	for _, report := range reports {
 		config := report.entry.Config
 		if config == nil {
 			continue
 		}
 		err := retrySpecUpdate(ctx, c, log, obj, config, func(ctx context.Context, c client.Client, current client.Object, config *shared.ModelConfig) error {
-			if current.GetUID() != obj.GetUID() {
-				return fmt.Errorf("%s identity changed during reconciliation", kind)
+			if err := checkModelIdentity(current, obj, kind); err != nil {
+				return err
 			}
 			spec, _, err := shared.ModelSpecAndStatus(current)
 			if err != nil {
@@ -38,13 +44,16 @@ func ReconcileStatusFromConfigMaps(ctx context.Context, c client.Client, nodeRea
 			log.Error(err, "Could not fill Model configuration", "kind", kind, "node", report.configMap.Name)
 		}
 	}
+}
+
+func writeModelStatusFromReports(ctx context.Context, c client.Client, nodeReader client.Reader, log logr.Logger, obj client.Object, reports []nodeEntry, isClusterScoped bool, kind string) error {
 	firstAttempt := true
+	var err error
 	return shared.RetryUpdate(ctx, c, log, obj, "status", func(ctx context.Context, c client.Client, current client.Object) error {
-		if current.GetUID() != obj.GetUID() {
-			return fmt.Errorf("%s identity changed during reconciliation", kind)
+		if err := checkModelIdentity(current, obj, kind); err != nil {
+			return err
 		}
-		// Share the initial read with metadata filling. A conflict invalidates
-		// those reports; retry against the freshly fetched Model and reports.
+		// After a conflict, the latest model can refer to a different request or the node reports can have changed.
 		if !firstAttempt {
 			reports, err = readAndCleanupModelReports(ctx, c, nodeReader, log, current, isClusterScoped)
 			if err != nil {
@@ -69,4 +78,11 @@ func ReconcileStatusFromConfigMaps(ctx context.Context, c client.Client, nodeRea
 		shared.StampObservedReconcile(current, status)
 		return c.Status().Update(ctx, current)
 	})
+}
+
+func checkModelIdentity(current, original client.Object, kind string) error {
+	if current.GetUID() != original.GetUID() {
+		return fmt.Errorf("%s identity changed during reconciliation", kind)
+	}
+	return nil
 }

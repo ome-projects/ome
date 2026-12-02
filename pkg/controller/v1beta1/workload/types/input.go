@@ -14,6 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// UpdateGate checks whether one instance may start on this pass.
+type UpdateGate func(index int32, fromRevision string, strategy UpdateStrategyType, inFlight InFlightStarts) (allowed bool, gate RolloutHoldGate, denyReason string)
+
 // ReconcileInput carries everything a workload reconcile needs as
 // plain data. Callers populate this struct from their source-of-truth
 // types; workload code reads it and never reaches back. The boundary
@@ -59,6 +62,10 @@ type ReconcileInput struct {
 	// MutateInstance.
 	ObservedState WorkloadObservedState
 
+	// ConfirmCleanupInstance checks a cached replica and its instance before
+	// cleanup removes pods. Adapters that cache the replica supply this check.
+	ConfirmCleanupInstance func(context.Context, *InstanceStatus) (bool, error)
+
 	// Owned is the pass's rows grouped by owner, built once by the
 	// decision layer and handed down so every pass reads the same
 	// answer. Read it through OwnedRows, never directly: a pass invoked
@@ -76,6 +83,14 @@ type ReconcileInput struct {
 	// workload code panics on a nil callback rather than silently
 	// dropping status updates.
 	MutateInstance func(ctx context.Context, idx int32, mutate func(*InstanceStatus) bool) error
+
+	// MutateInstanceWithCurrentRevision reads the instance and the component version together.
+	// An in-memory caller can supply the component version through ObservedState.
+	MutateInstanceWithCurrentRevision func(context.Context, int32, func(*InstanceStatus, string) bool) error
+
+	// UpdateStartPrecondition checks the other Instances when the update pass
+	// writes the start of an update that takes a serving Instance offline.
+	UpdateStartPrecondition func(InstanceMutationSnapshot) bool
 
 	// ApplyInstanceMutations applies a batch of InstanceMutations in ONE
 	// status write: one fresh read, every mutation applied to its slot,
@@ -177,6 +192,10 @@ type ReconcileInput struct {
 	// Nil-safe: unset means no event.
 	WarnRetryHeld func(targetRevision string, attempts int32, reason string)
 
+	// NewRetryHolds records when this restart pass put each revision on hold.
+	// A repair of that revision can share the hold's time when it opens afterward.
+	NewRetryHolds map[string]metav1.Time
+
 	// MutateMigration reads-modifies-writes the owner's persisted
 	// MigrationRecord for requestUUID (status.migrations). mutate
 	// receives the existing record and returns true when a real change
@@ -212,21 +231,24 @@ type ReconcileInput struct {
 	// waives its capacity checks for an in-place start therefore waives
 	// them only for a start that returns the same pod.
 	//
+	// index identifies the instance whose start the gate is deciding.
 	// fromRevision is the ControllerRevision the Instance runs now (its
 	// row's RunningRevision), so a gate that paces cohorts charges the
 	// start to the cohort the Instance actually leaves; empty when the row
 	// records none.
 	//
-	// allowed=false skips this Instance for this reconcile pass; the
-	// dispatcher emits a short requeue. inFlightSurge / inFlightUnavail
-	// are the dispatcher's within-pass counters so the gate can
-	// project against the post-this-pass shape. gate names which layer
-	// produced denyReason (RolloutHoldGateRatio / Sequential / Budget);
-	// callers surfacing denyReason as a RolloutHold read gate from here
-	// rather than parsing the message.
+	// A refusal makes this instance wait for another pass. The gate identifies the reason
+	// for that wait. The budget checks use inFlight to count each accepted start once.
+	//
+	// Creating new Instances on a rollout's target asks once with an empty
+	// running revision and zero starts. Only a group stop (Held) delays them.
 	//
 	// Nil is treated as always-allowed.
-	UpdateGate func(fromRevision string, strategy UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (allowed bool, gate RolloutHoldGate, denyReason string)
+	UpdateGate UpdateGate
+
+	// RecoverySurgeCapacity checks space for a replacement that can skip the group's rollout order.
+	// The group can limit extra pods, and a placement move can reserve all of them.
+	RecoverySurgeCapacity func() (allowed bool, reason string)
 
 	// PlanGate, when non-nil, is asked before every fresh Update start, the
 	// starts that skip UpdateGate included: it is the adapter's precondition
@@ -235,6 +257,10 @@ type ReconcileInput struct {
 	// it names, ahead of the budget and the capacity gates. Nil is treated
 	// as always-allowed.
 	PlanGate func() (allowed bool, gate RolloutHoldGate, denyReason string)
+
+	// PauseGate checks each fresh update start while paused. A true answer lets the
+	// start reach the ordinary admission checks. A missing gate holds every fresh start.
+	PauseGate func() (finishesOpenBatch bool)
 
 	// DrainGate, when non-nil, is asked by a surge update right before pods
 	// of its Instance leave rotation: its source once the replacement
@@ -263,6 +289,25 @@ type ReconcileInput struct {
 	// Fresh update surge is held by UpdateGate; ordinary floor creation is free.
 	PauseNewSurge bool
 
+	// RequireRoutedEndpoint is true when the parent publishes a routing Service
+	// for this component. Its pods can serve once it lists their endpoints.
+	// It sits beside the other flags so the input keeps its measured cost.
+	RequireRoutedEndpoint bool
+
+	// Teardown marks this reconcile as owner-deletion teardown. When
+	// set, the dispatcher treats the planned index set as empty — every
+	// observed Instance is a scale-down extra and runs the scale-down batch
+	// pipeline (drain gate, graceful delete, stuck-Terminating
+	// force-delete escalation, audit) — and runs NOTHING else: no
+	// Paused gate, no Restart / Migrate / Update / Create. The caller
+	// owns completion detection (live component pod list) and all
+	// finalizer decisions.
+	Teardown bool
+
+	// SurgeReplacementRouted checks that the replacement can receive requests
+	// before a rollout that drains other instances releases this outage slot.
+	SurgeReplacementRouted func(context.Context, []*corev1.Pod) (bool, error)
+
 	// RecordRolloutHold, when non-nil, is called at most once per Update
 	// pass with the pass's verdict: non-nil when a fresh start was denied
 	// — by the per-Component budget or UpdateGate at admission, or by the
@@ -277,7 +322,8 @@ type ReconcileInput struct {
 	// status writer reads the same-target RetryBlock/Held state from
 	// persisted status and otherwise keeps the hold it last persisted,
 	// unless that pass removed an Instance: the write that removes a row
-	// carries no hold the pass did not observe.
+	// carries no hold the pass did not observe. A later Create pass reports
+	// the group stop again with the indices of the new Instances it held.
 	RecordRolloutHold func(hold *RolloutHold)
 
 	// MutateRetryBlock reads-modifies-writes the owner's persisted
@@ -287,6 +333,10 @@ type ReconcileInput struct {
 	// WRITES only; the update-trigger gate still honors blocks present
 	// in ObservedState.RetryBlocks.
 	MutateRetryBlock func(ctx context.Context, targetRevision string, mutate func(*RetryBlock) RetryBlockDisposition) error
+
+	// RetryHolds records the attempt count for each revision put on hold
+	// during this pass. Later pod creates check the revision they will run.
+	RetryHolds map[string]int32
 
 	// UpdateRetryPolicy is the operator's retry ladder
 	// (lifecycle.updateRetry). It bounds automatic same-target update
@@ -430,19 +480,22 @@ type ReconcileInput struct {
 	// overlays ComponentPlan.MigrationMode, so adapters leave it zero.
 	Disposition DispositionDeps
 
-	// Teardown marks this reconcile as owner-deletion teardown. When
-	// set, the dispatcher treats the planned index set as empty — every
-	// observed Instance is a scale-down extra and runs the scale-down batch
-	// pipeline (drain gate, graceful delete, stuck-Terminating
-	// force-delete escalation, audit) — and runs NOTHING else: no
-	// Paused gate, no Restart / Migrate / Update / Create. The caller
-	// owns completion detection (live component pod list) and all
-	// finalizer decisions.
-	Teardown bool
-
 	// Clock mirrors Deps.Clock for helpers that receive only the input.
 	// See Deps.Now for the rule.
 	Clock clock.Clock
+}
+
+// InFlightStarts identifies the instances whose starts this pass has charged to each budget.
+// A rebuild that skips the unavailability check remains visible through its row.
+// A surge still uses a slot for its extra pods.
+type InFlightStarts struct {
+	// Surge is the surge starts this pass charged to the gate.
+	Surge int32
+	// Unavailable is the drain-first starts this pass charged to the gate.
+	Unavailable int32
+	// Instances are the Instances the two counters stand for, in the order
+	// the pass charged them.
+	Instances []int32
 }
 
 // ErrStatusOwnerGone reports that the object owning a requested atomic status

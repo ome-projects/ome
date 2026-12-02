@@ -45,7 +45,7 @@ func TestModuleProvider(t *testing.T) {
 		{
 			name: "valid configuration",
 			setupViper: func() *viper.Viper {
-				v := viper.New()
+				v := servingTransferSettings()
 				v.Set("fine_tuned_weight_info_file_path", "/test/path/weights.json")
 				v.Set("unzipped_fine_tuned_weight_directory", "/test/path/unzipped")
 				v.Set("zipped_fine_tuned_weight_directory", "/test/path/zipped")
@@ -101,7 +101,7 @@ func TestModuleProvider(t *testing.T) {
 
 func TestModuleIntegration(t *testing.T) {
 	// Setup viper with valid configuration
-	v := viper.New()
+	v := servingTransferSettings()
 	v.Set("fine_tuned_weight_info_file_path", "/test/path/weights.json")
 	v.Set("unzipped_fine_tuned_weight_directory", "/test/path/unzipped")
 	v.Set("zipped_fine_tuned_weight_directory", "/test/path/zipped")
@@ -152,10 +152,10 @@ func TestModuleErrorHandling(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, config)
 
-	// The sidecar will be created, but validation would fail if used
 	sidecar, err := NewServingSidecar(config)
-	assert.NoError(t, err)
-	assert.NotNil(t, sidecar)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "serving_agent.download_chunk_size_mb")
+	assert.Nil(t, sidecar)
 }
 
 // buildThroughModule builds the sidecar the way the agent binary does: the
@@ -173,7 +173,7 @@ func buildThroughModule(t *testing.T, v *viper.Viper) error {
 }
 
 func completeSettings() *viper.Viper {
-	v := viper.New()
+	v := servingTransferSettings()
 	v.Set("fine_tuned_weight_info_file_path", "/mnt/ft-model-info.json")
 	v.Set("unzipped_fine_tuned_weight_directory", "/mnt/unzipped-ft-models")
 	v.Set("zipped_fine_tuned_weight_directory", "/mnt/zipped-ft-models")

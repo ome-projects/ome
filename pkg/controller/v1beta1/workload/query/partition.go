@@ -68,7 +68,7 @@ func PartitionHeldIndices(partition *int32, observed []*workload.InstanceStatus,
 		if workload.Owner(s) == workload.OwnerUpdate || workload.UpdateContinuation(s) {
 			continue
 		}
-		if s.Operation != nil && s.Operation.Type == workload.InstanceOperationMigrate && s.Phase != workload.InstancePhaseMigrating {
+		if workload.ReplacementRow(s) {
 			continue
 		}
 		candidates = append(candidates, s.Index)

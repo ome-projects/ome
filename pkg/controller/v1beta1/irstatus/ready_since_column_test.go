@@ -106,6 +106,137 @@ func TestReadySinceColumnsCarryTheTimesExactlyOrNotAtAll(t *testing.T) {
 	}
 }
 
+// readySinceColumnRefusals holds every column shape the readySince validator
+// refuses: which columns are present, the index text, the offsets, and the
+// error each shape reports. Rows with two faults state which check runs first.
+var readySinceColumnRefusals = []struct {
+	name       string
+	base       bool
+	hasIndexes bool
+	indexes    string
+	offsets    []int32
+	wantReason ErrorReason
+	wantText   string
+}{
+	{name: "only the base column", base: true, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "only the index column", hasIndexes: true, indexes: "2", wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "only the offset column", offsets: []int32{0}, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "only an empty offset column", offsets: []int32{}, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "base and indexes without offsets", base: true, hasIndexes: true, indexes: "2", wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "base and offsets without indexes", base: true, offsets: []int32{0}, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "indexes and offsets without base", hasIndexes: true, indexes: "2", offsets: []int32{0}, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "blank index text", base: true, hasIndexes: true, offsets: []int32{0}, wantReason: ErrorReasonRangeSyntax, wantText: "instance index set syntax is invalid"},
+	{name: "descending range in the index text", base: true, hasIndexes: true, indexes: "9-0", offsets: []int32{0}, wantReason: ErrorReasonRangeOrder, wantText: "instance index set order is invalid"},
+	{name: "overflowing number in the index text", base: true, hasIndexes: true, indexes: "99999999999999999999", offsets: []int32{0}, wantReason: ErrorReasonRangeOverflow, wantText: "instance index set exceeds the supported index domain"},
+	{name: "missing base with blank index text", hasIndexes: true, offsets: []int32{0}, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "indexes past the member count", base: true, hasIndexes: true, indexes: "0-10", offsets: []int32{0}, wantReason: ErrorReasonCardinalityLimit, wantText: "instance status cardinality limit is invalid"},
+	{name: "adjacent indexes that are not canonical", base: true, hasIndexes: true, indexes: "2,3", offsets: []int32{0, 1}, wantReason: ErrorReasonCanonicalOrder, wantText: "instance status column order is not canonical"},
+	{name: "indexes outside the members", base: true, hasIndexes: true, indexes: "12", offsets: []int32{0}, wantReason: ErrorReasonCoverage, wantText: "instance status column coverage is invalid"},
+	{name: "explicitly empty offsets", base: true, hasIndexes: true, indexes: "2", offsets: []int32{}, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "fewer offsets than named Instances", base: true, hasIndexes: true, indexes: "2,7", offsets: []int32{0}, wantReason: ErrorReasonCoverage, wantText: "instance status column coverage is invalid"},
+	{name: "more offsets than named Instances", base: true, hasIndexes: true, indexes: "2", offsets: []int32{0, 5}, wantReason: ErrorReasonCoverage, wantText: "instance status column coverage is invalid"},
+	{name: "negative offset", base: true, hasIndexes: true, indexes: "2,7", offsets: []int32{0, -1}, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+	{name: "no zero offset", base: true, hasIndexes: true, indexes: "2", offsets: []int32{11}, wantReason: ErrorReasonCanonicalOrder, wantText: "instance status column order is not canonical"},
+	{name: "invalid index text is checked before empty offsets", base: true, hasIndexes: true, offsets: []int32{}, wantReason: ErrorReasonRangeSyntax, wantText: "instance index set syntax is invalid"},
+	{name: "the offset count is checked before negative values", base: true, hasIndexes: true, indexes: "2,7", offsets: []int32{0, -1, 5}, wantReason: ErrorReasonCoverage, wantText: "instance status column coverage is invalid"},
+	{name: "negative offsets are checked before a missing zero", base: true, hasIndexes: true, indexes: "2,7", offsets: []int32{3, -1}, wantReason: ErrorReasonValueDomain, wantText: "instance status value is outside its supported domain"},
+}
+
+// TestValidateReadySinceColumnsRefusesInvalidColumns locks every refusal of
+// the readySince validator: the error reason and the exact error text.
+func TestValidateReadySinceColumnsRefusesInvalidColumns(t *testing.T) {
+	t.Parallel()
+	for _, test := range readySinceColumnRefusals {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			plan, err := validateReadySinceColumns(readySinceColumnsForTest(test.base, test.hasIndexes, test.indexes, test.offsets), readySinceMembersForTest(t))
+			if err == nil {
+				t.Fatalf("validateReadySinceColumns() = %+v, want error %q", plan, test.wantReason)
+			}
+			if plan != nil {
+				t.Fatalf("validateReadySinceColumns() returned a plan with error %v", err)
+			}
+			assertCodecReason(t, err, test.wantReason)
+			if err.Error() != test.wantText {
+				t.Fatalf("validateReadySinceColumns() error = %q, want %q", err.Error(), test.wantText)
+			}
+		})
+	}
+}
+
+// readySinceColumnAcceptances holds the valid shapes: no column at all, one
+// timed Instance, several timed Instances, and the zero offset past the
+// first position, each with the plan it returns.
+var readySinceColumnAcceptances = []struct {
+	name        string
+	base        bool
+	hasIndexes  bool
+	indexes     string
+	offsets     []int32
+	wantNil     bool
+	wantIndexes string
+	wantOffsets []int32
+}{
+	{name: "no column at all", wantNil: true},
+	{name: "one timed Instance", base: true, hasIndexes: true, indexes: "2", offsets: []int32{0}, wantIndexes: "2", wantOffsets: []int32{0}},
+	{name: "several timed Instances", base: true, hasIndexes: true, indexes: "2,7,9", offsets: []int32{0, 11, 3600}, wantIndexes: "2,7,9", wantOffsets: []int32{0, 11, 3600}},
+	{name: "zero offset past the first position", base: true, hasIndexes: true, indexes: "2,7", offsets: []int32{5, 0}, wantIndexes: "2,7", wantOffsets: []int32{5, 0}},
+}
+
+// TestValidateReadySinceColumnsAcceptsValidColumns locks the valid column
+// shapes: an absent set returns no plan, and a present set returns the
+// parsed index set, the offsets and the base.
+func TestValidateReadySinceColumnsAcceptsValidColumns(t *testing.T) {
+	t.Parallel()
+	for _, test := range readySinceColumnAcceptances {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			plan, err := validateReadySinceColumns(readySinceColumnsForTest(test.base, test.hasIndexes, test.indexes, test.offsets), readySinceMembersForTest(t))
+			if err != nil {
+				t.Fatalf("validateReadySinceColumns() error = %v", err)
+			}
+			if test.wantNil {
+				if plan != nil {
+					t.Fatalf("validateReadySinceColumns() = %+v, want no plan", plan)
+				}
+				return
+			}
+			if plan == nil {
+				t.Fatal("validateReadySinceColumns() returned no plan")
+			}
+			if plan.indexes.String() != test.wantIndexes || !equalInt32s(plan.offsets, test.wantOffsets) || !plan.base.Equal(&fixtureTime) {
+				t.Fatalf("validateReadySinceColumns() = (%s, %v, %v), want (%s, %v, %v)",
+					plan.indexes.String(), plan.offsets, plan.base, test.wantIndexes, test.wantOffsets, fixtureTime)
+			}
+		})
+	}
+}
+
+// readySinceMembersForTest parses the ten members every row validates against.
+func readySinceMembersForTest(t *testing.T) indexSet {
+	t.Helper()
+	members, err := parseIndexSet("0-9", 64)
+	if err != nil {
+		t.Fatalf("parseIndexSet() error = %v", err)
+	}
+	return members
+}
+
+// readySinceColumnsForTest builds the three columns one row validates: a nil
+// offset slice leaves the column absent, an empty one writes it empty.
+func readySinceColumnsForTest(base, hasIndexes bool, indexes string, offsets []int32) *v1beta1.InstanceStatusColumns {
+	columns := &v1beta1.InstanceStatusColumns{}
+	if base {
+		at := fixtureTime
+		columns.ReadySinceBase = &at
+	}
+	if hasIndexes {
+		columns.ReadySinceIndexes = &indexes
+	}
+	columns.ReadySinceOffsets = offsets
+	return columns
+}
+
 func equalInt32s(a, b []int32) bool {
 	if len(a) != len(b) {
 		return false

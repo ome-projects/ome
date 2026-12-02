@@ -157,43 +157,46 @@ func normalize(cluster v1beta1.WorkloadCluster, demand Demand, reports []v1beta1
 	}
 	reading := clusterReading{clusterUID: cluster.UID, rows: clusterRows(reports, cluster.Name), now: now, maxAge: maxAge}
 	sample := Sample{ClusterUID: cluster.UID, DemandFingerprint: demand.Fingerprint, Weight: math.MaxInt64}
-	var first *v1beta1.AcceleratorClusterCapacityStatus
 	for _, key := range sortedKeys(pools) {
-		pool := pools[key]
-		required, exact := wholeUnits(pool.Quantity)
-		if !exact || required <= 0 {
-			return Sample{}, fmt.Errorf("combined demand for %s/%s exceeds whole int64 units", key.resource, key.flavor)
-		}
-		row, err := reading.verifiedRow(key, pool)
-		if err != nil {
+		if err := reading.addPoolCapacity(&sample, key, pools[key], units); err != nil {
 			return Sample{}, err
 		}
-		available, exact := wholeUnits(row.Allocatable)
-		if !exact || available < 0 || available > math.MaxInt64/units {
-			return Sample{}, fmt.Errorf("allocatable for %s/%s must be nonnegative whole units within int64", key.resource, key.flavor)
-		}
-		available *= units
-		if first != nil && !sameReport(first, row) {
-			return Sample{}, fmt.Errorf("required pools belong to different source reports or attribution mappings")
-		}
-		if first == nil {
-			first = row
-		}
-		sample.Weight = min(sample.Weight, available/required)
-		sample.Pools = append(sample.Pools, Evidence{
-			ResourceName: key.resource, ResourceFlavor: key.flavor, Demand: required, Allocatable: available,
-			ObservedAt: *row.ObservedAt, ReportUID: row.ReportUID, ReportResourceVersion: row.ReportResourceVersion,
-			Attribution: *row.Attribution.DeepCopy(),
-		})
 	}
 	return sample, nil
 }
 
-// sameReport reports whether two rows come from the same report, at the same
-// version and under the same attribution mapping.
-func sameReport(a, b *v1beta1.AcceleratorClusterCapacityStatus) bool {
-	return a.ReportUID == b.ReportUID && a.ReportResourceVersion == b.ReportResourceVersion &&
-		a.Attribution.FlavorSetHash == b.Attribution.FlavorSetHash
+// addPoolCapacity records one verified pool and limits the sample's weight
+// to the number of primary replicas that pool can supply.
+func (r clusterReading) addPoolCapacity(sample *Sample, key pair, pool Pool, primaryUnits int64) error {
+	required, exact := wholeUnits(pool.Quantity)
+	if !exact || required <= 0 {
+		return fmt.Errorf("combined demand for %s/%s exceeds whole int64 units", key.resource, key.flavor)
+	}
+	row, err := r.verifiedRow(key, pool)
+	if err != nil {
+		return err
+	}
+	available, exact := wholeUnits(row.Allocatable)
+	if !exact || available > math.MaxInt64/primaryUnits {
+		return fmt.Errorf("allocatable for %s/%s must be nonnegative whole units within int64", key.resource, key.flavor)
+	}
+	available *= primaryUnits
+	if len(sample.Pools) > 0 && !sample.Pools[0].fromReport(row) {
+		return fmt.Errorf("required pools belong to different source reports or attribution mappings")
+	}
+	sample.Weight = min(sample.Weight, available/required)
+	sample.Pools = append(sample.Pools, Evidence{
+		ResourceName: key.resource, ResourceFlavor: key.flavor, Demand: required, Allocatable: available,
+		ObservedAt: *row.ObservedAt, ReportUID: row.ReportUID, ReportResourceVersion: row.ReportResourceVersion,
+		Attribution: *row.Attribution.DeepCopy(),
+	})
+	return nil
+}
+
+// fromReport requires the same source identity, version and flavor mapping across pools.
+func (first *Evidence) fromReport(row *v1beta1.AcceleratorClusterCapacityStatus) bool {
+	return first.ReportUID == row.ReportUID && first.ReportResourceVersion == row.ReportResourceVersion &&
+		first.Attribution.FlavorSetHash == row.Attribution.FlavorSetHash
 }
 
 // combinePools sums the demand of pools that share a resource and flavor.
@@ -262,21 +265,34 @@ func (r clusterReading) verifiedRow(key pair, pool Pool) (*v1beta1.AcceleratorCl
 	if len(rows) > 1 {
 		return nil, fmt.Errorf("duplicate report for %s/%s", key.resource, key.flavor)
 	}
-	var row *v1beta1.AcceleratorClusterCapacityStatus
-	if len(rows) == 1 {
-		row = rows[0]
-	}
-	if row == nil || row.ClusterUID != r.clusterUID || !row.ReportAvailable || row.ReportUID == "" || row.ReportResourceVersion == "" {
+	if len(rows) == 0 || !r.hasAvailableReport(rows[0]) {
 		return nil, fmt.Errorf("identified available report is missing for %s/%s", key.resource, key.flavor)
 	}
-	if row.ObservedAt == nil || row.ObservedAt.After(r.now) || r.now.Sub(row.ObservedAt.Time) >= r.maxAge {
+	row := rows[0]
+	if !r.freshObservation(row.ObservedAt) {
 		return nil, fmt.Errorf("report for %s/%s is missing a fresh observation time", key.resource, key.flavor)
 	}
-	mapping := row.Attribution
-	if mapping == nil || !mapping.Complete || mapping.FlavorUID != pool.FlavorUID || mapping.FlavorSetHash != pool.FlavorSetHash || !maps.Equal(mapping.NodeLabels, pool.NodeLabels) {
+	if !pool.matchesAttribution(row.Attribution) {
 		return nil, fmt.Errorf("report mapping is unverified or incompatible for %s/%s", key.resource, key.flavor)
 	}
 	return row, nil
+}
+
+// hasAvailableReport requires this registration's available row to name its source report and version.
+func (r clusterReading) hasAvailableReport(row *v1beta1.AcceleratorClusterCapacityStatus) bool {
+	return row != nil && row.ClusterUID == r.clusterUID && row.ReportAvailable &&
+		row.ReportUID != "" && row.ReportResourceVersion != ""
+}
+
+// freshObservation accepts a report from its observation time until its age reaches the configured limit.
+func (r clusterReading) freshObservation(observedAt *metav1.Time) bool {
+	return observedAt != nil && !observedAt.After(r.now) && r.now.Sub(observedAt.Time) < r.maxAge
+}
+
+// matchesAttribution requires a complete report mapping with the pool's flavor identity, fingerprint and labels.
+func (pool Pool) matchesAttribution(mapping *v1beta1.AcceleratorCapacityAttribution) bool {
+	return mapping != nil && mapping.Complete && mapping.FlavorUID == pool.FlavorUID &&
+		mapping.FlavorSetHash == pool.FlavorSetHash && maps.Equal(mapping.NodeLabels, pool.NodeLabels)
 }
 
 // wholeUnits accepts every exact Quantity representation, including decimal

@@ -108,7 +108,7 @@ func (w *canaryWorld) pass() canaryTransition {
 	groups := rollout.CanaryGroups(w.isvc, w.policies)
 	if run.Opened {
 		for _, g := range groups {
-			if err := BindRun(w.ctx, w.c, w.isvc, g, RunOpen{Adopted: run.Adopted, Closed: run.Closed}); err != nil {
+			if err := BindRun(w.ctx, w.c, w.isvc, g, RunOpen{Adopted: run.AdoptedGroup(g), Closed: run.Closed}); err != nil {
 				t.Fatalf("bind: %v", err)
 			}
 		}

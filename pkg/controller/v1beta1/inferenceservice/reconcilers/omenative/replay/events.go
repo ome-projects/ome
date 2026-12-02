@@ -4,20 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/replay/podimage"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/replay/runner"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/rollout"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // eventApplier turns one timeline event into the cluster, spec or replica
@@ -71,8 +79,7 @@ var producedEvents = map[string]string{
 	"ir.staged":              "the replica rests at its staged shape on its own; stage the partition and ir.straggling, and the current revision stays behind the update revision by the engine's rule",
 	"timer.pauseElapsed":     "a timed soak is not modelled",
 	"timer.drainElapsed":     "a drain window is not modelled",
-	"pod.canaryRestarted":    "the restart reading is not modelled",
-	"pod.canaryDeleted":      "a canary pod on its way out is not modelled",
+	"pod.canaryDeleted":      "stage member.capacityLost on the new revision with a grace period to observe the deleting pod",
 	"pod.replacementReady":   "the released floor's replacement is not modelled",
 	"verb.pause":             "the pause is staged as spec.pause",
 	"verb.unpause":           "the unpause is staged as spec.unpause",
@@ -105,10 +112,16 @@ var staleReadEvents = map[string]struct{}{
 
 func init() {
 	eventAppliers = map[string]eventApplier{
+		podimage.Event:             applyPodImage,
+		podScheduledEvent:          applyPodScheduled,
+		containersReadyEvent:       applyPodReadiness,
+		podReadyEvent:              applyPodReadiness,
 		"ctrl.resync":              applyResync,
 		"ctrl.crash":               applyCtrlCrash,
 		"pass.resync":              applyResync,
 		"spec.revision":            applyTargetChange,
+		PairingProtocolEdit:        applyPairingProtocol,
+		TemplateAnnotations:        applyTemplateAnnotations,
 		"member.targetChanged":     applyTargetChange,
 		"replica.targetBumped":     applyTargetChangeOrRuntimeEdit,
 		"runtime.drifted":          applyRuntimeDrift,
@@ -118,7 +131,12 @@ func init() {
 		"ir.converged":             applyConverged,
 		"ir.straggling":            applyStraggling,
 		"ir.stale":                 applyStale,
+		RecreateStarted:            applyRecreateStarted,
+		RolloutConsult:             applyRolloutConsult,
 		"member.surgePodCreated":   applySurgePod,
+		moveCopyCreated:            applyMoveCopyCreated,
+		SurgeRetryStarted:          applySurgeRetryStarted,
+		SurgeSourceDraining:        applySurgeSourceDraining,
 		"member.readyOnTarget":     applyReadyOnTarget,
 		"member.oldPodsGone":       applyOldPodsGone,
 		"member.converged":         applyPromote,
@@ -134,7 +152,8 @@ func init() {
 		"capacity.reached":         applyCapacityReached,
 		"capacity.dropped":         applyCapacityDropped,
 		"pod.stableGone":           applyStablePodGone,
-		"pod.canaryCrashed":        applyCanaryCrash,
+		"pod.canaryCrashed":        applyRunnerRestart,
+		"pod.canaryRestarted":      applyRunnerRestart,
 		"analysis.sample":          applyAnalysisSample,
 		"record.legacy":            applyRecordLegacy,
 		"pod.rejectedGone":         applyRejectedGone,
@@ -157,6 +176,7 @@ func init() {
 		"policy.unresolved":        applyPolicyRemoved,
 		"policy.resolved":          applyPolicyResolved,
 		"spec.replicas":            applyReplicas,
+		ReplicaScale:               applyReplicaScale,
 		"spec.partition":           applyPartition,
 		"ctrl.staleRead":           applyStaleRead,
 		"pass.staleRecord":         applyStaleRead,
@@ -172,20 +192,29 @@ func init() {
 		RecordSetBack:              applyRecordSetBack,
 		StrategyEdit:               applyStrategyEdit,
 		RestartPolicyEdit:          applyRestartPolicyEdit,
+		StablePodBack:              applyStablePodBack,
+		RevisionWithAnnotations:    applyRevisionWithAnnotations,
 	}
 }
 
 // eventArgKeys is the argument each event reads. An event absent from the
 // map takes no arguments.
 var eventArgKeys = map[string][]string{
+	podimage.Event:             {"component", "index", "ordinal", "image", "uid"},
+	podScheduledEvent:          {"component", "index", "runner", "ordinal", "containerWaiting"},
+	containersReadyEvent:       {"component", "index", "ordinal"},
+	podReadyEvent:              {"component", "index", "ordinal"},
 	ClockAdvance:               {"duration"},
 	PeerServicesCreated:        {"component"},
 	RecordSetBack:              {"component"},
 	StrategyEdit:               {"component", "strategy"},
 	RestartPolicyEdit:          {"component", "policy"},
-	"spec.revision":            {"component", "image", "protocol"},
+	StablePodBack:              {"component", "index"},
+	"spec.revision":            {"component", "image", "protocol", "annotations", "env"},
+	PairingProtocolEdit:        {"protocol", "annotations"},
+	TemplateAnnotations:        {"annotations", "readinessProbes", "groups"},
 	"member.targetChanged":     {"component", "image", "protocol"},
-	"replica.targetBumped":     {"component", "image", "protocol"},
+	"replica.targetBumped":     {"component", "image", "protocol", "env", "args"},
 	"runtime.drifted":          {"component", "image"},
 	"runtime.synced":           {"value"},
 	"runtime.editRefused":      {"component", "image", "reason"},
@@ -193,23 +222,29 @@ var eventArgKeys = map[string][]string{
 	"ir.converged":             {"component"},
 	"ir.straggling":            {"component", "trailing"},
 	"ir.stale":                 {"component", "lag"},
-	"member.surgePodCreated":   {"component", "index", "replacement", "ordinal", "waiting"},
-	"member.readyOnTarget":     {"component", "index", "listedAfter"},
+	moveCopyCreated:            {"component", "index", "replacement", "uid", "fromNode"},
+	"member.surgePodCreated":   {"component", "index", "replacement", "runner", "ordinal", "waiting", "containerWaiting", "unassigned"},
+	RecreateStarted:            {"component", "index", "kubeletDelay", "endpointDelay"},
+	"member.readyOnTarget":     {"component", "index", "runner", "ordinal", "listedAfter", "containersOnly", "image"},
+	SurgeSourceDraining:        {"component", "index"},
+	SurgeRetryStarted:          {"component"},
+	RolloutConsult:             {"component", "index"},
 	"member.oldPodsGone":       {"component", "index", "image"},
 	"member.converged":         {"component"},
 	"replica.currentPromoted":  {"component"},
 	"replica.currentWithdrawn": {"component"},
-	"member.capacityLost":      {"component", "index", "gone", "image"},
-	"member.failed":            {"component", "index", "reason", "unrecorded"},
-	"member.surgeFailed":       {"component", "index", "reason", "unrecorded"},
-	"member.held":              {"component", "attempts"},
+	"member.capacityLost":      {"component", "index", "gone", "afterDeleteRequest", "image", "gracePeriodSeconds", "runner", "ordinal", "kubeletStopped", "containersOnly"},
+	"member.failed":            {"component", "index", "reason", "unrecorded", "recordedAttempt"},
+	"member.surgeFailed":       {"component", "index", "reason", "unrecorded", "recordedAttempt"},
+	"member.held":              {"component", "attempts", "image"},
 	"member.recovered":         {"component", "index"},
 	"member.dark":              {"component"},
 	"ir.missing":               {"component"},
 	"capacity.reached":         {"component"},
 	"capacity.dropped":         {"component", "index"},
 	"pod.stableGone":           {"component", "index", "gone"},
-	"pod.canaryCrashed":        {"component", "index"},
+	"pod.canaryCrashed":        {"component", "index", "ordinal", "reason", "exitMessage", "exitCode"},
+	"pod.canaryRestarted":      {"component", "index", "runner", "ordinal", "waiting", "reason", "ready", "exitMessage", "exitCode"},
 	"analysis.sample":          {"component", "outcome"},
 	"record.legacy":            {"component"},
 	"pod.rejectedGone":         {"component"},
@@ -229,6 +264,7 @@ var eventArgKeys = map[string][]string{
 	"policy.unresolved":        {"name"},
 	"policy.resolved":          {"name"},
 	"spec.replicas":            {"component", "to"},
+	ReplicaScale:               {"component", "to"},
 	"spec.partition":           {"component", "to"},
 	"api.flushFailed":          {"count"},
 	"api.conflict":             {"write", "count"},
@@ -236,6 +272,7 @@ var eventArgKeys = map[string][]string{
 	"timer.soak":               {"slack"},
 	"timer.readyTimeout":       {"slack"},
 	"ctrl.crash":               {"leaseWait"},
+	RevisionWithAnnotations:    {"component", "image", "env", "annotations"},
 }
 
 // apply stages one event and records it.
@@ -252,9 +289,17 @@ func (d *driver) apply(ctx context.Context, ev TimelineEvent) error {
 	if !ok {
 		return fmt.Errorf("replay: no applier for event %s", ev.ID)
 	}
+	priorProtocol := d.service.protocol()
+	observeWrite := d.revisionWriteObserver(ev.ID)
 	detail, err := applier(ctx, d, ev)
 	if err != nil {
 		return err
+	}
+	if observeWrite != nil {
+		observeWrite()
+	}
+	if d.opts.ObservePairing != nil && (ev.ID == PairingProtocolEdit || priorProtocol != d.service.protocol()) {
+		d.opts.ObservePairing(PairingPublication{ProtocolEdit: true})
 	}
 	d.trace.applied(ev, detail)
 	return nil
@@ -285,6 +330,51 @@ func requireImage(ev TimelineEvent) (string, error) {
 		return "", fmt.Errorf("replay: event %s needs the image whose template mints the revision", ev.Key())
 	}
 	return ev.Args.Image, nil
+}
+
+func applyPodImage(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
+	if err := validatePodImageEvent(ev); err != nil {
+		return "", err
+	}
+	m, err := d.member(ev.Args.Component)
+	if err != nil {
+		return "", err
+	}
+	var ordinal int32
+	if ev.Args.Ordinal != nil {
+		ordinal = *ev.Args.Ordinal
+	}
+	p := m.podAt(*ev.Args.Index, ordinal)
+	if m.workers > 0 && ordinal == 0 {
+		p = m.leaderAt(*ev.Args.Index)
+	}
+	if p == nil {
+		return "", fmt.Errorf("%s: %s Instance %d has no live pod at ordinal %d", ev.ID, m.component, *ev.Args.Index, ordinal)
+	}
+	if d.service.ContainerName == "" {
+		return "", fmt.Errorf("%s: set initial.service.containerName to the runner whose image the event writes", ev.ID)
+	}
+	if !p.published || p.patchFrom != nil {
+		// Earlier creates and template patches in this tick reach the pod before this write.
+		if err := d.syncPods(ctx, m); err != nil {
+			return "", err
+		}
+	}
+	key := client.ObjectKey{Namespace: d.opts.Namespace, Name: d.podName(m.component, *p)}
+	var pod corev1.Pod
+	if err := d.cluster.cli.Get(ctx, key, &pod); err != nil {
+		return "", fmt.Errorf("%s: get pod %s: %w", ev.ID, key, err)
+	}
+	generation := pod.Generation
+	if err := d.cluster.staging(func() error {
+		return podimage.Patch(ctx, d.cluster.cli, &pod, d.runnerContainerName(), ev.Args.Image, ev.Args.UID)
+	}); err != nil {
+		return "", err
+	}
+	if pod.Generation != generation {
+		p.specImage = ev.Args.Image
+	}
+	return "pod=" + key.Name + " image=" + ev.Args.Image, nil
 }
 
 func applyResync(context.Context, *driver, TimelineEvent) (string, error) {
@@ -326,45 +416,93 @@ func applyTargetChange(ctx context.Context, d *driver, ev TimelineEvent) (string
 	if err != nil {
 		return "", err
 	}
-	image, err := requireImage(ev)
-	if err != nil {
-		return "", err
-	}
 	cs := d.service.Components[string(m.component)]
-	cs.Image = image
-	d.service.Components[string(m.component)] = cs
-	m.image = image
-	detail := fmt.Sprintf("component=%s image=%s", m.component, image)
-	// While the recorded runtime revision has drifted the controller ends
-	// its pass before the projection, so the replica keeps its template and
-	// mints no revision; the member records the pushed target on the first
-	// publication after the projection carries it, as it does a runtime edit.
-	if d.runtime != nil && d.runtime.drifted() {
-		m.pendingTarget = image
-		detail += " projection=after-sync"
-	} else {
-		m.retarget(image)
-		ir, err := d.replica(ctx, m.component)
+	override := cs.Image
+	if ev.Args.ClearImage || ev.Args.Image != "" || m.workers == 0 || ev.Args.Env == nil {
+		_, next, err := pushImage(d, m, ev)
 		if err != nil {
 			return "", err
 		}
-		m.retargetCreateAttempts(image, d.stepStableImage(m, ir, image))
-		m.retargetUnservedUpdateAttempts(image)
+		override = next
 	}
-	if ev.Args.Protocol != "" {
-		if d.service.RevisionProtocols == nil {
-			d.service.RevisionProtocols = map[string]string{}
-		}
-		d.service.RevisionProtocols[image] = ev.Args.Protocol
-		protocol := ev.Args.Protocol
+	if ev.Args.ClearImage {
+		cs.singleRunner = m.workers == 0
+	}
+	cs.Image = override
+	if ev.Args.TemplateAnnotations != nil {
+		cs.Annotations = copyMap(ev.Args.TemplateAnnotations)
+	}
+	if ev.Args.Env != nil {
+		cs.Env = ev.Args.Env
+	}
+	return d.writeMemberTarget(ctx, m, cs, ev.Args.Protocol, ev.Args.ClearImage)
+}
+
+// writeMemberTarget records a pushed runner template as the member's new
+// target. A gang waits for the projected replica before it retargets, as a
+// cleared push does; the replica records the template on its next publish.
+func (d *driver) writeMemberTarget(ctx context.Context, m *member, cs ComponentState, protocol string, waitForProjection bool) (string, error) {
+	d.service.Components[string(m.component)] = cs
+	image := d.imageOf(m.component)
+	detail := fmt.Sprintf("component=%s image=%s", m.component, image)
+	if waitForProjection {
+		detail += " override=removed"
+	}
+	if protocol != "" {
 		d.service.PairingProtocol = &protocol
-		detail += " protocol=" + protocol
 	}
-	generation, err := d.writeSpec(ctx)
+	waitForProbe := cs.readinessProbe != nil || m.desired.readinessProbe != nil || (m.target != nil && m.target.readinessProbe != nil)
+	isvc, err := d.writeServiceSpec(ctx)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s generation=%d", detail, generation), nil
+	m.desired, err = d.requestedRunnerVersion(isvc, m, image, d.service.protocol())
+	if err != nil {
+		return "", err
+	}
+	// A gang needs both pod templates, and a resize needs the projected replica count.
+	// A pending runtime change delays projection until the service accepts it.
+	drifted := d.runtime != nil && d.runtime.drifted()
+	wait := waitForProjection || m.workloadResize
+	probe := waitForProbe && !m.workloadResize
+	if drifted || waitForProbe || m.workers > 0 || wait {
+		m.pendingTarget = m.desired
+		detail += projectionDetail(drifted, probe, wait)
+	} else if err := d.retargetToDesired(ctx, m); err != nil {
+		return "", err
+	}
+	if protocol != "" {
+		detail += " protocol=" + protocol
+		if err := d.followPairingProtocol(isvc); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("%s generation=%d", detail, isvc.Generation), nil
+}
+
+// A resize or a cleared image can wait for the replica's template.
+// A pending runtime change takes precedence in the trace.
+func projectionDetail(drifted, waitForProbe, waitForProjection bool) string {
+	if drifted {
+		return " projection=after-sync"
+	}
+	if waitForProjection && !waitForProbe {
+		return " projection=after-projection"
+	}
+	return ""
+}
+
+// retargetToDesired moves a member and its open attempts onto its new target.
+func (d *driver) retargetToDesired(ctx context.Context, m *member) error {
+	m.pendingTarget = nil
+	m.retarget(m.desired)
+	ir, err := d.replica(ctx, m.component)
+	if err != nil {
+		return err
+	}
+	m.retargetCreateAttempts(m.desired, d.stepStableVersion(m, ir, m.desired))
+	m.retargetUnservedUpdateAttempts(m.desired)
+	return nil
 }
 
 // applyMemberRollback returns a member's template to its current revision
@@ -374,15 +512,71 @@ func applyMemberRollback(ctx context.Context, d *driver, ev TimelineEvent) (stri
 	if err != nil {
 		return "", err
 	}
-	if m.current == "" || m.current == m.image {
+	if m.current == nil || m.current == m.desired {
 		return "", fmt.Errorf("replay: member.rollback: %s targets its current revision already", m.component)
 	}
-	ev.Args.Image = m.current
-	return applyTargetChange(ctx, d, ev)
+	if !slices.Equal(m.current.args, m.desired.args) {
+		return "", fmt.Errorf("replay: %s: restore the earlier arguments with a runtime edit", ev.Key())
+	}
+	cs := d.service.Components[ev.Args.Component]
+	runner := m.current.serviceRunner()
+	if !maps.Equal(m.current.annotations, m.desired.annotations) || !m.current.sameProbe(m.desired) {
+		patch := make(map[string]*string)
+		for k := range m.desired.annotations {
+			patch[k] = nil
+		}
+		for k, v := range m.current.annotations {
+			patch[k] = &v
+		}
+		sameWorker := m.current.workerImage == m.desired.workerImage && slices.Equal(m.current.workerArgs, m.desired.workerArgs) &&
+			equality.Semantic.DeepEqual(m.current.workerEnv, m.desired.workerEnv)
+		if sameWorker && m.current.sameRunner(m.desired.image, m.desired.env, m.desired.args) &&
+			equality.Semantic.DeepEqual(runner, m.desired.serviceRunner()) {
+			ev.Args.Annotations = map[string]map[string]*string{ev.Args.Component: patch}
+			if !m.current.sameProbe(m.desired) {
+				ev.Args.ReadinessProbes = map[string]*corev1.Probe{ev.Args.Component: m.current.readinessProbe}
+			}
+			ev.Variant = ""
+			return applyTemplateAnnotations(ctx, d, ev)
+		}
+		cs.Annotations = patchAnnotations(maps.Clone(cs.Annotations), patch)
+	}
+	cs.Image, cs.Env = runner.Image, runner.Env
+	cs.readinessProbe, cs.probes = m.current.readinessProbe, m.current.probes
+	workerImage, fromRuntime := m.workerImage, m.workerFromRuntime
+	if err := d.restoreRunnerImages(ctx, m, &cs, ev.Args.Protocol); err != nil {
+		return "", err
+	}
+	if err := d.checkRollbackEnvironment(ctx, m, cs, ev.Args.Protocol); err != nil {
+		m.workerImage, m.workerFromRuntime = workerImage, fromRuntime
+		return "", err
+	}
+	return d.writeMemberTarget(ctx, m, cs, ev.Args.Protocol, false)
+}
+
+// A rollback keeps each runner's image inherited when the runtime still supplies that image.
+func (d *driver) restoreRunnerImages(ctx context.Context, m *member, cs *ComponentState, protocol string) error {
+	if !m.workerFromRuntime && m.current.workerImage != m.desired.workerImage {
+		m.workerImage = m.current.workerImage
+	}
+	if d.runtime == nil || (cs.Image != "" && !m.workerFromRuntime) {
+		return nil
+	}
+	image, err := d.rollbackRuntimeImage(ctx, m.component, *cs, protocol)
+	if err != nil {
+		return err
+	}
+	if cs.Image == "" && image != m.current.image {
+		cs.Image = m.current.image
+	}
+	if m.workerFromRuntime && image != m.current.workerImage {
+		m.workerImage, m.workerFromRuntime = m.current.workerImage, false
+	}
+	return nil
 }
 
 // applyConverged settles a member on its roll target: every row Ready on it
-// with one Ready pod, and the current revision promoted in the same
+// with every declared pod Ready, and the current revision promoted in the same
 // publication. The roll target is the revision the replica's rollback
 // target names while that revision is retained for it, as the replica
 // controller rolls; else the spec target. The publication promotes by the
@@ -393,21 +587,12 @@ func applyConverged(ctx context.Context, d *driver, ev TimelineEvent) (string, e
 	if err != nil {
 		return "", err
 	}
-	target, err := d.rollTargetImage(ctx, m)
+	target, err := d.rollTargetVersion(ctx, m)
 	if err != nil {
 		return "", err
 	}
-	m.current = target
-	m.promoteStaged = true
-	m.failedAttempts = 0
-	m.pods = m.pods[:0]
-	for i := range m.rows {
-		m.rows[i].phase = v1beta1.OMENativeInstanceReady
-		m.rows[i].running = target
-		m.rows[i].served = true
-		m.rows[i].target = ""
-		m.rows[i].readySince = d.clock.Now()
-		m.pods = append(m.pods, podState{index: m.rows[i].index, image: target, ready: true, serving: true})
+	if err := d.settlePods(ctx, m, target, 0); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("component=%s revision=%s", m.component, target), nil
 }
@@ -435,7 +620,7 @@ func applyReprojected(ctx context.Context, d *driver, ev TimelineEvent) (string,
 	}
 	pods := len(m.pods)
 	m.rows, m.pods = nil, nil
-	m.current, m.target = "", m.image
+	m.current, m.target = nil, m.desired
 	m.reprojected = true
 	return fmt.Sprintf("component=%s replica=%s pods=%d revisions-kept=%d revisions-collected=%d", m.component, ir.Name, pods, kept, dropped), nil
 }
@@ -446,11 +631,11 @@ func applyReprojected(ctx context.Context, d *driver, ev TimelineEvent) (string,
 // the replica alone owned is deleted. It reports how many stayed and how
 // many went.
 func (d *driver) collectAfterDelete(ctx context.Context, m *member, replicaUID k8stypes.UID) (kept, dropped int, err error) {
-	for image, cr := range m.revisions {
+	for version, cr := range m.revisions {
 		live := &appsv1.ControllerRevision{}
 		if err := d.cluster.cli.Get(ctx, client.ObjectKeyFromObject(cr), live); err != nil {
 			if apierrors.IsNotFound(err) {
-				delete(m.revisions, image)
+				delete(m.revisions, version)
 				continue
 			}
 			return 0, 0, fmt.Errorf("replay: read revision %s: %w", cr.Name, err)
@@ -465,7 +650,7 @@ func (d *driver) collectAfterDelete(ctx context.Context, m *member, replicaUID k
 			if err := d.cluster.staging(func() error { return d.cluster.cli.Delete(ctx, live) }); err != nil {
 				return 0, 0, fmt.Errorf("replay: collect revision %s: %w", live.Name, err)
 			}
-			delete(m.revisions, image)
+			delete(m.revisions, version)
 			dropped++
 			continue
 		}
@@ -473,7 +658,7 @@ func (d *driver) collectAfterDelete(ctx context.Context, m *member, replicaUID k
 		if err := d.cluster.staging(func() error { return d.cluster.cli.Update(ctx, live) }); err != nil {
 			return 0, 0, fmt.Errorf("replay: remove the deleted replica from revision %s: %w", live.Name, err)
 		}
-		m.revisions[image] = live
+		m.revisions[version] = live
 		kept++
 	}
 	return kept, dropped, nil
@@ -484,7 +669,7 @@ func (d *driver) collectAfterDelete(ctx context.Context, m *member, replicaUID k
 // revision, and names the target as the member's stable image. The
 // publication decides the current revision by the engine's rule, which
 // keeps the previous revision while an Instance trails the target.
-func applyStraggling(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+func applyStraggling(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
@@ -492,21 +677,8 @@ func applyStraggling(_ context.Context, d *driver, ev TimelineEvent) (string, er
 	if ev.Args.Trailing <= 0 || int(ev.Args.Trailing) >= len(m.rows) {
 		return "", fmt.Errorf("replay: ir.straggling: trailing must be between 1 and %d", len(m.rows)-1)
 	}
-	previous := m.current
-	m.current = m.target
-	m.promoteStaged = true
-	m.failedAttempts = 0
-	m.pods = m.pods[:0]
-	for i := range m.rows {
-		running := m.target
-		if i < int(ev.Args.Trailing) {
-			running = previous
-		}
-		m.rows[i].phase = v1beta1.OMENativeInstanceReady
-		m.rows[i].running = running
-		m.rows[i].served = true
-		m.rows[i].target = ""
-		m.pods = append(m.pods, podState{index: m.rows[i].index, image: running, ready: true, serving: true})
+	if err := d.settlePods(ctx, m, m.target, ev.Args.Trailing); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("component=%s trailing=%d", m.component, ev.Args.Trailing), nil
 }
@@ -535,20 +707,68 @@ func applyStale(_ context.Context, d *driver, ev TimelineEvent) (string, error) 
 	return detail, nil
 }
 
-// applySurgePod creates an Instance's first pod on the target revision, not
-// yet Ready, and marks the row updating toward it; without an index every
-// Instance surges. The Instance keeps one replacement: a start finds its
-// pod on the target already there and adds none, and a pod an earlier
-// attempt left at the replacement slot gives the slot up to the new pod
-// (replacementOrdinal). An Instance whose row is an open Create attempt
-// gets the attempt's pod instead, on the attempt's revision.
-func applySurgePod(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+func (m *member) checkGangPass(ev TimelineEvent) error {
+	if m.workers > 0 && m.keepStatus {
+		return fmt.Errorf("replay: %s: %s must run before it can start a gang on the target revision", ev.Key(), m.component)
+	}
+	return nil
+}
+
+// applySurgePod stages the new pod before it is Ready. A surge can start beside
+// the old pod. A recreate opens its drain and waits for the old name to be free.
+// A create attempt starts the pod on its own revision.
+func applySurgePod(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
 	}
+	// Walks with individual starts check each pod's request below.
+	// A grouped walk needs the replica to run before it can start a gang.
+	if !m.separateGangStarts {
+		if err := m.checkGangPass(ev); err != nil {
+			return "", err
+		}
+	}
+	ir, err := d.replica(ctx, m.component)
+	if err != nil {
+		return "", err
+	}
+	if err := m.validateUnassignedPod(ir, ev); err != nil {
+		return "", err
+	}
+	if m.separateGangStarts && ev.Args.Runner == nil && ev.Args.Ordinal == nil {
+		if err := d.checkGroupedGangStart(ctx, m, ir, ev); err != nil {
+			return "", err
+		}
+	}
+	if ev.Args.Runner != nil {
+		if err := d.checkGangStartAdmission(ctx, m, ir, ev); err != nil {
+			return "", err
+		}
+	} else if m.workers > 0 && ev.Args.Ordinal != nil {
+		return "", fmt.Errorf("replay: %s: a gang creates its runners at their own ordinals", ev.Key())
+	}
+	if err := d.checkDrainBeforePodCreation(m, ev.Args.Index); err != nil {
+		return "", err
+	}
+	if err := d.checkPairingSurges(ctx, ir, m, ev.Args.Index); err != nil {
+		return "", err
+	}
 	if ev.Args.Replacement != nil {
-		return applyGangSurge(m, ev)
+		if recreatesPods(ir) {
+			return "", fmt.Errorf("replay: %s: RecreatePod builds at the pod's own Instance and cannot start a second row", ev.Key())
+		}
+		if ev.Args.Index != nil {
+			if row := m.row(*ev.Args.Index); row != nil {
+				if err := d.beforeSurge(ctx, ev, row.index); err != nil {
+					return "", err
+				}
+				if err := m.checkReplacementStart(row, d.clock.Now()); err != nil {
+					return "", err
+				}
+			}
+		}
+		return d.applyGangSurge(m, ev)
 	}
 	var indexes []int32
 	if ev.Args.Index != nil {
@@ -561,35 +781,71 @@ func applySurgePod(_ context.Context, d *driver, ev TimelineEvent) (string, erro
 			indexes = append(indexes, row.index)
 		}
 	}
-	detail := ""
-	if ev.Args.Ordinal != nil {
+	detail := ev.gangStepDetail()
+	if ev.Args.Ordinal != nil && ev.Args.Runner == nil {
 		detail = fmt.Sprintf(" ordinal=%d", *ev.Args.Ordinal)
 	}
 	for _, index := range indexes {
 		row := m.row(index)
-		image := m.target
-		if row.createAttempt() {
-			// The attempt's own pod: the row stays a Create attempt toward
-			// its revision until the pod is Ready.
-			image = row.target
-		} else {
-			row.phase = v1beta1.OMENativeInstanceUpdating
-			row.target = m.target
-		}
-		row.waiting = ev.Args.Waiting
-		if m.podOn(index, image) != nil {
-			continue
-		}
-		ordinal, err := d.replacementOrdinal(m, row, ev)
-		if err != nil {
+		if err := m.checkReplacementStart(row, d.clock.Now()); err != nil {
 			return "", err
 		}
-		m.pods = append(m.pods, podState{index: index, ordinal: ordinal, image: image, ready: false})
+		if err := d.beforeSurge(ctx, ev, index); err != nil {
+			return "", err
+		}
+		if err := d.stageInstancePods(ctx, ir, m, row, ev); err != nil {
+			return "", err
+		}
 	}
 	if ev.Args.Waiting != "" {
 		detail += " waiting=" + ev.Args.Waiting
 	}
 	return fmt.Sprintf("component=%s instances=%d revision=%s%s", m.component, len(indexes), m.target, detail), nil
+}
+
+func (d *driver) stageInstancePods(ctx context.Context, ir *v1beta1.InferenceReplica, m *member, row *rowState, ev TimelineEvent) error {
+	if row.recreate != nil || (recreatesPods(ir) && row.running != nil && row.running != m.target && row.replaces == nil) {
+		return d.createRebuiltPod(ctx, ir, m, row, ev)
+	}
+	version := m.target
+	row.draining = nil
+	if row.refill != nil {
+		version = row.running
+	} else if row.createAttempt() || (m.separateGangStarts && row.replaces != nil) {
+		// A create keeps its target revision until its pod is Ready.
+		version = row.target
+	} else if m.workers == 0 || (row.replaces == nil && row.running != version) {
+		if m.workers == 0 && row.running != m.target && (row.surge == nil || row.surge.target != m.target || row.phase != v1beta1.OMENativeInstanceUpdating) {
+			row.openSurge(m.target, d.clock.Now(), d.instanceReadyTimeout(ir))
+		}
+		row.phase = v1beta1.OMENativeInstanceUpdating
+		row.target = m.target
+	}
+	row.waiting = ev.Args.Waiting
+	if m.workers > 0 {
+		if err := d.stageGangPods(m, row, version, ev); err != nil {
+			return fmt.Errorf("replay: %s: %w", ev.Key(), err)
+		}
+		return nil
+	}
+	if existing := m.podOn(row.index, version); existing != nil {
+		if existing.failedUID != "" {
+			return fmt.Errorf("replay: %s Instance %d must remove the failed replacement before creating its retry", m.component, row.index)
+		}
+		return nil
+	}
+	ordinal, err := d.replacementOrdinal(m, row, ev)
+	if err != nil {
+		return err
+	}
+	p := newUnreadyPod(row.index, ordinal, version, row.rebuilds, ev.Args.ContainerWaiting)
+	if err := d.checkRetryPodName(ctx, m, row, p); err != nil {
+		return err
+	}
+	p.waitForServing = ev.Args.ContainerWaiting != "" || d.instanceReadyTimeout(ir) > 0
+	p.created = d.clock.Now()
+	m.pods = append(m.pods, p)
+	return nil
 }
 
 // replacementSlot is the slot a single-pod Instance's replacement takes:
@@ -599,7 +855,7 @@ func applySurgePod(_ context.Context, d *driver, ev TimelineEvent) (string, erro
 // Instance with no pod of its own revision at slot 1 builds at 1.
 func (m *member) replacementSlot(row *rowState) int32 {
 	for _, p := range m.pods {
-		if p.index == row.index && p.image == row.running && p.ordinal == 1 {
+		if p.index == row.index && p.version == row.running && p.ordinal == 1 {
 			return 0
 		}
 	}
@@ -657,13 +913,16 @@ func (m *member) removePod(index, ordinal int32) {
 // replacement promoted in the source's place and the source row gone.
 // A waiting word on the event stands on the replacement's row, where the
 // engine names the wait of a gang surge.
-func applyGangSurge(m *member, ev TimelineEvent) (string, error) {
+func (d *driver) applyGangSurge(m *member, ev TimelineEvent) (string, error) {
 	if ev.Args.Index == nil {
 		return "", fmt.Errorf("replay: %s: a replacement index needs the index of the Instance it replaces", ev.Key())
 	}
 	source := m.row(*ev.Args.Index)
 	if source == nil {
 		return "", fmt.Errorf("replay: %s: no row %d", ev.Key(), *ev.Args.Index)
+	}
+	if m.workers > 0 && source.running == m.target {
+		return "", fmt.Errorf("replay: %s: Instance %d already runs its projected target", ev.Key(), source.index)
 	}
 	replacement := *ev.Args.Replacement
 	if m.row(replacement) != nil {
@@ -677,8 +936,10 @@ func applyGangSurge(m *member, ev TimelineEvent) (string, error) {
 	source.target = m.target
 	source.replacement = &replacement
 	m.rows = append(m.rows, rowState{index: replacement, phase: v1beta1.OMENativeInstanceCreating, target: m.target, replaces: &sourceIndex, waiting: ev.Args.Waiting})
-	m.pods = append(m.pods, podState{index: replacement, ordinal: 1, image: m.target, ready: false})
-	detail := fmt.Sprintf("component=%s instances=1 revision=%s replacement=%d", m.component, m.target, replacement)
+	if err := m.startReplacementPods(m.row(replacement), ev, d.clock.Now()); err != nil {
+		return "", err
+	}
+	detail := fmt.Sprintf("component=%s instances=1 revision=%s replacement=%d%s", m.component, m.target, replacement, ev.gangStepDetail())
 	if ev.Args.Waiting != "" {
 		detail += " waiting=" + ev.Args.Waiting
 	}
@@ -686,9 +947,9 @@ func applyGangSurge(m *member, ev TimelineEvent) (string, error) {
 }
 
 // podOn is an Instance's pod on the given revision, nil when it has none.
-func (m *member) podOn(index int32, image string) *podState {
+func (m *member) podOn(index int32, version *memberVersion) *podState {
 	for i := range m.pods {
-		if m.pods[i].index == index && m.pods[i].image == image {
+		if m.pods[i].index == index && m.pods[i].version == version {
 			return &m.pods[i]
 		}
 	}
@@ -701,7 +962,7 @@ func (m *member) podOn(index int32, image string) *podState {
 // and carries no operation; the extra pod stays, never Ready, until a
 // start on the Instance replaces it. A gang surge, whose replacement is a
 // row of its own, is given up whole instead (giveUpGangSurge).
-func applySurgeFailed(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+func applySurgeFailed(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
@@ -713,36 +974,41 @@ func applySurgeFailed(_ context.Context, d *driver, ev TimelineEvent) (string, e
 	if row == nil {
 		return "", fmt.Errorf("replay: %s: no row %d", ev.Key(), *ev.Args.Index)
 	}
-	if row.target == "" || row.target == row.running {
-		return "", fmt.Errorf("replay: %s: Instance %d of %s has no surge toward a target revision; stage member.surgePodCreated for it first", ev.Key(), row.index, m.component)
+	if err := m.checkRecordedAttempt(ev, row); err != nil {
+		return "", err
 	}
 	if ev.Args.Unrecorded && row.replacement == nil {
 		return "", uncountedOutsideAGangSurge(ev, m, row)
 	}
 	if row.replacement != nil {
-		if !ev.Args.Unrecorded && m.podOn(row.index, row.target) != nil {
+		target := row.target
+		if target == nil {
+			// The source can finish rebuilding before the failed extra row leaves.
+			target = row.running
+		}
+		if !ev.Args.Unrecorded && m.podOn(row.index, target) != nil {
 			return "", fmt.Errorf("replay: %s: a recreate took Instance %d of %s before its failed replacement was gone, and the engine never counts that surge; stage the give-up with unrecorded: true", ev.Key(), row.index, m.component)
 		}
-		detail := fmt.Sprintf("component=%s index=%d revision=%s replacement=%d", m.component, row.index, row.target, *row.replacement)
+		detail := fmt.Sprintf("component=%s index=%d revision=%s replacement=%d", m.component, row.index, target, *row.replacement)
 		if err := m.giveUpGangSurge(row.index, d.clock.Now()); err != nil {
 			return "", fmt.Errorf("replay: %s: %w", ev.Key(), err)
 		}
-		return detail + m.recordFailure(m.row(*ev.Args.Index), ev.Args.Reason, ev.Args.Unrecorded), nil
+		return detail + m.recordFailure(m.row(*ev.Args.Index), target, ev.Args, d.clock.Now()), nil
+	}
+	if row.target == nil || row.target == row.running {
+		return "", fmt.Errorf("replay: %s: Instance %d of %s has no surge toward a target revision; stage member.surgePodCreated for it first", ev.Key(), row.index, m.component)
 	}
 	replacement := m.podOn(row.index, row.target)
 	if replacement == nil {
 		return "", fmt.Errorf("replay: %s: Instance %d of %s has no pod on the target revision; stage member.surgePodCreated for it first", ev.Key(), row.index, m.component)
 	}
-	if replacement.ready {
-		return "", fmt.Errorf("replay: %s: the replacement of Instance %d of %s is Ready; a surge that served is not a failed one", ev.Key(), row.index, m.component)
-	}
-	if old := m.podOn(row.index, row.running); old == nil || !old.ready || !old.serving {
-		return "", fmt.Errorf("replay: %s: Instance %d of %s has no serving pod on its running revision; the publication writes Ready over a failed replacement only while the old pod serves", ev.Key(), row.index, m.component)
+	if err := d.checkFailedReplacement(ctx, m, row, replacement, ev); err != nil {
+		return "", err
 	}
 	row.phase = v1beta1.OMENativeInstanceReady
 	row.served = true
 	detail := fmt.Sprintf("component=%s index=%d revision=%s", m.component, row.index, row.target)
-	return detail + m.recordFailure(row, ev.Args.Reason, ev.Args.Unrecorded), nil
+	return detail + m.recordFailure(row, row.target, ev.Args, d.clock.Now()), nil
 }
 
 // giveUpGangSurge ends the gang surge of the Instance at index without its
@@ -760,14 +1026,14 @@ func (m *member) giveUpGangSurge(index int32, now time.Time) error {
 	if built == nil {
 		return fmt.Errorf("replacement row %d of Instance %d of %s does not exist", replacement, index, m.component)
 	}
-	if p := m.podOn(replacement, built.target); p != nil && p.ready {
+	if total, ready := m.podsOn(replacement, built.target); m.meetsCount(total, ready) {
 		return fmt.Errorf("the replacement gang of Instance %d of %s is Ready; a surge that served is not a failed one", index, m.component)
 	}
 	// A source that a recreate has taken keeps the attempt it is on: its own
 	// pod on the target revision stands at its own index.
-	if m.podOn(source.index, source.target) == nil {
+	if source.recreate == nil && source.target != nil && m.podOn(source.index, source.target) == nil {
 		source.phase = v1beta1.OMENativeInstanceReady
-		source.target = ""
+		source.target = nil
 		source.readySince = now
 	}
 	source.replacement = nil
@@ -782,88 +1048,37 @@ func (m *member) giveUpGangSurge(index int32, now time.Time) error {
 	return nil
 }
 
-// recordFailure records an ended attempt on its row and on the member's
-// retry record, as the replica controller does: the row's last failure
-// names the reason, the open attempt waits on nothing any more, and a
-// failure the environment caused (the scheduler could not place the pod)
-// counts nothing on the record, so the next pass starts the attempt
-// again at once, while any other failure is one the schedule counted. An
-// unrecorded failure counts nothing either: the scenario names a failure the
-// engine has not counted yet, or never counts. It returns the apply detail
-// the reason and the mark add, empty when neither was named.
-func (m *member) recordFailure(row *rowState, reason string, unrecorded bool) string {
-	row.waiting = ""
-	row.failureReason = reason
-	if !unrecorded && !types.IsEnvironmentCausedReason(reason) {
-		m.failedAttempts++
-	}
-	detail := ""
-	if reason != "" {
-		detail = " reason=" + reason
-	}
-	if unrecorded {
-		detail += " unrecorded"
-	}
-	return detail
-}
-
-// uncountedOutsideAGangSurge is the refusal of the unrecorded mark on a row
-// that is neither the source nor the replacement of a gang surge. The engine
-// counts a failed attempt in the pass that writes the row Failed. Only the
-// two rows of a gang surge read Failed before the record is written.
-func uncountedOutsideAGangSurge(ev TimelineEvent, m *member, row *rowState) error {
-	return fmt.Errorf("replay: %s: unrecorded marks a failure the retry record does not count, which only the two rows of a gang surge show; Instance %d of %s has no replacement row and is none", ev.Key(), row.index, m.component)
-}
-
-// applyFailed sets a row Failed, as the replica publishes an attempt that
-// ended without serving, and records the failure (recordFailure). The
-// unrecorded mark stands only on a row of a gang surge's pair.
-func applyFailed(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
-	m, err := requireMember(d, ev)
-	if err != nil {
-		return "", err
-	}
-	if ev.Args.Index == nil {
-		return "", fmt.Errorf("replay: %s needs the row index", ev.Key())
-	}
-	row := m.row(*ev.Args.Index)
-	if row == nil {
-		return "", fmt.Errorf("replay: %s: no row %d", ev.Key(), *ev.Args.Index)
-	}
-	if ev.Args.Unrecorded && row.replacement == nil && row.replaces == nil {
-		return "", uncountedOutsideAGangSurge(ev, m, row)
-	}
-	row.phase = v1beta1.OMENativeInstanceFailed
-	detail := fmt.Sprintf("component=%s index=%d phase=%s", m.component, row.index, row.phase)
-	return detail + m.recordFailure(row, ev.Args.Reason, ev.Args.Unrecorded), nil
-}
-
-// applyHeld sets or clears a member's retry record for its target as the
-// replica controller would publish it. Set, the record reads Held after
-// the attempts the event names and no fresh start opens on the member;
-// released, the operator's release removed it and the next attempt opens
-// as a fresh start. The stand-in runs no retry schedule of its own, so the
-// scenario names the moment.
+// A hold records the attempts spent on one revision. Releasing it permits another start.
 func applyHeld(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
 	}
+	if ev.Args.Image != "" && (!m.workloadResize || ev.Variant != "released") {
+		return "", fmt.Errorf("replay: image selects the revision to release during a workload resize")
+	}
 	switch ev.Variant {
 	case "set":
-		if m.target == "" || m.target == m.current {
+		if m.target == nil || m.target == m.current {
 			return "", fmt.Errorf("replay: %s: %s has no push in flight whose record could be Held", ev.Key(), m.component)
 		}
 		if ev.Args.Attempts <= 0 {
 			return "", fmt.Errorf("replay: %s needs the failed attempts the record counts", ev.Key())
 		}
+		if m.retryPolicy != nil && (m.retryBlock.State != types.RetryBlockHeld || ev.Args.Attempts != m.retryBlock.AttemptsStarted) {
+			return "", fmt.Errorf("replay: %s has spent %d attempts toward this revision", m.component, m.failedAttempts)
+		}
 		m.heldAttempts = ev.Args.Attempts
 		return fmt.Sprintf("component=%s revision=%s attempts=%d", m.component, m.target, m.heldAttempts), nil
 	case "released":
+		if m.workloadResize {
+			return m.releaseResizeRevision(ev.Args.Image)
+		}
 		if m.heldAttempts == 0 {
 			return "", fmt.Errorf("replay: %s: %s has no Held record to release", ev.Key(), m.component)
 		}
-		m.heldAttempts, m.failedAttempts = 0, 0
+		m.heldAttempts = 0
+		m.clearFailedAttempts()
 		return fmt.Sprintf("component=%s revision=%s", m.component, m.target), nil
 	}
 	return "", fmt.Errorf("replay: %s: the variant is set or released", ev.Key())
@@ -878,9 +1093,10 @@ func (m *member) row(index int32) *rowState {
 	return nil
 }
 
-// applyReadyOnTarget marks every target-revision pod of a member Ready, or
-// the one Instance's when the event names an index.
-func applyReadyOnTarget(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+// Every target-revision pod turns Ready, or the one Instance's when the
+// event names an index or runner. A walk can name the revision its pod
+// runs when the target has moved during an outage.
+func applyReadyOnTarget(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
@@ -892,40 +1108,81 @@ func applyReadyOnTarget(_ context.Context, d *driver, ev TimelineEvent) (string,
 	if err != nil {
 		return "", err
 	}
+	version := m.target
+	if ev.Args.Image != "" {
+		if version, err = m.resolveVersion(ev.Args.Image); err != nil {
+			return "", err
+		}
+	}
+	var named *podState
+	if m.workers == 0 && ev.Args.Runner == nil && ev.Args.Ordinal != nil {
+		if named, err = m.podAtOrdinal(ev); err != nil {
+			return "", err
+		}
+		if ev.Args.Image != "" && named.version != version {
+			return "", fmt.Errorf("replay: member.readyOnTarget: %s has no matching pod on revision %q at ordinal %d", m.component, ev.Args.Image, named.ordinal)
+		}
+	}
+	pods, err := m.podsForReady(ev, version)
+	if err != nil {
+		return "", err
+	}
+	now := d.clock.Now()
+	if ev.Args.ContainersOnly && ev.Args.Runner != nil {
+		if ev.Args.ListedAfter != "" {
+			return "", fmt.Errorf("replay: %s: a container probe needs one runner and has no endpoint delay", ev.Key())
+		}
+		pods[0].reportGangProbe(now)
+		if err := d.observeGangGates(ctx, m); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("component=%s pods=1%s containersOnly=true", m.component, ev.gangStepDetail()), nil
+	}
+	if err := d.reportGroupedGangProbes(ctx, m, pods, ev, version); err != nil {
+		return "", err
+	}
+	if err := m.checkServingGates(pods, ev, version); err != nil {
+		return "", err
+	}
 	n := 0
-	for i := range m.pods {
-		if m.pods[i].image == m.target && (ev.Args.Index == nil || m.pods[i].index == *ev.Args.Index) {
-			m.pods[i].ready, m.pods[i].serving = true, true
-			m.pods[i].listedAfter = listedAfter
-			n++
+	for i := range pods {
+		p := &pods[i]
+		if named != nil && p != named {
+			continue
+		}
+		if named == nil && (p.version != version || (ev.Args.Index != nil && p.index != *ev.Args.Index)) {
+			continue
+		}
+		n++
+		if err := d.readyTargetPodState(ctx, m, p, ev, listedAfter, now); err != nil {
+			return "", err
 		}
 	}
 	if n == 0 {
+		if ev.Args.Image != "" {
+			return "", fmt.Errorf("replay: member.readyOnTarget: %s has no matching pod on revision %q", m.component, ev.Args.Image)
+		}
 		return "", fmt.Errorf("replay: member.readyOnTarget: %s has no pod on its target revision", m.component)
 	}
 	for i := range m.rows {
-		if ev.Args.Index == nil || m.rows[i].index == *ev.Args.Index {
+		if version == m.target && (named == nil || named.version == m.rows[i].target) && (ev.Args.Index == nil || m.rows[i].index == *ev.Args.Index) {
 			m.rows[i].waiting = ""
 		}
 	}
-	detail := fmt.Sprintf("component=%s pods=%d", m.component, n)
+	detail := fmt.Sprintf("component=%s pods=%d%s", m.component, n, ev.gangStepDetail())
+	if ev.Args.Image != "" {
+		detail += " revision=" + ev.Args.Image
+	}
 	if listedAfter > 0 {
 		detail += " listedAfter=" + listedAfter.String()
 	}
 	return detail, nil
 }
 
-// applyOldPodsGone removes every pod of a member that is not on the target
-// revision, or with an index the pods of that one Instance; each row it
-// covers stands Ready on the target pod that replaced its old one, so a
-// row with no target pod fails the run. A row whose gang surge built its
-// replacement as a row of its own ends its pair instead: the replacement
-// row is promoted Ready on the target and the source row is removed. An
-// image names the revision the covered rows end on where it is not the
-// target: the engine keeps a serving replacement that the target moved
-// past when the drain gate refuses its removal, and the surge then ends
-// on the replacement's revision with the old pod gone.
-func applyOldPodsGone(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+// applyOldPodsGone finishes the selected instances on their replacement pods.
+// When the drain gate keeps a replacement after the target changes, the event's
+// image names the revision that still serves. A gang keeps its replacement row.
+func applyOldPodsGone(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
@@ -935,15 +1192,37 @@ func applyOldPodsGone(_ context.Context, d *driver, ev TimelineEvent) (string, e
 		return "", fmt.Errorf("replay: %s: no row %d", ev.Key(), *ev.Args.Index)
 	}
 	onto := m.target
+	move := false
+	if ev.Args.Index != nil {
+		if source := m.row(*ev.Args.Index); source != nil && source.move != nil && source.replacement != nil {
+			onto = source.running
+			move = true
+		}
+	}
 	if ev.Args.Image != "" {
-		if onto, err = m.resolveImage(ev.Args.Image); err != nil {
+		if onto, err = m.resolveVersion(ev.Args.Image); err != nil {
 			return "", err
+		}
+	}
+	for _, row := range m.rows {
+		if row.move == nil || row.replacement == nil || !covers(row.index) {
+			continue
+		}
+		if err := d.checkMoveCopy(ctx, m, row); err != nil {
+			return "", err
+		}
+	}
+	for _, p := range m.pods {
+		if covers(p.index) && p.version == onto && p.probe != nil {
+			if err := d.checkProbePromotion(ctx, m, p); err != nil {
+				return "", err
+			}
 		}
 	}
 	kept := m.pods[:0]
 	removed := 0
 	for _, p := range m.pods {
-		if p.image == onto || !covers(p.index) {
+		if !covers(p.index) || (!move && p.version == onto) {
 			kept = append(kept, p)
 			continue
 		}
@@ -955,49 +1234,62 @@ func applyOldPodsGone(_ context.Context, d *driver, ev TimelineEvent) (string, e
 		if !covers(m.rows[i].index) {
 			continue
 		}
-		promoted := &m.rows[i]
-		if m.rows[i].replacement != nil {
-			promoted = m.row(*m.rows[i].replacement)
-			if promoted == nil {
-				return "", fmt.Errorf("replay: %s: Instance %d of %s names a replacement row %d that does not exist", ev.Key(), m.rows[i].index, m.component, *m.rows[i].replacement)
-			}
-			ended[m.rows[i].index] = true
+		if err := m.finishReplacement(ev, &m.rows[i], onto, ended, d.clock.Now()); err != nil {
+			return "", err
 		}
-		if onto != m.target && m.podOn(promoted.index, onto) == nil {
-			return "", fmt.Errorf("replay: %s: Instance %d of %s has no pod on %s; an Instance ends on a revision one of its pods runs", ev.Key(), promoted.index, m.component, onto)
-		}
-		if m.podOn(promoted.index, onto) == nil {
-			return "", fmt.Errorf("replay: %s: Instance %d of %s has no pod on the target revision; stage member.surgePodCreated for it first", ev.Key(), promoted.index, m.component)
-		}
-		onTarget, readyOnTarget := m.podsOn(promoted.index, onto)
-		if onto != m.target && readyOnTarget < onTarget {
-			return "", fmt.Errorf("replay: %s: the pod of Instance %d of %s on %s is not Ready; the engine keeps a replacement the target moved past only while it serves", ev.Key(), promoted.index, m.component, onto)
-		}
-		promoted.served = onTarget > 0 && readyOnTarget == onTarget
-		promoted.running = onto
-		promoted.target = ""
-		promoted.phase = v1beta1.OMENativeInstanceReady
-		promoted.readySince = d.clock.Now()
-		promoted.replaces = nil
-		m.promotedOn(onto)
 	}
 	if len(ended) > 0 {
-		rows := m.rows[:0]
-		for _, r := range m.rows {
-			if !ended[r.index] {
-				rows = append(rows, r)
-			}
-		}
-		m.rows = rows
+		m.rows = slices.DeleteFunc(m.rows, func(r rowState) bool { return ended[r.index] })
 	}
 	detail := fmt.Sprintf("component=%s removed=%d", m.component, removed)
 	if ev.Args.Index != nil {
 		detail = fmt.Sprintf("component=%s instance=%d removed=%d", m.component, *ev.Args.Index, removed)
 	}
 	if onto != m.target {
-		detail += " revision=" + onto
+		detail += " revision=" + onto.image
 	}
 	return detail, nil
+}
+
+func (m *member) finishReplacement(ev TimelineEvent, row *rowState, onto *memberVersion, ended map[int32]bool, now time.Time) error {
+	promoted := row
+	if row.replacement != nil && row.recreate == nil {
+		promoted = m.row(*row.replacement)
+		if promoted == nil {
+			return fmt.Errorf("replay: %s: Instance %d of %s names a replacement row %d that does not exist", ev.Key(), row.index, m.component, *row.replacement)
+		}
+		ended[row.index] = true
+	}
+	if onto != m.target && m.podOn(promoted.index, onto) == nil {
+		return fmt.Errorf("replay: %s: Instance %d of %s has no pod on %s; an Instance ends on a revision one of its pods runs", ev.Key(), promoted.index, m.component, onto)
+	}
+	if m.podOn(promoted.index, onto) == nil {
+		return fmt.Errorf("replay: %s: Instance %d of %s has no pod on the target revision; stage member.surgePodCreated for it first", ev.Key(), promoted.index, m.component)
+	}
+	onTarget, readyOnTarget := m.podsOn(promoted.index, onto)
+	if m.workers > 0 && !m.meetsCount(onTarget, readyOnTarget) {
+		return fmt.Errorf("replay: %s: Instance %d of %s needs its leader and every worker Ready before promotion", ev.Key(), promoted.index, m.component)
+	}
+	if promoted.recreate != nil && (readyOnTarget < onTarget || m.podOn(promoted.index, onto).rebuilds != promoted.rebuilds) {
+		return fmt.Errorf("replay: %s: the rebuilt pod of Instance %d has not served on %s", ev.Key(), promoted.index, onto)
+	}
+	if onto != m.target && readyOnTarget < onTarget {
+		return fmt.Errorf("replay: %s: the pod of Instance %d of %s on %s is not Ready; the engine keeps a replacement the target moved past only while it serves", ev.Key(), promoted.index, m.component, onto)
+	}
+	if row.move != nil && (m.instancePods(row.index).total > 0 || !m.meetsCount(onTarget, readyOnTarget)) {
+		return fmt.Errorf("replay: %s must see the source pods gone and every copy pod ready", ev.Key())
+	}
+	promoted.move = nil
+	promoted.served = onTarget > 0 && readyOnTarget == onTarget
+	promoted.running = onto
+	promoted.target = nil
+	promoted.phase = v1beta1.OMENativeInstanceReady
+	promoted.readySince = now
+	promoted.replaces = nil
+	promoted.recreate = nil
+	promoted.refill = nil
+	m.promotedOn(onto)
+	return nil
 }
 
 // applyPromote stands for the replica controller's promotion write: the
@@ -1011,7 +1303,7 @@ func applyPromote(_ context.Context, d *driver, ev TimelineEvent) (string, error
 		return "", err
 	}
 	m.current = m.target
-	m.failedAttempts = 0
+	m.clearFailedAttempts()
 	m.promoteStaged = true
 	return fmt.Sprintf("component=%s revision=%s", m.component, m.target), nil
 }
@@ -1026,64 +1318,116 @@ func applyWithdraw(_ context.Context, d *driver, ev TimelineEvent) (string, erro
 	if err != nil {
 		return "", err
 	}
-	m.current = ""
+	m.current = nil
 	return "component=" + string(m.component), nil
 }
 
-// applyCapacityLost takes a member's pods of one revision out of readiness,
-// the target's or the current's, or with gone removes them: the rows keep
-// their revision and wait for the replica to rebuild them, and the
-// publication writes their phase from the pods (Restarting over pods that
-// serve nothing, Pending over none). With an index
-// only that Instance's pods of the revision are taken, the one pod a
-// kubelet loses; without one the whole revision goes. An image names the
-// revision outright where the variant cannot: after a push back the target
-// and the current revision agree while an Instance still runs the revision
-// the push came back from.
-func applyCapacityLost(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+// A stopped kubelet leaves its last container report on the pod during a loss or deletion.
+// A recreate keeps its drain and running revision until the replacement starts.
+func applyCapacityLost(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
+	if ev.Args.KubeletStopped && ev.Args.ContainersOnly {
+		return "", fmt.Errorf("replay: %s: a stopped kubelet cannot report a change to a container probe", ev.Key())
+	}
+	if ev.Args.KubeletStopped && ev.Args.Gone {
+		return "", fmt.Errorf("replay: %s: a stopped kubelet leaves its pod in the API, so kubeletStopped cannot be combined with gone", ev.Key())
+	}
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
 	}
-	image := m.target
+	version := m.target
 	if ev.Variant == "oldRevision" {
-		image = m.current
+		version = m.current
 	}
 	if ev.Args.Image != "" {
-		if image, err = m.resolveImage(ev.Args.Image); err != nil {
+		if version, err = m.resolveVersion(ev.Args.Image); err != nil {
 			return "", err
 		}
 	}
-	covers := func(index int32) bool { return ev.Args.Index == nil || *ev.Args.Index == index }
+	if ev.Args.AfterDeleteRequest {
+		if err := d.requireGangDeleteRequests(ctx, m, version, ev); err != nil {
+			return "", err
+		}
+	}
+	if ev.Args.KubeletStopped {
+		if err := d.checkKubeletAssignments(ctx, m, version, ev); err != nil {
+			return "", err
+		}
+	}
+	if observe := d.opts.ObservePodRevision; observe != nil {
+		present := slices.ContainsFunc(m.pods, func(p podState) bool { return p.version == version })
+		observe(present && version == m.current, present && version == m.target)
+	}
+	if ev.Args.ContainersOnly && (ev.Args.Runner == nil || ev.Args.Gone || ev.Args.GracePeriodSeconds != nil) {
+		return "", fmt.Errorf("replay: %s: a container probe loss needs one surviving runner", ev.Key())
+	}
+	if ev.Args.GracePeriodSeconds != nil {
+		return d.beginPodDeletion(ctx, m, version, ev)
+	}
 	if ev.Args.Index != nil && m.row(*ev.Args.Index) == nil {
 		return "", fmt.Errorf("replay: %s: no row %d", ev.Key(), *ev.Args.Index)
 	}
-	n := 0
-	kept := m.pods[:0]
-	for i := range m.pods {
-		if m.pods[i].image != image || !covers(m.pods[i].index) {
-			kept = append(kept, m.pods[i])
-			continue
-		}
-		n++
-		if ev.Args.Gone {
-			continue
-		}
-		m.pods[i].ready, m.pods[i].serving = false, false
-		kept = append(kept, m.pods[i])
+	if ev.Args.Runner != nil || ev.Args.Ordinal != nil {
+		return d.loseGangPod(ctx, m, ev, version)
 	}
-	m.pods = kept
-	detail := fmt.Sprintf("component=%s revision=%s pods=%d", m.component, image, n)
+	n, err := d.losePods(ctx, m, version, ev, d.clock.Now())
+	if err != nil {
+		return "", err
+	}
+	detail := fmt.Sprintf("component=%s revision=%s pods=%d", m.component, version, n)
 	if ev.Args.Index != nil {
 		if n == 0 {
 			return "", fmt.Errorf("replay: %s: Instance %d of %s has no pod on that revision", ev.Key(), *ev.Args.Index, m.component)
 		}
-		detail = fmt.Sprintf("component=%s instance=%d revision=%s pods=%d", m.component, *ev.Args.Index, image, n)
+		detail = fmt.Sprintf("component=%s instance=%d revision=%s pods=%d", m.component, *ev.Args.Index, version, n)
 	}
 	if ev.Args.Gone {
 		detail += " gone"
 	}
+	if ev.Args.KubeletStopped && n == 0 {
+		return "", fmt.Errorf("replay: %s: %s has no pod on that revision whose kubelet could stop reporting", ev.Key(), m.component)
+	}
 	return detail, nil
+}
+
+// Both capacity loss and stable pod loss leave the running revision on the row.
+// When the pod disappears, the row keeps the ordinal that identifies its name.
+func (d *driver) losePods(ctx context.Context, m *member, version *memberVersion, ev TimelineEvent, now time.Time) (int, error) {
+	args := ev.Args
+	n := 0
+	kept := m.pods[:0]
+	for _, p := range m.pods {
+		if p.version != version || (args.Index != nil && p.index != *args.Index) {
+			kept = append(kept, p)
+			continue
+		}
+		n++
+		d.noteStablePodLoss(m, ev, p)
+		if args.Gone {
+			if err := d.dropStoredPod(ctx, d.podName(m.component, p)); err != nil {
+				return n, err
+			}
+			if row := m.row(p.index); row != nil && row.running == version {
+				row.repairOrdinal = p.ordinal
+			}
+			continue
+		}
+		p.loseReadiness(args.KubeletStopped, now)
+		kept = append(kept, p)
+	}
+	m.pods = kept
+	return n, nil
+}
+
+// Record the selected pod before another event can change the replica's current revision.
+func (d *driver) noteStablePodLoss(m *member, ev TimelineEvent, p podState) {
+	direct := ev.ID == "pod.stableGone"
+	if d.opts.Observer == nil || (!direct && (ev.ID != "member.capacityLost" || ev.Variant != "oldRevision")) || p.version != m.current {
+		return
+	}
+	if revision := m.revisions[p.version]; revision != nil {
+		d.stablePodLosses = append(d.stablePodLosses, StablePodLoss{Component: m.component, Pod: d.podName(m.component, p), Revision: revision.Name, Direct: direct})
+	}
 }
 
 // applyRowPhase writes one row's phase.
@@ -1101,7 +1445,7 @@ func applyRowPhase(phase v1beta1.OMENativeInstancePhase) eventApplier {
 			return "", fmt.Errorf("replay: %s: no row %d", ev.Key(), *ev.Args.Index)
 		}
 		row.phase = phase
-		if phase == v1beta1.OMENativeInstanceReady && row.running != "" {
+		if phase == v1beta1.OMENativeInstanceReady && row.running != nil {
 			m.promotedOn(row.running)
 		}
 		return fmt.Sprintf("component=%s index=%d phase=%s", m.component, *ev.Args.Index, phase), nil
@@ -1136,7 +1480,7 @@ func applyDark(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
 		return "", err
 	}
 	for i := range m.pods {
-		m.pods[i].ready, m.pods[i].serving = false, false
+		m.pods[i].reportReadiness(false, d.clock.Now())
 	}
 	return "component=" + string(m.component), nil
 }
@@ -1161,25 +1505,74 @@ func applyCapacityReached(ctx context.Context, d *driver, ev TimelineEvent) (str
 		if m.rows[i].index < partition {
 			continue
 		}
-		m.setInstance(m.rows[i].index, m.target, d.clock.Now())
-		staged++
+		stagedRow, err := d.setInstance(m, m.rows[i].index, m.target, d.clock.Now())
+		if err != nil {
+			return "", err
+		}
+		if stagedRow {
+			staged++
+		}
 	}
 	return fmt.Sprintf("component=%s partition=%d staged=%d revision=%s", m.component, partition, staged, m.target), nil
 }
 
-// setInstance stands one Instance Ready on a revision with one Ready pod.
-func (m *member) setInstance(index int32, image string, now time.Time) {
+// setInstance stands an Instance Ready with every runner on the given revision.
+func (d *driver) setInstance(m *member, index int32, version *memberVersion, now time.Time) (bool, error) {
 	row := m.row(index)
-	if row == nil {
-		return
+	if row == nil || m.waitsForKubelet(row) || m.stoppedAnnotationRoll(version) {
+		return false, nil
+	}
+	if err := d.checkGangSettlement(m, row, version); err != nil {
+		return false, err
 	}
 	row.phase = v1beta1.OMENativeInstanceReady
-	row.running = image
-	row.target = ""
+	row.running = version
+	row.target = nil
 	row.readySince = now
 	row.served = true
+	row.recreate = nil
+	row.repairOrdinal = 0
+
+	row.refill = nil
+	pods := m.readyPods(*row)
 	m.removePodsOf(index)
-	m.pods = append(m.pods, podState{index: index, image: image, ready: true, serving: true})
+	m.pods = append(m.pods, pods...)
+	return true, nil
+}
+
+// A live pod keeps its requested image and last run. A replacement starts from its template.
+func (m *member) readyPod(row rowState) podState {
+	ready := podState{index: row.index, role: defaultRunner, version: row.running, rebuilds: row.rebuilds, ready: true, serving: true}
+	p := m.podAt(row.index, 0)
+	if p == nil || p.terminating || p.kubeletStopped || p.version != row.running || p.rebuilds != row.rebuilds {
+		return ready
+	}
+	if p.specImage == "" && p.patchFrom == nil {
+		ready.runner = p.runner
+		return ready
+	}
+	ready = *p
+	ready.ready, ready.serving = true, true
+	return ready
+}
+
+func (m *member) readyPods(row rowState) []podState {
+	if m.workers == 0 {
+		return []podState{m.readyPod(row)}
+	}
+	pods := m.podSet(podState{index: row.index, version: row.running, rebuilds: row.rebuilds, ready: true, serving: true})
+	for i, pod := range pods {
+		j := m.gangPodIndex(row.index, pod.role, pod.ordinal)
+		if j < 0 {
+			continue
+		}
+		p := m.pods[j]
+		if !p.terminating && !p.kubeletStopped && p.version == row.running && p.rebuilds == row.rebuilds {
+			p.markGangReady()
+			pods[i] = p
+		}
+	}
+	return pods
 }
 
 // applyCapacityDropped takes one Instance's target pod out of readiness.
@@ -1193,8 +1586,8 @@ func applyCapacityDropped(_ context.Context, d *driver, ev TimelineEvent) (strin
 	}
 	n := 0
 	for i := range m.pods {
-		if m.pods[i].index == *ev.Args.Index && m.pods[i].image == m.target {
-			m.pods[i].ready, m.pods[i].serving = false, false
+		if m.pods[i].index == *ev.Args.Index && m.pods[i].version == m.target {
+			m.pods[i].reportReadiness(false, d.clock.Now())
 			n++
 		}
 	}
@@ -1208,7 +1601,7 @@ func applyCapacityDropped(_ context.Context, d *driver, ev TimelineEvent) (strin
 // stable side of a canary split, out of readiness (a crash loop, a lost
 // probe) or, with gone, removes it (a deletion the replica has yet to
 // rebuild); the row keeps its revision either way.
-func applyStablePodGone(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+func applyStablePodGone(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
@@ -1216,21 +1609,10 @@ func applyStablePodGone(_ context.Context, d *driver, ev TimelineEvent) (string,
 	if ev.Args.Index == nil {
 		return "", fmt.Errorf("replay: %s needs the index of the stable Instance", ev.Key())
 	}
-	n := 0
-	kept := m.pods[:0]
-	for i := range m.pods {
-		if m.pods[i].index != *ev.Args.Index || m.pods[i].image != m.current {
-			kept = append(kept, m.pods[i])
-			continue
-		}
-		n++
-		if ev.Args.Gone {
-			continue
-		}
-		m.pods[i].ready, m.pods[i].serving = false, false
-		kept = append(kept, m.pods[i])
+	n, err := d.losePods(ctx, m, m.current, ev, d.clock.Now())
+	if err != nil {
+		return "", err
 	}
-	m.pods = kept
 	if n == 0 {
 		return "", fmt.Errorf("replay: %s: Instance %d has no pod on the current revision", ev.Key(), *ev.Args.Index)
 	}
@@ -1241,37 +1623,122 @@ func applyStablePodGone(_ context.Context, d *driver, ev TimelineEvent) (string,
 	return detail, nil
 }
 
-// applyCanaryCrash puts the runner of one Instance's target-revision pod
-// into a crash loop after the Instance served: the kubelet restarted the
-// runner once since the Instance entered Ready and the restarted run died
-// again now, so the pod reports CrashLoopBackOff with that death recorded
-// and is not Ready. The row keeps the Ready phase the replica publishes
-// over a pod set that served and lost its runner. The crash reading dates
-// the deaths against the row's readiness and the run's open, so the clock
-// must have moved since the Instance served.
-func applyCanaryCrash(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+func (m *member) podAtOrdinal(ev TimelineEvent) (*podState, error) {
+	if m.workers > 0 {
+		return nil, fmt.Errorf("replay: %s: selecting a pod by ordinal requires a single-pod Instance because gang runners share ordinals", ev.Key())
+	}
+	if ev.Args.Index == nil {
+		return nil, fmt.Errorf("replay: %s needs an Instance index to select a pod by ordinal", ev.Key())
+	}
+	p := m.podAt(*ev.Args.Index, *ev.Args.Ordinal)
+	if p == nil {
+		return nil, fmt.Errorf("replay: %s: Instance %d of %s has no pod at ordinal %d", ev.Key(), *ev.Args.Index, m.component, *ev.Args.Ordinal)
+	}
+	return p, nil
+}
+
+// A restart can span two observations. The first records the exit and the
+// kubelet's wait. The next run keeps that exit on the same pod.
+func applyRunnerRestart(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
 	}
+	if d.service.ContainerName != constants.MainContainerName {
+		// The canary reads the exits of this one container. A walk that names
+		// another runner would stage a crash the canary never sees.
+		return "", fmt.Errorf("replay: %s: set initial.service.containerName to %s, the runner whose exits the canary reads", ev.Key(), constants.MainContainerName)
+	}
 	if ev.Args.Index == nil {
-		return "", fmt.Errorf("replay: %s needs the index of the Instance whose pod keeps dying", ev.Key())
+		return "", fmt.Errorf("replay: %s needs the index of the Instance whose runner exited", ev.Key())
 	}
 	row := m.row(*ev.Args.Index)
 	if row == nil {
 		return "", fmt.Errorf("replay: %s: no row %d", ev.Key(), *ev.Args.Index)
 	}
-	pod := m.podOn(row.index, m.target)
+	pod, err := m.crashingPod(row.index, ev)
+	if err != nil {
+		return "", err
+	}
 	if pod == nil {
 		return "", fmt.Errorf("replay: %s: Instance %d of %s has no pod on the target revision", ev.Key(), row.index, m.component)
 	}
-	if row.readySince.IsZero() || !d.clock.Now().After(row.readySince) {
-		return "", fmt.Errorf("replay: %s: Instance %d of %s has not served on the target revision before now; a crash loop is read only after the Instance served, so stage capacity.reached and move the clock first", ev.Key(), row.index, m.component)
+	if pod.kubeletStopped {
+		return "", fmt.Errorf("replay: %s: the kubelet for Instance %d is stopped and cannot report a runner restart", ev.Key(), row.index)
 	}
-	pod.ready, pod.serving = false, false
-	pod.crashedAt = d.clock.Now()
-	return fmt.Sprintf("component=%s index=%d revision=%s", m.component, row.index, m.target), nil
+	now := d.clock.Now()
+	detail := fmt.Sprintf("component=%s index=%d revision=%s", m.component, row.index, pod.version)
+	code, err := runner.ResolveExitCode(ev.Args.Reason, ev.Args.ExitCode)
+	if err != nil {
+		return "", fmt.Errorf("replay: %s: %w", ev.Key(), err)
+	}
+	if ev.ID == "pod.canaryCrashed" {
+		if ev.Args.Reason == runner.StartError {
+			return "", fmt.Errorf("replay: %s: a failed start has no running process to exit", ev.Key())
+		}
+		if pod.runner.State.Waiting != nil {
+			return "", fmt.Errorf("replay: %s: the runner is waiting and has no running process to exit", ev.Key())
+		}
+		if pod.runner.RestartCount == 0 || pod.runner.State.Running == nil {
+			return "", fmt.Errorf("replay: %s: stage pod.canaryRestarted when the next run starts so its exit has a start time", ev.Key())
+		}
+		if row.running != pod.version || !row.served || row.readySince.IsZero() || !pod.runner.State.Running.StartedAt.After(row.readySince) {
+			return "", fmt.Errorf("replay: %s: the Instance must serve this revision before the run that crashes starts", ev.Key())
+		}
+		if !now.After(pod.runner.State.Running.StartedAt.Time) {
+			return "", fmt.Errorf("replay: %s: advance the clock between the runner's start and its exit", ev.Key())
+		}
+		if observe := d.opts.ObservePodRevision; observe != nil {
+			observe(pod.version == m.current, pod.version == m.target)
+		}
+		pod.waitForRestart(now, constants.StateReasonCrashLoopBackOff, ev.Args.Reason, ev.Args.ExitMessage, code)
+		return detail, nil
+	}
+	if ev.Args.Waiting != "" && ev.Args.Ready != nil && *ev.Args.Ready {
+		return "", fmt.Errorf("replay: %s: a runner cannot be Ready while waiting", ev.Key())
+	}
+	ready := ev.Args.Waiting == "" && (ev.Args.Ready == nil || *ev.Args.Ready)
+	if pod.runner.State.Running == nil && ev.Args.Reason != runner.StartError && (ev.Args.Reason != "" || pod.runner.LastTerminationState.Terminated == nil) {
+		return "", fmt.Errorf("replay: %s: the runner has no running process to exit", ev.Key())
+	}
+	if ready && !pod.serving {
+		return "", fmt.Errorf("replay: %s: the pod's serving gate is closed. Use ready: false until the gate opens", ev.Key())
+	}
+	pod.waitForRestart(now, ev.Args.Waiting, ev.Args.Reason, ev.Args.ExitMessage, code)
+	if ev.Args.Waiting != "" {
+		return detail + " waiting=" + ev.Args.Waiting, nil
+	}
+	pod.startRunner(now)
+	pod.ready = ready
+	return detail, nil
 }
+
+func (m *member) crashingPod(index int32, ev TimelineEvent) (*podState, error) {
+	if ev.Args.Runner != nil {
+		role, ordinal := *ev.Args.Runner, ptr.Deref(ev.Args.Ordinal, 0)
+		if err := m.checkGangPod(role, ordinal); err != nil {
+			return nil, err
+		}
+		i := m.gangPodIndex(index, role, ordinal)
+		if i < 0 {
+			return nil, fmt.Errorf("%s: Instance %d has no %s at ordinal %d", ev.ID, index, role, ordinal)
+		}
+		return &m.pods[i], nil
+	}
+	if ev.Args.Ordinal != nil {
+		return m.podAtOrdinal(ev)
+	}
+	if m.workers == 0 {
+		return m.podOn(index, m.target), nil
+	}
+	if leader := m.leaderAt(index); leader != nil && leader.version == m.target {
+		return leader, nil
+	}
+	return nil, nil
+}
+
+// FailedPhaseWithoutReason selects a canary status with a Failed phase and an empty failure reason.
+const FailedPhaseWithoutReason = "failedPhaseNoMarker"
 
 // applyRecordLegacy writes a member's canary status the way an external
 // status writer would, in the shape the variant names, so the next pass
@@ -1283,8 +1750,8 @@ func applyRecordLegacy(ctx context.Context, d *driver, ev TimelineEvent) (string
 	if err != nil {
 		return "", err
 	}
-	if ev.Variant != "failedPhaseNoMarker" {
-		return "", fmt.Errorf("replay: %s: only the failedPhaseNoMarker variant is staged", ev.Key())
+	if ev.Variant != FailedPhaseWithoutReason {
+		return "", fmt.Errorf("replay: %s: only the %s variant is staged", ev.Key(), FailedPhaseWithoutReason)
 	}
 	isvc, err := d.liveService(ctx)
 	if err != nil {
@@ -1320,17 +1787,40 @@ func applyRejectedGone(_ context.Context, d *driver, ev TimelineEvent) (string, 
 	removed := 0
 	for _, c := range members {
 		m := d.members[c]
-		if m.current == "" {
+		if m.current == nil {
 			continue
 		}
 		for i := range m.rows {
-			if m.rows[i].running != m.current || m.rows[i].target != "" {
+			if kept, lost := m.keepStoppedStablePods(m.rows[i].index); kept {
+				if lost {
+					removed++
+				}
+				continue
+			}
+			offRevision := m.rows[i].running != m.current || m.rows[i].target != nil
+			stagedRow, err := d.setInstance(m, m.rows[i].index, m.current, d.clock.Now())
+			if err != nil {
+				return "", err
+			}
+			if stagedRow && offRevision {
 				removed++
 			}
-			m.setInstance(m.rows[i].index, m.current, d.clock.Now())
 		}
 	}
 	return fmt.Sprintf("instances=%d", removed), nil
+}
+
+// Removing the rejected pods leaves every stopped pod on the stable revision without a fresh report.
+func (m *member) keepStoppedStablePods(index int32) (kept, removed bool) {
+	kept = slices.ContainsFunc(m.pods, func(p podState) bool {
+		return p.index == index && p.version == m.current && p.kubeletStopped
+	})
+	if !kept {
+		return false, false
+	}
+	before := len(m.pods)
+	m.pods = slices.DeleteFunc(m.pods, func(p podState) bool { return p.index == index && p.version != m.current })
+	return true, len(m.pods) != before
 }
 
 // applyLastStableRolled rolls every remaining Instance of a member onto its
@@ -1347,7 +1837,7 @@ func applyLastStableRolled(_ context.Context, d *driver, ev TimelineEvent) (stri
 		recreating := 0
 		for i := range m.rows {
 			row := &m.rows[i]
-			if row.running == m.target {
+			if row.running == m.target || m.waitsForKubelet(row) {
 				continue
 			}
 			kept := m.pods[:0]
@@ -1364,7 +1854,9 @@ func applyLastStableRolled(_ context.Context, d *driver, ev TimelineEvent) (stri
 		return fmt.Sprintf("component=%s revision=%s recreating=%d", m.component, m.target, recreating), nil
 	}
 	for i := range m.rows {
-		m.setInstance(m.rows[i].index, m.target, d.clock.Now())
+		if _, err := d.setInstance(m, m.rows[i].index, m.target, d.clock.Now()); err != nil {
+			return "", err
+		}
 	}
 	return fmt.Sprintf("component=%s revision=%s", m.component, m.target), nil
 }
@@ -1379,33 +1871,37 @@ func applyCollected(ctx context.Context, d *driver, ev TimelineEvent) (string, e
 	if err != nil {
 		return "", err
 	}
-	image, err := requireImage(ev)
+	name, err := requireImage(ev)
 	if err != nil {
 		return "", err
 	}
-	cr, ok := m.revisions[image]
+	version, err := m.resolveVersion(name)
+	if err != nil {
+		return "", err
+	}
+	cr, ok := m.revisions[version]
 	if !ok {
-		return "", fmt.Errorf("replay: %s: %s never minted a revision for %s", ev.Key(), m.component, image)
+		return "", fmt.Errorf("replay: %s: %s never minted a revision for %s", ev.Key(), m.component, version)
 	}
 	if ev.ID == "stable.crMissing" {
-		return d.disownRevision(ctx, m, image, cr)
+		return d.disownRevision(ctx, m, version, cr)
 	}
-	if m.current == image || m.target == image {
-		return "", fmt.Errorf("replay: %s: the replica's revision pair still names %s; the sweep keeps a named revision", ev.Key(), image)
+	if m.current == version || m.target == version {
+		return "", fmt.Errorf("replay: %s: the replica's revision pair still names %s; the sweep keeps a named revision", ev.Key(), version)
 	}
 	for _, row := range m.rows {
-		if row.running == image || row.target == image {
-			return "", fmt.Errorf("replay: %s: a row of %s still names %s; the sweep keeps a named revision", ev.Key(), m.component, image)
+		if row.running == version || row.target == version {
+			return "", fmt.Errorf("replay: %s: a row of %s still names %s; the sweep keeps a named revision", ev.Key(), m.component, version)
 		}
 	}
 	if err := d.cluster.staging(func() error { return d.cluster.cli.Delete(ctx, cr) }); err != nil && !apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("replay: collect revision %s: %w", cr.Name, err)
 	}
-	delete(m.revisions, image)
+	delete(m.revisions, version)
 	if d.collected[m.component] == nil {
-		d.collected[m.component] = map[string]bool{}
+		d.collected[m.component] = map[*memberVersion]bool{}
 	}
-	d.collected[m.component][image] = true
+	d.collected[m.component][version] = true
 	return fmt.Sprintf("component=%s revision=%s collected", m.component, cr.Name), nil
 }
 
@@ -1413,7 +1909,7 @@ func applyCollected(ctx context.Context, d *driver, ev TimelineEvent) (string, e
 // another object and drops the service's ownership, so the revision is
 // outside the Component's history: neither the replica controls it nor the
 // service owns it.
-func (d *driver) disownRevision(ctx context.Context, m *member, image string, cr *appsv1.ControllerRevision) (string, error) {
+func (d *driver) disownRevision(ctx context.Context, m *member, version *memberVersion, cr *appsv1.ControllerRevision) (string, error) {
 	live := &appsv1.ControllerRevision{}
 	if err := d.cluster.cli.Get(ctx, client.ObjectKeyFromObject(cr), live); err != nil {
 		return "", fmt.Errorf("replay: read revision %s: %w", cr.Name, err)
@@ -1431,7 +1927,7 @@ func (d *driver) disownRevision(ctx context.Context, m *member, image string, cr
 	if err := d.cluster.staging(func() error { return d.cluster.cli.Update(ctx, live) }); err != nil {
 		return "", fmt.Errorf("replay: disown revision %s: %w", cr.Name, err)
 	}
-	m.revisions[image] = live
+	m.revisions[version] = live
 	return fmt.Sprintf("component=%s revision=%s controlled-by-another-object", m.component, cr.Name), nil
 }
 
@@ -1464,11 +1960,14 @@ func applyPromoteVerb(key string) eventApplier {
 		if err != nil {
 			return "", err
 		}
-		image := ev.Args.Image
-		if image == "" {
-			image = m.target
+		version := m.target
+		if ev.Args.Image != "" {
+			version, err = m.resolveVersion(ev.Args.Image)
+			if err != nil {
+				return "", err
+			}
 		}
-		hash, err := d.revisionHash(ctx, m, image)
+		hash, err := d.revisionHash(ctx, m, version)
 		if err != nil {
 			return "", err
 		}
@@ -1573,14 +2072,41 @@ func applyReplicas(ctx context.Context, d *driver, ev TimelineEvent) (string, er
 	cs := d.service.Components[string(m.component)]
 	cs.Replicas = to
 	d.service.Components[string(m.component)] = cs
-	if err := d.resize(ctx, m, to); err != nil {
-		return "", err
+	if !cs.ExternalScaler && m.observedScale == nil {
+		if err := d.resizeForService(ctx, m, to); err != nil {
+			return "", err
+		}
 	}
 	generation, err := d.writeSpec(ctx)
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("component=%s to=%d generation=%d", m.component, to, generation), nil
+}
+
+func applyReplicaScale(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
+	m, err := requireMember(d, ev)
+	if err != nil {
+		return "", err
+	}
+	if ev.Args.To == nil {
+		return "", fmt.Errorf("replay: %s needs the new replica count", ev.Key())
+	}
+	ir, err := d.replica(ctx, m.component)
+	if err != nil {
+		return "", err
+	}
+	before := ir.Spec.Replicas
+	if err := d.cluster.cli.SubResource("scale").Patch(ctx, ir, fakeclient.ReplicaScale(*ev.Args.To)); err != nil {
+		return "", fmt.Errorf("replay: %s: write %s/scale: %w", ev.Key(), ir.Name, err)
+	}
+	if m.pendingScaleDown != nil && *m.pendingScaleDown != *ir.Spec.Replicas {
+		m.pendingScaleDown = nil
+	}
+	if m.observedScale == nil {
+		m.observedScale = before
+	}
+	return fmt.Sprintf("component=%s to=%d generation=%d", m.component, *ir.Spec.Replicas, ir.Generation), nil
 }
 
 // applyPartition sets or clears a Component's user partition.
@@ -1930,20 +2456,17 @@ func applyReadyTimeoutTimer(ctx context.Context, d *driver, ev TimelineEvent) (s
 		return "", err
 	}
 	var deadline time.Time
-	for _, cs := range live.Status.Components {
-		if cs.Canary == nil || cs.Canary.CapacityWaitSince == nil {
+	for _, group := range rollout.CanaryGroups(live, d.tickPolicies) {
+		cs := rollout.CanaryStatusFor(&live.Status, rollout.PrimaryOf(group))
+		start := cs.CapacityTimeoutStart()
+		if start == nil {
 			continue
 		}
-		window := timeout
-		for _, g := range d.service.Groups {
-			if g.Canary != nil && g.Canary.ReadyTimeout != nil && g.Canary.ReadyTimeout.Duration > 0 {
-				window = g.Canary.ReadyTimeout.Duration
-			}
-		}
+		window := canary.ReadyTimeout(live, group.Canary, timeout)
 		if window <= 0 {
 			continue
 		}
-		at := cs.Canary.CapacityWaitSince.Time.Add(window)
+		at := start.Add(window)
 		if deadline.IsZero() || at.Before(deadline) {
 			deadline = at
 		}

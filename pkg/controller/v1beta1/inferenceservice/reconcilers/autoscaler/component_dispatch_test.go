@@ -374,6 +374,7 @@ func TestDispatchForIRComponent_PropagatesStableMetadata(t *testing.T) {
 		IR:                 ir,
 		ResolvedAutoscaler: &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerHPA},
 		ComponentExt:       &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(1), MaxReplicas: 3},
+		Defaults:           Defaults{CPUUtilizationPercent: ptr.To[int32](80)},
 	}))
 
 	assert.Equal(t, labels, createdLabels)
@@ -651,6 +652,7 @@ func TestDispatchForRawComponent_ReplicaBounds(t *testing.T) {
 					MinReplicas: ptr.To(0),
 					MaxReplicas: tt.maximum,
 				},
+				Defaults: Defaults{MinReplicas: ptr.To(1)},
 			}))
 
 			got := &kedav1.ScaledObject{}
@@ -673,13 +675,13 @@ func TestDispatchForRawComponent_DefaultsOmittedReplicaBounds(t *testing.T) {
 		{
 			name:      "both bounds omitted",
 			component: &v1beta1.ComponentExtensionSpec{},
-			wantMin:   1,
-			wantMax:   1,
+			wantMin:   3,
+			wantMax:   3,
 		},
 		{
 			name:      "minimum omitted",
 			component: &v1beta1.ComponentExtensionSpec{MaxReplicas: 4},
-			wantMin:   1,
+			wantMin:   3,
 			wantMax:   4,
 		},
 		{
@@ -700,8 +702,9 @@ func TestDispatchForRawComponent_DefaultsOmittedReplicaBounds(t *testing.T) {
 				Scheme:             scheme,
 				ISVC:               rawDispatchISVC(),
 				ComponentMeta:      componentMeta,
-				ResolvedAutoscaler: rawDispatchHPAAutoscaler(),
+				ResolvedAutoscaler: &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerHPA},
 				ComponentExt:       tt.component,
+				Defaults:           Defaults{MinReplicas: ptr.To(3), CPUUtilizationPercent: ptr.To[int32](60)},
 			}))
 
 			got := &autoscalingv2.HorizontalPodAutoscaler{}
@@ -712,8 +715,32 @@ func TestDispatchForRawComponent_DefaultsOmittedReplicaBounds(t *testing.T) {
 			require.NotNil(t, got.Spec.MinReplicas)
 			assert.Equal(t, tt.wantMin, *got.Spec.MinReplicas)
 			assert.Equal(t, tt.wantMax, got.Spec.MaxReplicas)
+			require.Len(t, got.Spec.Metrics, 1)
+			require.NotNil(t, got.Spec.Metrics[0].Resource)
+			assert.Equal(t, ptr.To[int32](60), got.Spec.Metrics[0].Resource.Target.AverageUtilization)
 		})
 	}
+}
+
+func TestDispatchForIRComponent_ConfiguredDefaults(t *testing.T) {
+	scheme := dispatchScheme(t)
+	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+	ir := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Name: "service-engine", Namespace: "serving", UID: "replica-uid"}}
+	input := IRDispatchInput{
+		Client: cl, Scheme: scheme, IR: ir,
+		ComponentExt:       &v1beta1.ComponentExtensionSpec{},
+		ResolvedAutoscaler: &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerHPA},
+	}
+	require.ErrorContains(t, DispatchForIRComponent(t.Context(), input), "deploy.replicas.defaultMinReplicas")
+	input.Defaults = Defaults{MinReplicas: ptr.To(2), CPUUtilizationPercent: ptr.To[int32](60)}
+	require.NoError(t, DispatchForIRComponent(t.Context(), input))
+	got := &autoscalingv2.HorizontalPodAutoscaler{}
+	require.NoError(t, cl.Get(t.Context(), types.NamespacedName{Namespace: ir.Namespace, Name: ir.Name}, got))
+	assert.Equal(t, ptr.To[int32](2), got.Spec.MinReplicas)
+	assert.EqualValues(t, 2, got.Spec.MaxReplicas)
+	require.Len(t, got.Spec.Metrics, 1)
+	require.NotNil(t, got.Spec.Metrics[0].Resource)
+	assert.Equal(t, ptr.To[int32](60), got.Spec.Metrics[0].Resource.Target.AverageUtilization)
 }
 
 func TestDispatchForRawComponent_InvalidReplicaBounds(t *testing.T) {

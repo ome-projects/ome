@@ -330,3 +330,692 @@ func TestReleaseWaiting_ClearPlacement_RetiresTheWaitInTheSameWrite(t *testing.T
 		t.Fatalf("operation = %+v after %d writes, want the token and the placement wait retired in one write", got, cleared.writes)
 	}
 }
+
+// waitingLockCase is one rule of the waiting write: the stored and observed
+// rows, the report, and what the write must leave behind.
+type waitingLockCase struct {
+	name            string
+	stored          types.InstanceStatus
+	observed        *types.InstanceStatus
+	observedMissing bool
+	token           string
+	mayOwn          func(types.RowOwner) bool
+	takes           func(token, current string) bool
+	reading         *types.InstanceTermination
+	placementSince  *metav1.Time
+	podWrite        *metav1.Condition
+	wantEntered     bool
+	wantHeld        bool
+	wantWrites      int
+	want            waitingWant
+}
+
+var waitingLockBase = time.Unix(0, 0).UTC()
+
+var waitingLockWaitAt = metav1.NewTime(waitingLockBase)
+var waitingLockExitAt = metav1.NewTime(waitingLockBase.Add(-time.Minute))
+
+func waitReading() *types.InstanceTermination {
+	return &types.InstanceTermination{PodName: "engine-0", Reason: "Unschedulable", Message: "0 of 4 nodes have room", Time: waitingLockWaitAt}
+}
+
+func waitReadingWithNewMessage() *types.InstanceTermination {
+	return &types.InstanceTermination{PodName: "engine-0", Reason: "Unschedulable", Message: "1 of 4 nodes have room", Time: waitingLockWaitAt}
+}
+
+func nodeReading() *types.InstanceTermination {
+	return &types.InstanceTermination{PodName: "engine-0", Reason: "NodeUnknown", Message: "the node stopped reporting", Time: metav1.NewTime(waitingLockBase.Add(time.Minute))}
+}
+
+func admissionReading() *types.InstanceTermination {
+	return &types.InstanceTermination{PodName: "engine-0", Reason: types.RejectionReasonAdmissionUnavailable, Message: "the webhook gave no answer", Time: waitingLockWaitAt}
+}
+
+func admissionReadingWithNewMessage() *types.InstanceTermination {
+	return &types.InstanceTermination{PodName: "engine-0", Reason: types.RejectionReasonAdmissionUnavailable, Message: "the webhook still gives no answer", Time: waitingLockWaitAt}
+}
+
+func exitRecord() *types.InstanceTermination {
+	code := int32(1)
+	return &types.InstanceTermination{PodName: "engine-0", ContainerName: "main", Reason: "Error", ExitCode: &code, Message: "the container stopped with an error", Time: waitingLockExitAt}
+}
+
+func refusal(message string) metav1.Condition {
+	return metav1.Condition{Type: types.InPlacePodWriteRefused, Status: metav1.ConditionTrue, Reason: "WriteRefused", Message: message, LastTransitionTime: waitingLockWaitAt}
+}
+
+func podWrite(message string) *metav1.Condition {
+	written := refusal(message)
+	return &written
+}
+
+func placeAt() *metav1.Time {
+	at := metav1.NewTime(waitingLockBase.Add(-2 * time.Minute))
+	return &at
+}
+
+func anyOwner(types.RowOwner) bool { return true }
+
+func noOwner(types.RowOwner) bool { return false }
+
+func takeAll(token, current string) bool { return true }
+
+func firstWriterWins(token, current string) bool { return current == "" || current == token }
+
+func waitingRow(waiting string) types.InstanceStatus {
+	row := fixture.RowWithOperation(0, types.InstancePhaseUpdating)
+	row.Operation.Waiting = waiting
+	return row
+}
+
+func withFailure(row types.InstanceStatus, failure *types.InstanceTermination) types.InstanceStatus {
+	row.LastFailure = failure
+	return row
+}
+
+func withRefusal(row types.InstanceStatus, message string) types.InstanceStatus {
+	row.Conditions = []metav1.Condition{refusal(message)}
+	return row
+}
+
+func withPlacement(row types.InstanceStatus, since *metav1.Time) types.InstanceStatus {
+	row.Operation.PlacementWaitSince = since
+	return row
+}
+
+// A wait lands only on a row that can carry one and only when the
+// precedence rule takes the token. A refused token still records the
+// placement wait start, which belongs to the attempt.
+func TestRecordWaitingWithPodWrite_LockEligibilityAndPrecedence(t *testing.T) {
+	tests := []waitingLockCase{
+		{
+			name:        "a row with no phase takes no wait",
+			stored:      types.InstanceStatus{Index: 0, Operation: &types.InstanceOperation{ID: "operation-1", Type: types.InstanceOperationUpdate}},
+			token:       types.WaitingReasonUnschedulable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     waitReading(),
+			wantHeld:    false,
+			wantEntered: false,
+			wantWrites:  0,
+			want:        waitingWant{},
+		},
+		{
+			name:        "a row with no operation takes no wait",
+			stored:      types.InstanceStatus{Index: 0, Phase: types.InstancePhaseUpdating},
+			token:       types.WaitingReasonUnschedulable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     waitReading(),
+			wantHeld:    false,
+			wantEntered: false,
+			wantWrites:  0,
+			want:        waitingWant{noOperation: true},
+		},
+		{
+			name:           "a row the authority may not speak for takes no wait",
+			stored:         waitingRow(""),
+			token:          types.WaitingReasonUnschedulable,
+			mayOwn:         noOwner,
+			takes:          takeAll,
+			reading:        waitReading(),
+			placementSince: placeAt(),
+			wantHeld:       false,
+			wantEntered:    false,
+			wantWrites:     0,
+			want:           waitingWant{},
+		},
+		{
+			name:        "a token the precedence rule refuses writes nothing when no placement wait starts",
+			stored:      waitingRow("QuotaExceeded"),
+			token:       types.WaitingReasonUnschedulable,
+			mayOwn:      anyOwner,
+			takes:       firstWriterWins,
+			reading:     waitReading(),
+			wantHeld:    false,
+			wantEntered: false,
+			wantWrites:  0,
+			want:        waitingWant{waiting: "QuotaExceeded"},
+		},
+		{
+			name:           "a refused token still records the placement wait start",
+			stored:         waitingRow("QuotaExceeded"),
+			token:          types.WaitingReasonUnschedulable,
+			mayOwn:         anyOwner,
+			takes:          firstWriterWins,
+			reading:        waitReading(),
+			placementSince: placeAt(),
+			wantHeld:       false,
+			wantEntered:    false,
+			wantWrites:     1,
+			want:           waitingWant{waiting: "QuotaExceeded", placement: true},
+		},
+	}
+
+	runWaitingLockCases(t, tests)
+}
+
+// A pod write for the current token waits when the stored request differs from the earlier read.
+func TestRecordWaitingWithPodWrite_LockObservedRefusal(t *testing.T) {
+	tests := []waitingLockCase{
+		{
+			name:   "a pod write for the current token waits when the observed request differs from the stored one",
+			stored: withFailure(withRefusal(waitingRow(types.RejectionReasonAdmissionUnavailable), "the first patch"), admissionReading()),
+			observed: func() *types.InstanceStatus {
+				row := withFailure(withRefusal(waitingRow(types.RejectionReasonAdmissionUnavailable), "the second patch"), admissionReading())
+				return &row
+			}(),
+			token:       types.RejectionReasonAdmissionUnavailable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     admissionReading(),
+			podWrite:    podWrite("the third patch"),
+			wantHeld:    true,
+			wantEntered: false,
+			wantWrites:  0,
+			want:        waitingWant{waiting: types.RejectionReasonAdmissionUnavailable, failure: admissionReading(), refusalMessage: "the first patch", refusalSet: true},
+		},
+		{
+			name:        "a pod write for the current token proceeds when the observed request matches the stored one",
+			stored:      withFailure(withRefusal(waitingRow(types.RejectionReasonAdmissionUnavailable), "the first patch"), admissionReading()),
+			token:       types.RejectionReasonAdmissionUnavailable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     admissionReadingWithNewMessage(),
+			podWrite:    podWrite("the second patch"),
+			wantHeld:    true,
+			wantEntered: false,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.RejectionReasonAdmissionUnavailable, failure: admissionReading(), refusalMessage: "the second patch", refusalSet: true},
+		},
+		{
+			name:            "a pod write waits when the earlier read has no row but the stored row keeps a refusal",
+			stored:          withRefusal(waitingRow(types.RejectionReasonAdmissionUnavailable), "the first patch"),
+			observedMissing: true,
+			token:           types.RejectionReasonAdmissionUnavailable,
+			mayOwn:          anyOwner,
+			takes:           takeAll,
+			podWrite:        podWrite("the second patch"),
+			wantHeld:        true,
+			wantEntered:     false,
+			wantWrites:      0,
+			want:            waitingWant{waiting: types.RejectionReasonAdmissionUnavailable, refusalMessage: "the first patch", refusalSet: true},
+		},
+		{
+			name:   "a pod write for a new token proceeds even when the observed request differs from the stored one",
+			stored: withRefusal(waitingRow(types.WaitingReasonUnschedulable), "the first patch"),
+			observed: func() *types.InstanceStatus {
+				row := withRefusal(waitingRow(types.WaitingReasonUnschedulable), "the second patch")
+				return &row
+			}(),
+			token:       types.RejectionReasonAdmissionUnavailable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			podWrite:    podWrite("the third patch"),
+			wantHeld:    true,
+			wantEntered: true,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.RejectionReasonAdmissionUnavailable, refusalMessage: "the third patch", refusalSet: true},
+		},
+	}
+
+	runWaitingLockCases(t, tests)
+}
+
+// A fresh wait records the pod request beside the token; an unchanged wait rewrites nothing.
+func TestRecordWaitingWithPodWrite_LockPodRequestBesideTheWait(t *testing.T) {
+	tests := []waitingLockCase{
+		{
+			name:        "a fresh wait records the pod request beside the token",
+			stored:      waitingRow(""),
+			token:       types.RejectionReasonAdmissionUnavailable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     admissionReading(),
+			podWrite:    podWrite("the first patch"),
+			wantHeld:    true,
+			wantEntered: true,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.RejectionReasonAdmissionUnavailable, failure: admissionReading(), refusalMessage: "the first patch", refusalSet: true},
+		},
+		{
+			name:        "a fresh wait over an already recorded request records the token alone",
+			stored:      withRefusal(waitingRow(""), "the first patch"),
+			token:       types.WaitingReasonUnschedulable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			podWrite:    podWrite("the first patch"),
+			wantHeld:    true,
+			wantEntered: true,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.WaitingReasonUnschedulable, refusalMessage: "the first patch", refusalSet: true},
+		},
+		{
+			name:        "an unchanged wait with an unchanged request writes nothing",
+			stored:      withFailure(withRefusal(waitingRow(types.WaitingReasonUnschedulable), "the first patch"), waitReading()),
+			token:       types.WaitingReasonUnschedulable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     waitReading(),
+			podWrite:    podWrite("the first patch"),
+			wantHeld:    true,
+			wantEntered: false,
+			wantWrites:  0,
+			want:        waitingWant{waiting: types.WaitingReasonUnschedulable, failure: waitReading(), refusalMessage: "the first patch", refusalSet: true},
+		},
+	}
+
+	runWaitingLockCases(t, tests)
+}
+
+// A new admission wait clears the stored request of the earlier write; other waits keep it.
+func TestRecordWaitingWithPodWrite_LockAdmissionClearsTheEarlierRequest(t *testing.T) {
+	tests := []waitingLockCase{
+		{
+			name:        "a new admission wait clears the stored request of the earlier write",
+			stored:      withRefusal(waitingRow(types.WaitingReasonUnschedulable), "the first patch"),
+			token:       types.RejectionReasonAdmissionUnavailable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     admissionReading(),
+			wantHeld:    true,
+			wantEntered: true,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.RejectionReasonAdmissionUnavailable, failure: admissionReading()},
+		},
+		{
+			name:        "the same admission wait keeps the stored request",
+			stored:      withFailure(withRefusal(waitingRow(types.RejectionReasonAdmissionUnavailable), "the first patch"), admissionReading()),
+			token:       types.RejectionReasonAdmissionUnavailable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			wantHeld:    true,
+			wantEntered: false,
+			wantWrites:  0,
+			want:        waitingWant{waiting: types.RejectionReasonAdmissionUnavailable, failure: admissionReading(), refusalMessage: "the first patch", refusalSet: true},
+		},
+		{
+			name:        "a non-admission wait keeps the stored request",
+			stored:      withFailure(withRefusal(waitingRow(types.WaitingReasonUnschedulable), "the first patch"), waitReading()),
+			token:       types.WaitingReasonNodeUnknown,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			wantHeld:    true,
+			wantEntered: true,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.WaitingReasonNodeUnknown, failure: waitReading(), refusalMessage: "the first patch", refusalSet: true},
+		},
+	}
+
+	runWaitingLockCases(t, tests)
+}
+
+// A wait beside a container exit records the token and keeps the exit record.
+func TestRecordWaitingWithPodWrite_LockExitRecordStays(t *testing.T) {
+	tests := []waitingLockCase{
+		{
+			name:        "a wait beside a container exit records the token and keeps the exit",
+			stored:      withFailure(waitingRow(""), exitRecord()),
+			token:       types.WaitingReasonUnschedulable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     waitReading(),
+			wantHeld:    true,
+			wantEntered: true,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.WaitingReasonUnschedulable, failure: exitRecord()},
+		},
+		{
+			name:        "the same wait beside a container exit writes nothing",
+			stored:      withFailure(waitingRow(types.WaitingReasonUnschedulable), exitRecord()),
+			token:       types.WaitingReasonUnschedulable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     waitReading(),
+			wantHeld:    true,
+			wantEntered: false,
+			wantWrites:  0,
+			want:        waitingWant{waiting: types.WaitingReasonUnschedulable, failure: exitRecord()},
+		},
+	}
+
+	runWaitingLockCases(t, tests)
+}
+
+// Each instance keeps its own refused request. Reads from the start of the pass keep their original values.
+func TestRecordWaitingWithPodWriteUpdatesOnlyTheRequestedInstance(t *testing.T) {
+	const token = types.RejectionReasonAdmissionUnavailable
+	const pending = "drain the second pod"
+	first := withRefusal(waitingRow(token), "drain the first pod")
+	second := withRefusal(waitingRow(token), pending)
+	second.Index = 1
+	writer := newRowWriter(first, second)
+	input := writer.input(waitingLockBase)
+
+	request := podWrite("update the second pod")
+	entered, held, writeError := RecordWaitingWithPodWrite(t.Context(), input, second.Index,
+		token, anyOwner, takeAll, nil, nil, request)
+	if writeError != nil || entered || !held || writer.writes != 1 {
+		t.Fatalf("entered %v, held %v, writes %d, error %v, want false, true, 1, nil",
+			entered, held, writer.writes, writeError)
+	}
+	if current := storedRefusal(writer.rows[second.Index]); current == nil || current.Message != request.Message {
+		t.Fatalf("second instance holds %v, want %q", current, request.Message)
+	}
+	if other := storedRefusal(writer.rows[first.Index]); other == nil || other.Message != "drain the first pod" {
+		t.Fatalf("first instance holds %v, want its original request", other)
+	}
+	if read := storedRefusal(*input.ObservedState.Instance(second.Index)); read == nil || read.Message != pending {
+		t.Fatalf("earlier read holds %v, want %q", read, pending)
+	}
+}
+
+// A wait reading replaces a record that names no container; no reading keeps the earlier one.
+func TestRecordWaitingWithPodWrite_LockReadingReplacesTheRecord(t *testing.T) {
+	tests := []waitingLockCase{
+		{
+			name:        "a wait reading replaces a record that names no container",
+			stored:      withFailure(waitingRow(types.WaitingReasonUnschedulable), waitReading()),
+			token:       types.WaitingReasonNodeUnknown,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     nodeReading(),
+			wantHeld:    true,
+			wantEntered: true,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.WaitingReasonNodeUnknown, failure: nodeReading()},
+		},
+		{
+			name:        "a wait with no reading keeps the earlier record",
+			stored:      withFailure(waitingRow(types.WaitingReasonUnschedulable), waitReading()),
+			token:       types.WaitingReasonNodeUnknown,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			wantHeld:    true,
+			wantEntered: true,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.WaitingReasonNodeUnknown, failure: waitReading()},
+		},
+		{
+			name:        "an exit reading over a wait record replaces it even for the same token",
+			stored:      withFailure(waitingRow(types.WaitingReasonUnschedulable), waitReading()),
+			token:       types.WaitingReasonUnschedulable,
+			mayOwn:      anyOwner,
+			takes:       takeAll,
+			reading:     exitRecord(),
+			wantHeld:    true,
+			wantEntered: false,
+			wantWrites:  1,
+			want:        waitingWant{waiting: types.WaitingReasonUnschedulable, failure: exitRecord()},
+		},
+	}
+
+	runWaitingLockCases(t, tests)
+}
+
+// Two reports based on the same observation may replace a refused request only once.
+func TestRecordWaitingWithPodWriteChecksEachReportAgainstTheEarlierRead(t *testing.T) {
+	const token = types.RejectionReasonAdmissionUnavailable
+	writer := newRowWriter(withRefusal(waitingRow(token), "drain the pod"))
+	input := writer.input(waitingLockBase)
+	for _, request := range []string{"update the template", "delete the pod"} {
+		entered, held, writeError := RecordWaitingWithPodWrite(t.Context(), input, 0,
+			token, anyOwner, takeAll, nil, nil, podWrite(request))
+		if writeError != nil || entered || !held {
+			t.Fatalf("report %q returned entered %v, held %v, error %v", request, entered, held, writeError)
+		}
+	}
+	stored := storedRefusal(writer.rows[0])
+	if writer.writes != 1 || stored == nil || stored.Message != "update the template" {
+		t.Fatalf("after %d writes the row holds %v, want one write for the template update", writer.writes, stored)
+	}
+}
+
+// The placement wait start is recorded once, even beside an unchanged wait or a refused token.
+func TestRecordWaitingWithPodWrite_LockPlacementWaitStart(t *testing.T) {
+	tests := []waitingLockCase{
+		{
+			name:           "an unchanged wait still records the placement wait start",
+			stored:         withFailure(waitingRow(types.WaitingReasonUnschedulable), waitReading()),
+			token:          types.WaitingReasonUnschedulable,
+			mayOwn:         anyOwner,
+			takes:          takeAll,
+			reading:        waitReadingWithNewMessage(),
+			placementSince: placeAt(),
+			wantHeld:       true,
+			wantEntered:    false,
+			wantWrites:     1,
+			want:           waitingWant{waiting: types.WaitingReasonUnschedulable, placement: true, failure: waitReading()},
+		},
+		{
+			name:    "a later placement wait start never replaces the recorded one",
+			stored:  withPlacement(withFailure(waitingRow(types.WaitingReasonUnschedulable), waitReading()), placeAt()),
+			token:   types.WaitingReasonUnschedulable,
+			mayOwn:  anyOwner,
+			takes:   takeAll,
+			reading: waitReading(),
+			placementSince: func() *metav1.Time {
+				at := metav1.NewTime(waitingLockBase)
+				return &at
+			}(),
+			wantHeld:    true,
+			wantEntered: false,
+			wantWrites:  0,
+			want:        waitingWant{waiting: types.WaitingReasonUnschedulable, placement: true, keepPlacement: placeAt(), failure: waitReading()},
+		},
+	}
+
+	runWaitingLockCases(t, tests)
+}
+
+func runWaitingLockCases(t *testing.T, tests []waitingLockCase) {
+	t.Helper()
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			writer := newRowWriter(testCase.stored)
+			input := writer.input(waitingLockBase)
+			switch {
+			case testCase.observedMissing:
+				input.ObservedState.InstanceStatuses = nil
+			case testCase.observed != nil:
+				input.ObservedState.InstanceStatuses = []types.InstanceStatus{*testCase.observed}
+			}
+			entered, held, writeError := RecordWaitingWithPodWrite(t.Context(), input, testCase.stored.Index,
+				testCase.token, testCase.mayOwn, testCase.takes, testCase.reading, testCase.placementSince, testCase.podWrite)
+			if writeError != nil {
+				t.Fatal(writeError)
+			}
+			if entered != testCase.wantEntered || held != testCase.wantHeld || writer.writes != testCase.wantWrites {
+				t.Fatalf("entered %v, held %v, writes %d, want %v, %v, %d",
+					entered, held, writer.writes, testCase.wantEntered, testCase.wantHeld, testCase.wantWrites)
+			}
+			stored := writer.rows[testCase.stored.Index]
+			testCase.want.check(t, stored, testCase.placementSince)
+			checkWaitingCopies(t, stored, testCase.reading, testCase.placementSince, testCase.podWrite)
+		})
+	}
+}
+
+// waitingWant is the row a lock case expects after the waiting write:
+// the token, whether the placement wait start is set, the LastFailure
+// record, and the stored pod request by its message.
+type waitingWant struct {
+	waiting        string
+	placement      bool
+	keepPlacement  *metav1.Time
+	failure        *types.InstanceTermination
+	refusalMessage string
+	refusalSet     bool
+	noOperation    bool
+}
+
+func (want waitingWant) check(t *testing.T, got types.InstanceStatus, placementSince *metav1.Time) {
+	t.Helper()
+	if got.Operation == nil {
+		if !want.noOperation {
+			t.Fatalf("operation = nil, want waiting %q", want.waiting)
+		}
+		return
+	}
+	if want.noOperation {
+		t.Fatalf("operation = %+v, want none", got.Operation)
+	}
+	if got.Operation.Waiting != want.waiting {
+		t.Fatalf("waiting = %q, want %q", got.Operation.Waiting, want.waiting)
+	}
+	if placed := got.Operation.PlacementWaitSince != nil; placed != want.placement {
+		t.Fatalf("placement wait set = %v, want %v", placed, want.placement)
+	}
+	placedWant := placementSince
+	if want.keepPlacement != nil {
+		placedWant = want.keepPlacement
+	}
+	if want.placement && placedWant != nil && !got.Operation.PlacementWaitSince.Equal(placedWant) {
+		t.Fatalf("placement wait = %v, want %v", got.Operation.PlacementWaitSince, placedWant)
+	}
+	checkWaitingFailure(t, got.LastFailure, want.failure)
+	refusal := storedRefusal(got)
+	if !want.refusalSet {
+		if refusal != nil {
+			t.Fatalf("stored request = %+v, want none", refusal)
+		}
+		return
+	}
+	if refusal == nil {
+		t.Fatalf("stored request = none, want message %q", want.refusalMessage)
+	}
+	if refusal.Message != want.refusalMessage || refusal.Status != metav1.ConditionTrue || refusal.Reason != "WriteRefused" {
+		t.Fatalf("stored request = %+v, want message %q", refusal, want.refusalMessage)
+	}
+}
+
+// storedRefusal is the pod request the row keeps, or nil when it keeps none.
+func storedRefusal(row types.InstanceStatus) *metav1.Condition {
+	for i := range row.Conditions {
+		if row.Conditions[i].Type == types.InPlacePodWriteRefused {
+			return &row.Conditions[i]
+		}
+	}
+	return nil
+}
+
+func checkWaitingFailure(t *testing.T, got, want *types.InstanceTermination) {
+	t.Helper()
+	if want == nil {
+		if got != nil {
+			t.Fatalf("lastFailure = %+v, want none", got)
+		}
+		return
+	}
+	if got == nil {
+		t.Fatalf("lastFailure = none, want %+v", want)
+	}
+	if got.PodName != want.PodName || got.ContainerName != want.ContainerName || got.Reason != want.Reason || got.Message != want.Message || !got.Time.Equal(&want.Time) {
+		t.Fatalf("lastFailure = %+v, want %+v", got, want)
+	}
+	switch {
+	case got.ExitCode == nil && want.ExitCode == nil:
+	case got.ExitCode == nil || want.ExitCode == nil:
+		t.Fatalf("lastFailure = %+v, want %+v", got, want)
+	case *got.ExitCode != *want.ExitCode:
+		t.Fatalf("lastFailure = %+v, want %+v", got, want)
+	}
+}
+
+// The stored message and placement time must stay stable when the caller changes its inputs.
+func checkWaitingCopies(t *testing.T, got types.InstanceStatus, reading *types.InstanceTermination, placementSince *metav1.Time, podWrite *metav1.Condition) {
+	t.Helper()
+	if reading != nil {
+		before := ""
+		if got.LastFailure != nil {
+			before = got.LastFailure.Message
+		}
+		reading.Message = "changed after the write"
+		if got.LastFailure != nil && got.LastFailure.Message != before {
+			t.Fatalf("lastFailure follows the caller's reading, want the row's own copy")
+		}
+	}
+	if placementSince != nil && got.Operation != nil && got.Operation.PlacementWaitSince != nil {
+		before := *got.Operation.PlacementWaitSince
+		placementSince.Time = placementSince.Add(2 * time.Hour)
+		if !got.Operation.PlacementWaitSince.Equal(&before) {
+			t.Fatalf("placement wait follows the caller's start, want the row's own copy")
+		}
+	}
+	if podWrite != nil {
+		podWrite.Message = "changed after the write"
+		if refusal := storedRefusal(got); refusal != nil && refusal.Message == "changed after the write" {
+			t.Fatalf("stored request follows the caller's request, want the row's own copy")
+		}
+	}
+}
+
+// A competing writer can save the same refused request or a different one before the retry.
+func TestRecordWaitingWithPodWriteRetryKeepsTheNewerRequest(t *testing.T) {
+	const token = types.RejectionReasonAdmissionUnavailable
+	const requested = "drain the pod"
+	for _, other := range []struct {
+		name    string
+		request string
+		reading *types.InstanceTermination
+	}{
+		{"different request", "update the template", nil},
+		{"same request", requested, admissionReading()},
+	} {
+		t.Run(other.name, func(t *testing.T) {
+			observed := waitingRow("")
+			stored := withFailure(withRefusal(waitingRow(token), other.request), other.reading)
+			input := types.ReconcileInput{
+				ObservedState: types.WorkloadObservedState{InstanceStatuses: []types.InstanceStatus{observed}},
+				MutateInstance: func(_ context.Context, _ int32, change func(*types.InstanceStatus) bool) error {
+					proposal := Clone(observed)
+					if !change(&proposal) {
+						t.Fatal("the first attempt must propose the admission wait")
+					}
+					want := waitingWant{waiting: token, failure: other.reading, refusalSet: true, refusalMessage: requested}
+					want.check(t, proposal, nil)
+					// The proposed update conflicts. The second read sees what the other writer saved.
+					retry := Clone(stored)
+					if change(&retry) {
+						t.Fatal("the retry proposed another status update")
+					}
+					return nil
+				},
+			}
+			entered, held, writeError := RecordWaitingWithPodWrite(t.Context(), input, observed.Index,
+				token, anyOwner, takeAll, other.reading, nil, podWrite(requested))
+			if writeError != nil || entered || !held {
+				t.Fatalf("entered %v, held %v, error %v, want false, true, nil", entered, held, writeError)
+			}
+		})
+	}
+}
+
+func TestRecordWaitingWithPodWriteReturnsTheWriterError(t *testing.T) {
+	for _, attempt := range []struct {
+		name    string
+		propose bool
+		failure error
+	}{
+		{"read fails", false, types.ErrStatusOwnerGone},
+		{"update fails", true, context.DeadlineExceeded},
+	} {
+		t.Run(attempt.name, func(t *testing.T) {
+			row := waitingRow("")
+			input := types.ReconcileInput{
+				MutateInstance: func(_ context.Context, _ int32, change func(*types.InstanceStatus) bool) error {
+					if attempt.propose && !change(&row) {
+						t.Fatal("the status update must include the new wait")
+					}
+					return attempt.failure
+				},
+			}
+			entered, held, writeError := RecordWaitingWithPodWrite(t.Context(), input, row.Index,
+				types.RejectionReasonAdmissionUnavailable, anyOwner, takeAll, nil, nil, nil)
+			if writeError != attempt.failure || entered != attempt.propose || held != attempt.propose {
+				t.Fatalf("entered %v, held %v, error %v, want %v, %v, %v",
+					entered, held, writeError, attempt.propose, attempt.propose, attempt.failure)
+			}
+		})
+	}
+}

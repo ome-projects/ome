@@ -2,12 +2,14 @@ package ops
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/constants"
@@ -103,20 +105,27 @@ func RenderWithRevision(
 	// Single-pod Instances skip the label — no PodGroup, no gang. The
 	// PodGroup itself is created by the workload gang reconciler before
 	// the first pod is created; this label is the pod-side correlator.
-	if inst.TotalPods() > 1 {
+	multiPod := inst.TotalPods() > 1
+	if multiPod {
 		lbls[query.LabelPodGroup] = query.PodGroupName(isvcName, plan.Component, inst.Index)
 	}
 	var anns map[string]string
 	if podTemplateObjectMeta != nil && len(podTemplateObjectMeta.Annotations) > 0 {
 		anns = make(map[string]string, len(podTemplateObjectMeta.Annotations))
 		for k, v := range podTemplateObjectMeta.Annotations {
-			if k == constants.InferenceServiceInPlaceImageTransitionAnnotationKey {
+			if query.WorkloadOwnedPodAnnotation(k) {
 				continue
 			}
 			anns[k] = v
 		}
 	}
-	if plan.KueuePodGroups && inst.TotalPods() > 1 && lbls[constants.KueueQueueLabelKey] != "" {
+	if multiPod {
+		if anns == nil {
+			anns = make(map[string]string)
+		}
+		anns[query.AnnotationGangPlacementKey] = plan.TopologyKeyForInstance(inst.Index)
+	}
+	if plan.KueuePodGroups && multiPod && lbls[constants.KueueQueueLabelKey] != "" {
 		anns = addKueuePodGroup(lbls, anns, isvcName, plan.Component, inst, runner.Name)
 	}
 	pod := &corev1.Pod{
@@ -159,15 +168,7 @@ func RenderWithRevision(
 	injectGangDomainAffinity(pod, plan, inst, runner, isvcName)
 	injectTopologySpread(pod, plan, inst, runner, isvcName)
 	applyMigrationOverlay(pod, inst.MigrationOverlay)
-	// Relocation-directive exclusions: same required NotIn machinery
-	// as the migration overlay's FromNode, one term per node recorded
-	// for the revision being rendered. Empty list is a no-op for normal
-	// Instances.
-	for _, exclusion := range inst.ExcludedNodes {
-		if exclusionBindsRevision(exclusion, revisionHash) {
-			applyRequiredNodeExclusion(pod, exclusion.Node)
-		}
-	}
+	applyInstanceNodeExclusions(pod, inst.ExcludedNodes, query.RevisionFromHash(revisionHash))
 
 	// Adapter-supplied hook: peer-env injection. The IR reconciler
 	// (the sole workload.Reconcile caller) wires it via
@@ -272,7 +273,7 @@ func applyMigrationOverlay(pod *corev1.Pod, overlay *workload.MigrationOverlay) 
 	na := pod.Spec.Affinity.NodeAffinity
 
 	if overlay.FromNode != "" {
-		applyRequiredNodeExclusion(pod, overlay.FromNode)
+		applyRequiredNodeExclusion(pod, overlay.FromNode, corev1.LabelHostname)
 	}
 
 	if len(overlay.HintTargetNodes) > 0 && !hasPreferredHintTerm(na.PreferredDuringSchedulingIgnoredDuringExecution, overlay.HintTargetNodes) {
@@ -300,23 +301,30 @@ func applyMigrationOverlay(pod *corev1.Pod, overlay *workload.MigrationOverlay) 
 // than competes against — operator-supplied preferences.
 const overlayPreferredHintWeight int32 = 50
 
-// exclusionBindsRevision reports whether a recorded exclusion applies to
-// the pod being rendered: only a rebuild at the revision the directive
-// was recorded for. A render with no revision, or an exclusion with none,
-// binds nothing.
-func exclusionBindsRevision(exclusion workload.NodeExclusion, revisionHash string) bool {
-	return query.RevisionFromName(exclusion.Revision).Same(query.RevisionFromHash(revisionHash))
+// A move applies even when the pod has no revision label. A relocation needs a matching revision.
+func exclusionBindsRevision(exclusion workload.NodeExclusion, revision query.RevisionID) bool {
+	return exclusion.EveryRevision || query.RevisionFromName(exclusion.Revision).Same(revision)
 }
 
-// applyRequiredNodeExclusion appends a required NotIn[node] hostname
-// term to the pod's NodeAffinity — the pod MUST schedule somewhere
-// other than node. NodeSelector terms are OR'd; each term's
-// MatchExpressions are AND'd, so the requirement is appended to every
-// existing term (and a default term is created when none exist) to
-// combine with any caller-supplied required selectors. Idempotent per
-// node. Shared by the migration overlay (FromNode) and the
-// relocation-directive exclusion list (InstancePlan.ExcludedNodes).
-func applyRequiredNodeExclusion(pod *corev1.Pod, node string) {
+func applyInstanceNodeExclusions(pod *corev1.Pod, exclusions []workload.NodeExclusion, revision query.RevisionID) {
+	for _, exclusion := range exclusions {
+		if !exclusionBindsRevision(exclusion, revision) {
+			continue
+		}
+		key := corev1.LabelHostname
+		if exclusion.EveryRevision {
+			// The move records the Kubernetes node name from the source pod.
+			if len(validation.IsDNS1123Subdomain(exclusion.Node)) != 0 {
+				continue
+			}
+			key = metav1.ObjectNameField
+		}
+		applyRequiredNodeExclusion(pod, exclusion.Node, key)
+	}
+}
+
+// Every selectable term must exclude the node because the scheduler accepts any matching term.
+func applyRequiredNodeExclusion(pod *corev1.Pod, node, key string) {
 	if node == "" {
 		return
 	}
@@ -327,51 +335,36 @@ func applyRequiredNodeExclusion(pod *corev1.Pod, node string) {
 		pod.Spec.Affinity.NodeAffinity = &corev1.NodeAffinity{}
 	}
 	na := pod.Spec.Affinity.NodeAffinity
-	req := corev1.NodeSelectorRequirement{
-		Key:      "kubernetes.io/hostname",
-		Operator: corev1.NodeSelectorOpNotIn,
-		Values:   []string{node},
-	}
+	req := corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpNotIn, Values: []string{node}}
 	if na.RequiredDuringSchedulingIgnoredDuringExecution == nil {
-		na.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
-			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{req}}},
-		}
+		term := corev1.NodeSelectorTerm{}
+		addNodeExclusion(&term, req)
+		na.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{term}}
 		return
 	}
 	for i := range na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
 		term := &na.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[i]
-		if !hasHostnameNotIn(term.MatchExpressions, node) {
-			term.MatchExpressions = append(term.MatchExpressions, req)
+		// An empty term matches no nodes. Adding a requirement there would open it.
+		if len(term.MatchFields) != 0 || len(term.MatchExpressions) != 0 {
+			addNodeExclusion(term, req)
 		}
 	}
 }
 
-// WouldOverlayConflictWithNodeAffinity reports whether the migration
-// overlay's NotIn[FromNode] would make the source PodSpec unschedulable.
-// Thin single-node wrapper over WouldExclusionsConflictWithNodeAffinity.
-//
-// Called from migrate.go's up-front validation: a true result means
-// reject the migration with a Failed audit row rather than create a
-// permanently-pending surge pod.
+// A move must leave a node that the leader and worker templates can do without.
 func WouldOverlayConflictWithNodeAffinity(spec *corev1.PodSpec, overlay *workload.MigrationOverlay) bool {
 	if overlay == nil || overlay.FromNode == "" {
 		return false
 	}
-	return WouldExclusionsConflictWithNodeAffinity(spec, []string{overlay.FromNode})
+	return movePlacementConflicts(spec, []string{overlay.FromNode})
 }
 
-// WouldExclusionsConflictWithNodeAffinity reports whether excluding
-// every node in excluded (required NotIn hostname terms) would make the
-// PodSpec unschedulable. Conflict means every existing required
-// NodeSelectorTerm pins kubernetes.io/hostname entirely inside the
-// excluded set — there's no other host the pod could land on. A term
-// that permits an un-excluded host (or doesn't pin hostname at all)
-// defuses the conflict.
-//
-// Shared by the migration up-front validation (via the overlay wrapper)
-// and the deadline disposition's relocation-directive guard, which
-// checks the suspect node plus the instance's recorded exclusions.
+// A recorded relocation must leave a hostname that the pod template allows.
 func WouldExclusionsConflictWithNodeAffinity(spec *corev1.PodSpec, excluded []string) bool {
+	return requiredPlacementConflicts(spec, excluded, false)
+}
+
+func requiredPlacementConflicts(spec *corev1.PodSpec, excluded []string, checkNodeName bool) bool {
 	if spec == nil || spec.Affinity == nil || spec.Affinity.NodeAffinity == nil {
 		return false
 	}
@@ -389,11 +382,25 @@ func WouldExclusionsConflictWithNodeAffinity(spec *corev1.PodSpec, excluded []st
 		return false
 	}
 	for _, term := range req.NodeSelectorTerms {
+		if checkNodeName && (len(term.MatchExpressions)+len(term.MatchFields) == 0 || termRequiresExcludedNode(term, set)) {
+			continue
+		}
 		if !termPinsHostnameWithin(term, set) {
 			return false
 		}
 	}
 	return true
+}
+
+func termRequiresExcludedNode(term corev1.NodeSelectorTerm, excluded map[string]struct{}) bool {
+	for _, field := range term.MatchFields {
+		if field.Key == metav1.ObjectNameField && field.Operator == corev1.NodeSelectorOpIn && len(field.Values) == 1 {
+			if _, found := excluded[field.Values[0]]; found {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // termPinsHostnameWithin returns true when term's hostname
@@ -418,20 +425,17 @@ func termPinsHostnameWithin(term corev1.NodeSelectorTerm, excluded map[string]st
 	return false
 }
 
-// hasHostnameNotIn is the idempotency check for the NotIn[hostname]
-// stamp; second-Render after a cache-lag retry won't duplicate.
-func hasHostnameNotIn(exprs []corev1.NodeSelectorRequirement, hostname string) bool {
-	for _, expr := range exprs {
-		if expr.Key != "kubernetes.io/hostname" || expr.Operator != corev1.NodeSelectorOpNotIn {
-			continue
-		}
-		for _, v := range expr.Values {
-			if v == hostname {
-				return true
-			}
+func addNodeExclusion(term *corev1.NodeSelectorTerm, req corev1.NodeSelectorRequirement) {
+	requirements := &term.MatchExpressions
+	if req.Key == metav1.ObjectNameField {
+		requirements = &term.MatchFields
+	}
+	for _, existing := range *requirements {
+		if existing.Key == req.Key && existing.Operator == req.Operator && slices.Contains(existing.Values, req.Values[0]) {
+			return
 		}
 	}
-	return false
+	*requirements = append(*requirements, req)
 }
 
 // hasPreferredHintTerm reports whether existing terms already include
@@ -575,7 +579,7 @@ func buildOMENativeEnv(plan workload.ComponentPlan, inst workload.InstancePlan, 
 		env = append(env,
 			corev1.EnvVar{Name: "OME_LEADER_ADDRESS", Value: addr},
 			corev1.EnvVar{Name: "OME_INSTANCE_POD_RANK", Value: fmt.Sprintf("%d", instancePodRank(inst, runner, ordinal))},
-			corev1.EnvVar{Name: "OME_INSTANCE_POD_COUNT", Value: fmt.Sprintf("%d", inst.TotalPods())},
+			corev1.EnvVar{Name: query.InstancePodCountEnv, Value: fmt.Sprintf("%d", inst.TotalPods())},
 		)
 	}
 	return env
@@ -758,7 +762,7 @@ func injectGangDomainAffinity(pod *corev1.Pod, plan workload.ComponentPlan, inst
 	// user-supplied override (respect it) or OME's own term from a prior render
 	// (idempotency). Keyed on topologyKey alone: a user override carries a
 	// different selector, so a full-term match would miss it.
-	if hasRequiredAffinityForTopologyKey(pa.RequiredDuringSchedulingIgnoredDuringExecution, topologyKey) {
+	if query.HasRequiredAffinityForTopologyKey(pa.RequiredDuringSchedulingIgnoredDuringExecution, topologyKey) {
 		return
 	}
 	// Append so user-provided podAffinity is preserved.
@@ -771,21 +775,6 @@ func injectGangDomainAffinity(pod *corev1.Pod, plan workload.ComponentPlan, inst
 func instanceHasLeader(inst workload.InstancePlan) bool {
 	for _, r := range inst.Runners {
 		if r.Name == workload.RunnerLeader {
-			return true
-		}
-	}
-	return false
-}
-
-// hasRequiredAffinityForTopologyKey is the override + idempotency check for
-// injectGangDomainAffinity: reports whether ANY required podAffinity term
-// already targets topologyKey. Keyed on topologyKey alone (not the full term)
-// so it catches BOTH a user-supplied override (which carries its own selector)
-// and OME's own term from a prior render — in both cases OME must not add
-// another term on the same key.
-func hasRequiredAffinityForTopologyKey(terms []corev1.PodAffinityTerm, topologyKey string) bool {
-	for i := range terms {
-		if terms[i].TopologyKey == topologyKey {
 			return true
 		}
 	}

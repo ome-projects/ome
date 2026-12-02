@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"sigs.k8s.io/ome/pkg/leaderelection"
+	kueuebackend "sigs.k8s.io/ome/pkg/quota/backend/kueue"
 )
 
 // chartTiming is the leader election timing charts/ome-quota-manager renders.
@@ -88,5 +89,25 @@ func TestValidateLeaderElectionTimingWithReleaseOnCancel(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
+	}
+}
+
+// --cluster-queue-admission-check repeats, one check per use: a bare name runs
+// the check on every flavor, and name=flavorA,flavorB only on those flavors.
+func TestAdmissionCheckFlagReadsEachUse(t *testing.T) {
+	var f admissionCheckFlag
+	require.NoError(t, f.Set("slice-check= tpu-a, tpu-b "))
+	require.NoError(t, f.Set(" other-check "))
+	assert.Equal(t, []kueuebackend.AdmissionCheckRule{
+		{Name: "slice-check", OnFlavors: []string{"tpu-a", "tpu-b"}},
+		{Name: "other-check"},
+	}, []kueuebackend.AdmissionCheckRule(f))
+	assert.Equal(t, "slice-check=tpu-a,tpu-b;other-check", f.String())
+}
+
+func TestAdmissionCheckFlagRefusesAnEmptyNameOrFlavorList(t *testing.T) {
+	for _, v := range []string{"", " ", "=tpu-a", "slice-check=", "slice-check=,"} {
+		var f admissionCheckFlag
+		assert.Error(t, f.Set(v), "Set(%q)", v)
 	}
 }

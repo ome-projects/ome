@@ -1,14 +1,18 @@
 package irprojector
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/client-go/util/retry"
 	knapis "knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -134,14 +138,13 @@ func aggregateOneComponent(ctx context.Context, c client.Client, reads client.Re
 	// it is derived once and written on every attempt. The replica's desired
 	// count sizes the serving minimum, so a surge does not raise it.
 	write.ready = status.TopLevelComponentReadyFromLifecycle(component, write.lifecycle, ir.Spec.Lifecycle, ir.Spec.Replicas)
-	flip, err := write.persist(ctx, c, reads, client.ObjectKeyFromObject(isvc))
+	flip, err := write.persist(ctx, c, reads, isvc)
 	if err != nil {
 		return fmt.Errorf("AggregateIRStatus: persist component=%s status: %w", component, err)
 	}
 	if flip.happened {
 		status.ObserveTimeToReady(isvc, flip.before)
 	}
-	write.mirrorOnto(isvc)
 	return nil
 }
 
@@ -149,10 +152,11 @@ func aggregateOneComponent(ctx context.Context, c client.Client, reads client.Re
 // replica it was read from, the lifecycle block and the ready condition to
 // write.
 type roleStatusWrite struct {
-	component v1beta1.ComponentType
-	replica   *v1beta1.InferenceReplica
-	lifecycle *v1beta1.LifecycleStatus
-	ready     *knapis.Condition
+	component         v1beta1.ComponentType
+	replica           *v1beta1.InferenceReplica
+	lifecycle         *v1beta1.LifecycleStatus
+	ready             *knapis.Condition
+	keepWaitingReason bool
 }
 
 // readinessFlip says whether a write made the service Ready, and what the
@@ -162,28 +166,32 @@ type readinessFlip struct {
 	before   *knapis.Condition
 }
 
-// persist writes the block and the condition onto the live service under a
-// conflict retry: every attempt re-reads the service live, settles the
-// carried generation on that read, and writes only when the status changed.
-// A service gone before or during the write ends the attempt with nothing
-// written.
-func (w *roleStatusWrite) persist(ctx context.Context, c client.Client, reads client.Reader, key client.ObjectKey) (readinessFlip, error) {
+// persist uses the live generation on each attempt. It updates the working copy after the live check succeeds.
+func (w *roleStatusWrite) persist(ctx context.Context, c client.Client, reads client.Reader, working *v1beta1.InferenceService) (readinessFlip, error) {
+	key := client.ObjectKeyFromObject(working)
 	var flip readinessFlip
+	var published *v1beta1.InferenceServiceStatus
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &v1beta1.InferenceService{}
+		w.keepWaitingReason = false
 		if err := reads.Get(ctx, key, fresh); err != nil {
 			if apierrors.IsNotFound(err) {
 				return nil
 			}
 			return fmt.Errorf("re-read ISVC: %w", err)
 		}
-		before := fresh.Status.DeepCopy()
-		w.applyTo(fresh, fresh.Generation)
-		// An unchanged status costs zero writes, so an idle pass triggers
-		// nothing downstream. The condition set keeps LastTransitionTime for
-		// an unchanged condition, so such a status is deep-equal to its
-		// snapshot.
-		if equality.Semantic.DeepEqual(*before, fresh.Status) {
+		prior := fresh.Status.Components[w.component].Lifecycle
+		before := fresh.Status.Conditions.DeepCopy()
+		previousReady := fresh.Status.GetCondition(knapis.ConditionReady)
+		w.lifecycle.ObservedGeneration = lifecycleObservedGeneration(w.replica, prior, fresh.Generation)
+		sameSummary := equality.Semantic.DeepEqual(prior, w.lifecycle)
+		w.keepWaitingReason = sameSummary && w.ready.IsTrue() && sameReadiness(fresh.Status.GetCondition(w.ready.Type), w.ready)
+		w.mirrorOnto(fresh, nil)
+		// This write owns the component summary and the conditions.
+		if sameSummary && slices.EqualFunc(before, fresh.Status.Conditions, sameConditionValue) {
+			// The API still holds the conditions from before this check.
+			fresh.Status.Conditions = before
+			published = &fresh.Status
 			return nil
 		}
 		if err := c.Status().Update(ctx, fresh); err != nil {
@@ -192,51 +200,281 @@ func (w *roleStatusWrite) persist(ctx context.Context, c client.Client, reads cl
 			}
 			return fmt.Errorf("update ISVC status: %w", err)
 		}
-		flip = readinessFlipOf(before, fresh.Status)
+		published = &fresh.Status
+		flip = readinessFlipOf(previousReady, fresh.Status)
 		return nil
 	})
+	if err == nil {
+		w.mirrorOnto(working, published)
+	}
 	return flip, err
 }
 
-// applyTo writes the block and the condition onto a service. The carried
-// generation is settled against that service's generation and the block it
-// holds already, so a retry never writes a generation from an older read.
-func (w *roleStatusWrite) applyTo(isvc *v1beta1.InferenceService, generation int64) {
+// mirrorOnto copies the replica summary onto the service that this pass is updating.
+func (w *roleStatusWrite) mirrorOnto(isvc *v1beta1.InferenceService, published *v1beta1.InferenceServiceStatus) {
 	if isvc.Status.Components == nil {
 		isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{}
 	}
 	cs := isvc.Status.Components[w.component]
-	w.lifecycle.ObservedGeneration = lifecycleObservedGeneration(w.replica, cs.Lifecycle, generation)
 	cs.Lifecycle = w.lifecycle.DeepCopy()
 	isvc.Status.Components[w.component] = cs
-	// Without the role's condition no EngineReady, DecoderReady or
-	// RouterReady ever turns True and the aggregate Ready stays Unknown.
-	if w.ready != nil {
-		isvc.Status.SetCondition(w.ready.Type, w.ready)
+	if w.ready == nil || (w.ready.IsTrue() && published != nil && slices.Equal(published.Conditions, isvc.Status.Conditions)) {
+		return
+	}
+	waiting := w.currentWait(&isvc.Status)
+	isvc.Status.SetCondition(w.ready.Type, w.ready)
+	if w.keepWaitingReason && published != nil && sameReadyInputs(published, &isvc.Status) {
+		waiting = published.GetCondition(knapis.ConditionReady)
+	}
+	if waiting == nil {
+		return
+	}
+	for i := range isvc.Status.Conditions {
+		c := &isvc.Status.Conditions[i]
+		if c.Type == knapis.ConditionReady && c.Status == waiting.Status {
+			*c = *waiting
+			return
+		}
 	}
 }
 
-// mirrorOnto leaves the block and the condition on the pass's own copy of
-// the service, so the reconciler's final status flush, which compares its
-// copy with the cluster, does not undo the write on the next pass.
-func (w *roleStatusWrite) mirrorOnto(isvc *v1beta1.InferenceService) {
-	if isvc.Status.Components == nil {
-		isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{}
+// An unchanged healthy component keeps the explanation from a peer that still waits.
+// The condition setter decides whether every component, including one written by an older release, counts as ready.
+func (w *roleStatusWrite) currentWait(status *v1beta1.InferenceServiceStatus) *knapis.Condition {
+	if !w.keepWaitingReason {
+		return nil
 	}
-	cs := isvc.Status.Components[w.component]
-	cs.Lifecycle = w.lifecycle.DeepCopy()
-	isvc.Status.Components[w.component] = cs
-	if w.ready != nil {
-		isvc.Status.SetCondition(w.ready.Type, w.ready)
+	return reportedPeerWait(status, w.ready.Type)
+}
+
+func reportedPeerWait(status *v1beta1.InferenceServiceStatus, except knapis.ConditionType) *knapis.Condition {
+	ready := status.GetCondition(knapis.ConditionReady)
+	if ready == nil || ready.IsTrue() || ready.Severity != knapis.ConditionSeverityError {
+		return nil
 	}
+	for i := range status.Conditions {
+		c := &status.Conditions[i]
+		if c.Type != knapis.ConditionReady && c.Type != except && sameReadiness(ready, c) {
+			return ready
+		}
+	}
+	return nil
+}
+
+// WaitingStatusAtRead keeps the starting status when two peers can give different reasons for Ready.
+func WaitingStatusAtRead(s *v1beta1.InferenceServiceStatus) *v1beta1.InferenceServiceStatus {
+	reported := reportedPeerWait(s, "")
+	if reported == nil {
+		return nil
+	}
+	for i := range s.Conditions {
+		peer := &s.Conditions[i]
+		if peer.Status == reported.Status && peer.Severity == reported.Severity && !sameReadiness(reported, peer) {
+			return s.DeepCopy()
+		}
+	}
+	return nil
+}
+
+// OnlyReadyExplanationChanged reports whether the pass just selected another waiting peer as the reason for Ready.
+func OnlyReadyExplanationChanged(cached, desired *v1beta1.InferenceServiceStatus) bool {
+	if ready := desired.GetCondition(knapis.ConditionReady); ready == nil || sameReadiness(cached.GetCondition(knapis.ConditionReady), ready) {
+		return false
+	}
+	compared := statusWithFirstReason(cached, desired)
+	return compared != nil && equality.Semantic.DeepEqual(cached, compared)
+}
+
+// WaitingStatusChange holds the edits a pass made alongside its choice of a waiting peer.
+type WaitingStatusChange struct {
+	patch     []byte
+	readiness *v1beta1.InferenceServiceStatus
+}
+
+// WaitingChangeFromRead compares the status this pass read with the one it wants to save.
+func WaitingChangeFromRead(first, desired *v1beta1.InferenceServiceStatus) *WaitingStatusChange {
+	compared := statusWithFirstReason(first, desired)
+	if compared == nil {
+		return nil
+	}
+	if equality.Semantic.DeepEqual(first, compared) {
+		return &WaitingStatusChange{}
+	}
+	patch, err := waitingPatch(first, compared)
+	if err != nil {
+		return nil
+	}
+	readiness := &v1beta1.InferenceServiceStatus{}
+	readiness.Conditions = desired.Conditions.DeepCopy()
+	return &WaitingStatusChange{patch: patch, readiness: readiness}
+}
+
+func waitingPatch(before, after *v1beta1.InferenceServiceStatus) ([]byte, error) {
+	// Reading an unchanged condition again can give the working copy a new timestamp.
+	for i := range after.Conditions {
+		condition := &after.Conditions[i]
+		if prior := before.GetCondition(condition.Type); prior != nil && sameConditionValue(*prior, *condition) {
+			condition.LastTransitionTime = prior.LastTransitionTime
+		}
+	}
+	from := &v1beta1.InferenceService{Status: *before}
+	to := &v1beta1.InferenceService{Status: *after}
+	return client.StrategicMergeFrom(from).Data(to)
+}
+
+// RemainingAfter drops edits that the pass already saved or saw in the cache.
+// Another writer can change those fields again while a different edit still needs a write.
+func (c *WaitingStatusChange) RemainingAfter(stored *v1beta1.InferenceServiceStatus) *WaitingStatusChange {
+	return c.RemainingAfterConflict(stored, nil)
+}
+
+// RemainingAfterConflict keeps pending edits and leaves any condition another writer changed between reads intact.
+func (c *WaitingStatusChange) RemainingAfterConflict(stored, live *v1beta1.InferenceServiceStatus) *WaitingStatusChange {
+	if c == nil || stored == nil || len(c.patch) == 0 {
+		return c
+	}
+	merged := c.apply(stored)
+	if merged == nil {
+		return c
+	}
+	if merged == stored {
+		return &WaitingStatusChange{}
+	}
+	if live != nil && !slices.Equal(stored.Conditions, live.Conditions) {
+		compared := *stored
+		compared.Conditions = live.Conditions
+		merged.SetConditions(conditionsForRetry(stored, merged, live))
+		stored = &compared
+	}
+	patch, err := waitingPatch(stored, merged)
+	if err != nil {
+		return c
+	}
+	return &WaitingStatusChange{patch: patch, readiness: c.readiness}
+}
+
+// A condition's status, message and transition time describe one observation.
+// Apply local edits to conditions the other writer left alone.
+func conditionsForRetry(first, proposed, live *v1beta1.InferenceServiceStatus) knapis.Conditions {
+	conditions := make(knapis.Conditions, 0, len(live.Conditions))
+	for _, current := range live.Conditions {
+		if !sameObservation(first.GetCondition(current.Type), &current) {
+			conditions = append(conditions, current)
+		} else if want := proposed.GetCondition(current.Type); want != nil {
+			conditions = append(conditions, *want)
+		}
+	}
+	existing := len(conditions)
+	for _, want := range proposed.Conditions {
+		if first.GetCondition(want.Type) == nil && live.GetCondition(want.Type) == nil {
+			conditions = append(conditions, want)
+		}
+	}
+	if len(conditions) != existing {
+		slices.SortFunc(conditions, func(a, b knapis.Condition) int { return cmp.Compare(a.Type, b.Type) })
+	}
+	return conditions
+}
+
+func sameObservation(a, b *knapis.Condition) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return sameConditionValue(*a, *b) && a.LastTransitionTime.Inner.Equal(&b.LastTransitionTime.Inner)
+}
+
+// WithEdits returns the service status after this pass's remaining edits.
+// It returns the same status when the API already holds every edit.
+func (c *WaitingStatusChange) WithEdits(status *v1beta1.InferenceServiceStatus) *v1beta1.InferenceServiceStatus {
+	merged := c.apply(status)
+	if merged != nil && merged != status && !sameReadyInputs(status, merged) {
+		c.updateReady(merged)
+	}
+	return merged
+}
+
+func (c *WaitingStatusChange) apply(status *v1beta1.InferenceServiceStatus) *v1beta1.InferenceServiceStatus {
+	if c == nil {
+		return nil
+	}
+	if len(c.patch) == 0 {
+		return status
+	}
+	service := &v1beta1.InferenceService{Status: *status}
+	stored, err := json.Marshal(service)
+	if err != nil {
+		return nil
+	}
+	after, err := strategicpatch.StrategicMergePatch(stored, c.patch, service)
+	var result v1beta1.InferenceService
+	if err != nil || json.Unmarshal(after, &result) != nil {
+		return nil
+	}
+	if equality.Semantic.DeepEqual(status, &result.Status) {
+		return status
+	}
+	return &result.Status
+}
+
+// The pass's Ready condition applies when the same peers report the same state.
+// A concurrent change to those peers requires a fresh calculation.
+func (c *WaitingStatusChange) updateReady(result *v1beta1.InferenceServiceStatus) {
+	if sameReadyInputs(c.readiness, result) {
+		knapis.NewLivingConditionSet().Manage(result).SetCondition(*c.readiness.GetCondition(knapis.ConditionReady))
+		return
+	}
+	result.SetCondition(knapis.ConditionReady, &knapis.Condition{Status: v1.ConditionTrue})
+}
+
+func statusWithFirstReason(cached, desired *v1beta1.InferenceServiceStatus) *v1beta1.InferenceServiceStatus {
+	before := reportedPeerWait(cached, "")
+	after := reportedPeerWait(desired, "")
+	if before == nil || after == nil || before.Status != after.Status {
+		return nil
+	}
+	compared := *desired
+	compared.Conditions = slices.Clone(desired.Conditions)
+	for i := range compared.Conditions {
+		if compared.Conditions[i].Type == knapis.ConditionReady {
+			compared.Conditions[i] = *before
+			break
+		}
+	}
+	return &compared
+}
+
+func sameReadiness(a, b *knapis.Condition) bool {
+	return a != nil && a.Status == b.Status && a.Severity == b.Severity && a.Reason == b.Reason && a.Message == b.Message
+}
+
+// Ready depends on conditions with error severity. Informational conditions can change independently.
+func sameReadyInputs(a, b *v1beta1.InferenceServiceStatus) bool {
+	matches := func(from, to *v1beta1.InferenceServiceStatus) bool {
+		for i := range from.Conditions {
+			c := &from.Conditions[i]
+			if c.Type == knapis.ConditionReady || c.Severity != knapis.ConditionSeverityError {
+				continue
+			}
+			if !sameReadiness(to.GetCondition(c.Type), c) {
+				return false
+			}
+		}
+		return true
+	}
+	return matches(a, b) && matches(b, a)
+}
+
+// A condition's transition time alone does not trigger a status write.
+func sameConditionValue(a, b knapis.Condition) bool {
+	a.LastTransitionTime = b.LastTransitionTime
+	return a == b
 }
 
 // readinessFlipOf reads whether a committed write took the service from not
 // Ready to Ready. The baseline is the live status the write replaced, never
 // the pass's copy: the reconciler's own flush writes readiness too, and a
 // stale baseline would count one path's transition for the other.
-func readinessFlipOf(before *v1beta1.InferenceServiceStatus, after v1beta1.InferenceServiceStatus) readinessFlip {
-	prev := before.GetCondition(knapis.ConditionReady)
+func readinessFlipOf(prev *knapis.Condition, after v1beta1.InferenceServiceStatus) readinessFlip {
 	return readinessFlip{
 		happened: status.IsReadyTrue(after) && (prev == nil || prev.Status != v1.ConditionTrue),
 		before:   prev,

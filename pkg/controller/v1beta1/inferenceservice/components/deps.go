@@ -17,16 +17,17 @@ import (
 
 // ComponentDeps are the dependencies shared by every component
 // constructor. All fields are process-lifetime (prototype built once in
-// the ISVC controller's SetupWithManager) except Config, which the
-// controller attaches per reconcile from the ConfigMap-backed cache.
+// the ISVC controller's SetupWithManager) except Config and AutoscalerDefaults,
+// which the controller reads from its ConfigMap cache on each pass.
 // Per-reconcile data goes in ComponentInputs instead.
 type ComponentDeps struct {
-	Client    client.Client
-	Clientset kubernetes.Interface
-	APIReader client.Reader // AuthoritativeReader role (see workload/types)
-	Recorder  record.EventRecorder
-	Scheme    *runtime.Scheme
-	Config    *controllerconfig.InferenceServicesConfig
+	Client             client.Client
+	Clientset          kubernetes.Interface
+	APIReader          client.Reader // AuthoritativeReader role (see workload/types)
+	Recorder           record.EventRecorder
+	Scheme             *runtime.Scheme
+	Config             *controllerconfig.InferenceServicesConfig
+	AutoscalerDefaults autoscaler.Defaults
 	// QuotaAcceleratorResources are the resource names that put a Component
 	// under the quota backend; see InferenceServiceReconciler for the full
 	// contract. Empty governs everything.

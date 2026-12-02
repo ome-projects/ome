@@ -25,6 +25,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -34,6 +36,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/holds"
 	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
@@ -117,10 +120,7 @@ func Reconcile(ctx context.Context, deps types.Deps, input types.ReconcileInput,
 		return ctrl.Result{}, err
 	}
 	res, err := Execute(ctx, deps, input, plan, target, snapshot, decision)
-	res = types.EarliestWake(res, input.PromoteWindow.Pending(), input.PassWake.Pending())
-	if input.PassWake.Bare() && res.RequeueAfter == 0 {
-		res = types.RequeueNow()
-	}
+	res = input.PassWake.Result(types.EarliestWake(res, input.PromoteWindow.Pending()))
 	return types.NoSoonerThan(res, input.Pacing.Pending()), err
 }
 
@@ -152,6 +152,7 @@ func Execute(ctx context.Context, deps types.Deps, input types.ReconcileInput, p
 	// the same reason, for a caller that enters here directly.
 	input.ObservedState.IndexRows()
 	input.Owned = &decision.Owned
+	input.RetryHolds = make(map[string]int32)
 	// One allocator of surge indexes per pass: every surge the pass opens
 	// takes the next free index from one reading of the rows.
 	input.SurgeIndexes = types.NewSurgeIndexAllocator(input.ObservedState.InstanceStatuses)
@@ -422,12 +423,12 @@ func executeActions(ctx context.Context, deps types.Deps, input types.ReconcileI
 		// advancing the update attempts already in flight elsewhere.
 		case ActionRestart:
 			createFollows := hasActionKind(decision.Actions[actionIndex+1:], ActionCreate)
-			res, stop, err := executeRestartPass(ctx, deps, input, plan, target, snapshot, action.Restarts, createFollows)
+			res, stop, drains, err := executeRestartPass(ctx, deps, input, plan, target, snapshot, action.Restarts, createFollows)
 			if err != nil {
 				return res, false, err
 			}
 			if stop {
-				res, err := advanceUpdatesBesideRepair(ctx, deps, input, plan, target, snapshot, decision, action.Restarts, res)
+				res, err := advanceUpdatesBesideRepair(ctx, deps, input, plan, target, snapshot, decision, action.Restarts, res, drains)
 				return res, false, err
 			}
 
@@ -548,6 +549,48 @@ func reportStandingHold(input types.ReconcileInput, decision Decision) {
 	input.RecordRolloutHold(hold)
 }
 
+// Another writer can close a gang member's gate between planning and restart.
+// Report the gates the restart closed when it drained only part of the set.
+func withRestartDrainNote(hold *types.RolloutHold, drains []workloadops.RestartDrain) *types.RolloutHold {
+	if hold == nil || len(drains) == 0 {
+		return hold
+	}
+	var notes []string
+	for _, drain := range drains {
+		if !provingClauseFor(hold.Reason, drain.Index) {
+			continue
+		}
+		if drain.Closed == drain.Observed {
+			notes = append(notes, fmt.Sprintf("restart took Instance %d out of traffic after the roll read its pods as serving", drain.Index))
+		} else {
+			notes = append(notes, fmt.Sprintf("restart drained %d of the %d target pods the roll observed for Instance %d", drain.Closed, drain.Observed, drain.Index))
+		}
+	}
+	if len(notes) == 0 {
+		return hold
+	}
+	noted := *hold
+	noted.Reason = hold.Reason + "; " + strings.Join(notes, "; ")
+	return &noted
+}
+
+// provingClauseFor reports whether the hold names idx as serving but not
+// yet proven on its revision. The index match is exact, so Instance 1
+// never matches the clause of Instance 10.
+func provingClauseFor(reason string, idx int32) bool {
+	needle := "Instance " + strconv.Itoa(int(idx)) + " on revision "
+	at := strings.Index(reason, needle)
+	if at < 0 {
+		return false
+	}
+	after := reason[at+len(needle):]
+	space := strings.IndexByte(after, ' ')
+	if space < 0 {
+		return false
+	}
+	return strings.HasPrefix(after[space+1:], "serving, not yet proven")
+}
+
 // advanceUpdatesBesideRepair runs, on a pass the restart pass consumed,
 // the update attempts already in flight on the Instances no repair
 // selected, and folds their wake-up into the repair's. Such an attempt's
@@ -557,9 +600,17 @@ func reportStandingHold(input types.ReconcileInput, decision Decision) {
 // finishes, a healthy attempt is failed by the escalation pass. A fresh
 // start still waits for a pass the restart pass does not consume, since
 // its admission projects against counts Plan read before this pass's
-// repairs opened.
-func advanceUpdatesBesideRepair(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan types.ComponentPlan, target *appsv1.ControllerRevision, snapshot *ObservedSnapshot, decision Decision, restarts []RestartSelection, res ctrl.Result) (ctrl.Result, error) {
+// repairs opened. A hold published here reads the plan's pods, so an
+// Instance the restart took out of traffic this pass carries that drain
+// beside the earlier serving observation.
+func advanceUpdatesBesideRepair(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan types.ComponentPlan, target *appsv1.ControllerRevision, snapshot *ObservedSnapshot, decision Decision, restarts []RestartSelection, res ctrl.Result, drains []workloadops.RestartDrain) (ctrl.Result, error) {
 	selection := decision.updateSelection()
+	if input.RecordRolloutHold != nil && len(drains) > 0 {
+		record := input.RecordRolloutHold
+		input.RecordRolloutHold = func(hold *types.RolloutHold) {
+			record(withRestartDrainNote(hold, drains))
+		}
+	}
 	var inFlight []UpdateItem
 	if selection != nil {
 		inFlight = updateAttemptsInFlight(selection.Items, restarts)
@@ -792,6 +843,32 @@ func ScaleDownExtras(observed []types.InstanceStatus, plan types.ComponentPlan) 
 		extras = append(extras, row.Index)
 	}
 	return extras
+}
+
+// A change of selection can remove the last decoder a prefill can use.
+// Check the proposed removals together before replacing the original selection.
+func scaleDownKeepsServingPartners(input types.ReconcileInput, prior, next types.ComponentPlan, pods map[int32][]*corev1.Pod) bool {
+	if input.DrainGate == nil {
+		return true
+	}
+	var sources []string
+	changed := false
+	for _, idx := range ScaleDownExtras(input.ObservedState.InstanceStatuses, next) {
+		for _, pod := range pods[idx] {
+			if pod.DeletionTimestamp != nil || !query.RoutedRunner(pod) {
+				continue
+			}
+			sources = append(sources, pod.Name)
+			if prior.InstanceAt(idx) != nil {
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return true
+	}
+	allowed, _, _ := input.DrainGate(sources)
+	return allowed
 }
 
 // TeardownExtras returns every observed index: under teardown the

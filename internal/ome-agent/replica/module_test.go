@@ -51,7 +51,7 @@ func TestModuleProvider(t *testing.T) {
 		{
 			name: "valid configuration",
 			setupViper: func() *viper.Viper {
-				v := viper.New()
+				v := transferSettings()
 				v.Set("local_path", "/test/path")
 				v.Set("num_connections", 5)
 				v.Set("download_size_limit_gb", 100)
@@ -97,7 +97,7 @@ func TestModuleProvider(t *testing.T) {
 		{
 			name: "invalid storage URIs",
 			setupViper: func() *viper.Viper {
-				v := viper.New()
+				v := transferSettings()
 				v.Set("local_path", "/test/path")
 				v.Set("source.storage_uri", "invalid-uri")
 				v.Set("target.storage_uri", "invalid-uri")
@@ -120,7 +120,7 @@ func TestModuleProvider(t *testing.T) {
 		{
 			name: "missing HubClient",
 			setupViper: func() *viper.Viper {
-				v := viper.New()
+				v := transferSettings()
 				v.Set("local_path", "/test/path")
 				v.Set("source.storage_uri", "oci://n/test-src-namespace/b/test-src-bucket/o/models")
 				v.Set("target.storage_uri", "oci://n/test-tgt-namespace/b/test-tgt-bucket/o/models")
@@ -169,7 +169,7 @@ func TestModuleProvider(t *testing.T) {
 
 func TestModuleIntegration(t *testing.T) {
 	// Setup viper with valid configuration
-	v := viper.New()
+	v := transferSettings()
 	v.Set("local_path", "/test/path")
 	v.Set("num_connections", 5)
 	v.Set("download_size_limit_gb", 100)
@@ -249,7 +249,7 @@ func TestModuleProviderSpecificErrors(t *testing.T) {
 		{
 			name: "malformed source storage URI",
 			setupViper: func() *viper.Viper {
-				v := viper.New()
+				v := transferSettings()
 				v.Set("local_path", "/test/path")
 				v.Set("source.storage_uri", "invalid://malformed-uri")
 				v.Set("target.storage_uri", "oci://n/test-tgt-namespace/b/test-tgt-bucket/o/models")
@@ -260,7 +260,7 @@ func TestModuleProviderSpecificErrors(t *testing.T) {
 		{
 			name: "malformed target storage URI",
 			setupViper: func() *viper.Viper {
-				v := viper.New()
+				v := transferSettings()
 				v.Set("local_path", "/test/path")
 				v.Set("source.storage_uri", "oci://n/test-src-namespace/b/test-src-bucket/o/models")
 				v.Set("target.storage_uri", "http://invalid-uri")
@@ -288,7 +288,7 @@ func TestModuleProviderSpecificErrors(t *testing.T) {
 
 func TestModuleWithNilDependencies(t *testing.T) {
 	// Test that the module handles nil dependencies gracefully
-	v := viper.New()
+	v := transferSettings()
 	v.Set("local_path", "/test/path")
 	v.Set("source.storage_uri", "hf://meta-llama/Llama-3-70B-Instruct")
 	v.Set("target.storage_uri", "oci://n/test-tgt-namespace/b/test-tgt-bucket/o/models")

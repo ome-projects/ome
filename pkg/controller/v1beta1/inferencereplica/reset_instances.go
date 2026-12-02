@@ -200,60 +200,99 @@ func (r *Reconciler) resetInstances(ctx context.Context, log logr.Logger, ir *v1
 	return reset, skipped, nil
 }
 
-// resetCandidates sorts the requested Instances into the ones the reset may
-// tear down and the ones it leaves alone with the reason: an index no row
-// carries, a row that is neither Failed nor an Update attempt waiting in
-// place, and an attempt another owner continues. "all" walks the Failed rows
-// in index order; a list keeps the request's order.
-func resetCandidates(ir *v1beta1.InferenceReplica, req resetInstancesRequest) (candidates []int32, skipped []resetSkip) {
+// resetCandidates considers Failed instances and instances whose Update has ended.
+// An explicit list gets a reason for each skipped index. "all" processes the selected indices in order.
+func resetCandidates(ir *v1beta1.InferenceReplica, request resetInstancesRequest) (candidates []int32, skipped []resetSkip) {
 	statuses := make(map[int32]*v1beta1.OMENativeInstanceStatus, len(ir.Status.InstanceStatuses))
 	for i := range ir.Status.InstanceStatuses {
 		statuses[ir.Status.InstanceStatuses[i].Index] = &ir.Status.InstanceStatuses[i]
 	}
 
-	// classify admits a Failed Instance whose parked attempt the reset
-	// owns; a continuation owned by the rollout or migration machinery is
-	// skipped with its owner named.
-	classify := func(idx int32, s *v1beta1.OMENativeInstanceStatus) {
-		row := v1beta1convert.InstanceStatusToWorkload(*s)
-		if !status.ResetOwnsRow(&row) {
-			skipped = append(skipped, resetSkip{index: idx, reason: "owned by " + string(s.Operation.Type)})
-			return
-		}
-		candidates = append(candidates, idx)
+	selection := &resetSelection{}
+	if request.all {
+		collectAllTargets(selection, statuses)
+	} else {
+		collectListedTargets(selection, statuses, request.indices)
 	}
-	// addressable is the Failed row, and the Update attempt parked after
-	// its disposition in whichever phase its pod set gives it: the row it
-	// stands for is Failed.
-	addressable := func(s *v1beta1.OMENativeInstanceStatus) bool {
-		return s.Phase == v1beta1.OMENativeInstanceFailed ||
-			workloadtypes.OperationParked(v1beta1convert.InstanceOperationToWorkload(s.Operation))
+	return selection.candidates, selection.skipped
+}
+
+type resetSelection struct {
+	candidates []int32
+	skipped    []resetSkip
+}
+
+func (selection *resetSelection) admit(index int32) {
+	selection.candidates = append(selection.candidates, index)
+}
+
+func (selection *resetSelection) skip(index int32, reason string) {
+	selection.skipped = append(selection.skipped, resetSkip{index: index, reason: reason})
+}
+
+// An "all" request reports ownership only for instances that qualify by phase or ended Update.
+func collectAllTargets(selection *resetSelection, byIndex map[int32]*v1beta1.OMENativeInstanceStatus) {
+	for _, index := range sortedIndicesForResetAll(byIndex) {
+		selectOrSkipByOwner(selection, index, byIndex[index])
 	}
-	if req.all {
-		failed := make([]int32, 0, len(statuses))
-		for idx, s := range statuses {
-			if addressable(s) {
-				failed = append(failed, idx)
-			}
-		}
-		sort.Slice(failed, func(i, j int) bool { return failed[i] < failed[j] })
-		for _, idx := range failed {
-			classify(idx, statuses[idx])
-		}
-		return candidates, skipped
+}
+
+// An "all" request processes instances in index order regardless of the order of the status rows.
+func sortedIndicesForResetAll(byIndex map[int32]*v1beta1.OMENativeInstanceStatus) []int32 {
+	indices := make([]int32, 0, len(byIndex))
+	for index, row := range byIndex {
+		indices = appendIfAddressable(indices, index, row)
 	}
-	for _, idx := range req.indices {
-		s, ok := statuses[idx]
-		switch {
-		case !ok:
-			skipped = append(skipped, resetSkip{index: idx, reason: "no such instance"})
-		case !addressable(s):
-			skipped = append(skipped, resetSkip{index: idx, reason: "Phase=" + string(s.Phase)})
-		default:
-			classify(idx, s)
-		}
+	sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
+	return indices
+}
+
+func appendIfAddressable(indices []int32, index int32, row *v1beta1.OMENativeInstanceStatus) []int32 {
+	if !resetAddressable(row) {
+		return indices
 	}
-	return candidates, skipped
+	return append(indices, index)
+}
+
+// An explicit request reports every named index in request order, including indices without a status.
+func collectListedTargets(selection *resetSelection, byIndex map[int32]*v1beta1.OMENativeInstanceStatus, indices []int32) {
+	for _, index := range indices {
+		classifyRequestedIndex(selection, byIndex, index)
+	}
+}
+
+// Check the phase before ownership so a running instance gets its phase as the reason.
+func classifyRequestedIndex(selection *resetSelection, byIndex map[int32]*v1beta1.OMENativeInstanceStatus, index int32) {
+	row, ok := byIndex[index]
+	switch {
+	case !ok:
+		selection.skip(index, "no such instance")
+	case !resetAddressable(row):
+		selection.skip(index, "Phase="+string(row.Phase))
+	default:
+		selectOrSkipByOwner(selection, index, row)
+	}
+}
+
+// An update or migration can still own a Failed instance. Its owner appears in the skip reason.
+func selectOrSkipByOwner(selection *resetSelection, index int32, row *v1beta1.OMENativeInstanceStatus) {
+	if !resetOwnsRow(row) {
+		selection.skip(index, "owned by "+string(row.Operation.Type))
+		return
+	}
+	selection.admit(index)
+}
+
+// An ended Update can still have pods that give the instance a Ready or Updating phase.
+func resetAddressable(row *v1beta1.OMENativeInstanceStatus) bool {
+	return row.Phase == v1beta1.OMENativeInstanceFailed ||
+		workloadtypes.OperationParked(v1beta1convert.InstanceOperationToWorkload(row.Operation))
+}
+
+// The ownership check also needs the failure reason and any index reserved for a replacement.
+func resetOwnsRow(row *v1beta1.OMENativeInstanceStatus) bool {
+	converted := v1beta1convert.InstanceStatusToWorkload(*row)
+	return status.ResetOwnsRow(&converted)
 }
 
 // deleteInstancePods deletes every pod of the Instance that is not already

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -286,15 +287,9 @@ func UpdateWithPods(ctx context.Context, deps workload.Deps, input workload.Reco
 	strategy := plan.UpdateStrategy.Type
 	var mode updateMode
 	if inPlaceStrategy(strategy) && recreateInFlight(observed) {
-		// An in-place strategy resolves its mechanism from the diff between
-		// the running revision and the target, and a recreate it fell back
-		// to leaves that diff stale: the pod set was rendered from the
-		// revision the attempt opened for, so the running revision's PodSpec
-		// describes none of the live pods and offers nothing to patch from.
-		// The attempt completes as the recreate it is. A target that
-		// moves meanwhile, back onto the running revision included, is
-		// reached by tearing that set down and rebuilding it at the target,
-		// which the recreate stamp does on a retarget.
+		// The rebuilt pods came from the open attempt's revision. Comparing
+		// the recorded running revision with the target cannot tell whether
+		// those pods can take a patch.
 		mode = updateModeRecreate
 	} else {
 		mode, err = chooseUpdateModeForInstance(strategy, runningSpec, targetSpec, multiPod)
@@ -1132,12 +1127,7 @@ func RebuildAnswersFailure(pod *corev1.Pod, failure *workload.InstanceTerminatio
 // RolledInstanceNotServing reports whether row is an Instance the roll
 // already moved onto target that does not serve it: its pod set on that
 // revision is short of fully serving, or its runner container restarted
-// since the row entered Ready and has not served since. Nothing is left
-// to retry for such an Instance and nothing but a repair or a corrected
-// revision changes it, so it is the roll's open work: the update pass
-// counts it against the budget of the strategy's arm ahead of any fresh
-// start, and under SurgeThenDrain keeps every further source in
-// rotation while the count exceeds the unavailability budget. A row with
+// since the row entered Ready and has not served since. A row with
 // an attempt in flight is anchored by the in-flight counts instead, and
 // a row a migration owns is the record's.
 //
@@ -1163,9 +1153,8 @@ func RebuildAnswersFailure(pod *corev1.Pod, failure *workload.InstanceTerminatio
 // lands as a fresh roll. A pod that never restarted since Ready and
 // answers no such failure is read off its serving state alone:
 // minReadySeconds already paced its promotion. This is the strict bar
-// the RetryBlock prune reads; the roll's selection takes one exception
-// to it, an Instance short of serving by dark pods alone
-// (RolledInstanceDark). A container that restarted
+// the retry record uses. Rollout admission also considers the update
+// strategy and the pod's readiness grace. A container that restarted
 // more than once since Ready (RunnerRestartedAgainSinceReady) is proven
 // the same way: the anchor moves only on an entry into Ready, so a pod
 // that serves on after its restarts is read off its current run, and a
@@ -1175,7 +1164,15 @@ func RebuildAnswersFailure(pod *corev1.Pod, failure *workload.InstanceTerminatio
 // does. A row that records no entry into Ready places no restart against
 // one, so any restart on the pod's record holds the slot the same way
 // until the pod has held Ready for the window (restartComeback).
+//
+// Counting the set as serving requires both Ready and the serving gate on every pod.
 func RolledInstanceNotServing(row *workload.InstanceStatus, target string, revisionBorn time.Time, pods []*corev1.Pod, desired, window int32, now time.Time) (bool, time.Duration, string) {
+	return RolledInstanceHoldsSlot(row, target, revisionBorn, pods, desired, window, now, false)
+}
+
+// RolledInstanceHoldsSlot lets a surge start beside a moved pod whose node stopped reporting.
+// A missing member or a member still recovering from a restart can hold the slot independently.
+func RolledInstanceHoldsSlot(row *workload.InstanceStatus, target string, revisionBorn time.Time, pods []*corev1.Pod, desired, window int32, now time.Time, surge bool) (bool, time.Duration, string) {
 	if row == nil || target == "" || row.RunningRevision != target {
 		return false, 0, ""
 	}
@@ -1183,21 +1180,36 @@ func RolledInstanceNotServing(row *workload.InstanceStatus, target string, revis
 		return false, 0, ""
 	}
 	own := rolledSetPods(target, pods)
-	held, wait, reason := false, time.Duration(0), ""
+	held := false
+	var wait, described time.Duration
+	reason := ""
 	for _, pod := range own {
-		if unproven, remaining, why := podComeback(pod, row, revisionBorn, window, now); unproven {
-			held = true
-			wait = max(wait, remaining)
-			reason = why
+		unproven, remaining, why := podComeback(pod, row, revisionBorn, window, now)
+		if !unproven {
+			continue
 		}
+		if !held || preferPodWait(remaining, described, why, reason) {
+			described, reason = remaining, why
+		}
+		held = true
+		wait = max(wait, remaining)
 	}
 	if held {
 		return true, wait, reason
 	}
-	if !query.PodSetFullyServing(own, desired) {
+	if !query.PodSetReadyAndServing(own, desired) && !(surge && onlyStoppedPodsDown(row, revisionBorn, pods, desired, window, now)) {
 		return true, 0, fmt.Sprintf("pod set not fully serving (%d of %d pods on the revision)", len(own), desired)
 	}
 	return false, 0, ""
+}
+
+// A missing Ready time has no deadline. Otherwise report the longest wait.
+// When two pods have the same wait, their names keep the message stable.
+func preferPodWait(left, previous time.Duration, message, previousMessage string) bool {
+	if left == previous {
+		return message > previousMessage
+	}
+	return left == 0 || (previous > 0 && left > previous)
 }
 
 // podComeback reports a pod the budgets read as come back rather than
@@ -1224,7 +1236,13 @@ func podComeback(pod *corev1.Pod, row *workload.InstanceStatus, revisionBorn tim
 	if available {
 		return false, 0, ""
 	}
-	return true, remaining, fmt.Sprintf("%s, Ready again for less than the %ds window (%s left)", comeback, window, remaining.Round(time.Second))
+	if remaining == 0 {
+		if podreadiness.ReadyAndServing(pod) {
+			return true, 0, fmt.Sprintf("%s, the pod has not reported when it became Ready and may have served for less than the %ds window", comeback, window)
+		}
+		return true, 0, fmt.Sprintf("%s, waiting for the pod to become Ready", comeback)
+	}
+	return true, remaining, fmt.Sprintf("%s, Ready again for less than the %ds window (%s left)", comeback, window, max(time.Second, remaining.Round(time.Second)))
 }
 
 // restartComeback names a runner the budgets read as come back rather
@@ -1253,6 +1271,66 @@ func restartComeback(pod *corev1.Pod, readySince *metav1.Time) string {
 	return fmt.Sprintf("pod %s restarted since Ready", pod.Name)
 }
 
+// onlyStoppedPodsDown counts each expected member, including a pod waiting for deletion on its stopped node.
+// Other deleting pods and draining surge sources cannot account for a missing member.
+func onlyStoppedPodsDown(row *workload.InstanceStatus, revisionBorn time.Time, pods []*corev1.Pod, desired, window int32, now time.Time) bool {
+	targetRev := query.RevisionFromName(row.RunningRevision)
+	members := make(map[string]struct{})
+	for _, pod := range pods {
+		if !onRolledRevision(pod, targetRev) || podreadiness.HeldNotServingBy(pod, podreadiness.WriterUpdateSurgeDrain) {
+			continue
+		}
+		switch {
+		case stoppedPodReport(pod) != nil:
+			// Read the runner's last report as it stood before Kubernetes requested deletion.
+			report := *pod
+			report.DeletionTimestamp = nil
+			if held, _, _ := podComeback(&report, row, revisionBorn, window, now); held {
+				continue
+			}
+		case pod.DeletionTimestamp != nil:
+			continue
+		case !podreadiness.ReadyAndServing(pod):
+			return false
+		}
+		members[pod.Name] = struct{}{}
+	}
+	return desired > 0 && int32(len(members)) >= desired
+}
+
+func stoppedPodReport(pod *corev1.Pod) *corev1.PodCondition {
+	if !podreadiness.IsServing(pod) {
+		return nil
+	}
+	return evidence.ReadyConditionOnStoppedPod(pod)
+}
+
+// RolledPodsNotReadyAlone describes the Ready condition of each affected pod on the target revision.
+// A pod waiting for deletion can still report why the rollout is waiting.
+func RolledPodsNotReadyAlone(target string, pods []*corev1.Pod) []string {
+	targetRev := query.RevisionFromName(target)
+	var reports []string
+	for _, pod := range pods {
+		if !onRolledRevision(pod, targetRev) {
+			continue
+		}
+		cond := stoppedPodReport(pod)
+		if cond == nil {
+			continue
+		}
+		report := fmt.Sprintf("Pod %s reports %s=%s", pod.Name, cond.Type, cond.Status)
+		if cond.Reason != "" {
+			report += " (" + cond.Reason + ")"
+		}
+		if cond.Message != "" {
+			report += " " + cond.Message
+		}
+		reports = append(reports, report)
+	}
+	slices.Sort(reports)
+	return reports
+}
+
 // RolledSetInRotation reports whether the pod set an Instance runs on
 // target is fully in rotation: every pod of that revision is live,
 // ContainersReady and serving, whatever window a pod that came back has
@@ -1262,6 +1340,12 @@ func restartComeback(pod *corev1.Pod, readySince *metav1.Time) string {
 // what a roll with nothing left to start still stands behind.
 func RolledSetInRotation(target string, pods []*corev1.Pod, desired int32) bool {
 	return query.PodSetFullyServing(rolledSetPods(target, pods), desired)
+}
+
+// RolledSetReadyAndServing reports whether every required pod on the revision
+// is Ready for traffic. The kubelet can report Ready after the serving gate opens.
+func RolledSetReadyAndServing(target string, pods []*corev1.Pod, desired int32) bool {
+	return query.PodSetReadyAndServing(rolledSetPods(target, pods), desired)
 }
 
 // rolledSetPods is the pod set an Instance runs on target as the roll
@@ -1282,7 +1366,11 @@ func rolledSetPods(target string, pods []*corev1.Pod) []*corev1.Pod {
 // memberOfRolledSet reports a live pod of the set an Instance runs on
 // targetRev: one carrying that revision, or no revision at all.
 func memberOfRolledSet(pod *corev1.Pod, targetRev query.RevisionID) bool {
-	if pod == nil || pod.DeletionTimestamp != nil {
+	return onRolledRevision(pod, targetRev) && pod.DeletionTimestamp == nil
+}
+
+func onRolledRevision(pod *corev1.Pod, targetRev query.RevisionID) bool {
+	if pod == nil {
 		return false
 	}
 	podRev := query.RevisionFromPod(pod)
@@ -1300,6 +1388,23 @@ func rolledSetPodsFrom(pods []*corev1.Pod, left int, targetRev query.RevisionID)
 		}
 	}
 	return own
+}
+
+// SetHoldsSurgeSlot reserves a surge slot for a missing set or a set with a live or terminal pod.
+// If every pod is still shutting down, the budget counts pods beyond the requested size separately.
+func SetHoldsSurgeSlot(pods []*corev1.Pod) bool {
+	if len(pods) == 0 {
+		return true
+	}
+	for _, pod := range pods {
+		if pod == nil {
+			continue
+		}
+		if pod.DeletionTimestamp == nil || query.IsTerminalPod(pod) {
+			return true
+		}
+	}
+	return false
 }
 
 // RolledInstanceDark reports whether an Instance the roll already moved
@@ -1386,32 +1491,19 @@ func RolledInstanceCrashed(row *workload.InstanceStatus, target string, revision
 	return false
 }
 
-// InstanceNotServingOutsideRoll reports whether an Instance the roll has
-// neither moved onto target nor is moving serves nothing: one Instance
-// down that the roll did not take down. The unavailability budget counts
-// every such Instance ahead of a fresh start on an Instance that still
-// serves, so a roll never takes a serving Instance down beside one a
-// scale-up is still starting, one that broke on its own, or one that
-// crash-loops. The Instance is read by the Component's own bar, as the
-// roll orders its starts: it serves while a routed pod of the revision it
-// runs is in rotation, so a gang serving through its leader is not down
-// however its workers stand (the coordination gate counts those on its
-// own). A routed pod whose runner restarted since the row entered Ready,
-// or that was rebuilt inside the window of the failure the row records,
-// serves only once it has held Ready again for window seconds, so a crash
-// loop read between two of its crashes counts as down; a row that records
-// no entry into Ready reads any restart on the pod's record the same way
-// (restartComeback). The rows the roll already accounts for read false: a
-// row on target (RolledInstanceNotServing), a row carrying an Update
-// attempt, in flight, Failed or stopped by the retry schedule (an attempt
-// in flight is anchored as such and a stopped one holds no slot), a gang
-// surge replacement another row drives, a row a migration owns, and a row
-// being deleted. The duration is how long until a pod Ready again clears the
-// window, zero when only a watch event changes the reading; the reason
-// names what holds the slot, for the pass to log.
-func InstanceNotServingOutsideRoll(row *workload.InstanceStatus, target string, pods []*corev1.Pod, window int32, now time.Time) (bool, time.Duration, string) {
-	if row == nil || row.Phase == workload.InstancePhaseEmpty {
-		return true, 0, "the Instance has no pod set yet"
+// HeldInstanceMayBeRecovering identifies held instances whose pods need a live check.
+// A failed update can leave a rebuild in progress or a ready pod still in its recovery period.
+func HeldInstanceMayBeRecovering(row *workload.InstanceStatus) bool {
+	return row.Phase == workload.InstancePhaseFailed || workload.OperationParked(row.Operation) ||
+		rebuildingRunningVersion(row) || row.LastFailure != nil
+}
+
+// InstanceNotServingOutsideRoll counts an engine that served before losing its pods.
+// A failed first build with no pods also counts if it has no update to retry
+// or the partition keeps its stopped update from retrying.
+func InstanceNotServingOutsideRoll(row *workload.InstanceStatus, target string, pods []*corev1.Pod, window int32, now time.Time, heldByPartition bool) (bool, time.Duration, string) {
+	if workload.NeverServed(row) && !failedWithoutRevisionOrPods(row, pods) {
+		return false, 0, ""
 	}
 	if target != "" && row.RunningRevision == target {
 		return false, 0, ""
@@ -1419,11 +1511,19 @@ func InstanceNotServingOutsideRoll(row *workload.InstanceStatus, target string, 
 	if workload.UpdateContinuation(row) || isMigrateOwnedStatus(row) || row.Phase == workload.InstancePhaseDeleting {
 		return false, 0, ""
 	}
-	if op := row.Operation; op != nil && (op.Type == workload.InstanceOperationUpdate || op.Type == workload.InstanceOperationDelete) {
+	switch workload.ClaimOf(row) {
+	case workload.OwnerDelete, workload.OwnerUpdate:
+		return false, 0, ""
+	}
+	stoppedAfterServing := !row.ReadySince.IsZero() && failedWithoutRevisionOrPods(row, pods)
+	if workload.OperationParked(row.Operation) && !heldByPartition && !stoppedAfterServing {
 		return false, 0, ""
 	}
 	inRotation, _, wait, reason := routedRotation(row, pods, time.Time{}, window, now)
 	if inRotation {
+		if heldByPartition && rebuildingRunningVersion(row) {
+			return true, 0, "waiting for the rebuilt instance to become available in its Service"
+		}
 		return false, 0, ""
 	}
 	if reason != "" {
@@ -1485,32 +1585,13 @@ func InstanceServingUnproven(row *workload.InstanceStatus, pods []*corev1.Pod, w
 	return true, wait, reason
 }
 
-// ServingInstancesDown lists, in row order, the Instances a published
-// serving count carries as serving (status.InstanceMeetsThreshold on the
-// row's own counters, the rule ServingReplicas is published by) that are
-// down all the same: an attempt opened on the row since the counters were
-// written takes its pods out of rotation (attemptLeavingRotation), or the
-// row's routed pods are in rotation only as comebacks that have not held
-// Ready for the window (InstanceServingUnproven). A count out of rotation
-// read off the published counters misses exactly these, so the group's
-// unavailability gate adds them to its own. A pod that left rotation with
-// no attempt on its row is not listed: the published count reads it one
-// write later, and a start this pass opened on it is the caller's own
-// within-pass delta, which would count it twice. Each reason names the
-// Instance and why, for a hold to carry; wait is how long until a window
-// clears, zero when none is open. desiredPods is the pod count a row's
-// Instance serves at, the published rule's threshold. target names the
-// revision the roll moves to and targetBorn its birth: a row already on it
-// reads its failure record as the roll does (RolledInstanceNotServing), a
-// death older than the target belonging to the set it ran on the revision
-// before, so a gang repaired on the old revision and then rolled is read
-// off its serving state; a row on any other revision places every failure
-// it records, as InstanceNotServingOutsideRoll does. An empty target reads
-// every row that way.
+// ServingInstancesDown counts published serving instances whose attempt or missing gang member takes them out of service.
+// A recovering pod must also stay ready for the configured window. On the target revision, only its own failures count.
 func ServingInstancesDown(rows []workload.InstanceStatus, pods map[int32][]*corev1.Pod, desiredPods func(row *workload.InstanceStatus) int32, target string, targetBorn time.Time, window int32, now time.Time) (indices []int32, reasons []string, wait time.Duration) {
 	for i := range rows {
 		row := &rows[i]
-		if !status.InstanceMeetsThreshold(row.PodCount, row.ServingPodCount, desiredPods(row)) {
+		desired := desiredPods(row)
+		if !status.InstanceMeetsThreshold(row.PodCount, row.ServingPodCount, desired) {
 			continue
 		}
 		if why := attemptLeavingRotation(row); why != "" {
@@ -1519,6 +1600,11 @@ func ServingInstancesDown(rows []workload.InstanceStatus, pods map[int32][]*core
 			continue
 		}
 		if row.Phase != workload.InstancePhaseReady {
+			continue
+		}
+		if evidence.PodSetShortOfMemberOnRevision(pods[row.Index], desired, row.RunningRevision) {
+			indices = append(indices, row.Index)
+			reasons = append(reasons, fmt.Sprintf("Instance %d is missing a gang member. Wait for its replacement to serve.", row.Index))
 			continue
 		}
 		born := time.Time{}
@@ -1534,6 +1620,42 @@ func ServingInstancesDown(rows []workload.InstanceStatus, pods map[int32][]*core
 		wait = max(wait, remaining)
 	}
 	return indices, reasons, wait
+}
+
+// A stopped attempt with no pods spends a place only while the group still needs that engine.
+func StoppedGroupInstances(rows []workload.InstanceStatus, pods map[int32][]*corev1.Pod, desired int32,
+	serves func(*workload.InstanceStatus) bool, firstRebuilds map[int32]string) (indices []int32, reasons []string) {
+	for i := range rows {
+		row := &rows[i]
+		if _, rebuilding := firstRebuilds[row.Index]; rebuilding {
+			continue
+		}
+		if !workload.ReplacementRow(row) && workload.NeverServed(row) && failedWithoutRevisionOrPods(row, pods[row.Index]) {
+			indices = append(indices, row.Index)
+		}
+	}
+	if len(indices) == 0 {
+		return nil, nil
+	}
+	_, covered := workload.UnavailableServingInstances(rows, desired, 0, serves)
+	var protected int32
+	for i := range rows {
+		row := &rows[i]
+		if !workload.ReplacementRow(row) && (!workload.NeverServed(row) || serves(row) || covered[row.Index]) {
+			protected++
+		}
+	}
+	kept := indices[:0]
+	for _, index := range indices {
+		if int32(len(kept)) >= desired-protected {
+			break
+		}
+		if !covered[index] {
+			kept = append(kept, index)
+			reasons = append(reasons, fmt.Sprintf("Instance %d has no live pod after its attempt stopped", index))
+		}
+	}
+	return kept, reasons
 }
 
 // attemptLeavingRotation names an attempt in flight on row that takes its
@@ -1785,12 +1907,15 @@ func CleanupWreckage(ctx context.Context, deps workload.Deps, input workload.Rec
 	if failedGangSurgeContinuation(s, target.Name) {
 		return abandonFailedGangSurge(ctx, deps, input, plan, inst.Index, *s.Operation.SurgeIndex,
 			s.RunningRevision, s.Operation.TargetRevision,
-			instanceFailureReason(s, "gang surge abandoned after a corrective edit"), instanceFailureCause(s), gangSurgeEnd{})
+			instanceFailureReason(s, string(workload.EventReasonInstanceFailed)), instanceFailureCause(s), gangSurgeEnd{})
 	}
 
 	aliens, err := alienRevisionPodsReadLive(ctx, deps, s, target.Name, instancePods)
 	if err != nil {
 		return false, fmt.Errorf("re-read the pods listed on another revision (instance=%d): %w", inst.Index, err)
+	}
+	if current, err := cleanupInstanceCurrent(ctx, input, s, aliens); err != nil || !current {
+		return false, err
 	}
 	if len(aliens) > 0 {
 		return deleteSupersededRevisionPods(ctx, deps, input, inst.Index, aliens, target.Name)
@@ -1842,25 +1967,42 @@ func unrouteServingPods(ctx context.Context, deps workload.Deps, idx int32, pods
 // already and is left alone. Reports whether the caller must stop here this
 // pass: a pod left rotation, or refused consumed the apiserver's refusal.
 func unroutePodsUnder(ctx context.Context, deps workload.Deps, pods []*corev1.Pod, writer, key string, refused func(*corev1.Pod, error) (bool, error)) (bool, error) {
+	return unroutePodsWith(pods, podreadiness.IsServing, func(pod *corev1.Pod) error {
+		return podreadiness.MarkPodNotServing(ctx, deps.Client, deps.Reader(), pod, writer, key)
+	}, refused)
+}
+
+func unroutePodsWith(pods []*corev1.Pod, needsHold func(*corev1.Pod) bool, hold func(*corev1.Pod) error, refused func(*corev1.Pod, error) (bool, error)) (bool, error) {
 	unrouted := false
 	for _, pod := range pods {
-		if pod == nil || pod.DeletionTimestamp != nil || !podreadiness.IsServing(pod) {
+		if pod == nil || pod.DeletionTimestamp != nil || !needsHold(pod) {
 			continue
 		}
-		if err := podreadiness.MarkPodNotServing(ctx, deps.Client, deps.Reader(), pod, writer, key); err != nil {
-			if apierrors.IsNotFound(err) || errors.Is(err, podreadiness.ErrPodIdentityChanged) {
-				continue
-			}
-			if refused != nil {
-				if handled, derr := refused(pod, err); handled {
-					return true, derr
-				}
-			}
-			return false, fmt.Errorf("%s/%s: %w", pod.Namespace, pod.Name, err)
+		err := hold(pod)
+		if err == nil {
+			unrouted = true
+			continue
 		}
-		unrouted = true
+		if apierrors.IsNotFound(err) || errors.Is(err, podreadiness.ErrPodIdentityChanged) {
+			continue
+		}
+		if refused != nil {
+			if handled, derr := refused(pod, err); handled {
+				return true, derr
+			}
+		}
+		return false, fmt.Errorf("%s/%s: %w", pod.Namespace, pod.Name, err)
 	}
 	return unrouted, nil
+}
+
+// A cached attempt may remove its pods only while the replica and instance
+// still match. Waiting for a terminating pod needs no replica read.
+func cleanupInstanceCurrent(ctx context.Context, input workload.ReconcileInput, row *workload.InstanceStatus, pods []*corev1.Pod) (bool, error) {
+	if input.ConfirmCleanupInstance == nil || !anyPodStanding(pods) {
+		return true, nil
+	}
+	return input.ConfirmCleanupInstance(ctx, row)
 }
 
 // anyPodStanding reports whether any of pods is live and not terminating.
@@ -1871,6 +2013,26 @@ func anyPodStanding(pods []*corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// A pod selected for cleanup can still be the only one its peer can use.
+// The normal drain check applies while any selected pod can take requests.
+func cleanupDrainAdmitted(input workload.ReconcileInput, pods []*corev1.Pod, target string) bool {
+	if input.DrainGate == nil {
+		return true
+	}
+	for _, pod := range pods {
+		if readyForCleanupDrain(pod) {
+			return drainAdmitted(input, pods, target)
+		}
+	}
+	return true
+}
+
+// A Ready pod can still take requests while its OME serving condition is absent.
+func readyForCleanupDrain(pod *corev1.Pod) bool {
+	return pod != nil && pod.DeletionTimestamp == nil && !query.IsTerminalPod(pod) &&
+		podreadiness.IsPodReady(pod) && !podreadiness.HeldNotServing(pod)
 }
 
 // deleteSupersededRevisionPods evicts an Instance's pods keyed to a revision
@@ -1889,21 +2051,50 @@ func anyPodStanding(pods []*corev1.Pod) bool {
 // a pod just unrouted, pods deleted that the next pass has to re-read, or
 // pods still terminating.
 func deleteSupersededRevisionPods(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, idx int32, pods []*corev1.Pod, targetName string) (bool, error) {
+	if !cleanupDrainAdmitted(input, pods, targetName) {
+		return false, nil
+	}
+	refused := func(pod *corev1.Pod, err error) (bool, error) {
+		return disposeRejectedRowWrite(ctx, deps, input, idx, pod.Name, err)
+	}
+	deleted, err := deletePodsOutsideRotation(ctx, deps, input, idx, pods, refused)
+	if deleted > 0 {
+		workload.RecordNormal(deps.Recorder, workload.EventTarget(input), workload.EventReasonSupersededWreckageCleaned,
+			"OMENative %s deleted %d superseded-revision pod(s); current target %s",
+			workload.InstanceKey(input.Key.Component, idx), deleted, targetName)
+	}
+	return false, err
+}
+
+// deletePodsOutsideRotation reports how many deletes the API server accepted.
+// A pod taken out of service on this pass stays until a later pass.
+func deletePodsOutsideRotation(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, idx int32, pods []*corev1.Pod, refused func(*corev1.Pod, error) (bool, error), opts ...client.DeleteOption) (int, error) {
 	cache := deps.ExpectationsCache()
 	ns, owner, component := input.Key.Namespace, input.Key.OwnerName, input.Key.Component
 	if !cache.Satisfied(ns, owner, component, idx) {
-		return false, nil
+		return 0, nil
 	}
 	// A pod that was still carrying traffic goes on the next pass; one
-	// already out of rotation has nothing to wait for and goes now.
-	unrouted, err := unrouteServingPods(ctx, deps, idx, pods, func(pod *corev1.Pod, err error) (bool, error) {
-		return disposeRejectedRowWrite(ctx, deps, input, idx, pod.Name, err)
+	// already out of rotation has nothing to wait for and goes now. The
+	// hold names the version selected for removal, so a pod that changed
+	// since the selection waits for a new decision on a later pass.
+	hold := podreadiness.Message{UserAgent: podreadiness.WriterDeleteDrain, Key: deleteDrainKey(idx)}
+	needsHold := func(pod *corev1.Pod) bool {
+		return podreadiness.IsServing(pod) || (readyForCleanupDrain(pod) && query.RoutedServiceForPod(owner, component, pod) != "")
+	}
+	unrouted, err := unroutePodsWith(pods, needsHold, func(pod *corev1.Pod) error {
+		return podreadiness.MarkPodNotServingAtVersion(ctx, deps.Client, pod, hold)
+	}, func(pod *corev1.Pod, err error) (bool, error) {
+		if apierrors.IsConflict(err) {
+			return true, nil
+		}
+		return refused(pod, err)
 	})
 	if err != nil {
-		return false, fmt.Errorf("unroute superseded-revision pod: %w", err)
+		return 0, fmt.Errorf("unroute superseded-revision pod: %w", err)
 	}
 	if unrouted {
-		return false, nil
+		return 0, nil
 	}
 	deleted := 0
 	for _, pod := range pods {
@@ -1911,22 +2102,21 @@ func deleteSupersededRevisionPods(ctx context.Context, deps workload.Deps, input
 			continue
 		}
 		cache.ExpectDeletes(ns, owner, component, idx, 1)
-		if err := deps.Client.Delete(ctx, pod); err != nil {
+		version := client.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion}
+		deleteOpts := make([]client.DeleteOption, 0, len(opts)+1)
+		deleteOpts = append(deleteOpts, opts...)
+		deleteOpts = append(deleteOpts, version)
+		if err := deps.Client.Delete(ctx, pod, deleteOpts...); err != nil {
 			cache.ObservedDelete(ns, owner, component, idx)
-			if apierrors.IsNotFound(err) {
+			if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 				continue
 			}
-			if handled, derr := disposeRejectedRowWrite(ctx, deps, input, idx, pod.Name, err); handled {
-				return false, derr
+			if handled, derr := refused(pod, err); handled {
+				return 0, derr
 			}
-			return false, fmt.Errorf("delete superseded-revision pod %s/%s: %w", pod.Namespace, pod.Name, err)
+			return 0, fmt.Errorf("delete superseded-revision pod %s/%s: %w", pod.Namespace, pod.Name, err)
 		}
 		deleted++
 	}
-	if deleted > 0 {
-		workload.RecordNormal(deps.Recorder, workload.EventTarget(input), workload.EventReasonSupersededWreckageCleaned,
-			"OMENative %s deleted %d superseded-revision pod(s); current target %s",
-			workload.InstanceKey(component, idx), deleted, targetName)
-	}
-	return false, nil
+	return deleted, nil
 }

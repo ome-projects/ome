@@ -3,19 +3,214 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	fixture "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
+
+func TestRebuildKeepsRequiredPlacementForTheWholeGang(t *testing.T) {
+	for _, fixture := range []struct {
+		name               string
+		workerRequiresNode bool
+		fixed              string
+	}{
+		{"leader node affinity", false, "hostname"},
+		{"worker node affinity", true, "hostname"},
+		{"worker node name field", true, "field"},
+		{"worker node selector", true, "selector"},
+		{"leader assigned node", false, "direct"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			checkGangPlacementDuringMove(t, fixture.workerRequiresNode, fixture.fixed)
+		})
+	}
+}
+
+// A rebuild applies moves in order and protects each member's last eligible node, if it has one.
+func TestRebuildExclusionsForMembers(t *testing.T) {
+	type exclusions = []workload.NodeExclusion
+	moveA := workload.NodeExclusion{Node: "node-a", EveryRevision: true}
+	moveB := workload.NodeExclusion{Node: "node-b", EveryRevision: true}
+	revision := query.RevisionFromName("engine-v1")
+	current := workload.NodeExclusion{Node: "host-b", Revision: revision.Name()}
+	other := workload.NodeExclusion{Node: "host-b", Revision: "engine-v2"}
+	nodeA := &corev1.PodSpec{NodeName: moveA.Node}
+	nodeB := &corev1.PodSpec{NodeName: moveB.Node}
+	worker := workload.RunnerPlan{Name: workload.RunnerWorker, Size: 1}
+	leader := workload.RunnerPlan{Name: workload.RunnerLeader, Size: 1}
+	hosts := podWithRequiredTerms(corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+		Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"node-a", "host-b"},
+	}}})
+	large := corev1.NodeSelectorRequirement{Key: "size", Operator: corev1.NodeSelectorOpIn, Values: []string{"large"}}
+	unmatched := podWithRequiredTerms(namedWorkerPlacement(moveA.Node, large), namedWorkerPlacement(moveB.Node, large))
+	nodes := fixture.FakeClient(t,
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{corev1.LabelHostname: "node-a"}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-b", Labels: map[string]string{corev1.LabelHostname: "host-b"}}})
+	for _, testCase := range []struct {
+		name           string
+		leader, worker *corev1.PodSpec
+		runner         workload.RunnerPlan
+		input, want    exclusions
+		original       bool
+	}{
+		{"no exclusions", nil, nil, leader, nil, nil, true},
+		{"empty exclusions", nil, nil, leader, exclusions{}, exclusions{}, true},
+		{"revision exclusions retain the plan slice", hosts, hosts, worker, exclusions{current, other}, exclusions{current, other}, true},
+		{"the leader alone requires its node", nodeA, nil, leader, exclusions{moveA, moveB}, exclusions{moveB}, false},
+		{"the leader and worker require different nodes", nodeA, nodeB, worker, exclusions{moveA, moveB}, exclusions{}, false},
+		{"a missing worker template adds no choices", nodeA, nil, worker, exclusions{moveA, moveB}, exclusions{moveB}, false},
+		{"a missing leader still allows a worker rule", nil, nodeB, worker, exclusions{moveA, moveB}, exclusions{moveA}, false},
+		{"missing templates keep the exclusions", nil, nil, worker, exclusions{current, moveA}, exclusions{current, moveA}, false},
+		{"a leader runner ignores the worker template", nodeA, nodeB, leader, exclusions{moveB}, exclusions{moveB}, false},
+		{"two workers require their node", nil, podWithRequiredTerms(namedWorkerPlacement(moveB.Node)),
+			workload.RunnerPlan{Name: workload.RunnerWorker, Size: 2}, exclusions{moveB}, exclusions{}, false},
+		{"zero workers need no node", nil, nodeB, workload.RunnerPlan{Name: workload.RunnerWorker}, exclusions{moveB}, exclusions{moveB}, false},
+		{"the first move leaves the second node available", hosts, nil, leader, exclusions{moveA, moveB}, exclusions{moveA}, false},
+		{"reversing the requests leaves the first node available", hosts, nil, leader, exclusions{moveB, moveA}, exclusions{moveB}, false},
+		{"a worker keeps its node available to the leader too", hosts, nodeA, worker, exclusions{moveA, moveB}, exclusions{moveB}, false},
+		{"the next move uses the worker's remaining choices", &corev1.PodSpec{NodeName: "node-c"}, hosts, worker, exclusions{moveA, moveB}, exclusions{moveA}, false},
+		{"a relocation on this revision restricts hostnames", hosts, nil, leader, exclusions{moveA, current}, exclusions{current}, false},
+		{"a worker whose nodes lack a required label allows the move", nil, unmatched, worker, exclusions{moveB}, exclusions{moveB}, false},
+		{"another revision leaves both hosts available", hosts, nil, leader, exclusions{moveA, other}, exclusions{moveA, other}, false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			input := slices.Clone(testCase.input)
+			template := podTemplate{podSpec: testCase.leader, workerPodSpec: testCase.worker, revision: revision}
+			plan := workload.InstancePlan{Runners: []workload.RunnerPlan{testCase.runner}, ExcludedNodes: input}
+			got, err := template.rebuildExclusions(t.Context(), nodes, plan)
+			if err != nil || (got == nil) != (testCase.want == nil) || !slices.Equal(got, testCase.want) {
+				t.Fatalf("got exclusions %#v and error %v, want %#v", got, err, testCase.want)
+			}
+			if !slices.Equal(input, testCase.input) {
+				t.Fatalf("rebuild changed the plan from %v to %v", testCase.input, input)
+			}
+			if len(got) > 0 && (&got[0] == &input[0]) != testCase.original {
+				t.Fatalf("expected the result to share the plan slice: %t", testCase.original)
+			}
+		})
+	}
+}
+
+// Rebuilds read leader placement before worker placement and return the first node read error.
+func TestRebuildExclusionNodeReads(t *testing.T) {
+	template := podTemplate{
+		podSpec:       &corev1.PodSpec{NodeSelector: map[string]string{corev1.LabelHostname: "host-a"}},
+		workerPodSpec: &corev1.PodSpec{NodeSelector: map[string]string{corev1.LabelHostname: "host-b"}},
+	}
+	for _, testCase := range []struct {
+		name, refuse string
+		move         bool
+		reads        []string
+	}{
+		{"a revision exclusion needs no node read", "host-a", false, nil},
+		{"the leader read fails", "host-a", true, []string{"host-a"}},
+		{"the worker read fails", "host-b", true, []string{"host-a", "host-b"}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var reads []string
+			refusal := errors.New("node list unavailable")
+			nodes := fixture.FakeClientWithInterceptors(t, interceptor.Funcs{
+				List: func(requestContext context.Context, reader client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+					selector := (&client.ListOptions{}).ApplyOptions(options).LabelSelector
+					host, _ := selector.RequiresExactMatch(corev1.LabelHostname)
+					reads = append(reads, host)
+					if host == testCase.refuse {
+						return refusal
+					}
+					return reader.List(requestContext, list, options...)
+				},
+			})
+			plan := workload.InstancePlan{
+				Runners:       []workload.RunnerPlan{{Name: workload.RunnerLeader, Size: 1}, {Name: workload.RunnerWorker, Size: 1}},
+				ExcludedNodes: []workload.NodeExclusion{{Node: "node-a", EveryRevision: testCase.move}},
+			}
+			got, err := template.rebuildExclusions(t.Context(), nodes, plan)
+			if !slices.Equal(reads, testCase.reads) {
+				t.Fatalf("read hostnames %v, want %v", reads, testCase.reads)
+			}
+			if testCase.move && (got != nil || !errors.Is(err, refusal) || err.Error() != "list nodes with the required hostnames: node list unavailable") {
+				t.Fatalf("got exclusions %v and error %v, want the hostname read error", got, err)
+			}
+			if !testCase.move && (err != nil || !slices.Equal(got, plan.ExcludedNodes)) {
+				t.Fatalf("got exclusions %v and error %v, want %v", got, err, plan.ExcludedNodes)
+			}
+		})
+	}
+}
+
+func checkGangPlacementDuringMove(t *testing.T, workerRequiresNode bool, fixed string) {
+	t.Helper()
+	plan, inst, runners := multiPodPlan(1)
+	input := templateTestInput()
+	input.OwnerObject, input.OwnerGVK = basicISVC(), testISVCGVK
+	spec := input.DesiredSpec.PodSpec
+	if workerRequiresNode {
+		spec = input.DesiredSpec.WorkerPodSpec
+	}
+	requireTemplateNode(spec, fixed)
+	rev := query.RevisionFromName("example-engine-11111111")
+	tmpl := desiredTemplate(input, plan, rev)
+	inst.ExcludedNodes = []workload.NodeExclusion{
+		{Node: "node-b", Revision: rev.Name()},
+		{Node: "node-c", EveryRevision: true},
+		{Node: "node-a", EveryRevision: true},
+	}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{corev1.LabelHostname: "node-a"}}}
+	deps := workload.Deps{Client: fixture.FakeClient(t, node)}
+	set, err := newPodSetCreate(t.Context(), deps, input, plan, inst, inst.Index, nil, tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, runner := range runners {
+		pod, err := set.render(t.Context(), podTarget{Runner: runner}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]bool{"node-a": true, "node-b": false, "node-c": false} {
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{corev1.LabelHostname: name}}}
+			match, err := nodeaffinity.GetRequiredNodeAffinity(pod).Match(node)
+			if err != nil || match != want {
+				t.Errorf("%s on %s: scheduler match=%v, want %v, error=%v", runner.Name, name, match, want, err)
+			}
+		}
+	}
+	if !WouldOverlayConflictWithNodeAffinity(spec, &workload.MigrationOverlay{FromNode: "node-a"}) {
+		t.Error("the dedicated move must refuse the same placement conflict")
+	}
+}
+
+func requireTemplateNode(spec *corev1.PodSpec, fixed string) {
+	req := corev1.NodeSelectorRequirement{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"node-a"}}
+	term := corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{req}}
+	switch fixed {
+	case "direct":
+		spec.NodeName = "node-a"
+		return
+	case "selector":
+		spec.NodeSelector = map[string]string{corev1.LabelHostname: "node-a"}
+		return
+	case "field":
+		req.Key = metav1.ObjectNameField
+		term = corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{req}}
+	}
+	spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{term}},
+	}}
+}
 
 func templateTestInput() workload.ReconcileInput {
 	return workload.ReconcileInput{

@@ -112,44 +112,53 @@ func formatNotSupportedReason(model *v1beta1.BaseModelSpec, mismatches []string)
 		getModelFormatLabel(model), strings.Join(mismatches, "; "))
 }
 
-// compareAcceleratorClass checks if the runtime supports the required accelerator class.
+// compareAcceleratorClass allows the runtime when the service names no
+// accelerator class, and otherwise only when the runtime lists every class
+// the service names.
 func (m *DefaultRuntimeMatcher) compareAcceleratorClass(runtime *v1beta1.ServingRuntimeSpec, isvc *v1beta1.InferenceService) bool {
-	// if inferenceService is nil, we assume no accelerator requirement
+	required := make(map[string]struct{})
+	addServiceAcceleratorClasses(required, isvc)
+	if len(required) == 0 {
+		return true
+	}
+	return runtimeListsAllRequiredClasses(runtime, required)
+}
+
+// addServiceAcceleratorClasses collects every accelerator class the service
+// names: its class annotation, its top-level selector, and each declared
+// engine, decoder and encoder role's override. A missing service names none.
+func addServiceAcceleratorClasses(required map[string]struct{}, isvc *v1beta1.InferenceService) {
 	if isvc == nil {
-		return true
+		return
 	}
-
-	// Collect all unique accelerator requirements from the InferenceService
-	requiredClasses := make(map[string]struct{})
 	if class, ok := isvc.Annotations[constants.AcceleratorClassAnnotationKey]; ok {
-		requiredClasses[class] = struct{}{}
+		required[class] = struct{}{}
 	}
-	if isvc.Spec.AcceleratorSelector != nil && isvc.Spec.AcceleratorSelector.AcceleratorClass != nil {
-		requiredClasses[*isvc.Spec.AcceleratorSelector.AcceleratorClass] = struct{}{}
-	}
+	addSelectorClass(required, isvc.Spec.AcceleratorSelector)
 	for _, role := range v1beta1.ServiceRoles(&isvc.Spec).Declared() {
-		if role.AcceleratorOverride != nil && role.AcceleratorOverride.AcceleratorClass != nil {
-			requiredClasses[*role.AcceleratorOverride.AcceleratorClass] = struct{}{}
-		}
+		addSelectorClass(required, role.AcceleratorOverride)
 	}
+}
 
-	// If ISVC has no accelerator requirements, it's compatible from this perspective.
-	if len(requiredClasses) == 0 {
-		return true
+// addSelectorClass records an explicitly set class, including an empty name.
+func addSelectorClass(classes map[string]struct{}, selector *v1beta1.AcceleratorSelector) {
+	if selector != nil && selector.AcceleratorClass != nil {
+		classes[*selector.AcceleratorClass] = struct{}{}
 	}
+}
 
-	// If ISVC has requirements, the runtime must support them.
+// runtimeListsAllRequiredClasses reports whether the runtime lists every
+// required class. A runtime that declares no classes serves no required one.
+func runtimeListsAllRequiredClasses(runtime *v1beta1.ServingRuntimeSpec, required map[string]struct{}) bool {
 	if runtime.AcceleratorRequirements == nil || len(runtime.AcceleratorRequirements.AcceleratorClasses) == 0 {
-		return false // Runtime supports no accelerators, but ISVC requires one.
+		return false
 	}
-
-	supportedClasses := runtime.AcceleratorRequirements.AcceleratorClasses
-	for reqClass := range requiredClasses {
-		if !slices.Contains(supportedClasses, reqClass) {
+	supported := runtime.AcceleratorRequirements.AcceleratorClasses
+	for class := range required {
+		if !slices.Contains(supported, class) {
 			return false
 		}
 	}
-
 	return true
 }
 

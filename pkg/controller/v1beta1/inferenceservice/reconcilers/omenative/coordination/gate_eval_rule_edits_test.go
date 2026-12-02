@@ -41,6 +41,7 @@ func heldUnderTolerance() (batchGroupFixture, map[v1beta1.ComponentType]batchMem
 var ruleOn = GroupDefaults{PrefillDecode: PrefillDecodeRules{KeepRatio: true}}
 
 func TestEvaluateUpdateGate_ARaisedToleranceReachesTheNextStart(t *testing.T) {
+	t.Parallel()
 	eng := v1beta1.EngineComponent
 	recreate := workloadtypes.UpdateStrategyRecreatePod
 	recorded, members := heldUnderTolerance()
@@ -97,6 +98,7 @@ func marksAsPictures(marks []int32) []rollPicture {
 }
 
 func TestEvaluateUpdateGate_ARemovedRatioRuleLeavesEachSideOnItsOwnStep(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := workloadtypes.UpdateStrategyRecreatePod
 	recorded, members := heldUnderTolerance()
@@ -151,6 +153,7 @@ func TestEvaluateUpdateGate_ARemovedRatioRuleLeavesEachSideOnItsOwnStep(t *testi
 }
 
 func TestEvaluateUpdateGate_ARemovedGroupLetsBothSidesRollOnTheirOwnBudgets(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	recreate := workloadtypes.UpdateStrategyRecreatePod
 	engine, decoder := twelveEight(v1beta1.UpdateStrategyRecreatePod)
@@ -209,6 +212,7 @@ func TestEvaluateUpdateGate_ARemovedGroupLetsBothSidesRollOnTheirOwnBudgets(t *t
 }
 
 func TestEvaluateUpdateGate_AMemberEditMidRunKeepsTheRecordedMembers(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	recreate := workloadtypes.UpdateStrategyRecreatePod
 	recorded, members := heldUnderTolerance()
@@ -246,6 +250,7 @@ func TestEvaluateUpdateGate_AMemberEditMidRunKeepsTheRecordedMembers(t *testing.
 }
 
 func TestEvaluateUpdateGate_ALoweredGroupBudgetSizesTheNextBatchWhileTheOpenAttemptsFinish(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := workloadtypes.UpdateStrategyRecreatePod
 	engine, decoder := twelveEight(v1beta1.UpdateStrategyRecreatePod)

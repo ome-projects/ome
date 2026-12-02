@@ -23,6 +23,7 @@ import (
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -662,6 +663,41 @@ func TestGatewayAPITrafficMapApply_GlobalHostRemoved_RemovesRouteAndServices(t *
 		types.NamespacedName{Namespace: "prod", Name: p.publisher.serviceName(owner, "cluster-a")}, &corev1.Service{})))
 }
 
+func TestGatewayAPITrafficMapApply_RemovalForAnotherRoute_LeavesPublicationAlone(t *testing.T) {
+	live := gatewayClient(t)
+	owner := testISVC()
+	owner.Annotations = map[string]string{GlobalHostAnnotation: "model.example.com"}
+	trafficMap := gatewayTrafficMap(owner, gatewayTrafficMapEntry("member-a", "backend.example.com", 5))
+	config := baseConfig()
+	config.RouteNamespace = "shared-routes"
+	config.GlobalHostTemplate = ""
+	original := NewGatewayAPITrafficMapPublisher(live, live, config)
+	publication, err := original.Plan(owner, trafficMap, nil)
+	require.NoError(t, err)
+	published, err := original.Apply(t.Context(), publication)
+	require.NoError(t, err)
+	require.NotNil(t, published.GatewayRef)
+	routeKey := client.ObjectKey{Namespace: config.RouteNamespace, Name: published.GatewayRef.Name}
+	serviceKey := client.ObjectKey{Namespace: config.RouteNamespace, Name: original.publisher.serviceName(owner, "member-a")}
+
+	delete(owner.Annotations, GlobalHostAnnotation)
+	removal, err := original.Plan(owner, trafficMap, nil)
+	require.NoError(t, err)
+	gets := fakeclient.CountingVerb(fakeclient.Get)
+	lists := fakeclient.CountingVerb(fakeclient.List)
+	writes := fakeclient.CountingWrites()
+	observed := fakeclient.Wrap(t, live, gets, lists, writes)
+	current := NewGatewayAPITrafficMapPublisher(observed, observed, baseConfig())
+	result, err := current.Apply(t.Context(), removal)
+	require.EqualError(t, err, fmt.Sprintf("Gateway API plan route %s does not match configured route prod/svc-global", routeKey))
+	assert.Equal(t, TrafficMapPublishResult{}, result)
+	assert.Zero(t, gets.Count())
+	assert.Zero(t, lists.Count())
+	assert.Zero(t, writes.Count())
+	require.NoError(t, live.Get(t.Context(), routeKey, &gatewayapiv1.HTTPRoute{}))
+	require.NoError(t, live.Get(t.Context(), serviceKey, &corev1.Service{}))
+}
+
 func TestGatewayAPITrafficMapApply_BackendPortUnset_RemovesPublishedRoute(t *testing.T) {
 	c := gatewayClient(t)
 	owner := testISVC()
@@ -870,6 +906,23 @@ func TestGatewayAPITrafficMapPlan_InvalidPortGatewayLabelsOrTLS_ReturnsError(t *
 	require.ErrorContains(t, err, "cannot be used as a label value")
 }
 
+// Entries that arrive out of order still plan clusters in name order, so the
+// published route stays deterministic.
+func TestGatewayAPITrafficMapPlan_EntriesOutOfOrder_PlansClustersInNameOrder(t *testing.T) {
+	p := NewGatewayAPITrafficMapPublisher(nil, nil, baseConfig())
+	owner := testISVC()
+	plan, err := p.Plan(owner, gatewayTrafficMap(owner,
+		gatewayTrafficMapEntry("cluster-b", "a.example", 1),
+		gatewayTrafficMapEntry("cluster-a", "b.example", 1),
+	), nil)
+	require.NoError(t, err)
+	gatewayPlan, ok := plan.(*gatewayAPITrafficMapPlan)
+	require.True(t, ok)
+	require.Len(t, gatewayPlan.target.Clusters, 2)
+	assert.Equal(t, "cluster-a", gatewayPlan.target.Clusters[0].Cluster)
+	assert.Equal(t, "cluster-b", gatewayPlan.target.Clusters[1].Cluster)
+}
+
 func TestValidateGatewayAPIHTTPRouteClaims_ValidAndMalformed_SortsOrRejects(t *testing.T) {
 	valid := "v1:httproute:gateway-system/service-global"
 	routeKeys, err := validateGatewayAPIHTTPRouteClaims([]string{
@@ -998,6 +1051,168 @@ func TestGatewayAPITrafficMapCleanup_StaleCache_DrainsAndRemovesFromLiveReads(t 
 		types.NamespacedName{Namespace: "prod", Name: publisher.publisher.serviceName(owner, "cluster-a")}, &corev1.Service{})))
 }
 
+func TestGatewayAPITrafficMapApply_InvalidReceiverOrPlan_ReturnsError(t *testing.T) {
+	owner := testISVC()
+	live := gatewayClient(t)
+	configured := NewGatewayAPITrafficMapPublisher(live, live, baseConfig())
+	var typedNilPlan *gatewayAPITrafficMapPlan
+	invalidClaim := &gatewayAPITrafficMapPlan{owner: owner, routeKey: types.NamespacedName{Namespace: "Prod", Name: "svc-global"}, publish: true}
+	_, claimError := validateGatewayAPIHTTPRouteClaims(invalidClaim.Claims())
+	require.Error(t, claimError)
+
+	examples := []struct {
+		name      string
+		publisher *GatewayAPITrafficMapPublisher
+		plan      TrafficMapPublishPlan
+		want      string
+	}{
+		{name: "nil receiver", want: "Gateway API publisher is not configured"},
+		{name: "nil inner publisher", publisher: &GatewayAPITrafficMapPublisher{}, want: "Gateway API publisher is not configured"},
+		{name: "nil plan", publisher: configured, want: "Gateway API publisher received plan of type <nil>"},
+		{name: "plan of another type", publisher: configured, plan: testTrafficMapPublishPlan{claims: []string{"v1:httproute:prod/svc-global"}}, want: "Gateway API publisher received plan of type endpoint.testTrafficMapPublishPlan"},
+		{name: "typed nil plan", publisher: configured, plan: typedNilPlan, want: "Gateway API publisher received plan of type *endpoint.gatewayAPITrafficMapPlan"},
+		{name: "plan without owner", publisher: configured, plan: &gatewayAPITrafficMapPlan{routeKey: types.NamespacedName{Namespace: "prod", Name: "svc-global"}}, want: "Gateway API publisher received plan of type *endpoint.gatewayAPITrafficMapPlan"},
+		{name: "plan claim fails validation", publisher: configured, plan: invalidClaim, want: "validate Gateway API plan claim: " + claimError.Error()},
+		{name: "plan route differs from configured route", publisher: configured, plan: &gatewayAPITrafficMapPlan{owner: owner, routeKey: types.NamespacedName{Namespace: "other", Name: "svc-global"}, publish: true}, want: "Gateway API plan route other/svc-global does not match configured route prod/svc-global"},
+	}
+	for _, example := range examples {
+		t.Run(example.name, func(t *testing.T) {
+			result, err := example.publisher.Apply(t.Context(), example.plan)
+			require.EqualError(t, err, example.want)
+			assert.Equal(t, TrafficMapPublishResult{}, result)
+			if example.plan == invalidClaim {
+				require.Equal(t, claimError, errors.Unwrap(err))
+			}
+		})
+	}
+}
+
+func TestGatewayAPITrafficMapApply_RemovalServiceDeleteFails_RouteGoneServicesKept(t *testing.T) {
+	deleteError := errors.New("service delete failed")
+	live := gatewayClient(t)
+	cfg := baseConfig()
+	cfg.GlobalHostTemplate = ""
+	p := NewGatewayAPITrafficMapPublisher(live, live, cfg)
+	owner := testISVC()
+	_, removalPlan := publishRouteAndPlanRemoval(t, p, owner)
+	p.publisher.client = fakeclient.Wrap(t, live,
+		fakeclient.FailingVerb(fakeclient.Delete, fakeclient.EveryCall, deleteError).OnKind(&corev1.Service{}))
+	result, err := p.Apply(context.Background(), removalPlan)
+	serviceName := p.publisher.serviceName(owner, "cluster-a")
+	require.EqualError(t, err, fmt.Sprintf("delete global backend Service %s/%s: %s", owner.Namespace, serviceName, deleteError))
+	require.ErrorIs(t, err, deleteError)
+	assert.Equal(t, TrafficMapPublishResult{}, result)
+	assert.True(t, apierrors.IsNotFound(live.Get(context.Background(),
+		types.NamespacedName{Namespace: "prod", Name: "svc-global"}, &gatewayapiv1.HTTPRoute{})))
+	require.NoError(t, live.Get(context.Background(),
+		types.NamespacedName{Namespace: "prod", Name: serviceName}, &corev1.Service{}))
+}
+
+func TestGatewayAPITrafficMapApply_Removal_RemovesRouteBeforeServices(t *testing.T) {
+	for _, example := range []struct {
+		name           string
+		routeNamespace string
+	}{
+		{name: "owner namespace"},
+		{name: "separate route namespace", routeNamespace: "shared-routes"},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			checkGatewayRemovalOrder(t, example.routeNamespace)
+		})
+	}
+}
+
+func checkGatewayRemovalOrder(t *testing.T, routeNamespace string) {
+	t.Helper()
+	deletes := fakeclient.CountingVerb(fakeclient.Delete)
+	live := gatewayClient(t, deletes)
+	config := baseConfig()
+	config.GlobalHostTemplate = ""
+	config.RouteNamespace = routeNamespace
+	publisher := NewGatewayAPITrafficMapPublisher(live, live, config)
+	owner := testISVC()
+	publication, removalPlan := publishRouteAndPlanRemoval(t, publisher, owner)
+	require.NotNil(t, publication.GatewayRef)
+	if routeNamespace == "" {
+		routeNamespace = owner.Namespace
+	}
+	require.Equal(t, routeNamespace, publication.GatewayRef.Namespace)
+	routeKey := client.ObjectKey{Namespace: routeNamespace, Name: publication.GatewayRef.Name}
+	serviceKey := client.ObjectKey{Namespace: routeNamespace, Name: publisher.publisher.serviceName(owner, "cluster-a")}
+	require.NoError(t, live.Get(t.Context(), routeKey, &gatewayapiv1.HTTPRoute{}))
+	require.NoError(t, live.Get(t.Context(), serviceKey, &corev1.Service{}))
+
+	result, err := publisher.Apply(t.Context(), removalPlan)
+	require.NoError(t, err)
+	assert.True(t, result.Withdrawn)
+	assert.Equal(t, []client.ObjectKey{routeKey, serviceKey}, deletes.Keys())
+	assert.True(t, apierrors.IsNotFound(live.Get(t.Context(), routeKey, &gatewayapiv1.HTTPRoute{})))
+	assert.True(t, apierrors.IsNotFound(live.Get(t.Context(), serviceKey, &corev1.Service{})))
+}
+
+func publishRouteAndPlanRemoval(t *testing.T, publisher *GatewayAPITrafficMapPublisher, owner *v1beta1.InferenceService) (TrafficMapPublishResult, TrafficMapPublishPlan) {
+	t.Helper()
+	owner.Annotations = map[string]string{GlobalHostAnnotation: "svc.global.example"}
+	trafficMap := gatewayTrafficMap(owner, gatewayTrafficMapEntry("cluster-a", "a.example", 5))
+	plan, err := publisher.Plan(owner, trafficMap, nil)
+	require.NoError(t, err)
+	publication, err := publisher.Apply(t.Context(), plan)
+	require.NoError(t, err)
+	delete(owner.Annotations, GlobalHostAnnotation)
+	removalPlan, err := publisher.Plan(owner, trafficMap, nil)
+	require.NoError(t, err)
+	return publication, removalPlan
+}
+
+type ownerLabelingResolver struct {
+	calls int
+}
+
+func (resolver *ownerLabelingResolver) Resolve(_ context.Context, owner *v1beta1.InferenceService, _ ServingCluster) ([]BackendAddress, error) {
+	resolver.calls++
+	owner.Labels["address-lookup"] = "complete"
+	return []BackendAddress{{Address: "192.0.2.1", Type: discoveryv1.AddressTypeIPv4}}, nil
+}
+
+func TestGatewayAPITrafficMapApply_Publish_LeavesThePlanUnchanged(t *testing.T) {
+	for _, example := range []struct {
+		name              string
+		config            Config
+		configureResolver bool
+		lookups           int
+	}{
+		{name: "external names without a resolver", config: baseConfig()},
+		{name: "external names", config: baseConfig(), configureResolver: true},
+		{name: "direct addresses", config: gatewayBackendConfig(), configureResolver: true, lookups: 2},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			live := gatewayClient(t)
+			resolver := &ownerLabelingResolver{}
+			owner := testISVC()
+			var options []GatewayAPIPublisherOption
+			if example.configureResolver {
+				owner.Labels = map[string]string{"address-lookup": "waiting"}
+				options = append(options, WithBackendAddressResolver(resolver))
+			}
+			publisher := NewGatewayAPITrafficMapPublisher(live, live, example.config, options...)
+			plan, err := publisher.Plan(owner, gatewayTrafficMap(owner,
+				gatewayTrafficMapEntry("cluster-b", "b.example:443", 0),
+				gatewayTrafficMapEntry("cluster-a", "a.example:443", 7),
+			), nil)
+			require.NoError(t, err)
+			gatewayPlan := plan.(*gatewayAPITrafficMapPlan)
+			wantTarget := cloneGatewayAPITarget(gatewayPlan.target)
+			wantOwner := gatewayPlan.owner.DeepCopy()
+
+			_, err = publisher.Apply(t.Context(), plan)
+			require.NoError(t, err)
+			assert.Equal(t, example.lookups, resolver.calls)
+			assert.Equal(t, wantTarget, gatewayPlan.target)
+			assert.Equal(t, wantOwner, gatewayPlan.owner)
+		})
+	}
+}
+
 func TestGatewayAPITrafficMapUnpublish_InvalidSourceClaimOrOwner_DeletesNothing(t *testing.T) {
 	route := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "prod",
@@ -1035,4 +1250,448 @@ func TestGatewayAPITrafficMapUnpublish_InvalidSourceClaimOrOwner_DeletesNothing(
 	})
 	require.ErrorContains(t, err, "owned by")
 	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: "svc-global"}, &gatewayapiv1.HTTPRoute{}))
+}
+
+// Every row runs without an InferenceService object in the client: Unpublish
+// only reads the source key and the journal, after the owner is gone.
+type unpublishRemovalCase struct {
+	name             string
+	objects          []client.Object
+	source           types.NamespacedName
+	journal          v1beta1.TrafficMapPublisherStatus
+	failServiceWrite bool
+	wantErr          string
+	wantGone         []client.Object
+	wantKept         []client.Object
+}
+
+func runUnpublishRemovalCases(t *testing.T, cases []unpublishRemovalCase) {
+	t.Helper()
+	sourceKey := types.NamespacedName{Namespace: "prod", Name: "svc"}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			c := gatewayClient(t)
+			for _, object := range tt.objects {
+				setGatewayFakeObjectIdentity(object)
+				require.NoError(t, c.Create(context.Background(), object))
+			}
+			p := NewGatewayAPITrafficMapPublisher(c, c, baseConfig())
+			if tt.failServiceWrite {
+				p.publisher.client = fakeclient.Wrap(t, c,
+					fakeclient.FailingVerb(fakeclient.Delete, fakeclient.EveryCall, errors.New("service delete failed")).OnKind(&corev1.Service{}))
+			}
+			source := sourceKey
+			if tt.source.Name != "" {
+				source = tt.source
+			}
+			err := p.Unpublish(context.Background(), source, tt.journal)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.wantErr)
+			}
+			for _, object := range tt.wantGone {
+				assert.True(t, apierrors.IsNotFound(c.Get(context.Background(), client.ObjectKeyFromObject(object), object)),
+					"expected %s to be removed", client.ObjectKeyFromObject(object))
+			}
+			for _, object := range tt.wantKept {
+				require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(object), object),
+					"expected %s to be kept", client.ObjectKeyFromObject(object))
+			}
+		})
+	}
+}
+
+func TestGatewayAPITrafficMapUnpublish_JournalRules_ReadSourceAndJournalOnly(t *testing.T) {
+	t.Run("another publisher's journal reports its owner before checking the source", func(t *testing.T) {
+		c := gatewayClient(t)
+		publisher := NewGatewayAPITrafficMapPublisher(c, c, baseConfig())
+		source := types.NamespacedName{Namespace: "Prod", Name: "svc"}
+		journal := v1beta1.TrafficMapPublisherStatus{PublisherName: "other", ClaimedTargets: []string{"invalid"}}
+
+		err := publisher.Unpublish(t.Context(), source, journal)
+		require.EqualError(t, err, `Gateway API publisher cannot clean journal owned by "other"`)
+	})
+
+	runUnpublishRemovalCases(t, []unpublishRemovalCase{
+		{
+			name:    "owner gone and route absent removes the labeled service",
+			objects: []client.Object{unpublishLabeledService("prod", "svc-global-cluster-a")},
+			journal: v1beta1.TrafficMapPublisherStatus{
+				ClaimedTargets: []string{"v1:httproute:prod/svc-global"},
+			},
+			wantGone: []client.Object{&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-global-cluster-a"}}},
+		},
+		{
+			name:   "invalid source and invalid claim reports the source first",
+			source: types.NamespacedName{Namespace: "Prod", Name: "svc"},
+			journal: v1beta1.TrafficMapPublisherStatus{
+				PublisherName:  GatewayAPITrafficMapPublisherName,
+				ClaimedTargets: []string{"v2:httproute:prod/svc-global"},
+			},
+			wantErr: "validate Gateway API cleanup source",
+		},
+		{
+			name:    "empty journal removes nothing and reports success",
+			objects: []client.Object{unpublishLabeledService("prod", "svc-global-cluster-a")},
+			journal: v1beta1.TrafficMapPublisherStatus{
+				PublisherName: GatewayAPITrafficMapPublisherName,
+			},
+			wantKept: []client.Object{&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-global-cluster-a"}}},
+		},
+	})
+}
+
+func TestGatewayAPITrafficMapUnpublish_OwnershipRules_KeepUnownedObjects(t *testing.T) {
+	runUnpublishRemovalCases(t, []unpublishRemovalCase{
+		{
+			name: "route owned by another source keeps the route and the service",
+			objects: []client.Object{
+				gatewayCollisionRoute("prod", "svc-global", "unrelated.example", gatewayapiv1.ParentReference{Name: "other-gw"}),
+				unpublishLabeledService("prod", "svc-global-cluster-a"),
+			},
+			journal: v1beta1.TrafficMapPublisherStatus{
+				PublisherName:  GatewayAPITrafficMapPublisherName,
+				ClaimedTargets: []string{"v1:httproute:prod/svc-global"},
+			},
+			wantErr: "is not owned by source",
+			wantKept: []client.Object{
+				&gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-global"}},
+				&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-global-cluster-a"}},
+			},
+		},
+		{
+			name: "one route owned by another source still removes the owned route and keeps services",
+			objects: []client.Object{
+				unpublishOwnedRoute("prod", "svc-a"),
+				gatewayCollisionRoute("prod", "svc-b", "unrelated.example", gatewayapiv1.ParentReference{Name: "other-gw"}),
+				unpublishLabeledService("prod", "svc-global-cluster-a"),
+			},
+			journal: v1beta1.TrafficMapPublisherStatus{
+				PublisherName:  GatewayAPITrafficMapPublisherName,
+				ClaimedTargets: []string{"v1:httproute:prod/svc-a", "v1:httproute:prod/svc-b"},
+			},
+			wantErr:  "is not owned by source",
+			wantGone: []client.Object{&gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-a"}}},
+			wantKept: []client.Object{
+				&gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-b"}},
+				&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-global-cluster-a"}},
+			},
+		},
+	})
+}
+
+func TestGatewayAPITrafficMapUnpublish_DeletionRules_RemoveOwnedObjects(t *testing.T) {
+	runUnpublishRemovalCases(t, []unpublishRemovalCase{
+		{
+			name: "service delete failure reports the service after the route is gone",
+			objects: []client.Object{
+				unpublishOwnedRoute("prod", "svc-global"),
+				unpublishLabeledService("prod", "svc-global-cluster-a"),
+			},
+			journal: v1beta1.TrafficMapPublisherStatus{
+				PublisherName:  GatewayAPITrafficMapPublisherName,
+				ClaimedTargets: []string{"v1:httproute:prod/svc-global"},
+			},
+			failServiceWrite: true,
+			wantErr:          "delete global backend Service prod/svc-global-cluster-a",
+			wantGone:         []client.Object{&gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-global"}}},
+			wantKept:         []client.Object{&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "svc-global-cluster-a"}}},
+		},
+		{
+			name: "routes in two namespaces remove services in both",
+			objects: []client.Object{
+				unpublishOwnedRoute("a-ns", "r-a"),
+				unpublishOwnedRoute("z-ns", "r-z"),
+				unpublishLabeledService("a-ns", "s-a"),
+				unpublishLabeledService("z-ns", "s-z"),
+			},
+			journal: v1beta1.TrafficMapPublisherStatus{
+				PublisherName:  GatewayAPITrafficMapPublisherName,
+				ClaimedTargets: []string{"v1:httproute:z-ns/r-z", "v1:httproute:a-ns/r-a"},
+			},
+			wantGone: []client.Object{
+				&gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "a-ns", Name: "r-a"}},
+				&gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "z-ns", Name: "r-z"}},
+				&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "a-ns", Name: "s-a"}},
+				&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "z-ns", Name: "s-z"}},
+			},
+		},
+	})
+}
+
+func TestGatewayAPITrafficMapUnpublish_ReportsAllRouteErrorsAndContinues(t *testing.T) {
+	c := gatewayClient(t)
+	for _, name := range []string{"route-a", "route-b"} {
+		route := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name}}
+		require.NoError(t, c.Create(t.Context(), route))
+	}
+	owned := unpublishOwnedRoute("team-a", "route-c")
+	require.NoError(t, c.Create(t.Context(), owned))
+
+	publisher := NewGatewayAPITrafficMapPublisher(c, c, baseConfig())
+	source := types.NamespacedName{Namespace: "prod", Name: "svc"}
+	err := publisher.Unpublish(t.Context(), source, v1beta1.TrafficMapPublisherStatus{
+		ClaimedTargets: []string{"v1:httproute:team-a/route-c", "v1:httproute:team-a/route-b", "v1:httproute:team-a/route-a"},
+	})
+	require.EqualError(t, err, "claimed HTTPRoute team-a/route-a is not owned by source prod/svc\n"+
+		"claimed HTTPRoute team-a/route-b is not owned by source prod/svc")
+	require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(owned), &gatewayapiv1.HTTPRoute{})))
+}
+
+func TestGatewayAPITrafficMapUnpublish_ReportsErrorsFromEveryNamespace(t *testing.T) {
+	failure := errors.New("service delete refused")
+	c := gatewayClient(t, fakeclient.FailingVerb(fakeclient.Delete, fakeclient.EveryCall, failure).OnKind(&corev1.Service{}))
+	for _, namespace := range []string{"team-a", "team-b"} {
+		require.NoError(t, c.Create(t.Context(), unpublishLabeledService(namespace, "backend")))
+	}
+
+	publisher := NewGatewayAPITrafficMapPublisher(c, c, baseConfig())
+	source := types.NamespacedName{Namespace: "prod", Name: "svc"}
+	err := publisher.Unpublish(t.Context(), source, v1beta1.TrafficMapPublisherStatus{
+		ClaimedTargets: []string{"v1:httproute:team-b/route", "v1:httproute:team-a/route"},
+	})
+	require.ErrorIs(t, err, failure)
+	require.EqualError(t, err, "delete global backend Service team-a/backend: service delete refused\n"+
+		"delete global backend Service team-b/backend: service delete refused")
+}
+
+func TestGatewayAPITrafficMapUnpublish_UnconfiguredPublisher_RefusesCleanup(t *testing.T) {
+	journal := v1beta1.TrafficMapPublisherStatus{
+		PublisherName:  GatewayAPITrafficMapPublisherName,
+		ClaimedTargets: []string{"v1:httproute:prod/svc-global"},
+	}
+	sourceKey := types.NamespacedName{Namespace: "prod", Name: "svc"}
+
+	var nilPublisher *GatewayAPITrafficMapPublisher
+	err := nilPublisher.Unpublish(context.Background(), sourceKey, journal)
+	require.EqualError(t, err, "Gateway API publisher is not configured")
+
+	empty := &GatewayAPITrafficMapPublisher{}
+	err = empty.Unpublish(context.Background(), sourceKey, journal)
+	require.EqualError(t, err, "Gateway API publisher is not configured")
+
+	badJournal := v1beta1.TrafficMapPublisherStatus{
+		PublisherName:  "other",
+		ClaimedTargets: []string{"v2:httproute:prod/svc-global"},
+	}
+	badSource := types.NamespacedName{Namespace: "Prod", Name: "svc"}
+	err = empty.Unpublish(context.Background(), badSource, badJournal)
+	require.EqualError(t, err, "Gateway API publisher is not configured",
+		"the receiver check runs before any input validation")
+	err = nilPublisher.Unpublish(context.Background(), badSource, badJournal)
+	require.EqualError(t, err, "Gateway API publisher is not configured")
+}
+
+func TestGatewayAPITrafficMapUnpublish_TwoNamespaces_RemovesRoutesThenServicesInNameOrder(t *testing.T) {
+	deletes := fakeclient.CountingVerb(fakeclient.Delete)
+	c := gatewayClient(t, deletes)
+	for _, object := range []client.Object{
+		unpublishOwnedRoute("z-ns", "r-z"),
+		unpublishOwnedRoute("a-ns", "r-a"),
+		unpublishLabeledService("z-ns", "s-z"),
+		unpublishLabeledService("a-ns", "s-a"),
+	} {
+		setGatewayFakeObjectIdentity(object)
+		require.NoError(t, c.Create(context.Background(), object))
+	}
+	p := NewGatewayAPITrafficMapPublisher(c, c, baseConfig())
+	require.NoError(t, p.Unpublish(context.Background(), types.NamespacedName{Namespace: "prod", Name: "svc"}, v1beta1.TrafficMapPublisherStatus{
+		PublisherName:  GatewayAPITrafficMapPublisherName,
+		ClaimedTargets: []string{"v1:httproute:z-ns/r-z", "v1:httproute:a-ns/r-a"},
+	}))
+	assert.Equal(t, []client.ObjectKey{
+		{Namespace: "a-ns", Name: "r-a"},
+		{Namespace: "z-ns", Name: "r-z"},
+		{Namespace: "a-ns", Name: "s-a"},
+		{Namespace: "z-ns", Name: "s-z"},
+	}, deletes.Keys())
+}
+
+func TestGatewayAPITrafficMapUnpublish_ListsServicesOncePerNamespaceInOrder(t *testing.T) {
+	tests := []struct {
+		name   string
+		claims []string
+		want   []string
+	}{
+		{name: "no claims make no Service list requests"},
+		{
+			name:   "one claim lists Services in its namespace",
+			claims: []string{"v1:httproute:team-a/route-a"},
+			want:   []string{"team-a"},
+		},
+		{
+			name:   "two claims in one namespace list Services once",
+			claims: []string{"v1:httproute:team-a/route-a", "v1:httproute:team-a/route-b"},
+			want:   []string{"team-a"},
+		},
+		{
+			name: "claims in two namespaces list each namespace in order",
+			claims: []string{
+				"v1:httproute:team-b/route-a",
+				"v1:httproute:team-a/route-b",
+				"v1:httproute:team-b/route-c",
+			},
+			want: []string{"team-a", "team-b"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lists := fakeclient.CountingVerb(fakeclient.List).OnKind(&corev1.ServiceList{})
+			c := gatewayClient(t, lists)
+			publisher := NewGatewayAPITrafficMapPublisher(c, c, baseConfig())
+			source := types.NamespacedName{Namespace: "prod", Name: "svc"}
+			journal := v1beta1.TrafficMapPublisherStatus{ClaimedTargets: test.claims}
+			require.NoError(t, publisher.Unpublish(t.Context(), source, journal))
+
+			var namespaces []string
+			for _, options := range fakeclient.OptionsOf[client.ListOptions](lists) {
+				namespaces = append(namespaces, options.Namespace)
+			}
+			assert.Equal(t, test.want, namespaces)
+		})
+	}
+}
+
+func TestGatewayAPITrafficMapUnpublish_TwoRoutesOneNamespace_DeletesServicesOnce(t *testing.T) {
+	deletes := fakeclient.CountingVerb(fakeclient.Delete)
+	c := gatewayClient(t, deletes)
+	for _, object := range []client.Object{
+		unpublishOwnedRoute("prod", "r-one"),
+		unpublishOwnedRoute("prod", "r-two"),
+		unpublishLabeledService("prod", "svc-one"),
+	} {
+		setGatewayFakeObjectIdentity(object)
+		require.NoError(t, c.Create(context.Background(), object))
+	}
+	p := NewGatewayAPITrafficMapPublisher(c, c, baseConfig())
+	require.NoError(t, p.Unpublish(context.Background(), types.NamespacedName{Namespace: "prod", Name: "svc"}, v1beta1.TrafficMapPublisherStatus{
+		PublisherName:  GatewayAPITrafficMapPublisherName,
+		ClaimedTargets: []string{"v1:httproute:prod/r-one", "v1:httproute:prod/r-two"},
+	}))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(),
+		types.NamespacedName{Namespace: "prod", Name: "r-one"}, &gatewayapiv1.HTTPRoute{})))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(),
+		types.NamespacedName{Namespace: "prod", Name: "r-two"}, &gatewayapiv1.HTTPRoute{})))
+	serviceDeletes := 0
+	for _, key := range deletes.Keys() {
+		if key.Name == "svc-one" {
+			serviceDeletes++
+		}
+	}
+	assert.Equal(t, 1, serviceDeletes, "one namespace cleans its services once")
+}
+
+func TestGatewayAPITrafficMapUnpublish_PublishedBackends_RemovesSlicesAndPolicies(t *testing.T) {
+	cluster := ServingCluster{Cluster: "cluster-a", BackendHost: "backend.example", Weight: 5}
+	resolver := staticBackendAddressResolver{cluster.Cluster: []BackendAddress{{Address: "192.0.2.10", Type: discoveryv1.AddressTypeIPv4}}}
+	c := gatewayClient(t)
+	p := NewGatewayAPITrafficMapPublisher(c, c, gatewayBackendConfig(), WithBackendAddressResolver(resolver))
+	owner := testISVC()
+	plan, err := p.Plan(owner, gatewayTrafficMap(owner,
+		gatewayTrafficMapEntry(cluster.Cluster, cluster.BackendHost, cluster.Weight),
+	), nil)
+	require.NoError(t, err)
+	_, err = p.Apply(context.Background(), plan)
+	require.NoError(t, err)
+
+	slices := &discoveryv1.EndpointSliceList{}
+	require.NoError(t, c.List(context.Background(), slices))
+	require.NotEmpty(t, slices.Items, "the published backend carries an EndpointSlice")
+	policies := &gatewayapiv1.BackendTLSPolicyList{}
+	require.NoError(t, c.List(context.Background(), policies))
+	require.NotEmpty(t, policies.Items, "the published backend carries a BackendTLSPolicy")
+
+	require.NoError(t, p.Unpublish(context.Background(), client.ObjectKeyFromObject(owner), v1beta1.TrafficMapPublisherStatus{
+		PublisherName:  p.Name(),
+		ClaimedTargets: plan.Claims(),
+	}))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(),
+		types.NamespacedName{Namespace: "prod", Name: "svc-global"}, &gatewayapiv1.HTTPRoute{})))
+	assert.True(t, apierrors.IsNotFound(c.Get(context.Background(),
+		types.NamespacedName{Namespace: "prod", Name: p.publisher.serviceName(owner, "cluster-a")}, &corev1.Service{})))
+	require.NoError(t, c.List(context.Background(), slices))
+	assert.Empty(t, slices.Items)
+	require.NoError(t, c.List(context.Background(), policies))
+	assert.Empty(t, policies.Items)
+}
+
+func unpublishSourceLabels() map[string]string {
+	return map[string]string{
+		ManagedByLabel:                      ManagedByValue,
+		PlacementEndpointISVCLabel:          "svc",
+		PlacementEndpointISVCNamespaceLabel: "prod",
+	}
+}
+
+func unpublishOwnedRoute(namespace, name string) *gatewayapiv1.HTTPRoute {
+	return &gatewayapiv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: unpublishSourceLabels()},
+		Spec: gatewayapiv1.HTTPRouteSpec{Rules: []gatewayapiv1.HTTPRouteRule{{
+			BackendRefs: []gatewayapiv1.HTTPBackendRef{{
+				BackendRef: gatewayapiv1.BackendRef{Weight: ptr.To(int32(7))},
+			}},
+		}}},
+	}
+}
+
+func unpublishLabeledService(namespace, name string) *corev1.Service {
+	return &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: unpublishSourceLabels()},
+	}
+}
+
+func TestGatewayAPIHTTPRoutePublishes_HostnameAndParent_Decides(t *testing.T) {
+	const hostname = "svc.global.example"
+	gatewayKey := types.NamespacedName{Namespace: "ome-system", Name: "global-gw"}
+	gatewayGroup := gatewayapiv1.Group(gatewayapiv1.GroupVersion.Group)
+	otherGroup := gatewayapiv1.Group("other.example.io")
+	gatewayKind := gatewayapiv1.Kind(constants.GatewayKind)
+	otherKind := gatewayapiv1.Kind("Other")
+	explicitGatewayNamespace := gatewayapiv1.Namespace("ome-system")
+	otherNamespace := gatewayapiv1.Namespace("team-b")
+	emptyNamespace := gatewayapiv1.Namespace("")
+	build := func(namespace string, hostnames []string, parents []gatewayapiv1.ParentReference) *gatewayapiv1.HTTPRoute {
+		route := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "candidate"}}
+		for _, host := range hostnames {
+			route.Spec.Hostnames = append(route.Spec.Hostnames, gatewayapiv1.Hostname(host))
+		}
+		route.Spec.ParentRefs = parents
+		return route
+	}
+	matchingParent := gatewayapiv1.ParentReference{Name: "global-gw", Namespace: &explicitGatewayNamespace}
+	coreParent := matchingParent
+	coreParent.Group = ptr.To(gatewayapiv1.Group(""))
+	parentWithEmptyKind := matchingParent
+	parentWithEmptyKind.Kind = ptr.To(gatewayapiv1.Kind(""))
+	tests := []struct {
+		name  string
+		route *gatewayapiv1.HTTPRoute
+		want  bool
+	}{
+		{name: "nil route publishes nothing"},
+		{name: "route without hostnames publishes nothing", route: build("prod", nil, []gatewayapiv1.ParentReference{matchingParent})},
+		{name: "route without parents publishes nothing", route: build("prod", []string{hostname}, nil)},
+		{name: "another hostname publishes nothing", route: build("prod", []string{"other.global.example"}, []gatewayapiv1.ParentReference{matchingParent})},
+		{name: "matching hostname and gateway publishes", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{matchingParent}), want: true},
+		{name: "second hostname matching publishes", route: build("prod", []string{"other.global.example", hostname}, []gatewayapiv1.ParentReference{matchingParent}), want: true},
+		{name: "parent without namespace uses the route namespace", route: build("ome-system", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw"}}), want: true},
+		{name: "parent without namespace in another namespace publishes nothing", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw"}})},
+		{name: "parent with empty namespace uses the route namespace", route: build("ome-system", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw", Namespace: &emptyNamespace}}), want: true},
+		{name: "explicit empty group refers to the core API", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{coreParent})},
+		{name: "explicit empty kind does not name a Gateway", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{parentWithEmptyKind})},
+		{name: "parent of another group publishes nothing", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw", Namespace: &explicitGatewayNamespace, Group: &otherGroup}})},
+		{name: "parent of the gateway group publishes", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw", Namespace: &explicitGatewayNamespace, Group: &gatewayGroup}}), want: true},
+		{name: "parent of another kind publishes nothing", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw", Namespace: &explicitGatewayNamespace, Kind: &otherKind}})},
+		{name: "parent of the gateway kind publishes", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw", Namespace: &explicitGatewayNamespace, Kind: &gatewayKind}}), want: true},
+		{name: "parent naming another gateway publishes nothing", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "other-gw", Namespace: &explicitGatewayNamespace}})},
+		{name: "parent in another namespace publishes nothing", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw", Namespace: &otherNamespace}})},
+		{name: "second parent matching publishes", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "other-gw", Namespace: &explicitGatewayNamespace}, matchingParent}), want: true},
+		{name: "first parent skipped by kind and second publishes", route: build("prod", []string{hostname}, []gatewayapiv1.ParentReference{{Name: "global-gw", Namespace: &explicitGatewayNamespace, Kind: &otherKind}, matchingParent}), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, gatewayAPIHTTPRoutePublishes(tt.route, gatewayKey, hostname))
+		})
+	}
 }

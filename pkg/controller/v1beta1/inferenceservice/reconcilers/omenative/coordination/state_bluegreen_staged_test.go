@@ -14,6 +14,7 @@ import (
 // Instances: the group reads Staged, the way a rollingUpdate group reads
 // the same picture, and the run's close reads the rest.
 func TestComputeTransition_BlueGreenStagedLeavesAConvergedMemberWithAPartitionOut(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []v1beta1.CoordinationPolicy{v1beta1.CoordinationPolicyBlueGreen, v1beta1.CoordinationPolicyRollingUpdate} {
 		g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}, Policy: policy}
 		obs := idleObs(g)

@@ -87,7 +87,6 @@ func TestInferenceServiceReconcile(t *testing.T) {
 					},
 					Engine: &v1beta1.EngineSpec{
 						ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
-							MinReplicas: intPtr(1),
 							MaxReplicas: 3,
 						},
 						PodSpec: v1beta1.PodSpec{
@@ -122,7 +121,7 @@ func TestInferenceServiceReconcile(t *testing.T) {
 						Namespace: "ome",
 					},
 					Data: map[string]string{
-						"deploy": `{"defaultDeploymentMode": "RawDeployment"}`,
+						"deploy": `{"defaultDeploymentMode":"RawDeployment","replicas":{"defaultMinReplicas":2},"defaultCPUUtilizationPercent":60}`,
 					},
 				}
 				_, err = cs.CoreV1().ConfigMaps("ome").Create(context.TODO(), omeCm, metav1.CreateOptions{})
@@ -180,6 +179,7 @@ func TestInferenceServiceReconcile(t *testing.T) {
 				g.Expect(err).NotTo(gomega.HaveOccurred())
 			},
 			validate: func(t *testing.T, c client.Client, isvc *v1beta1.InferenceService) {
+				g := gomega.NewGomegaWithT(t)
 				// Check that engine deployment was created
 				deployment := &appsv1.Deployment{}
 				err := c.Get(context.TODO(), types.NamespacedName{
@@ -188,6 +188,14 @@ func TestInferenceServiceReconcile(t *testing.T) {
 				}, deployment)
 				g.Expect(err).NotTo(gomega.HaveOccurred())
 				g.Expect(deployment.Spec.Template.Spec.Containers[0].Image).To(gomega.Equal("engine:latest"))
+				scaler := &autoscalingv2.HorizontalPodAutoscaler{}
+				g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(deployment), scaler)).To(gomega.Succeed())
+				g.Expect(scaler.Spec.MinReplicas).To(gomega.HaveValue(gomega.Equal(int32(2))))
+				g.Expect(scaler.Spec.Metrics).To(gomega.HaveLen(1))
+				cpu := scaler.Spec.Metrics[0].Resource
+				g.Expect(cpu).NotTo(gomega.BeNil())
+				g.Expect(cpu.Name).To(gomega.Equal(v1.ResourceCPU))
+				g.Expect(cpu.Target.AverageUtilization).To(gomega.HaveValue(gomega.Equal(int32(60))))
 			},
 		},
 		{

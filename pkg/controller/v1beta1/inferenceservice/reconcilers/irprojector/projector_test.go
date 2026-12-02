@@ -74,10 +74,12 @@ func minimalParams(t *testing.T, isvc *v1beta1.InferenceService, c client.Client
 		ISVC:         isvc,
 		Component:    v1beta1.EngineComponent,
 		ComponentExt: &isvc.Spec.Engine.ComponentExtensionSpec,
-		ObjectMeta:   objMeta,
-		PodSpec:      podSpec,
-		MultiPod:     false,
-		Client:       c,
+		// The deploy block's minimum of one, as the chart ships it.
+		DefaultMinReplicas: ptr.To(1),
+		ObjectMeta:         objMeta,
+		PodSpec:            podSpec,
+		MultiPod:           false,
+		Client:             c,
 	}
 }
 
@@ -496,12 +498,12 @@ func TestEnsureInferenceReplica(t *testing.T) {
 		},
 		// No MinReplicas projects one replica.
 		{
-			name: "DefaultsReplicasToOne",
+			name: "DefaultsReplicasToTheConfiguredMinimum",
 			isvc: func(isvc *v1beta1.InferenceService) { isvc.Spec.Engine.MinReplicas = nil },
 			check: func(s *projection, got *v1beta1.InferenceReplica) {
 				s.Expect(got.Spec.Replicas).NotTo(gomega.BeNil())
 				s.Expect(*got.Spec.Replicas).To(gomega.Equal(int32(1)),
-					"nil MinReplicas must default to 1")
+					"nil MinReplicas must take the deploy block's minimum")
 			},
 		},
 		// A replica another pass created under the projected name is read as

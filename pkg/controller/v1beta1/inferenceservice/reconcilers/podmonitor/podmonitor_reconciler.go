@@ -2,18 +2,23 @@ package podmonitor
 
 import (
 	"context"
+	"slices"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 )
 
 var log = logf.Log.WithName("PodMonitorReconciler")
@@ -28,41 +33,17 @@ func NewPodMonitorReconciler(client client.Client,
 	scheme *runtime.Scheme,
 	componentMeta metav1.ObjectMeta,
 	podSpec *corev1.PodSpec,
+	scrape controllerconfig.PodMonitorConfig,
 ) *PodMonitorReconciler {
 	return &PodMonitorReconciler{
 		client:     client,
 		scheme:     scheme,
-		PodMonitor: createPodMonitor(componentMeta, podSpec),
+		PodMonitor: createPodMonitor(componentMeta, podSpec, scrape),
 	}
 }
 
-func metricsPortName(podSpec *corev1.PodSpec) string {
-	if podSpec == nil || len(podSpec.Containers) == 0 {
-		return "http"
-	}
-	ports := podSpec.Containers[0].Ports
-	for _, port := range ports {
-		if port.Name == "metrics" {
-			return "metrics"
-		}
-	}
-	if len(ports) > 0 && ports[0].Name != "" {
-		return ports[0].Name
-	}
-	return "http"
-}
-
-func createPodMonitor(componentMeta metav1.ObjectMeta, podSpec *corev1.PodSpec) *monitoringv1.PodMonitor {
+func createPodMonitor(componentMeta metav1.ObjectMeta, podSpec *corev1.PodSpec, scrape controllerconfig.PodMonitorConfig) *monitoringv1.PodMonitor {
 	appLabel := constants.TruncateNameWithMaxLength(componentMeta.Name, 63)
-	portName := metricsPortName(podSpec)
-
-	// Default /metrics endpoint, plus any extras from the annotation.
-	endpoints := []monitoringv1.PodMetricsEndpoint{{
-		Port:     &portName,
-		Path:     "/metrics",
-		Interval: "10s",
-	}}
-	endpoints = append(endpoints, ParseExtraEndpoints(componentMeta.Annotations, "10s")...)
 
 	return &monitoringv1.PodMonitor{
 		ObjectMeta: metav1.ObjectMeta{
@@ -81,7 +62,7 @@ func createPodMonitor(componentMeta metav1.ObjectMeta, podSpec *corev1.PodSpec) 
 					"app": appLabel,
 				},
 			},
-			PodMetricsEndpoints: endpoints,
+			PodMetricsEndpoints: ScrapeEndpoints(scrape, podSpec, componentMeta.Annotations),
 		},
 	}
 }
@@ -138,6 +119,45 @@ func managedEndpoints(endpoints []monitoringv1.PodMetricsEndpoint) []monitoringv
 	return managed
 }
 
+// An interval edit keeps the collector's settings on each endpoint that still has the same port and path.
+func updatedEndpoints(existing, desired []monitoringv1.PodMetricsEndpoint) []monitoringv1.PodMetricsEndpoint {
+	type address struct{ port, path string }
+	previous := make(map[address][]monitoringv1.PodMetricsEndpoint, len(existing))
+	for _, ep := range existing {
+		key := address{ptr.Deref(ep.Port, ""), ep.Path}
+		previous[key] = append(previous[key], ep)
+	}
+	updated := slices.Clone(desired)
+	for i, ep := range updated {
+		key := address{ptr.Deref(ep.Port, ""), ep.Path}
+		if matches := previous[key]; len(matches) > 0 {
+			updated[i] = matches[0]
+			updated[i].Interval = ep.Interval
+			previous[key] = matches[1:]
+		}
+	}
+	return updated
+}
+
+// A scrape edit changes the selectors and endpoints on the live object so other controllers keep their settings.
+func updatePodMonitor(existing, desired *monitoringv1.PodMonitor) error {
+	owner := metav1.GetControllerOfNoCopy(desired)
+	if current := metav1.GetControllerOfNoCopy(existing); owner != nil && current != nil && current.UID != owner.UID {
+		return &controllerutil.AlreadyOwnedError{Object: existing, Owner: *current}
+	}
+	existing.Spec.Selector = desired.Spec.Selector
+	existing.Spec.NamespaceSelector = desired.Spec.NamespaceSelector
+	existing.Spec.PodMetricsEndpoints = updatedEndpoints(existing.Spec.PodMetricsEndpoints, desired.Spec.PodMetricsEndpoints)
+	existing.Labels = labels.Merge(existing.Labels, desired.Labels)
+	if owner != nil {
+		existing.OwnerReferences = slices.DeleteFunc(existing.OwnerReferences, func(ref metav1.OwnerReference) bool {
+			return ptr.Deref(ref.Controller, false) || ref.UID == owner.UID
+		})
+		existing.OwnerReferences = append(existing.OwnerReferences, *owner)
+	}
+	return nil
+}
+
 func (r *PodMonitorReconciler) Reconcile() (*monitoringv1.PodMonitor, error) {
 	checkResult, existing, err := r.checkPodMonitorExist()
 	log.V(1).Info("PodMonitor reconcile", "checkResult", checkResult, "err", err)
@@ -154,15 +174,15 @@ func (r *PodMonitorReconciler) Reconcile() (*monitoringv1.PodMonitor, error) {
 		}
 		return r.PodMonitor, nil
 	case constants.CheckResultUpdate:
-		if existing != nil {
-			r.PodMonitor.SetResourceVersion(existing.GetResourceVersion())
+		if err := updatePodMonitor(existing, r.PodMonitor); err != nil {
+			return nil, err
 		}
-		err = r.client.Update(context.TODO(), r.PodMonitor)
+		err = r.client.Update(context.TODO(), existing)
 		if err != nil {
 			log.Info("Failed to update PodMonitor", "Namespace", r.PodMonitor.Namespace, "Name", r.PodMonitor.Name)
 			return nil, err
 		}
-		return r.PodMonitor, nil
+		return existing, nil
 	default:
 		return existing, nil
 	}

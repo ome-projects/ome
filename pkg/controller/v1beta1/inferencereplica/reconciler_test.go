@@ -2224,6 +2224,36 @@ func TestInstanceReadyTimeout_SpecWinsOverConfig(t *testing.T) {
 	g.Expect(op.Deadline.Time).To(gomega.BeTemporally("~", before.Add(5*time.Minute), time.Minute))
 }
 
+func TestReportInstanceReadyTimeout_GenerationMoveWritesNothing(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ir := baselineIR("example-engine", "default", 2)
+	live, writes := newCountingStatusClient(t, 0, ir)
+	r := &Reconciler{Client: live, APIReader: live, Log: logf.Log.WithName("test"), InstanceStatusTarget: irstatus.EncodingDenseV1}
+	report := func(replica *v1beta1.InferenceReplica) {
+		input := workloadtypes.ReconcileInput{WriteAggregateCondition: buildWriteAggregateCondition(r.statusWriter(), r.liveReader(), replica)}
+		r.reportInstanceReadyTimeout(ctx, r.Log, replica, input, 3*time.Minute)
+	}
+	report(ir)
+	g.Expect(*writes).To(gomega.Equal(1))
+	stored := getFreshIR(t, r, ir)
+	condType := string(workloadtypes.ConditionInstanceReadyTimeoutUnconfigured)
+	first := conditionOfType(stored.Status.Conditions, condType)
+	g.Expect(first).NotTo(gomega.BeNil())
+	g.Expect(first.Status).To(gomega.Equal(metav1.ConditionFalse))
+
+	scaled := stored.DeepCopy()
+	scaled.Spec.Replicas = ptr.To[int32](4)
+	scaled.Generation++
+	g.Expect(live.Update(ctx, scaled)).To(gomega.Succeed())
+	report(scaled)
+	g.Expect(*writes).To(gomega.Equal(1), "scaling from 2 to 4 leaves the readiness deadline unchanged")
+	second := conditionOfType(getFreshIR(t, r, scaled).Status.Conditions, condType)
+	g.Expect(second).To(gomega.Equal(first))
+	report(scaled)
+	g.Expect(*writes).To(gomega.Equal(1))
+}
+
 func TestReconcileDenseV1IsUnchangedByTheDecoder(t *testing.T) {
 	ctx := context.Background()
 	ir := decodeFixtureIR()
@@ -4455,14 +4485,11 @@ func TestReconcile_TargetRecordCountsNoInstanceOnTheNewRevision(t *testing.T) {
 	}
 }
 
-// rollingPairIRWithWorkers is two Instances of one leader and `workers`
-// workers, Ready on the revision of their stored spec, with the spec then
-// edited to a second image so the next pass opens a SurgeThenDrain roll onto
-// a new revision. Returns the IR, the objects backing its Instances, and the
-// prior and next revision names.
-func rollingPairIRWithWorkers(t *testing.T, workers int32) (*v1beta1.InferenceReplica, []client.Object, string, string) {
+// rollingIRWithWorkers builds Ready instances and changes their requested image.
+// Each instance has one leader and the requested number of workers.
+func rollingIRWithWorkers(t *testing.T, count, workers int32) (*v1beta1.InferenceReplica, []client.Object, string, string) {
 	t.Helper()
-	ir := baselineIR("llama-engine", "prod", 2)
+	ir := baselineIR("llama-engine", "prod", count)
 	if workers > 0 {
 		ir.Spec.Runners = append(ir.Spec.Runners, v1beta1.Runner{
 			Name: v1beta1.RunnerNameWorker, Size: workers,
@@ -4484,10 +4511,10 @@ func rollingPairIRWithWorkers(t *testing.T, workers int32) (*v1beta1.InferenceRe
 	ir.Status.CurrentRevision = prior
 	ir.Status.UpdateRevision = prior
 	ir.Status.ObservedGeneration = 1
-	ir.Status.Replicas, ir.Status.ReadyReplicas, ir.Status.ServingReplicas, ir.Status.AvailableReplicas = 2, 2, 2, 2
-	ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = 2, 2
+	ir.Status.Replicas, ir.Status.ReadyReplicas, ir.Status.ServingReplicas, ir.Status.AvailableReplicas = count, count, count, count
+	ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = count, count
 	var objs []client.Object
-	for idx := int32(0); idx < 2; idx++ {
+	for idx := int32(0); idx < count; idx++ {
 		ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
 			Index: idx, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady,
 			RunningRevision: prior, PodCount: width, ServingPodCount: width, AvailablePodCount: width,
@@ -4507,13 +4534,19 @@ func rollingPairIRWithWorkers(t *testing.T, workers int32) (*v1beta1.InferenceRe
 // rollingPairIR is the single-pod pair: two Instances of one pod each.
 func rollingPairIR(t *testing.T) (*v1beta1.InferenceReplica, []client.Object, string, string) {
 	t.Helper()
-	return rollingPairIRWithWorkers(t, 0)
+	return rollingIRWithWorkers(t, 2, 0)
+}
+
+// rollingQuadIR builds four single-pod instances for the scale-down test.
+func rollingQuadIR(t *testing.T) (*v1beta1.InferenceReplica, []client.Object, string, string) {
+	t.Helper()
+	return rollingIRWithWorkers(t, 4, 0)
 }
 
 // rollingGangPairIR is the gang pair: two Instances of a leader and three workers.
 func rollingGangPairIR(t *testing.T) (*v1beta1.InferenceReplica, []client.Object, string, string) {
 	t.Helper()
-	return rollingPairIRWithWorkers(t, 3)
+	return rollingIRWithWorkers(t, 2, 3)
 }
 
 // recordedStatusWrite is one status write of a pass as the apiserver saw it.
@@ -4563,10 +4596,9 @@ func openRollOnto(t *testing.T, r *Reconciler, c client.Client, ir *v1beta1.Infe
 	}
 }
 
-// revertPass checks the open roll records next as its target, sets the stored
-// spec's image back to the prior template and runs one pass, keeping that
-// pass's status writes alone in writes.
-func revertPass(t *testing.T, r *Reconciler, c client.Client, ir *v1beta1.InferenceReplica, next string, writes *[]recordedStatusWrite) {
+// revertPass restores the previous image and captures one pass of status writes.
+// A positive scaleTo changes the requested count in the same edit.
+func revertPass(t *testing.T, r *Reconciler, c client.Client, ir *v1beta1.InferenceReplica, next string, writes *[]recordedStatusWrite, scaleTo int32) {
 	t.Helper()
 	rolling := &v1beta1.InferenceReplica{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(ir), rolling); err != nil {
@@ -4576,6 +4608,9 @@ func revertPass(t *testing.T, r *Reconciler, c client.Client, ir *v1beta1.Infere
 		t.Fatalf("an open roll must record its target: updateRevision=%q want %s", rolling.Status.UpdateRevision, next)
 	}
 	rolling.Spec.Runners[0].Template.Spec.Containers[0].Image = "sgl:1.0"
+	if scaleTo > 0 {
+		rolling.Spec.Replicas = ptr.To(scaleTo)
+	}
 	rolling.Generation = 3
 	if err := c.Update(context.Background(), rolling); err != nil {
 		t.Fatalf("roll the spec back: %v", err)
@@ -4605,6 +4640,31 @@ func untouchedInstanceOn(t *testing.T, c client.Client, ir *v1beta1.InferenceRep
 		t.Fatalf("no untouched Instance on %s", revision)
 	}
 	return best
+}
+
+// requireUntouchedOn checks that the instance still runs the chosen revision and has no operation in progress.
+func requireUntouchedOn(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica, idx int32, revision string) {
+	t.Helper()
+	row := storedRowOn(t, c, ir, idx)
+	if row.RunningRevision != revision || row.Operation != nil {
+		t.Fatalf("staging needs Instance %d resting on %s with no operation, has running=%s operation=%v", idx, revision, row.RunningRevision, row.Operation != nil)
+	}
+}
+
+// storedRowOn decodes the stored replica and returns the row of the Instance.
+func storedRowOn(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica, idx int32) v1beta1.OMENativeInstanceStatus {
+	t.Helper()
+	stored := &v1beta1.InferenceReplica{}
+	if _, err := irstatus.GetDecoded(context.Background(), c, client.ObjectKeyFromObject(ir), stored); err != nil {
+		t.Fatalf("decode the stored replica: %v", err)
+	}
+	for _, row := range stored.Status.InstanceStatuses {
+		if row.Index == idx {
+			return row
+		}
+	}
+	t.Fatalf("the stored replica has no row for Instance %d", idx)
+	return v1beta1.OMENativeInstanceStatus{}
 }
 
 // oneWorkerOf returns one worker pod of the Instance.
@@ -4644,6 +4704,19 @@ func bindOneWorkerToAMissingNode(t *testing.T, c client.Client, ir *v1beta1.Infe
 	}
 }
 
+// leaveAnEvictedPodBeside adds a Failed pod on the same revision as the live pod.
+func leaveAnEvictedPodBeside(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica, idx int32, revision string) string {
+	t.Helper()
+	evicted := podForIR(ir, idx, "default", 1, false, false)
+	evicted.Labels[query.LabelRevisionHash] = query.RevisionFromName(revision).Hash()
+	evicted.Status.Phase = corev1.PodFailed
+	evicted.Status.Reason = "Evicted"
+	if err := c.Create(context.Background(), evicted); err != nil {
+		t.Fatalf("create evicted pod %s: %v", evicted.Name, err)
+	}
+	return evicted.Name
+}
+
 // pauseEveryMove sets the stored replica paused in the mode that holds every
 // lifecycle move, so a pass changes no pod.
 func pauseEveryMove(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica) {
@@ -4673,7 +4746,7 @@ func TestReconcile_RevertRecordCountsTheInstancesOnTheRevertedToRevision(t *test
 	var writes []recordedStatusWrite
 	r.Client = interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: recordStatusWrites(&writes)})
 	openRollOnto(t, r, base, ir, next)
-	revertPass(t, r, base, ir, next, &writes)
+	revertPass(t, r, base, ir, next, &writes, 0)
 	rec := firstWriteNaming(writes, prior)
 	if rec == nil {
 		t.Fatalf("no status write of the rollback pass named %s as the target", prior)
@@ -4706,7 +4779,7 @@ func TestReconcile_RevertRecordCountsAGangShortOfAWorkerAsNotReady(t *testing.T)
 	idx := untouchedInstanceOn(t, base, ir, prior)
 	deleteOneWorkerOf(t, base, ir, idx)
 	pauseEveryMove(t, base, ir)
-	revertPass(t, r, base, ir, next, &writes)
+	revertPass(t, r, base, ir, next, &writes, 0)
 	rec := firstWriteNaming(writes, prior)
 	if rec == nil {
 		t.Fatalf("no status write of the rollback pass named %s as the target", prior)
@@ -4738,7 +4811,7 @@ func TestReconcile_RevertRecordCountsAGangWithAPodOnAMissingNodeAsNotReady(t *te
 	idx := untouchedInstanceOn(t, base, ir, prior)
 	bindOneWorkerToAMissingNode(t, base, ir, idx)
 	pauseEveryMove(t, base, ir)
-	revertPass(t, r, base, ir, next, &writes)
+	revertPass(t, r, base, ir, next, &writes, 0)
 	rec := firstWriteNaming(writes, prior)
 	if rec == nil {
 		t.Fatalf("no status write of the rollback pass named %s as the target", prior)
@@ -4751,6 +4824,43 @@ func TestReconcile_RevertRecordCountsAGangWithAPodOnAMissingNodeAsNotReady(t *te
 	if last.updated != rec.updated || last.updatedReady != rec.updatedReady {
 		t.Fatalf("no pod moved in the pass, yet the record wrote updated=%d updatedReady=%d and the publication updated=%d updatedReady=%d",
 			rec.updated, rec.updatedReady, last.updated, last.updatedReady)
+	}
+}
+
+// A rollback from four instances to three leaves one Ready pod beside an evicted pod.
+// Both status writes count the extra instance as Ready, and its row includes both pods.
+func TestReconcile_RevertCountsAScaleDownExtraWithAnEvictedPodAsReady(t *testing.T) {
+	ir, objs, prior, next := rollingQuadIR(t)
+	r, base := newReconciler(t, append([]client.Object{ir}, objs...)...)
+	r.Recorder = record.NewFakeRecorder(256)
+	var writes []recordedStatusWrite
+	r.Client = interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: recordStatusWrites(&writes)})
+	openRollOnto(t, r, base, ir, next)
+	requireUntouchedOn(t, base, ir, 3, prior)
+	evicted := leaveAnEvictedPodBeside(t, base, ir, 3, prior)
+	pauseEveryMove(t, base, ir)
+	revertPass(t, r, base, ir, next, &writes, 3)
+	if len(writes) < 2 {
+		t.Fatalf("got %d status writes during the rollback, want an early write and a final write", len(writes))
+	}
+	last := writes[len(writes)-1]
+	rec := firstWriteNaming(writes[:len(writes)-1], prior)
+	if rec == nil || last.update != prior {
+		t.Fatalf("both writes must name the rollback target %s, got %+v", prior, writes)
+	}
+	if rec.updated != 3 || rec.updatedReady != 3 {
+		t.Fatalf("the early write for %s reports %d instances on target and %d Ready, want 3 of each", prior, rec.updated, rec.updatedReady)
+	}
+	if last.updated != rec.updated || last.updatedReady != rec.updatedReady {
+		t.Fatalf("the record and the publication of the same pass disagree: record updated=%d updatedReady=%d, publication updated=%d updatedReady=%d",
+			rec.updated, rec.updatedReady, last.updated, last.updatedReady)
+	}
+	stored := &corev1.Pod{}
+	if err := base.Get(context.Background(), client.ObjectKey{Namespace: ir.Namespace, Name: evicted}, stored); err != nil {
+		t.Fatalf("the evicted pod %s must still sit beside the Ready pod after the pass: %v", evicted, err)
+	}
+	if extra := storedRowOn(t, base, ir, 3); extra.PodCount != 2 {
+		t.Fatalf("the dropped Instance publishes podCount=%d, want 2: the evicted pod stays in the published count while the threshold counts the one live pod", extra.PodCount)
 	}
 }
 
@@ -5188,6 +5298,8 @@ func conditionOf(ir *v1beta1.InferenceReplica, condType string) metav1.Condition
 	return metav1.Condition{}
 }
 
+const lifecycleTimeoutFields = `"stuckPodGracePeriod":"1m","instanceReadyTimeout":"30m"`
+
 // TestReconcile_RollbackOverABrokenInstanceRestoresTheCurrentRevisionOnceEveryInstanceIsBackOnIt:
 // four single-pod Instances promoted on the starting revision under
 // InPlaceIfPossible with maxUnavailable 1, Instance 0's pod dark on a
@@ -5341,7 +5453,7 @@ func TestReconcile_RollbackOverABrokenInstanceRestoresTheCurrentRevisionOnceEver
 	if stoodUp != 1 {
 		t.Fatalf("Instance 0 must run exactly one rebuilt pod, found %d", stoodUp)
 	}
-	withLifecycleConfig(r, `{"stuckPodGracePeriod":"1m","instanceReadyTimeout":"30m"}`)
+	withLifecycleConfig(r, "{"+lifecycleTimeoutFields+"}")
 	var failed *v1beta1.InferenceReplica
 	for i := 0; i < 4; i++ {
 		failed = mustPass("escalation")
@@ -5395,6 +5507,58 @@ func gangWidthIR(name, namespace string, workers int32, strategy v1beta1.UpdateS
 		},
 	}
 	return ir
+}
+
+func editGangAndWaitForPods(t *testing.T, g *gangReaders, workers int32) {
+	t.Helper()
+	edited := &v1beta1.InferenceReplica{}
+	if err := g.base.Get(context.Background(), g.req.NamespacedName, edited); err != nil {
+		t.Fatal(err)
+	}
+	setGangWidth(edited, workers)
+	if err := g.base.Update(context.Background(), edited); err != nil {
+		t.Fatal(err)
+	}
+	want := int(workers) + 1
+	rev := targetRevisionNameFor(t, edited)
+	for pass := 0; pass < 8; pass++ {
+		g.pass()
+		pods := gangPodsByInstance(t, g.base, g.ir.Namespace)["0"]
+		if len(pods) == want && countOnRevision(pods, rev) == want {
+			return
+		}
+	}
+	t.Fatalf("gang 0 did not reach %d pods on %s", want, rev)
+}
+
+func TestGangWidth_GroupMatchesPodsWhenTheCacheLagsTwoEdits(t *testing.T) {
+	g := newGangReaders(t, 1)
+	g.stale.groups = g.groups()
+	g.stale.left = 24
+	var want int32 = 4
+	g.r.Client = interceptor.NewClient(g.r.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if pod, ok := obj.(*corev1.Pod); ok {
+				group := g.groups()[0]
+				if name := pod.Labels[query.LabelPodGroup]; name != group.Name || group.Spec.MinMember != want {
+					t.Fatalf("pod %s names group %q, stored group %q requires %d members, want %d", pod.Name, name, group.Name, group.Spec.MinMember, want)
+				}
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	editGangAndWaitForPods(t, g, 3)
+	if n := g.groups()[0].Spec.MinMember; n != 4 {
+		t.Fatalf("the first edit created four pods under a group asking for %d", n)
+	}
+	want = 2
+	editGangAndWaitForPods(t, g, 1)
+	if n := g.groups()[0].Spec.MinMember; n != 2 {
+		t.Fatalf("the second edit created two pods under a group asking for %d", n)
+	}
+	if g.stale.left == 0 {
+		t.Fatal("the cache must still show the initial group after both edits")
+	}
 }
 
 // setGangWidth rewrites the worker count the way an apiserver write does:
@@ -5569,6 +5733,166 @@ func TestGangWidth_SettledGangShrinksByRecreate(t *testing.T) {
 	}
 }
 
+// TestReadRevisionWidths_ReadsTheCurrentRevisionNoRowReferences: the width
+// table the plan renders from carries the revision the status reports as
+// current even when no row runs it any more, since a new Instance joins
+// that revision while a canary step holds the Component and must render its
+// width, not the desired one. The roll target stays out: it renders the
+// desired width.
+func TestReadRevisionWidths_ReadsTheCurrentRevisionNoRowReferences(t *testing.T) {
+	ir := gangWidthIR("llama-engine", "prod", 3, v1beta1.UpdateStrategyRecreatePod)
+	current := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{
+		Name: "llama-engine-engine-00000old", Namespace: ir.Namespace,
+		Annotations: map[string]string{query.AnnotationWorkerSize: "1"},
+	}}
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{
+		Name: "llama-engine-engine-00000new", Namespace: ir.Namespace,
+		Annotations: map[string]string{query.AnnotationWorkerSize: "3"},
+	}}
+	r, _ := newReconciler(t, ir, current, target)
+	revisionReads := 0
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.ControllerRevision); ok {
+				revisionReads++
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	pass := &replicaPass{reconciler: r, ir: ir, rollTarget: target}
+	pass.input.ObservedState.CurrentRevision = current.Name
+	pass.input.ObservedState.InstanceStatuses = []workloadtypes.InstanceStatus{
+		{Index: 0, Phase: workloadtypes.InstancePhaseReady, RunningRevision: target.Name},
+	}
+	if _, err := pass.readRevisionContracts(context.Background()); err != nil {
+		t.Fatalf("readRevisionContracts: %v", err)
+	}
+	if revisionReads != 1 {
+		t.Fatalf("one stored revision supplies both the worker count and the topology key, got %d reads", revisionReads)
+	}
+	widths := pass.input.ObservedState.WorkerSizeByRevision
+	if got, ok := widths[current.Name]; !ok || got != 1 {
+		t.Fatalf("the current revision's width must be read although no row runs it: got %v (present=%v), want 1 in %v", got, ok, widths)
+	}
+	if _, ok := widths[target.Name]; ok {
+		t.Fatalf("the roll target renders the desired width and is not read, got %v", widths)
+	}
+}
+
+// A gang that shrinks to three pods needs a group of three before it can schedule.
+func TestGangWidth_RecreateSizesTheGroupForTheRebuiltSet(t *testing.T) {
+	recreatedGangGroupFitsItsPods(t, 3, 2)
+}
+
+func TestGangWidth_RecreateSizesTheGroupForTheRebuiltSetBeforeItsPodsExist(t *testing.T) {
+	t.Run("shrink", func(t *testing.T) { recreatedGangGroupFitsItsPods(t, 2, 1) })
+	t.Run("grow", func(t *testing.T) { recreatedGangGroupFitsItsPods(t, 1, 2) })
+}
+
+func recreatedGangGroupFitsItsPods(t *testing.T, from, to int32) {
+	t.Helper()
+	ir := gangWidthIR("example-engine", "team-a", from, v1beta1.UpdateStrategyRecreatePod)
+	old := targetRevisionNameFor(t, ir)
+	objs := seedReadyGang(ir, old, from)
+	r, c := newReconciler(t, append([]client.Object{ir}, objs...)...)
+	r.GangSchedulingAvailable = true
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: ir.Namespace, Name: query.PodGroupName(ir.Spec.ParentRef.Name, workloadtypes.ComponentEngine, 0)}
+	checkGroup := func(want int32) {
+		t.Helper()
+		group := &schedulingv1alpha1.PodGroup{}
+		if err := c.Get(ctx, key, group); err != nil {
+			t.Fatal(err)
+		}
+		if group.Spec.MinMember != want {
+			t.Fatalf("PodGroup %s asks for %d members before pod creation, want %d", key, group.Spec.MinMember, want)
+		}
+	}
+	checkGroup(1 + from)
+	edited := &v1beta1.InferenceReplica{}
+	if err := c.Get(ctx, req.NamespacedName, edited); err != nil {
+		t.Fatal(err)
+	}
+	setGangWidth(edited, to)
+	if err := c.Update(ctx, edited); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := targetRevisionNameFor(t, edited)
+	want := 1 + to
+	var checked int32
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, base client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if pod, ok := obj.(*corev1.Pod); ok {
+				if pod.Namespace != key.Namespace || pod.Labels[query.LabelPodGroup] != key.Name {
+					t.Fatalf("pod %s joins group %q in %s, want %s", pod.Name, pod.Labels[query.LabelPodGroup], pod.Namespace, key)
+				}
+				checkGroup(want)
+				checked++
+			}
+			return base.Create(ctx, obj, opts...)
+		},
+	})
+	for pass := 0; pass < 8; pass++ {
+		r.Expectations = workloadtypes.NewExpectations() // The watch confirms the preceding writes.
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		if checked > 0 {
+			pods := gangPodsByInstance(t, c, ir.Namespace)["0"]
+			if checked != want || len(pods) != int(want) || countOnRevision(pods, rebuilt) != int(want) {
+				t.Fatalf("checked %d creates and found %v, want %d pods on %s", checked, pods, want, rebuilt)
+			}
+			return
+		}
+	}
+	t.Fatalf("no pods were created on revision %s", rebuilt)
+}
+
+func TestGangWidth_GroupStillFitsThePodsOfAStoppedRecreate(t *testing.T) {
+	g := newGangReaders(t, 1)
+	clock := clocktesting.NewFakeClock(time.Now())
+	g.r.Clock = clock
+	withLifecycleConfig(g.r, "{"+lifecycleTimeoutFields+`,"updateRetry":{"maxAttempts":3,"initialDelay":"1h","maxDelay":"2h","multiplier":2}}`)
+	editGangAndWaitForPods(t, g, 3)
+	if n := g.groups()[0].Spec.MinMember; n != 4 {
+		t.Fatalf("the edit created four pods under a group asking for %d", n)
+	}
+	for _, pod := range listPods(t, g.base, g.ir.Namespace) {
+		if pod.Labels[query.LabelRunner] != workloadtypes.RunnerLeader {
+			continue
+		}
+		pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+			Type: corev1.ContainersReady, Status: corev1.ConditionTrue,
+			LastTransitionTime: metav1.NewTime(clock.Now()),
+		})
+		if err := g.base.Status().Update(context.Background(), &pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.pass()
+	clock.Step(30*time.Minute + time.Second)
+	g.pass()
+	stored := &v1beta1.InferenceReplica{}
+	if err := g.base.Get(context.Background(), g.req.NamespacedName, stored); err != nil {
+		t.Fatal(err)
+	}
+	row := rowAt(stored, 0)
+	if row == nil || row.Operation == nil || row.Operation.Step != workloadtypes.UpdateStepParked {
+		t.Fatalf("expected a stopped attempt after its deadline, got %+v", row)
+	}
+	g.pass()
+	if pods := gangPodsByInstance(t, g.base, g.ir.Namespace)["0"]; len(pods) != 4 || countOnRevision(pods, row.Operation.TargetRevision) != 4 {
+		t.Fatalf("expected four pods from the stopped update, got %v", pods)
+	}
+	if n := g.groups()[0].Spec.MinMember; n != 4 {
+		t.Fatalf("four replacement pods still exist and the stopped attempt's group asks for %d", n)
+	}
+}
+
 // TestGangWidth_ChangeDuringASurgeRetargets: a width edit that lands while
 // a gang surge is in flight moves the target away from the pinned
 // revision, so the surge is abandoned while its source stands, exactly as
@@ -5628,6 +5952,235 @@ func TestGangWidth_ChangeDuringASurgeRetargets(t *testing.T) {
 	}
 	if got := pods["1"]; countOnRevision(got, pinned) != 0 || countOnRevision(got, wide) != 3 || len(got) != 3 {
 		t.Fatalf("the pinned replacement must be retired and a three-member replacement built on %s, got %v", wide, got)
+	}
+}
+
+func TestGangWidth_DrainingASecondEditCountsThePodsStillServing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		workers int32
+	}{
+		{"a third width", 2},
+		{"the original width", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGangReaders(t, 1)
+			editGangAndWaitForPods(t, g, 3)
+			putRebuiltGangInTraffic(t, g)
+			edited := &v1beta1.InferenceReplica{}
+			ctx := context.Background()
+			if err := g.base.Get(ctx, g.req.NamespacedName, edited); err != nil {
+				t.Fatal(err)
+			}
+			setGangWidth(edited, tc.workers)
+			if err := g.base.Update(ctx, edited); err != nil {
+				t.Fatal(err)
+			}
+			denied := refuseGangDrain(g)
+			checkGangCountsDuringDrain(t, g, denied, 1)
+			checkGangCountsDuringDrain(t, g, denied, 1)
+			worker := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+				Name:      query.PodName(g.ir.NamePrefix(), workloadtypes.ComponentEngine, 0, workloadtypes.RunnerWorker, 2),
+				Namespace: g.ir.Namespace,
+			}}
+			if err := g.base.Delete(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			checkGangCountsDuringDrain(t, g, denied, 0)
+		})
+	}
+}
+
+func putRebuiltGangInTraffic(t *testing.T, g *gangReaders) {
+	t.Helper()
+	ctx := context.Background()
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}
+	if err := g.base.Create(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	for _, pod := range listPods(t, g.base, g.ir.Namespace) {
+		pod.Spec.NodeName = node.Name
+		if err := g.base.Update(ctx, &pod); err != nil {
+			t.Fatal(err)
+		}
+		setPodCondition(&pod, corev1.ContainersReady, corev1.ConditionTrue)
+		if err := g.base.Status().Update(ctx, &pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.pass()
+	for _, pod := range listPods(t, g.base, g.ir.Namespace) {
+		if !podreadiness.IsServing(&pod) {
+			t.Fatalf("pod %s has not entered rotation", pod.Name)
+		}
+		setPodCondition(&pod, corev1.PodReady, corev1.ConditionTrue)
+		if err := g.base.Status().Update(ctx, &pod); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.base.Create(ctx, sliceForIRPod(g.ir, &pod, true)); err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func refuseGangDrain(g *gangReaders) error {
+	denied := errors.New("pod status write refused")
+	g.r.Client = interceptor.NewClient(g.r.Client.(client.WithWatch), interceptor.Funcs{
+		List: listPodsAsCached,
+		SubResourcePatch: func(ctx context.Context, base client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && sub == "status" {
+				return denied
+			}
+			return base.SubResource(sub).Patch(ctx, obj, p, opts...)
+		},
+	})
+	return denied
+}
+
+func listPodsAsCached(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	pods, ok := list.(*corev1.PodList)
+	if !ok {
+		return nil
+	}
+	transform := query.PodCacheTransform()
+	for i := range pods.Items {
+		obj, err := transform(&pods.Items[i])
+		if err != nil {
+			return err
+		}
+		pods.Items[i] = *obj.(*corev1.Pod)
+	}
+	return nil
+}
+
+func checkGangCountsDuringDrain(t *testing.T, g *gangReaders, denied error, want int32) {
+	t.Helper()
+	if err := g.passMayFail(); !errors.Is(err, denied) {
+		t.Fatalf("expected the drain to wait for its pod write, got %v", err)
+	}
+	stored := &v1beta1.InferenceReplica{}
+	if err := g.base.Get(context.Background(), g.req.NamespacedName, stored); err != nil {
+		t.Fatal(err)
+	}
+	counts := stored.Status
+	if counts.ServingReplicas != want || counts.ReadyReplicas != want || counts.AvailableReplicas != want || counts.UpdatedReadyReplicas != 0 {
+		t.Errorf("got %d serving, %d ready, %d available and %d ready on the requested version, want %d serving, ready and available and zero on the requested version",
+			counts.ServingReplicas, counts.ReadyReplicas, counts.AvailableReplicas, counts.UpdatedReadyReplicas, want)
+	}
+}
+
+func TestGangWidth_DrainUsesPodSizeWhenTheRunningRevisionHasNone(t *testing.T) {
+	t.Run("grow", func(t *testing.T) { checkDrainWithoutRecordedWidth(t, 4) })
+	t.Run("shrink", func(t *testing.T) { checkDrainWithoutRecordedWidth(t, 2) })
+}
+
+func checkDrainWithoutRecordedWidth(t *testing.T, workers int32) {
+	t.Helper()
+	ir := gangWidthIR("example-engine", "team-a", 3, v1beta1.UpdateStrategyRecreatePod)
+	original := revisionWithoutWidthFor(t, ir)
+	r, base := newReconciler(t, ir, original)
+	r.GangSchedulingAvailable = true
+	g := &gangReaders{t: t, r: r, base: base, ir: ir, req: ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}}
+	for pass := 0; pass < 6; pass++ {
+		g.pass()
+		if countOnRevision(gangPodsByInstance(t, base, ir.Namespace)["0"], original.Name) == 4 {
+			break
+		}
+	}
+	if pods := gangPodsByInstance(t, base, ir.Namespace)["0"]; len(pods) != 4 || countOnRevision(pods, original.Name) != 4 {
+		t.Fatalf("want four pods on %s, got %v", original.Name, pods)
+	}
+	putRebuiltGangInTraffic(t, g)
+	g.pass()
+	ctx := context.Background()
+	edited := &v1beta1.InferenceReplica{}
+	if err := base.Get(ctx, g.req.NamespacedName, edited); err != nil {
+		t.Fatal(err)
+	}
+	row := rowAt(edited, 0)
+	if row == nil || row.RunningRevision != original.Name || row.Operation != nil {
+		t.Fatalf("want a settled gang running %s, got %+v", original.Name, row)
+	}
+	setGangWidth(edited, workers)
+	if err := base.Update(ctx, edited); err != nil {
+		t.Fatal(err)
+	}
+	denied := refuseGangDrain(g)
+	checkGangCountsDuringDrain(t, g, denied, 1)
+	worker := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name:      query.PodName(ir.NamePrefix(), workloadtypes.ComponentEngine, 0, workloadtypes.RunnerWorker, 2),
+		Namespace: ir.Namespace,
+	}}
+	if err := base.Delete(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	checkGangCountsDuringDrain(t, g, denied, 0)
+	if pods := gangPodsByInstance(t, base, ir.Namespace)["0"]; len(pods) != 3 || countOnRevision(pods, original.Name) != 3 {
+		t.Fatalf("want three surviving pods on %s, got %v", original.Name, pods)
+	}
+}
+
+func TestGangWidth_DrainingGangMustServeAtItsOwnWidth(t *testing.T) {
+	ir := gangWidthIR("example-engine", "team-a", 3, v1beta1.UpdateStrategyRecreatePod)
+	original := targetRevisionNameFor(t, ir)
+	pods := seedReadyGang(ir, original, 3)
+	r, c := newReconciler(t, append([]client.Object{ir}, pods...)...)
+	r.GangSchedulingAvailable = true
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	edited := &v1beta1.InferenceReplica{}
+	if err := c.Get(ctx, req.NamespacedName, edited); err != nil {
+		t.Fatal(err)
+	}
+	setGangWidth(edited, 2)
+	if err := c.Update(ctx, edited); err != nil {
+		t.Fatal(err)
+	}
+	denied := errors.New("pod status write refused")
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, base client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && sub == "status" {
+				return denied
+			}
+			return base.SubResource(sub).Patch(ctx, obj, p, opts...)
+		},
+	})
+	if _, err := r.Reconcile(ctx, req); !errors.Is(err, denied) {
+		t.Fatalf("expected the first drain to stop at the pod write, got %v", err)
+	}
+	full := &v1beta1.InferenceReplica{}
+	if err := c.Get(ctx, req.NamespacedName, full); err != nil {
+		t.Fatal(err)
+	}
+	if full.Status.ServingReplicas != 1 || full.Status.ReadyReplicas != 1 || full.Status.AvailableReplicas != 1 {
+		t.Fatalf("all four original members still serve, got %d serving, %d ready and %d available gangs", full.Status.ServingReplicas, full.Status.ReadyReplicas, full.Status.AvailableReplicas)
+	}
+	worker := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name:      query.PodName(ir.NamePrefix(), workloadtypes.ComponentEngine, 0, workloadtypes.RunnerWorker, 2),
+		Namespace: ir.Namespace,
+	}}
+	if err := c.Delete(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); !errors.Is(err, denied) {
+		t.Fatalf("expected the next drain to stop at the pod write, got %v", err)
+	}
+	stored := &v1beta1.InferenceReplica{}
+	if err := c.Get(ctx, req.NamespacedName, stored); err != nil {
+		t.Fatal(err)
+	}
+	left := gangPodsByInstance(t, c, ir.Namespace)["0"]
+	if len(left) != 3 || countOnRevision(left, original) != 3 {
+		t.Fatalf("expected three pods from the original gang of four, got %v", left)
+	}
+	if stored.Status.ServingReplicas != 0 || stored.Status.ReadyReplicas != 0 || stored.Status.AvailableReplicas != 0 {
+		t.Fatalf("three of four original members remain, got %d serving, %d ready and %d available gangs", stored.Status.ServingReplicas, stored.Status.ReadyReplicas, stored.Status.AvailableReplicas)
 	}
 }
 

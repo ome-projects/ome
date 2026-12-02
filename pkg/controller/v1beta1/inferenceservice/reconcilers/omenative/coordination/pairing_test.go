@@ -65,6 +65,7 @@ func servingInstances(isvcName string, component v1beta1.ComponentType, hashes .
 		inst := v1beta1.OMENativeInstanceStatus{Index: int32(i), ServingPodCount: 1}
 		if h != "" {
 			inst.RunningRevision = isvcName + "-" + string(component) + "-" + h
+			inst.PodCount = 1
 		}
 		out = append(out, inst)
 	}
@@ -125,6 +126,7 @@ func pairingGateTo(t *testing.T, isvc *v1beta1.InferenceService, component v1bet
 }
 
 func TestCheckPairing_InactivePaths(t *testing.T) {
+	t.Parallel()
 	// No rollout block at all: the shared prelude short-circuits.
 	gate := pairingGate(t, &v1beta1.InferenceService{}, v1beta1.EngineComponent)
 	if ok, reason := gate.CheckPairing("", workloadtypes.UpdateStrategySurgeThenDrain, 0, 0); !ok {
@@ -173,6 +175,7 @@ func TestCheckPairing_InactivePaths(t *testing.T) {
 // has a serving decoder is denied naming the dying cohort; once a target
 // decoder serves, the same step is allowed.
 func TestCheckPairing_DeniesLastOldEngineUntilTargetDecoderServes(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		// Engine: one serving instance on old cohort A, one already on B.
@@ -226,6 +229,7 @@ func TestCheckPairing_DeniesLastOldEngineUntilTargetDecoderServes(t *testing.T) 
 // single-replica recreate without pairing, and the incoming instance pairs
 // with the decoder's target capacity the moment it serves.
 func TestCheckPairing_CreditDistinguishesSurgeFromRecreate(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		pairingIR("prod", "llama", v1beta1.EngineComponent, servingInstances("llama", v1beta1.EngineComponent, "ea")),
@@ -255,6 +259,7 @@ func TestCheckPairing_CreditDistinguishesSurgeFromRecreate(t *testing.T) {
 // revision (or a pre-pairing revision) pair with any cohort and keep steps
 // unblocked.
 func TestCheckPairing_WildcardPairsWithAnything(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		// Engines: one legacy (no RunningRevision → wildcard), one old cohort A.
@@ -277,6 +282,7 @@ func TestCheckPairing_WildcardPairsWithAnything(t *testing.T) {
 // denying both first movers would deadlock the transition, so the step is
 // allowed.
 func TestCheckPairing_MutualWallAllows(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		pairingIR("prod", "llama", v1beta1.EngineComponent, servingInstances("llama", v1beta1.EngineComponent, "ea")),
@@ -295,6 +301,7 @@ func TestCheckPairing_MutualWallAllows(t *testing.T) {
 // TestCheckPairing_NoPairToProtectAllows: when the serving state already has
 // no pairable pair, denial protects nothing and would wedge recovery.
 func TestCheckPairing_NoPairToProtectAllows(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		// Engine already on B; decoder still on A; nothing pairs.
@@ -312,6 +319,7 @@ func TestCheckPairing_NoPairToProtectAllows(t *testing.T) {
 // TestCheckPairing_InFlightStartsCharge: fresh starts from the same wake-up
 // count against the cohort under simulation before IR status reflects them.
 func TestCheckPairing_InFlightStartsCharge(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		// Two proto-a engines serving; decoders have both cohorts.
@@ -337,6 +345,7 @@ func TestCheckPairing_InFlightStartsCharge(t *testing.T) {
 // TestCheckPairing_FailsClosed covers unreadable protocol data: a serving
 // instance whose ControllerRevision is missing, and a reader that errors.
 func TestCheckPairing_FailsClosed(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		pairingIR("prod", "llama", v1beta1.EngineComponent, servingInstances("llama", v1beta1.EngineComponent, "ea", "eb")),
@@ -392,6 +401,7 @@ func TestCheckPairing_FailsClosed(t *testing.T) {
 // hold: the gate's direction follows the target revision, not the live
 // field.
 func TestCheckPairing_RevertMovesTowardTargetRevision(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	stable := pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a")
 	objs := []client.Object{
@@ -429,6 +439,7 @@ func TestCheckPairing_RevertMovesTowardTargetRevision(t *testing.T) {
 }
 
 func TestPairingProtocolForRevision(t *testing.T) {
+	t.Parallel()
 	c := fake.NewClientBuilder().WithScheme(pairingScheme(t)).WithObjects(
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "abc", "nixl-v2"),
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "old", ""),
@@ -452,6 +463,7 @@ func TestPairingProtocolForRevision(t *testing.T) {
 }
 
 func TestAttachPairingProtocols(t *testing.T) {
+	t.Parallel()
 	c := fake.NewClientBuilder().WithScheme(pairingScheme(t)).WithObjects(
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "new", "proto-b"),
 	).Build()
@@ -478,6 +490,7 @@ func TestAttachPairingProtocols(t *testing.T) {
 // target is a meaningful diff and is never deadband-suppressed — it is the
 // value routing consumers pair on.
 func TestTrafficComparators_PairingProtocol(t *testing.T) {
+	t.Parallel()
 	observed := []v1beta1.ComponentTrafficTarget{
 		{RevisionName: "svc-a", Percent: 50, PairingProtocol: ""},
 		{RevisionName: "svc-b", Percent: 50, PairingProtocol: "proto-b"},
@@ -505,6 +518,7 @@ func TestTrafficComparators_PairingProtocol(t *testing.T) {
 // revision's protocol as a metadata label, never in the selector; a
 // protocol-free revision gets no label.
 func TestEnsurePerRevisionServices_PairingLabel(t *testing.T) {
+	t.Parallel()
 	isvc := testISVC()
 	c := fakeClient(pairingCR(isvc.Namespace, isvc.Name, v1beta1.EngineComponent, "hash1", "nixl-v2"))
 	out, err := EnsurePerRevisionServices(context.Background(), c, isvc, v1beta1.EngineComponent, "hash1", RevisionRoutingSelector{}, runnerPorts(), nil)
@@ -543,6 +557,7 @@ func TestEnsurePerRevisionServices_PairingLabel(t *testing.T) {
 // engine's target capacity re-pairs the incoming instance — allowed via the
 // last-hop escape (the reason pins the escape, not an accidental pass).
 func TestCheckPairing_LastHopEscape_AsymmetricDecoder(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		pairingIR("prod", "llama", v1beta1.EngineComponent, servingInstances("llama", v1beta1.EngineComponent, "ea", "eb")),
@@ -567,6 +582,7 @@ func TestCheckPairing_LastHopEscape_AsymmetricDecoder(t *testing.T) {
 // flips), and a multi-serving acting Component is held regardless. This is
 // the boundary that keeps the escape from draining a cohort early.
 func TestCheckPairing_LastHopEscape_RequiresPeerTargetCapacity(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		pairingIR("prod", "llama", v1beta1.EngineComponent, servingInstances("llama", v1beta1.EngineComponent, "ea", "ea2")),
@@ -591,6 +607,7 @@ func TestCheckPairing_LastHopEscape_RequiresPeerTargetCapacity(t *testing.T) {
 // the walk (the engine's last old instance before the decoder flips) stays a
 // hold. Every step uses RecreatePod, the strategy with no replacement credit.
 func TestCheckPairing_AsymmetricTransitionReachability(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	transitionCRs := func() []client.Object {
 		return []client.Object{
@@ -667,6 +684,7 @@ func strandedIntermediateObjects() []client.Object {
 // simulated losing the instance and the step is held. A revision the gate
 // cannot read fails closed.
 func TestCheckPairing_StrandedIntermediateCohortMoves(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("nixl-v3")
 	objs := strandedIntermediateObjects()
 	fromV2, fromV1 := "llama-engine-e2", "llama-engine-e1"
@@ -721,6 +739,7 @@ func TestCheckPairing_StrandedIntermediateCohortMoves(t *testing.T) {
 // cohort is admitted and the engine on the last pairable cohort is held by
 // the pairing gate.
 func TestEvaluateUpdateGate_StrandedIntermediateCohortMoves(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("nixl-v3")
 	c := fake.NewClientBuilder().WithScheme(pairingScheme(t)).WithObjects(strandedIntermediateObjects()...).Build()
 	target := forwardTarget(isvc, v1beta1.EngineComponent)
@@ -757,6 +776,7 @@ func sizedPairingIR(namespace, isvcName string, component v1beta1.ComponentType,
 // engine's own surge start is admitted, because its source stays in
 // rotation until the drain-time gate lets it go.
 func TestCheckPairing_DrainFirstStartKeepsThePeerAboveItsFloor(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	crs := []client.Object{
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),
@@ -811,6 +831,7 @@ func TestCheckPairing_DrainFirstStartKeepsThePeerAboveItsFloor(t *testing.T) {
 // engine with 4 of 6 pairable, under its floor of 5, so the step waits for
 // a b decoder; once one serves, the relabel is admitted.
 func TestCheckPairing_InPlaceStartKeepsItsOwnFloor(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	crs := []client.Object{
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),
@@ -846,6 +867,7 @@ func settledRow(isvcName string, component v1beta1.ComponentType, index int, has
 		Index:           int32(index),
 		Phase:           v1beta1.OMENativeInstanceReady,
 		RunningRevision: isvcName + "-" + string(component) + "-" + hash,
+		PodCount:        1,
 		ServingPodCount: 1,
 	}
 }
@@ -874,6 +896,7 @@ func surgingRow(isvcName string, component v1beta1.ComponentType, index int, run
 // replacement is the row's serving pod and counts the same way. A pinned
 // revision that is gone fails the gate closed, like any serving revision.
 func TestCheckPairing_ServingSurgeReplacementCountsForItsCohort(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	crs := []client.Object{
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),
@@ -923,6 +946,7 @@ func TestCheckPairing_ServingSurgeReplacementCountsForItsCohort(t *testing.T) {
 // engine serves pair-v1 only and the decoder pair-v2 only, until a new
 // replacement is up. The checks below hold the answers the gates give in this state.
 func TestCheckPairing_AReplacementTheRollRemovesCountsAsAPartner(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("pair-v2")
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	engines := sizedPairingIR("prod", "llama", eng, []v1beta1.OMENativeInstanceStatus{
@@ -953,6 +977,7 @@ func TestCheckPairing_AReplacementTheRollRemovesCountsAsAPartner(t *testing.T) {
 // leave both proto-a engine pods without a partner, one of two engines
 // pairable under a floor of two, so the step is held.
 func TestCheckPairing_SurgeSourceKeepsItsCohortBesideItsReplacement(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),
@@ -983,6 +1008,7 @@ func TestCheckPairing_SurgeSourceKeepsItsCohortBesideItsReplacement(t *testing.T
 // hop waits for it: the engine's surge keeps its old gang in rotation, so
 // the decoder loses nothing by waiting and rebuilds with a partner.
 func TestCheckPairing_GangSurgeReplacementCountsForItsPinnedCohort(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	crs := []client.Object{
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),
@@ -1021,6 +1047,7 @@ func TestCheckPairing_GangSurgeReplacementCountsForItsPinnedCohort(t *testing.T)
 // which waits on nothing of the engine's but a replacement that is already
 // on its way, so neither step waits on a step that waits on it.
 func TestCheckPairing_OneByOneSurgeBesideDrainFirst_PeerStepWaitsForTheServingReplacement(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	crs := []client.Object{
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),
@@ -1051,6 +1078,7 @@ func TestCheckPairing_OneByOneSurgeBesideDrainFirst_PeerStepWaitsForTheServingRe
 // second relabel is admitted where it waits while no proto-b decoder pod
 // serves.
 func TestCheckPairing_InPlaceStartSeesTheSurgingPeersServingReplacement(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("proto-b")
 	objs := []client.Object{
 		pairingCR("prod", "llama", v1beta1.EngineComponent, "ea", "proto-a"),

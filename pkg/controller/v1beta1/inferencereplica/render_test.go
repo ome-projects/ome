@@ -32,6 +32,7 @@ import (
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/render"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
+	pkgtest "sigs.k8s.io/ome/pkg/utils/testing"
 	v1beta1testing "sigs.k8s.io/ome/pkg/utils/testing/v1beta1"
 )
 
@@ -83,13 +84,24 @@ func refsReplica() *v1beta1.InferenceReplica {
 func renderingReconciler(t *testing.T, objs ...client.Object) (*Reconciler, client.Client, *record.FakeRecorder) {
 	t.Helper()
 	r, c := newReconciler(t, objs...)
-	r.Clientset = kubefake.NewSimpleClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Name: constants.InferenceServiceConfigMapName, Namespace: constants.OMENamespace,
-	}})
+	r.Clientset = kubefake.NewSimpleClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.OMENamespace},
+		Data:       map[string]string{controllerconfig.ModelPathsConfigName: shippedModelPaths(t)},
+	})
 	r.RuntimeSelector = runtimeselector.New(c)
 	rec := record.NewFakeRecorder(16)
 	r.Recorder = rec
 	return r, c, rec
+}
+
+// shippedModelPaths gives the replica renderer the installed model directories.
+func shippedModelPaths(t *testing.T) string {
+	t.Helper()
+	shipped, err := pkgtest.ShippedInferenceServiceConfigMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shipped.Data[controllerconfig.ModelPathsConfigName]
 }
 
 // blockedRender asserts err is a *renderBlocked with the reason and returns it.
@@ -667,7 +679,10 @@ func parityReconciler(t *testing.T) *Reconciler {
 	r, c := newReconciler(t, model, rt)
 	r.Clientset = kubefake.NewSimpleClientset(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.OMENamespace},
-		Data:       map[string]string{controllerconfig.AcceleratorResourcesConfigName: fmt.Sprintf("[%q]", parityGPU)},
+		Data: map[string]string{
+			controllerconfig.AcceleratorResourcesConfigName: fmt.Sprintf("[%q]", parityGPU),
+			controllerconfig.ModelPathsConfigName:           shippedModelPaths(t),
+		},
 	})
 	r.RuntimeSelector = runtimeselector.New(c)
 	return r
@@ -708,7 +723,8 @@ func renderInline(t *testing.T, ctx context.Context, r *Reconciler, svc *v1beta1
 	ir, err := irprojector.EnsureInferenceReplica(ctx, irprojector.Params{
 		ISVC: svc, Component: v1beta1.EngineComponent, ComponentExt: &res.Specs.Engine.ComponentExtensionSpec,
 		ObjectMeta: rendered.ObjectMeta, PodSpec: rendered.Primary, WorkerPodSpec: rendered.Worker, WorkerSize: rendered.WorkerSize,
-		MultiPod: rendered.MultiPod, TopologyKey: res.Specs.Engine.TopologyKey, TopologySpread: res.Specs.Engine.TopologySpread, TopologySpreadKey: res.Specs.Engine.TopologySpreadKey,
+		MultiPod: rendered.MultiPod, PodOnlyAnnotationPrefixes: rendered.PodOnlyAnnotationPrefixes,
+		TopologyKey: res.Specs.Engine.TopologyKey, TopologySpread: res.Specs.Engine.TopologySpread, TopologySpreadKey: res.Specs.Engine.TopologySpreadKey,
 		Client: r.Client,
 	})
 	if err != nil {

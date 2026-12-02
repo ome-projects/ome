@@ -31,6 +31,12 @@ type ClusterCapacity struct {
 	Mode           v1beta1.RoutingCapacityMode
 	ReportedWeight *resource.Quantity
 
+	// GuaranteedReplicas is the cluster's guaranteed replica count in
+	// StaticWeights mode, summed over its scaled components. It replaces
+	// min(Allocated, Ready) as the count basis, so live replica counts never
+	// move the weight; Ready still gates it to zero. Unused in the other modes.
+	GuaranteedReplicas int32
+
 	// Allocated is the intended replica count — the count basis of the weight
 	// (Split apportionment intersected with the cluster's quota-admitted count).
 	// A usable ReportedWeight replaces it.
@@ -101,7 +107,8 @@ func (h ClusterCapacity) RoutableReplicas() int32 {
 //
 // Ceiling mode uses min(effectiveAllocated, ready) * factor. Reported mode uses
 // a usable ReportedWeight directly and the Ceiling formula for a cluster without
-// one. A failed probe gates either to zero. The raw values are then reduced to
+// one. StaticWeights mode uses guaranteedReplicas * factor while ready is
+// positive. A failed probe gates any of them to zero. The raw values are then reduced to
 // their smallest whole-number ratio, yielding relative non-negative integers
 // matching Gateway API and Envoy weighted-cluster semantics — a consumer
 // applies them verbatim or divides by their sum for a percentage. A ratio that
@@ -166,6 +173,14 @@ func (h ClusterCapacity) capacityValue() *big.Rat {
 		}
 		return quantityRatio(h.ReportedWeight)
 	}
+	if h.usesStaticWeights() {
+		// The guaranteed count, not the live count, is the basis; a cluster with
+		// no ready replica still weighs nothing.
+		if h.Ready <= 0 || h.GuaranteedReplicas <= 0 {
+			return new(big.Rat)
+		}
+		return new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(int64(h.GuaranteedReplicas)), factorMilli(h.Factor)), big.NewInt(1000))
+	}
 	if n := h.RoutableReplicas(); n > 0 {
 		return new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(int64(n)), factorMilli(h.Factor)), big.NewInt(1000))
 	}
@@ -183,6 +198,12 @@ func (h ClusterCapacity) hasReadyCapacity() bool {
 // weight rather than its replica count.
 func (h ClusterCapacity) usesReportedWeight() bool {
 	return h.Mode == v1beta1.RoutingCapacityModeReported && h.ReportedWeight != nil
+}
+
+// usesStaticWeights reports whether the cluster's capacity is its guaranteed
+// replica count rather than its live replica count.
+func (h ClusterCapacity) usesStaticWeights() bool {
+	return h.Mode == v1beta1.RoutingCapacityModeStaticWeights
 }
 
 // appliedFactor is the factor the weight multiplies by: none for a reported

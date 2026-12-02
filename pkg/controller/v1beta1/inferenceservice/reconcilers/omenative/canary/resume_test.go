@@ -2,6 +2,7 @@ package canary
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +11,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -79,6 +82,72 @@ func withRouterUnit(isvc *v1beta1.InferenceService) *v1beta1.InferenceService {
 
 func resumeCount(isvc *v1beta1.InferenceService, outcome string) float64 {
 	return testutil.ToFloat64(canaryResumeTotal.WithLabelValues(isvc.Namespace, isvc.Name, string(v1beta1.EngineComponent), outcome))
+}
+
+func TestResumeRebuildingAnInstanceKeepsTheNewWaitDeadline(t *testing.T) {
+	isvc := pinActiveRun(canaryISVC(twoStep(), nil))
+	in := baseInputs(isvc, map[string]int32{"old": 3, "new": 0})
+	in.TargetID = "engine-new"
+	in.DefaultReadyTimeout = 90 * time.Second
+	start := in.Now
+	observed := observedCanaryRevisions{fromIR: true, targetHash: "new"}
+	in.recordCapacityProgress = func(cs *v1beta1.CanaryStatus) {
+		observed.recordServingInstances(cs, in.Component)
+	}
+	pass := func(second int) {
+		in.Now = start.Add(time.Duration(second) * time.Second)
+		in.ReadyCanaryInstances = observed.servingTargetInstances()
+		mustReconcile(t, isvc, in)
+	}
+	serve := func(second int) {
+		since := metav1.NewTime(start.Add(time.Duration(second) * time.Second))
+		observed.rows = []v1beta1.OMENativeInstanceStatus{{
+			Index: 3, RunningRevision: "svc-engine-new", PodCount: 1, ServingPodCount: 1, ReadySince: &since,
+		}}
+		in.PerRevisionPods["new"] = 1
+		pass(second)
+	}
+
+	pass(0)
+	serve(20)
+	observed.rows = nil
+	in.PerRevisionPods["new"] = 0
+	pass(30)
+	pass(110)
+	if failed := isvc.Status.Canary.Failed; failed == nil || failed.Reason != v1beta1.CanaryFailureCapacityTimeout {
+		t.Fatalf("the first wait must time out 90 seconds after engine 3 served, got %v", failed)
+	}
+	isvc.Annotations = map[string]string{constants.RolloutResumeAnnotation: "new"}
+	pass(120)
+	pass(121)
+	serve(181)
+	pass(210)
+	if isvc.Status.Canary.Failed != nil {
+		t.Fatal("the resumed wait ended before its 90 seconds elapsed")
+	}
+	pass(211)
+	if failed := isvc.Status.Canary.Failed; failed == nil || failed.Reason != v1beta1.CanaryFailureCapacityTimeout {
+		t.Fatalf("engine 3 served twice and the second engine never served. At second 211 the wait starts at %v, failure %v", isvc.Status.Canary.CapacityTimeoutStart(), failed)
+	}
+}
+
+func TestResumeStartsFreshAfterARollbackOrANewTarget(t *testing.T) {
+	for _, tc := range []struct{ name, rejected, target string }{
+		{"rolled back", "new", "engine-new"},
+		{"another target", "", "engine-next"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc := canaryISVC(twoStep(), nil)
+			cs := &v1beta1.CanaryStatus{
+				TargetID: "engine-new", CanaryRevisionHash: "new", RolledBackRevisionHash: tc.rejected,
+				CapacityProgress: &v1beta1.CanaryCapacityProgress{},
+			}
+			resumeCanaryStatus(isvc, v1beta1.EngineComponent, cs, tc.target, 0, 0, time.Unix(1000, 0))
+			if cs.CapacityProgress != nil {
+				t.Fatal("a fresh rollout must start with its own serving history")
+			}
+		})
+	}
 }
 
 // TestResume_ClearsFailedHold is the verb's reason to exist: a stopped Failed
@@ -802,6 +871,200 @@ func TestResetCanaryStatus_ProjectsStagingPhase(t *testing.T) {
 	}
 }
 
+// The first manual step after a resume waits for a new approval.
+func TestResume_ConsumesStalePromote(t *testing.T) {
+	isvc, in := stoppedFailed("new")
+	annotate(isvc, constants.RolloutPromoteAnnotation, "new")
+	annotate(isvc, constants.RolloutPromoteForceAnnotation, "new")
+	c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithObjects(isvc).Build()
+	in.Client, in.Reader = c, c
+
+	res, err := Reconcile(t.Context(), in)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if phaseOf(isvc) != v1beta1.RolloutPhasePending {
+		t.Fatalf("resume must clear the terminal phase, got %q", phaseOf(isvc))
+	}
+	stored := storedAnnotations(t, c, isvc)
+	for _, key := range []string{constants.RolloutPromoteAnnotation, constants.RolloutPromoteForceAnnotation} {
+		if _, still := stored[key]; still {
+			t.Fatalf("the service still carries %s after resume", key)
+		}
+		if _, still := isvc.Annotations[key]; still {
+			t.Fatalf("resume must consume a stale %s naming the resumed revision", key)
+		}
+	}
+
+	flushed(t, c, isvc, res)
+	in.PerRevisionPods = map[string]int32{"new": 2}
+	in.Now = in.Now.Add(reconcileRequeue)
+	if _, err := Reconcile(context.Background(), in); err != nil {
+		t.Fatalf("Reconcile after resume: %v", err)
+	}
+	if isvc.Status.Canary.CurrentStep != 0 {
+		t.Fatalf("the resumed step must wait for a fresh promote, advanced to step %d on the stale one", isvc.Status.Canary.CurrentStep)
+	}
+	if phaseOf(isvc) != v1beta1.RolloutPhasePaused {
+		t.Fatalf("the resumed step must hold at its manual gate, got %q", phaseOf(isvc))
+	}
+}
+
+func TestResumeKeepsRequestsWhenTheWriteFails(t *testing.T) {
+	isvc, in := stoppedFailed("new")
+	annotate(isvc, constants.RolloutRollbackAnnotation, "true")
+	annotate(isvc, constants.RolloutPromoteAnnotation, "new")
+	annotate(isvc, constants.RolloutPromoteForceAnnotation, "new")
+	c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithObjects(isvc).Build()
+	in.Client = interceptor.NewClient(c, interceptor.Funcs{Patch: refuseForcedApprovalRemoval})
+	if _, err := Reconcile(t.Context(), in); err == nil {
+		t.Fatal("resume succeeded when the service refused the write")
+	}
+	if phase := phaseOf(isvc); phase != v1beta1.RolloutPhaseFailed {
+		t.Fatalf("resume left the stopped step in phase %s", phase)
+	}
+	stored := storedAnnotations(t, c, isvc)
+	for _, key := range []string{constants.RolloutResumeAnnotation, constants.RolloutRollbackAnnotation,
+		constants.RolloutPromoteAnnotation, constants.RolloutPromoteForceAnnotation} {
+		if _, ok := stored[key]; !ok {
+			t.Errorf("the failed resume removed %s", key)
+		}
+	}
+}
+
+func TestResumeClearsRequestsWithoutAServiceVersion(t *testing.T) {
+	isvc, in := stoppedFailed("new")
+	annotate(isvc, constants.RolloutRollbackAnnotation, "true")
+	annotate(isvc, constants.RolloutPromoteAnnotation, "new")
+	annotate(isvc, constants.RolloutPromoteForceAnnotation, "new")
+	c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithObjects(isvc.DeepCopy()).Build()
+	if in.ISVC.ResourceVersion != "" {
+		t.Fatal("the service copy must have no version")
+	}
+	in.Client, in.Reader = c, c
+	if _, err := Reconcile(t.Context(), in); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if phaseOf(isvc) != v1beta1.RolloutPhasePending {
+		t.Fatalf("resume must clear the terminal phase, got %q", phaseOf(isvc))
+	}
+	stored := storedAnnotations(t, c, isvc)
+	for _, key := range []string{constants.RolloutRollbackAnnotation, constants.RolloutPromoteAnnotation, constants.RolloutPromoteForceAnnotation} {
+		if _, still := stored[key]; still {
+			t.Fatalf("the service still carries %s after resume", key)
+		}
+	}
+}
+
+func TestResumeRetriesApprovalEditsWithoutAServiceVersion(t *testing.T) {
+	plain, force := constants.RolloutPromoteAnnotation, constants.RolloutPromoteForceAnnotation
+	for _, tc := range []struct {
+		name, key, value string
+		atWrite          bool
+	}{
+		{"replacement before the read", plain, "bbbbbb", false},
+		{"replacement before the write", plain, "bbbbbb", true},
+		{"forced approval missing from the copy", force, "aaaaaa", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc, in := stoppedFailed("aaaaaa")
+			in.CanaryRevisionHash = "aaaaaa"
+			isvc.Status.Canary.CanaryRevisionHash = "aaaaaa"
+			annotate(isvc, plain, "aaaaaa")
+			c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithObjects(isvc.DeepCopy()).Build()
+			in.Client, in.Reader = c, c
+			edit := func() { annotateStored(t, c, isvc.DeepCopy(), tc.key, tc.value) }
+			if tc.atWrite {
+				in.Client = interceptor.NewClient(c, interceptor.Funcs{
+					Patch: func(ctx context.Context, writer client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						edit()
+						return writer.Patch(ctx, obj, patch, opts...)
+					},
+				})
+			} else {
+				edit()
+			}
+			if _, err := Reconcile(t.Context(), in); err == nil {
+				t.Error("resume accepted a service whose approval had changed")
+			}
+			if got := storedAnnotations(t, c, isvc)[tc.key]; got != tc.value {
+				t.Errorf("the stored approval is %q, want %q", got, tc.value)
+			}
+			if phase := phaseOf(isvc); phase != v1beta1.RolloutPhaseFailed {
+				t.Errorf("the step reached %s while its approval changed", phase)
+			}
+		})
+	}
+}
+
+func refuseForcedApprovalRemoval(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	data, err := patch.Data(obj)
+	if err != nil {
+		return err
+	}
+	if strings.Contains(string(data), constants.RolloutPromoteForceAnnotation) {
+		return errors.New("the service refused the approval change")
+	}
+	return c.Patch(ctx, obj, patch, opts...)
+}
+
+func TestResumeKeepsApprovalForAnotherRevision(t *testing.T) {
+	in := resumeAfterApprovalEdit(t, constants.RolloutPromoteAnnotation, "aaaaaa", "bbbbbb")
+	if got := in.ISVC.Annotations[constants.RolloutPromoteAnnotation]; got != "bbbbbb" {
+		t.Fatalf("resuming aaaaaa left approval %q, want bbbbbb", got)
+	}
+}
+
+func TestResumeConsumesApprovalMissingFromCache(t *testing.T) {
+	in := resumeAfterApprovalEdit(t, constants.RolloutPromoteForceAnnotation, "", "aaaaaa")
+	in.PerRevisionPods = map[string]int32{"aaaaaa": 2}
+	in.SecondaryCapacityReady = false
+	if _, err := Reconcile(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	if cs := in.ISVC.Status.Canary; cs.CurrentStep != 0 || phaseOf(in.ISVC) != v1beta1.RolloutPhasePending {
+		t.Fatalf("a decoder still lacks capacity, got step %d and phase %s", cs.CurrentStep, phaseOf(in.ISVC))
+	}
+}
+
+func resumeAfterApprovalEdit(t *testing.T, key, observed, written string) ReconcileInputs {
+	t.Helper()
+	isvc := canaryISVC(twoStep(), nil)
+	isvc.Spec.Rollout.Groups[0].Components = []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}
+	isvc, in := stoppedFailedOn(isvc, "aaaaaa")
+	isvc.Status.Canary.CanaryRevisionHash = "aaaaaa"
+	in.CanaryRevisionHash = "aaaaaa"
+	in.Secondaries = map[v1beta1.ComponentType]MemberRevisions{
+		v1beta1.DecoderComponent: {CanaryRevisionHash: "cccccc", StableRevisionHash: "dddddd", DesiredReplicas: 2},
+	}
+	if observed != "" {
+		annotate(isvc, key, observed)
+	}
+	c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithObjects(isvc).Build()
+	in.Client, in.Reader = c, c
+	annotateStored(t, c, isvc.DeepCopy(), key, written)
+	annotateStored(t, c, isvc.DeepCopy(), constants.RolloutResumeAnnotation, "decoder=aaaaaa")
+	res, err := Reconcile(t.Context(), in)
+	if err != nil {
+		if phaseOf(isvc) != v1beta1.RolloutPhaseFailed || storedAnnotations(t, c, isvc)[key] != written {
+			t.Fatal("a failed resume changed the stopped step or the operator's approval")
+		}
+		in.ISVC = &v1beta1.InferenceService{}
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(isvc), in.ISVC); err != nil {
+			t.Fatal(err)
+		}
+		res, err = Reconcile(t.Context(), in)
+		if err != nil {
+			t.Fatalf("resume with the current service: %v", err)
+		}
+	}
+	if phase := phaseOf(in.ISVC); phase != v1beta1.RolloutPhasePending {
+		t.Fatalf("resume left the step %s", phase)
+	}
+	flushed(t, c, in.ISVC, res)
+	return in
+}
+
 func TestParseResume(t *testing.T) {
 	for _, tc := range []struct {
 		value string
@@ -820,4 +1083,46 @@ func TestParseResume(t *testing.T) {
 			t.Fatalf("parseResume(%q) = (%+v, %v), want (%+v, %v)", tc.value, got, ok, tc.want, tc.ok)
 		}
 	}
+}
+
+// Both routers serve the same revision throughout the decoder rollout.
+// Once every decoder rolls back, no new capacity can raise the resumed step.
+func TestResume_RolledBackWithUnchangedPrimaryStartsAgainAtStepZero(t *testing.T) {
+	isvc := canaryISVC(twoStep(), nil)
+	isvc.Namespace = "ns"
+	isvc.Spec.Rollout.Groups[0].Components = []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent}
+	isvc.Annotations = map[string]string{constants.RolloutResumeAnnotation: "rtr"}
+	rollout.SetCanaryStatusFor(&isvc.Status, v1beta1.RouterComponent, &v1beta1.CanaryStatus{
+		CanaryRevisionHash:     "rtr",
+		StableRevisionHash:     "rtr",
+		RolledBackRevisionHash: "rtr",
+	})
+	setPhase(isvc, v1beta1.RouterComponent, v1beta1.RolloutPhaseRolledBack)
+
+	in := baseInputs(isvc, map[string]int32{"rtr": 2})
+	in.Component = v1beta1.RouterComponent
+	in.CanaryRevisionHash, in.StableRevisionHash = "rtr", "rtr"
+	in.DesiredReplicas = 2
+	in.RunActive = false
+	in.Secondaries = map[v1beta1.ComponentType]MemberRevisions{
+		v1beta1.EngineComponent:  {CanaryRevisionHash: "cold", StableRevisionHash: "cold", ReadyCanaryCapacity: 8, DesiredReplicas: 8},
+		v1beta1.DecoderComponent: {CanaryRevisionHash: "decnew", StableRevisionHash: "decold", ReadyCanaryCapacity: 0, DesiredReplicas: 8},
+	}
+	rec := record.NewFakeRecorder(8)
+	in.Recorder = rec
+
+	if _, err := Reconcile(context.Background(), in); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	cs := rollout.CanaryStatusFor(&isvc.Status, v1beta1.RouterComponent)
+	if cs.CurrentStep != 0 {
+		t.Fatalf("a resume after a rollback with nothing left on the rejected revision must start again at step 0, got step %d", cs.CurrentStep)
+	}
+	events := eventsFrom(rec)
+	for _, e := range events {
+		if strings.Contains(e, EventReasonRolloutResumed) && strings.Contains(e, "step 0 of 2") {
+			return
+		}
+	}
+	t.Fatalf("the resume event must name step 0 of 2, got %v", events)
 }

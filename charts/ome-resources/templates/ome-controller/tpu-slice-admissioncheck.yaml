@@ -1,0 +1,16 @@
+{{- $name := .Values.ome.controller.kueueAdmissionCheckName }}
+{{- $controllerName := dig "admissionCheck" "controllerName" "" (.Values.ome.controller.tpuSliceProvisioning | default dict) }}
+{{- if and $name $controllerName (.Capabilities.APIVersions.Has "kueue.x-k8s.io/v1beta2/AdmissionCheck") }}
+# The Kueue AdmissionCheck the controller answers for TPU slices. A ClusterQueue
+# holds workloads for it only once the ClusterQueue lists it by this name.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: AdmissionCheck
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/instance: ome-controller-manager
+    app.kubernetes.io/managed-by: ome-controller-manager
+    app.kubernetes.io/name: ome-controller-manager
+spec:
+  controllerName: {{ $controllerName | quote }}
+{{- end }}

@@ -1,14 +1,18 @@
 package workload
 
 import (
+	"cmp"
 	"context"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/drain"
 	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -29,6 +33,8 @@ type ObservedSnapshot struct {
 
 	live   memoObservation
 	cached memoObservation
+	// budgetRoutes shares the cached endpoints between outage checks in this pass.
+	budgetRoutes *drain.Batcher
 
 	// nodes answers whether a Node still exists, once per name per pass.
 	nodes types.NodePresence
@@ -69,6 +75,74 @@ type memoRevisionNumber struct {
 // first access.
 func NewObservedSnapshot(deps types.Deps, input types.ReconcileInput, component types.ComponentType, insts []types.InstanceStatus) *ObservedSnapshot {
 	return &ObservedSnapshot{deps: deps, input: input, component: component, insts: insts}
+}
+
+const surgeOutageReason = "the old pod stopped serving before its replacement could receive traffic"
+
+// surgeOutage counts the serving instance that lost its pod while a replacement
+// was starting. A gang's replacement lives at a separate index in the same attempt.
+func (s *ObservedSnapshot) surgeOutage(ctx context.Context, row *types.InstanceStatus, pods map[int32][]*corev1.Pod, target string) (bool, error) {
+	if types.StateOf(row) != types.StateUpdateSurge || row.RunningRevision == "" {
+		return false, nil
+	}
+	sourceUp, err := s.surgeSlotServes(ctx, pods[row.Index], row.RunningRevision, row.ActiveOrdinal)
+	if err != nil || sourceUp {
+		return false, err
+	}
+	target = cmp.Or(row.Operation.TargetRevision, row.TargetRevision, target)
+	index, ordinal := row.Index, 1-row.ActiveOrdinal
+	if other := row.Operation.SurgeIndex; other != nil {
+		index, ordinal = *other, 0
+		replacement := s.input.ObservedState.Instance(index)
+		if replacement != nil && replacement.Operation == nil && replacement.RunningRevision == target && target != "" {
+			// Once promoted, the replacement accounts for its own availability.
+			return false, nil
+		}
+		if !status.GangSurgeActiveTargetClaimMatches(replacement, target) {
+			return true, nil
+		}
+	}
+	replacementUp, err := s.surgeSlotServes(ctx, pods[index], target, ordinal)
+	return !replacementUp, err
+}
+
+func (s *ObservedSnapshot) surgeSlotServes(ctx context.Context, pods []*corev1.Pod, revision string, ordinal int32) (bool, error) {
+	want := query.RevisionFromName(revision)
+	for _, pod := range pods {
+		if !query.RoutedRunner(pod) || pod.DeletionTimestamp != nil || !podreadiness.ReadyAndServing(pod) {
+			continue
+		}
+		if slot, ok := query.PodOrdinalFromLabels(pod); !ok || slot != ordinal {
+			continue
+		}
+		if rev := query.RevisionFromPod(pod); !rev.IsZero() && !rev.Same(want) {
+			continue
+		}
+		up, err := s.podCanReceiveTraffic(ctx, pod)
+		if err != nil || up {
+			return up, err
+		}
+	}
+	return false, nil
+}
+
+// The rollout has opened the replacement's serving gate. Its kubelet and
+// routing Service must also see it as ready before another instance drains.
+func (s *ObservedSnapshot) surgeReplacementRouted(ctx context.Context, pods []*corev1.Pod) (bool, error) {
+	for _, pod := range pods {
+		if query.RoutedRunner(pod) && pod.DeletionTimestamp == nil && !query.IsTerminalPod(pod) && podreadiness.IsPodReady(pod) {
+			return s.podCanReceiveTraffic(ctx, pod)
+		}
+	}
+	return false, nil
+}
+
+func (s *ObservedSnapshot) podCanReceiveTraffic(ctx context.Context, pod *corev1.Pod) (bool, error) {
+	if s.budgetRoutes == nil {
+		s.budgetRoutes = drain.NewBatcher(s.deps.Client, s.input.Key.Namespace)
+	}
+	service := query.RoutedServiceForPod(s.input.Key.OwnerName, s.component, pod)
+	return s.budgetRoutes.PodCanReceiveTraffic(ctx, service, pod, s.input.RequireRoutedEndpoint)
 }
 
 // LiveObservation returns the decision-epoch destructive-read view. Its source

@@ -33097,6 +33097,7 @@ spec:
                           enum:
                             - Ceiling
                             - Reported
+                            - StaticWeights
                           type: string
                         options:
                           additionalProperties:
@@ -33123,7 +33124,9 @@ spec:
                         - message: disabled must not be combined with capacity configuration fields
                           rule: '!(has(self.disabled) && self.disabled) || (!has(self.path) && !has(self.method) && !has(self.format) && !has(self.mode) && !has(self.options) && !has(self.period) && !has(self.timeout) && !has(self.samples) && !has(self.quorum) && !has(self.maxAge))'
                         - message: an enabled capacity poll must specify path, method, format, period, timeout, samples, quorum, and maxAge
-                          rule: (has(self.disabled) && self.disabled) || (has(self.path) && has(self.method) && has(self.format) && has(self.period) && has(self.timeout) && has(self.samples) && has(self.quorum) && has(self.maxAge))
+                          rule: (has(self.disabled) && self.disabled) || (has(self.mode) && self.mode == 'StaticWeights') || (has(self.path) && has(self.method) && has(self.format) && has(self.period) && has(self.timeout) && has(self.samples) && has(self.quorum) && has(self.maxAge))
+                        - message: StaticWeights polls no endpoint and must not be combined with capacity poll fields
+                          rule: '!has(self.mode) || self.mode != ''StaticWeights'' || (!has(self.path) && !has(self.method) && !has(self.format) && !has(self.options) && !has(self.period) && !has(self.timeout) && !has(self.samples) && !has(self.quorum) && !has(self.maxAge))'
                         - message: period must be positive
                           rule: '!has(self.period) || duration(self.period) > duration(''0s'')'
                         - message: timeout must be positive
@@ -33381,6 +33384,31 @@ spec:
                       type: integer
                     canaryRevisionHash:
                       type: string
+                    capacityProgress:
+                      properties:
+                        lastReadyTime:
+                          format: date-time
+                          type: string
+                        servedInstances:
+                          additionalProperties:
+                            items:
+                              properties:
+                                first:
+                                  format: int32
+                                  type: integer
+                                last:
+                                  format: int32
+                                  type: integer
+                              required:
+                                - first
+                                - last
+                              type: object
+                            type: array
+                          type: object
+                      required:
+                        - lastReadyTime
+                        - servedInstances
+                      type: object
                     capacityWaitSince:
                       format: date-time
                       type: string
@@ -33395,6 +33423,7 @@ spec:
                             - AnalysisStalled
                             - StableRevisionMissing
                             - PhaseWritten
+                            - CrashLoop
                           type: string
                         time:
                           format: date-time
@@ -33488,6 +33517,30 @@ spec:
                     stepEnteredTime:
                       format: date-time
                       type: string
+                    stepHold:
+                      properties:
+                        gate:
+                          enum:
+                            - Pairing
+                            - Ratio
+                            - Sequential
+                            - Budget
+                            - RetryBlock
+                            - Held
+                            - Plan
+                          type: string
+                        reason:
+                          type: string
+                        since:
+                          format: date-time
+                          type: string
+                        target:
+                          type: string
+                      required:
+                        - gate
+                        - reason
+                        - since
+                      type: object
                     targetID:
                       type: string
                   required:
@@ -33611,6 +33664,31 @@ spec:
                             type: integer
                           canaryRevisionHash:
                             type: string
+                          capacityProgress:
+                            properties:
+                              lastReadyTime:
+                                format: date-time
+                                type: string
+                              servedInstances:
+                                additionalProperties:
+                                  items:
+                                    properties:
+                                      first:
+                                        format: int32
+                                        type: integer
+                                      last:
+                                        format: int32
+                                        type: integer
+                                    required:
+                                      - first
+                                      - last
+                                    type: object
+                                  type: array
+                                type: object
+                            required:
+                              - lastReadyTime
+                              - servedInstances
+                            type: object
                           capacityWaitSince:
                             format: date-time
                             type: string
@@ -33625,6 +33703,7 @@ spec:
                                   - AnalysisStalled
                                   - StableRevisionMissing
                                   - PhaseWritten
+                                  - CrashLoop
                                 type: string
                               time:
                                 format: date-time
@@ -33718,6 +33797,30 @@ spec:
                           stepEnteredTime:
                             format: date-time
                             type: string
+                          stepHold:
+                            properties:
+                              gate:
+                                enum:
+                                  - Pairing
+                                  - Ratio
+                                  - Sequential
+                                  - Budget
+                                  - RetryBlock
+                                  - Held
+                                  - Plan
+                                type: string
+                              reason:
+                                type: string
+                              since:
+                                format: date-time
+                                type: string
+                              target:
+                                type: string
+                            required:
+                              - gate
+                              - reason
+                              - since
+                            type: object
                           targetID:
                             type: string
                         required:
@@ -34774,6 +34877,9 @@ spec:
                                 type: string
                               stableRevision:
                                 type: string
+                              startsBeforeRun:
+                                format: int32
+                                type: integer
                             required:
                               - component
                             type: object
@@ -34891,6 +34997,9 @@ spec:
                                 type: string
                               stableRevision:
                                 type: string
+                              startsBeforeRun:
+                                format: int32
+                                type: integer
                             required:
                               - component
                             type: object

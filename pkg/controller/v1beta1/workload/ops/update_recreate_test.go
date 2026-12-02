@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,9 +17,255 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	fixture "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/testfixture"
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
+
+func servingRebuildAtRollback() recreateRoll {
+	isvc := fixture.MinimalInferenceService("model-a", "team-a", 1)
+	row := workload.InstanceStatus{
+		Incarnation: 2, Phase: workload.InstancePhaseUpdating,
+		RunningRevision: "model-a-engine-v1", TargetRevision: "model-a-engine-v2",
+		Operation: &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepDrain, TargetRevision: "model-a-engine-v2"},
+	}
+	pod := fixture.PodAtRecreation(isvc, row.Index, row.Incarnation, true, true)
+	pod.UID = "rebuilt"
+	pod.Labels[query.LabelPairingProtocol] = "pair-v2"
+	pod.Labels[query.LabelRevisionHash] = query.RevisionFromName(row.TargetRevision).Hash()
+	pod.Status.Phase = corev1.PodRunning
+	podReadyAt(pod, minReadyWindowStart)
+	plan := fixture.SinglePodPlan(workload.UpdateStrategyRecreatePod, nil)
+	return recreateRoll{
+		plan: plan, inst: plan.Instances[0], pods: []*corev1.Pod{pod},
+		target: &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{
+			Name: row.RunningRevision, Annotations: map[string]string{query.LabelPairingProtocol: "pair-v1"},
+		}},
+		input: workload.ReconcileInput{
+			Key:           workload.Key{OwnerName: isvc.Name, Namespace: isvc.Namespace, Component: plan.Component},
+			ObservedState: workload.WorkloadObservedState{InstanceStatuses: []workload.InstanceStatus{row}},
+		},
+	}
+}
+
+func rebuildPodClient(t *testing.T, pods []*corev1.Pod) client.Client {
+	t.Helper()
+	var objects []client.Object
+	for _, pod := range pods {
+		objects = append(objects, pod)
+	}
+	return fixture.FakeClient(t, objects...)
+}
+
+func TestRecreateProtocolChangeKeepsOnlyTheRebuiltServingSinglePod(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*recreateRoll)
+	}{
+		{"same protocol", func(r *recreateRoll) { r.target.Annotations[query.LabelPairingProtocol] = "pair-v2" }},
+		{"target pairs with any protocol", func(r *recreateRoll) { delete(r.target.Annotations, query.LabelPairingProtocol) }},
+		{"pod pairs with any protocol", func(r *recreateRoll) { delete(r.pods[0].Labels, query.LabelPairingProtocol) }},
+		{"rebuild finished", func(r *recreateRoll) { r.input.ObservedState.Instance(0).Operation = nil }},
+		{"same target", func(r *recreateRoll) { r.target.Name = r.input.ObservedState.Instance(0).TargetRevision }},
+		{"operation has a different target", func(r *recreateRoll) {
+			r.input.ObservedState.Instance(0).Operation.TargetRevision = "model-a-engine-v3"
+		}},
+		{"another pod remains", func(r *recreateRoll) {
+			other := r.pods[0].DeepCopy()
+			other.Name += "-other"
+			other.UID = "other"
+			r.pods = append(r.pods, other)
+		}},
+		{"previous pod set", func(r *recreateRoll) { r.pods[0].Labels[query.LabelInstanceIncarnation] = "1" }},
+		{"different revision", func(r *recreateRoll) { r.pods[0].Labels[query.LabelRevisionHash] = "v3" }},
+		{"deleted pod", func(r *recreateRoll) {
+			r.pods[0].Finalizers = []string{"example.com/cleanup"}
+			r.pods[0].DeletionTimestamp = &metav1.Time{Time: minReadyWindowStart}
+		}},
+		{"failed pod still reporting ready", func(r *recreateRoll) { r.pods[0].Status.Phase = corev1.PodFailed }},
+		{"pod missing", func(r *recreateRoll) { r.pods = nil }},
+		{"serving gate closed", func(r *recreateRoll) {
+			fixture.SetCondition(r.pods[0], query.ServingConditionType, corev1.ConditionFalse, minReadyWindowStart)
+		}},
+		{"readiness lost", func(r *recreateRoll) {
+			fixture.GateNotFolded(r.pods[0])
+		}},
+		{"gang with only its leader left", func(r *recreateRoll) {
+			r.plan = fixture.LeaderWorkerPlan(workload.UpdateStrategyRecreatePod)
+			r.inst = r.plan.Instances[0]
+			r.pods[0].Name = query.PodName(r.input.Key.OwnerName, r.plan.Component, r.inst.Index, workload.RunnerLeader, 0)
+			r.pods[0].Labels[query.LabelRunner] = workload.RunnerLeader
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := servingRebuildAtRollback()
+			tc.edit(&r)
+			r.deps.Client = rebuildPodClient(t, r.pods)
+			if stop, err := r.finishServingPodBeforeProtocolChange(t.Context()); stop || err != nil {
+				t.Fatalf("the rebuild must follow the new target, got stop=%t, err=%v", stop, err)
+			}
+		})
+	}
+}
+
+func TestRecreateProtocolChangeFinishesTheAvailableAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		newer bool
+	}{
+		{name: "same rebuild"},
+		{name: "a newer rebuild already started", newer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := servingRebuildAtRollback()
+			r.deps.Client = rebuildPodClient(t, r.pods)
+			r.plan.MinReadySeconds = 20
+			clock := clocktesting.NewFakeClock(minReadyWindowStart.Add(19 * time.Second))
+			r.input.Clock, r.input.PromoteWindow = clock, &workload.PromoteWindow{}
+			read := r.input.ObservedState.Instance(0)
+			live := status.Clone(*read)
+			if tc.newer {
+				live.Incarnation++
+			}
+			before := status.Capture(&live)
+			r.input.MutateInstance = func(_ context.Context, _ int32, mutate func(*workload.InstanceStatus) bool) error {
+				mutate(&live)
+				return nil
+			}
+			run := func() {
+				t.Helper()
+				done, err := recreateUpdate(t.Context(), r.deps, r.input, r.plan, r.inst, r.target, r.pods)
+				if err != nil || done {
+					t.Fatalf("the move to version 1 still needs admission, got done=%t, err=%v", done, err)
+				}
+			}
+			run()
+			if !before.Matches(live) || r.input.PromoteWindow.Pending() != time.Second {
+				t.Fatalf("the rebuild must wait one more second, got row %+v, wait %s", live, r.input.PromoteWindow.Pending())
+			}
+			clock.Step(time.Second)
+			run()
+			if tc.newer && !before.Matches(live) {
+				t.Fatalf("the newer rebuild changed: %+v", live)
+			}
+			if !tc.newer && (live.Phase != workload.InstancePhaseReady || live.Operation != nil || live.RunningRevision != read.TargetRevision) {
+				t.Fatalf("the available pod must finish on version 2, got %+v", live)
+			}
+		})
+	}
+}
+
+func TestRecreateProtocolChangeChecksReadinessBeforeClosingTheGate(t *testing.T) {
+	for _, readyDuringWrite := range []bool{false, true} {
+		name := "pod still starting"
+		if readyDuringWrite {
+			name = "pod becomes Ready before the gate closes"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := servingRebuildAtRollback()
+			pod := r.pods[0]
+			fixture.GateNotFolded(pod)
+			writes := interceptor.Funcs{}
+			if readyDuringWrite {
+				writes.SubResourcePatch = makePodReadyBeforeGatePatch
+			}
+			r.deps.Client = fixture.FakeClientWithInterceptors(t, writes, pod)
+			stop, err := r.finishServingPodBeforeProtocolChange(t.Context())
+			if readyDuringWrite && !apierrors.IsConflict(err) {
+				t.Fatalf("the Ready write must prevent a change of target, got %v", err)
+			}
+			if !readyDuringWrite && (stop || err != nil) {
+				t.Fatalf("the unready pod must take the new target, got stop=%t, err=%v", stop, err)
+			}
+			current := &corev1.Pod{}
+			if err := r.deps.Client.Get(t.Context(), client.ObjectKeyFromObject(pod), current); err != nil {
+				t.Fatal(err)
+			}
+			if podreadiness.IsServing(current) != readyDuringWrite {
+				t.Fatalf("pod serving gate is open=%t, want %t", podreadiness.IsServing(current), readyDuringWrite)
+			}
+			if !readyDuringWrite {
+				checkRebuildCanServeAgain(t, &r, current)
+				return
+			}
+			if stop, err := r.finishServingPodBeforeProtocolChange(t.Context()); !stop || err != nil {
+				t.Fatalf("the next pass must keep the live partner while its cached copy starts, got stop=%t, err=%v", stop, err)
+			}
+		})
+	}
+}
+
+func makePodReadyBeforeGatePatch(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	current := &corev1.Pod{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+		return err
+	}
+	fixture.SetCondition(current, corev1.PodReady, corev1.ConditionTrue, minReadyWindowStart)
+	if err := c.Status().Update(ctx, current); err != nil {
+		return err
+	}
+	return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+}
+
+// If the target stays on version 2, the open rebuild can admit the pod again.
+func checkRebuildCanServeAgain(t *testing.T, r *recreateRoll, pod *corev1.Pod) {
+	t.Helper()
+	r.newPods = []*corev1.Pod{pod}
+	if wait, err := r.markPodsServing(t.Context()); wait || err != nil {
+		t.Fatalf("reopening the serving gate: wait=%t, err=%v", wait, err)
+	}
+	if err := r.deps.Client.Get(t.Context(), client.ObjectKeyFromObject(pod), pod); err != nil {
+		t.Fatal(err)
+	}
+	if !podreadiness.IsServing(pod) {
+		t.Fatal("the rebuild could not reopen its pod's serving gate")
+	}
+}
+
+func TestRecreateProtocolChangeWaitsForTheSameServingPodInTheCache(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*recreateRoll)
+	}{
+		{"pod missing from cache", func(r *recreateRoll) { r.pods = nil }},
+		{"earlier pod with the same name", func(r *recreateRoll) { r.pods[0].UID = "earlier" }},
+		{"pod still starting in cache", func(r *recreateRoll) { fixture.GateNotFolded(r.pods[0]) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := servingRebuildAtRollback()
+			r.deps.APIReader = fixture.FakeClient(t, r.pods[0].DeepCopy())
+			tc.edit(&r)
+			r.deps.Client = rebuildPodClient(t, r.pods)
+			r.input.MutateInstance = func(context.Context, int32, func(*workload.InstanceStatus) bool) error {
+				t.Fatal("the rebuild finished before the cache saw the same serving pod")
+				return nil
+			}
+			if stop, err := r.finishServingPodBeforeProtocolChange(t.Context()); !stop || err != nil {
+				t.Fatalf("the live prefill must keep its open rebuild, got stop=%t, err=%v", stop, err)
+			}
+		})
+	}
+}
+
+func TestRecreateProtocolChangeNeedsALiveReadOnlyWhenTheTargetMoves(t *testing.T) {
+	r := servingRebuildAtRollback()
+	unavailable := errors.New("pod list unavailable")
+	r.deps.APIReader = fixture.FakeClientWithInterceptors(t, interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return unavailable
+		},
+	})
+	if _, err := r.finishServingPodBeforeProtocolChange(t.Context()); !errors.Is(err, unavailable) {
+		t.Fatalf("changing the target must stop on a failed pod read, got %v", err)
+	}
+	r.target.Name = r.input.ObservedState.Instance(0).TargetRevision
+	if stop, err := r.finishServingPodBeforeProtocolChange(t.Context()); stop || err != nil {
+		t.Fatalf("continuing on the same target needs no extra pod read, got stop=%t, err=%v", stop, err)
+	}
+}
 
 // TestRecreateUpdate_WaitsForPodReadyAfterEnablingServing: with the old pods
 // gone and the recreated pod ContainersReady + serving, promotion still waits

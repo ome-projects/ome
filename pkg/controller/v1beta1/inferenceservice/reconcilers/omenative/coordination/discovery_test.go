@@ -16,6 +16,7 @@ func peerISVC() *v1beta1.InferenceService {
 }
 
 func TestBuildPeerEndpointEnv(t *testing.T) {
+	t.Parallel()
 	env := BuildPeerEndpointEnv("llama", "llama", "prod", "cluster.local", v1beta1.DecoderComponent, "abcd1234")
 	if env.GenericName != "OME_DECODER_ENDPOINT" {
 		t.Errorf("GenericName: got %q want OME_DECODER_ENDPOINT", env.GenericName)
@@ -37,6 +38,7 @@ func TestBuildPeerEndpointEnv(t *testing.T) {
 // The peer addresses end with the cluster domain the operator configured;
 // a cluster whose DNS domain is not cluster.local gets its own suffix.
 func TestBuildPeerEndpointEnv_ConfiguredClusterDomain(t *testing.T) {
+	t.Parallel()
 	env := BuildPeerEndpointEnv("llama", "llama", "prod", "example.org", v1beta1.DecoderComponent, "abcd1234")
 	if env.GenericValue != "llama-decoder.prod.svc.example.org" {
 		t.Errorf("GenericValue: got %q want llama-decoder.prod.svc.example.org", env.GenericValue)
@@ -49,6 +51,7 @@ func TestBuildPeerEndpointEnv_ConfiguredClusterDomain(t *testing.T) {
 // Without a configured cluster domain the addresses are the namespaced short
 // names, which a pod's DNS search path resolves; no suffix is invented.
 func TestBuildPeerEndpointEnv_NoClusterDomainRendersShortNames(t *testing.T) {
+	t.Parallel()
 	env := BuildPeerEndpointEnv("llama", "llama", "prod", "", v1beta1.DecoderComponent, "abcd1234")
 	if env.GenericValue != "llama-decoder.prod" {
 		t.Errorf("GenericValue: got %q want llama-decoder.prod", env.GenericValue)
@@ -59,6 +62,7 @@ func TestBuildPeerEndpointEnv_NoClusterDomainRendersShortNames(t *testing.T) {
 }
 
 func TestBuildPeerEndpointEnv_ReferencedPeerPrefix(t *testing.T) {
+	t.Parallel()
 	env := BuildPeerEndpointEnv("svc", "pool-d", "team-a", "cluster.local", v1beta1.DecoderComponent, "abcd1234")
 	if env.GenericValue != "svc-decoder.team-a.svc.cluster.local" {
 		t.Errorf("GenericValue: got %q want svc-decoder.team-a.svc.cluster.local", env.GenericValue)
@@ -69,6 +73,7 @@ func TestBuildPeerEndpointEnv_ReferencedPeerPrefix(t *testing.T) {
 }
 
 func TestBuildPeerEndpointEnv_UpperCasesComponent(t *testing.T) {
+	t.Parallel()
 	env := BuildPeerEndpointEnv("llama", "llama", "prod", "cluster.local", v1beta1.EngineComponent, "abcd")
 	if env.GenericName != "OME_ENGINE_ENDPOINT" {
 		t.Errorf("uppercases component: got %q", env.GenericName)
@@ -76,6 +81,7 @@ func TestBuildPeerEndpointEnv_UpperCasesComponent(t *testing.T) {
 }
 
 func TestInjectPeerEnv_AddsGenericAndRevisionEnv(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{
@@ -101,6 +107,7 @@ func TestInjectPeerEnv_AddsGenericAndRevisionEnv(t *testing.T) {
 // A referenced peer's revision endpoint carries the peer replica's own
 // prefix; the generic endpoint still names the service's stable Service.
 func TestInjectPeerEnv_ReferencedPeer(t *testing.T) {
+	t.Parallel()
 	isvc := &v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "team-a"},
 		Spec: v1beta1.InferenceServiceSpec{
@@ -126,6 +133,7 @@ func TestInjectPeerEnv_ReferencedPeer(t *testing.T) {
 }
 
 func TestInjectPeerEnv_EmptyHashOmitsRevisionEnv(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{Name: "main"}},
@@ -144,6 +152,7 @@ func TestInjectPeerEnv_EmptyHashOmitsRevisionEnv(t *testing.T) {
 }
 
 func TestInjectPeerEnv_OverridesUserSuppliedSameNameVar(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{
@@ -171,10 +180,12 @@ func TestInjectPeerEnv_OverridesUserSuppliedSameNameVar(t *testing.T) {
 }
 
 func TestInjectPeerEnv_NilPodNoOp(t *testing.T) {
+	t.Parallel()
 	InjectPeerEnv(nil, peerISVC(), "cluster.local", []v1beta1.ComponentType{v1beta1.DecoderComponent}, nil)
 }
 
 func TestInjectPeerEnv_EmptyPeersNoOp(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{Name: "main", Env: []corev1.EnvVar{{Name: "USER", Value: "x"}}}},
@@ -209,6 +220,7 @@ func envValue(env []corev1.EnvVar, name string) string {
 }
 
 func TestPeerEnvDeclared(t *testing.T) {
+	t.Parallel()
 	if PeerEnvDeclared(nil) {
 		t.Error("nil ISVC must not declare peer env")
 	}
@@ -230,6 +242,7 @@ func TestPeerEnvDeclared(t *testing.T) {
 // stable order, whatever the shape: P, P+D, E+P, E+P+D, each with and
 // without a router.
 func TestServingPeersNamesEveryOtherDeclaredRole(t *testing.T) {
+	t.Parallel()
 	shape := func(encoder, decoder, router bool) *v1beta1.InferenceService {
 		isvc := peerISVC()
 		isvc.Spec.Engine = &v1beta1.EngineSpec{}

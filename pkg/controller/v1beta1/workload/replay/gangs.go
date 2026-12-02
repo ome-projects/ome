@@ -29,22 +29,27 @@ const podGroupFinalizer = "replay.workload.ome.io/podgroup-lifecycle"
 // terminal owner finalizes itself is skipped, as the adapter skips it, so
 // a retiring marker's group is neither re-created nor judged. A
 // single-pod Component has no gangs and the whole pass is inert.
-func (d *driver) reconcileGangs(ctx context.Context, deps *types.Deps, input types.ReconcileInput, plan types.ComponentPlan) error {
-	if !d.spec.GangScheduling {
+func (d *driver) reconcileGangs(ctx context.Context, deps *types.Deps, input types.ReconcileInput, plan *types.ComponentPlan) error {
+	if !d.spec.GangScheduling && !input.DesiredSpec.MultiPod {
 		return nil
 	}
-	inventory, err := workloadgang.ObservePodGroups(ctx, d.cli, d.owner)
-	if err != nil {
-		return fmt.Errorf("replay: observe podgroups: %w", err)
-	}
-	state := workloadgang.PodGroupReconcileState{
-		Inventory:     inventory,
-		TerminalOwned: inferencereplica.TerminalFinalizationOwned(input.ObservedState),
+	state := workloadgang.PodGroupReconcileState{TerminalOwned: inferencereplica.TerminalFinalizationOwned(input.ObservedState)}
+	if d.spec.GangScheduling {
+		inventory, err := workloadgang.ObservePodGroups(ctx, d.cli, d.owner)
+		if err != nil {
+			return fmt.Errorf("replay: observe podgroups: %w", err)
+		}
+		state.Inventory = inventory
+	} else {
+		// Scenarios that enable PodGroups record their availability condition.
+		input.WriteAggregateCondition = func(context.Context, metav1.Condition) error { return nil }
 	}
 	deps.EnsureGangPodGroup = workloadgang.EnsureSurgePodGroupWithState(*deps, state)
-	if _, err := workloadgang.EnsurePodGroupsWithState(ctx, *deps, input, plan, state); err != nil {
+	effective, err := workloadgang.EnsurePodGroupsWithState(ctx, *deps, input, *plan, state)
+	if err != nil {
 		return fmt.Errorf("replay: ensure podgroups: %w", err)
 	}
+	plan.InstanceTopologyKeys = effective
 	return nil
 }
 

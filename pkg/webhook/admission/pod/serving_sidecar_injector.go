@@ -8,6 +8,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 )
 
 const (
@@ -23,6 +24,7 @@ type ServingSidecarInjector struct {
 	CompartmentId string `json:"compartmentId" validate:"required"`
 	AuthType      string `json:"authType" validate:"required"`
 	Region        string `json:"region"`
+	paths         controllerconfig.ModelPathsConfig
 }
 
 func newServingSidecarInjector(configMap *v1.ConfigMap) (*ServingSidecarInjector, error) {
@@ -32,6 +34,11 @@ func newServingSidecarInjector(configMap *v1.ConfigMap) (*ServingSidecarInjector
 			return nil, fmt.Errorf("unable to unmarshal %v json string: %w", servingSidecarConfigMapKeyName, err)
 		}
 	}
+	paths, err := controllerconfig.ParseModelPathsConfig(configMap)
+	if err != nil {
+		return nil, err
+	}
+	servingSidecarInjector.paths = paths
 	return servingSidecarInjector, nil
 }
 
@@ -53,6 +60,12 @@ func (ss *ServingSidecarInjector) injectServingSidecar(pod *v1.Pod) error {
 	}
 	if err := requireWorkloadIdentityServiceAccount(pod, ss.AuthType); err != nil {
 		return err
+	}
+	if ss.paths.FineTunedWeightMountPathPrefix == "" {
+		return controllerconfig.ModelPathNotSet("fineTunedWeightMountPathPrefix")
+	}
+	if ss.paths.FineTunedWeightDownloadPath == "" {
+		return controllerconfig.ModelPathNotSet("fineTunedWeightDownloadPath")
 	}
 
 	fineTunedWeightFTStrategy, err := ss.getFineTunedWeightFTStrategy(pod)
@@ -84,7 +97,7 @@ func (ss *ServingSidecarInjector) getFineTunedWeightFTStrategy(pod *v1.Pod) (str
 func (ss *ServingSidecarInjector) getVolumeMounts(pod *v1.Pod, fineTunedWeightFTStrategy string) []v1.VolumeMount {
 	servingSidecarMounts := []v1.VolumeMount{}
 
-	fineTunedWeightMountPath := filepath.Join(constants.ModelDefaultMountPathPrefix, fineTunedWeightFTStrategy)
+	fineTunedWeightMountPath := filepath.Join(ss.paths.FineTunedWeightMountPathPrefix, fineTunedWeightFTStrategy)
 	fineTunedWeightVolumeMount := v1.VolumeMount{
 		Name:      constants.ModelEmptyDirVolumeName,
 		MountPath: fineTunedWeightMountPath,
@@ -93,7 +106,7 @@ func (ss *ServingSidecarInjector) getVolumeMounts(pod *v1.Pod, fineTunedWeightFT
 	}
 	fineTunedWeightDownloadMount := v1.VolumeMount{
 		Name:      constants.ModelEmptyDirVolumeName,
-		MountPath: constants.FineTunedWeightDownloadMountPath,
+		MountPath: ss.paths.FineTunedWeightDownloadPath,
 		ReadOnly:  false,
 		SubPath:   constants.FineTunedWeightDownloadVolumeMountSubPath,
 	}
@@ -112,8 +125,8 @@ func (ss *ServingSidecarInjector) getServingSidecarEnvs(fineTunedWeightFTStrateg
 		// reads it from its own config file, and an env var here would
 		// override that value for every pod. The directory envs below are
 		// injected because they must match the mounts created above.
-		{Name: constants.AgentUnzippedFineTunedWeightDirectory, Value: filepath.Join(constants.ModelDefaultMountPathPrefix, fineTunedWeightFTStrategy)},
-		{Name: constants.AgentZippedFineTunedWeightDirectory, Value: constants.FineTunedWeightDownloadMountPath},
+		{Name: constants.AgentUnzippedFineTunedWeightDirectory, Value: filepath.Join(ss.paths.FineTunedWeightMountPathPrefix, fineTunedWeightFTStrategy)},
+		{Name: constants.AgentZippedFineTunedWeightDirectory, Value: ss.paths.FineTunedWeightDownloadPath},
 	}
 
 	return envVars

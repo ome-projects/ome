@@ -96,8 +96,8 @@ func PruneSupersededRetryBlocks(ctx context.Context, input types.ReconcileInput,
 // Component's minReadySeconds and no shorter than the stuck-pod grace,
 // the age below which a crash is not yet read as a wedge: a pod that has
 // not outlived the grace has not yet stood where its crash would count.
-// A Held block is never pruned here: the ladder holds until a different
-// target revision arrives or an operator releases it.
+// A held record blocks new Instances on its revision. Once the remaining
+// Instances meet the same readiness window, nothing needs another attempt.
 //
 // A crash of a promoted pod set counts on the revision's ladder, and its
 // rebuild promotes without pruning the block (the create pass releases a
@@ -127,7 +127,7 @@ func PruneOutlivedRetryBlocks(ctx context.Context, input types.ReconcileInput, p
 	for i := range input.ObservedState.RetryBlocks {
 		block := &input.ObservedState.RetryBlocks[i]
 		rev := block.TargetRevision
-		if rev == "" || block.State == types.RetryBlockHeld {
+		if rev == "" {
 			continue
 		}
 		if byIdx == nil {
@@ -143,7 +143,16 @@ func PruneOutlivedRetryBlocks(ctx context.Context, input types.ReconcileInput, p
 			born = target.CreationTimestamp.Time
 		}
 		rollTarget := target != nil && rev == target.Name
-		if !rowsOutlived(rows, byIdx, plan, rev, born, rollTarget, window, now) {
+		outlived, wait := rowsOutlived(rows, byIdx, plan, rev, born, rollTarget, window, now)
+		if !outlived {
+			// When only time remains, no open operation needs this version.
+			// Cleanup already removed its record unless one of these versions still uses it.
+			if !rollTarget && rev != input.ObservedState.CurrentRevision && rev != input.ObservedState.UpdateRevision {
+				continue
+			}
+			if wait > 0 && block.State != types.RetryBlockHeld {
+				input.PassWake.ObserveRetryRecord(wait)
+			}
 			continue
 		}
 		if err := input.MutateRetryBlock(ctx, rev, func(*types.RetryBlock) types.RetryBlockDisposition {
@@ -160,43 +169,43 @@ func PruneOutlivedRetryBlocks(ctx context.Context, input types.ReconcileInput, p
 	return nil
 }
 
-// rowsOutlived reports whether at least one row runs rev and every row
-// that runs it, or has an attempt pinned to it, is Ready on it with no
-// operation open, has been Ready for window holding the serving bar, and
-// owes no rebuild: under RecreateInstanceOnPodRestart a runner that
-// restarted since the row entered Ready is rebuilt, and the block paces
-// that rebuild until it opens. While rev is the roll target, a row off it
-// still has to roll onto it: the block paces that row's next attempt, so
-// rows that never left rev do not outlive the failure on its behalf.
-func rowsOutlived(rows []types.InstanceStatus, byIdx map[int32][]*corev1.Pod, plan types.ComponentPlan, rev string, revisionBorn time.Time, rollTarget bool, window int32, now time.Time) bool {
-	held := 0
+// rowsOutlived reports whether every Instance that needs the revision has served it
+// for the configured interval. If only time remains, it returns the wait for the last Instance.
+func rowsOutlived(rows []types.InstanceStatus, byIdx map[int32][]*corev1.Pod, plan types.ComponentPlan, rev string, revisionBorn time.Time, rollTarget bool, window int32, now time.Time) (bool, time.Duration) {
+	var wait time.Duration
+	found := false
 	for i := range rows {
 		row := &rows[i]
 		pinned := row.Operation != nil && row.Operation.TargetRevision == rev
 		if row.RunningRevision != rev && row.TargetRevision != rev && !pinned {
 			if rollTarget {
-				return false
+				return false, 0
 			}
 			continue
 		}
-		if row.Phase != types.InstancePhaseReady || row.Operation != nil || row.RunningRevision != rev {
-			return false
-		}
-		if row.ReadySince == nil || now.Sub(row.ReadySince.Time) < time.Duration(window)*time.Second {
-			return false
+		if row.Phase != types.InstancePhaseReady || row.Operation != nil || row.RunningRevision != rev || row.ReadySince == nil {
+			return false, 0
 		}
 		desired := plan.DesiredPodsFor(row.Index, row.PodCount)
-		if notServing, _, _ := workloadops.RolledInstanceNotServing(row, rev, revisionBorn, byIdx[row.Index], desired, window, now); notServing {
-			return false
+		pods := byIdx[row.Index]
+		notServing, podWait, _ := workloadops.RolledInstanceNotServing(row, rev, revisionBorn, pods, desired, window, now)
+		if podWait > 0 {
+			// A pod can finish its Ready interval while another member is missing.
+			// Check whether time alone can make the whole set eligible.
+			notServing, _, _ = workloadops.RolledInstanceNotServing(row, rev, revisionBorn, pods, desired, window, now.Add(podWait))
+		}
+		if notServing {
+			return false, 0
 		}
 		if plan.RestartPolicy == types.RestartPolicyRecreateInstance {
-			for _, pod := range byIdx[row.Index] {
+			for _, pod := range pods {
 				if _, restarted := workloadops.RunnerRestartedSinceReady(pod, row.ReadySince); restarted {
-					return false
+					return false, 0
 				}
 			}
 		}
-		held++
+		found = true
+		wait = max(wait, podWait, row.ReadySince.Add(time.Duration(window)*time.Second).Sub(now))
 	}
-	return held > 0
+	return found && wait == 0, wait
 }

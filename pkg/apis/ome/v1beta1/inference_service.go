@@ -141,10 +141,11 @@ type InferenceServiceSpec struct {
 	// TTLSecondsAfterCreation limits how long this InferenceService lives.
 	// Once that many seconds have passed since its creationTimestamp, the
 	// controller deletes it, and garbage collection removes everything it
-	// owns. Unset means it lives until deleted. The deadline is computed from
-	// creationTimestamp on every reconcile, so changing or clearing the field
-	// moves or cancels it. Placement member copies ignore it; the source
-	// InferenceService's TTL governs them.
+	// owns. The API requires at least 1 second. A lifetime above 9,223,372,036
+	// seconds never expires. An unset, zero or negative value also has no
+	// deadline. Changing or clearing the field moves or cancels the deadline
+	// measured from creationTimestamp. Placement member copies follow the
+	// source InferenceService's lifetime.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	// +ome:since=v1.3

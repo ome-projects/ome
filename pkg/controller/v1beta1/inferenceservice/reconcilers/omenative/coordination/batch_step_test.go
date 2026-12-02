@@ -63,6 +63,7 @@ type batchMemberFixture struct {
 	failedSurge     int32
 	failedGangSurge int32
 	creating        int32 // created on the target by a scale-up, not serving yet
+	creatingPods    int32 // pods already present on each Instance the scale-up is creating
 	retiring        int32 // Ready on the old revision beyond the desired count: rows a scale-down has not yet retired
 	partition       int32 // the member's own rollingUpdate.partition: that many Instances stay on the old revision
 	held            int32 // the member's retry record for the target is Held after that many failed attempts
@@ -167,7 +168,7 @@ func batchReplica(comp v1beta1.ComponentType, m batchMemberFixture) *v1beta1.Inf
 	// desired count.
 	untouched := m.desired - m.creating - int32(len(rows))
 	add(untouched, v1beta1.OMENativeInstanceStatus{Phase: v1beta1.OMENativeInstanceReady, RunningRevision: old, PodCount: 1, ServingPodCount: 1})
-	add(m.creating, v1beta1.OMENativeInstanceStatus{Phase: v1beta1.OMENativeInstanceCreating, TargetRevision: target, Operation: &v1beta1.InstanceOperation{ID: "create", Type: v1beta1.InstanceOperationCreate, TargetRevision: target}})
+	add(m.creating, v1beta1.OMENativeInstanceStatus{Phase: v1beta1.OMENativeInstanceCreating, TargetRevision: target, PodCount: m.creatingPods, Operation: &v1beta1.InstanceOperation{ID: "create", Type: v1beta1.InstanceOperationCreate, TargetRevision: target}})
 	add(m.retiring, v1beta1.OMENativeInstanceStatus{Phase: v1beta1.OMENativeInstanceReady, RunningRevision: old, PodCount: 1, ServingPodCount: 1})
 	ir.Status.InstanceStatuses = rows
 	if m.held > 0 {
@@ -273,13 +274,18 @@ func batchGate(t *testing.T, isvc *v1beta1.InferenceService, c client.Client, co
 // prefill/decode rules among them.
 func batchGateWith(t *testing.T, isvc *v1beta1.InferenceService, c client.Client, comp v1beta1.ComponentType, mechanism workloadtypes.UpdateStrategyType, inFlight int32, defaults GroupDefaults) (bool, v1beta1.RolloutHoldGate, string) {
 	t.Helper()
+	return batchGateAt(t, isvc, c, comp, mechanism, inFlight, defaults, nil)
+}
+
+func batchGateAt(t *testing.T, isvc *v1beta1.InferenceService, c client.Client, comp v1beta1.ComponentType, mechanism workloadtypes.UpdateStrategyType, inFlight int32, defaults GroupDefaults, index *int32) (bool, v1beta1.RolloutHoldGate, string) {
+	t.Helper()
 	var inFlightSurge, inFlightUnavail int32
 	if mechanism == workloadtypes.UpdateStrategySurgeThenDrain {
 		inFlightSurge = inFlight
 	} else {
 		inFlightUnavail = inFlight
 	}
-	return EvaluateUpdateGate(context.Background(), c, isvc, comp, "", forwardTarget(isvc, comp), nil, defaults, mechanism, inFlightSurge, inFlightUnavail)
+	return EvaluateInstanceUpdateGate(context.Background(), c, isvc, comp, index, "", forwardTarget(isvc, comp), nil, defaults, mechanism, inFlightSurge, inFlightUnavail, nil)
 }
 
 // keepRatio turns the ratio rule on, with the operator's default tolerance.
@@ -392,6 +398,7 @@ func twelveEight(strategy v1beta1.UpdateStrategyType) (engine, decoder batchMemb
 // configured default, the group naming none, in the other; the rule holds
 // on the drain-first and the surge path alike.
 func TestEvaluateUpdateGate_KeepRatioSizesEachBatchToTheTolerance(t *testing.T) {
+	t.Parallel()
 	want := []rollPicture{{2, 1}, {4, 2}, {5, 3}, {7, 4}, {8, 5}, {10, 6}, {11, 7}, {12, 8}}
 	cases := []struct {
 		name      string
@@ -453,6 +460,7 @@ type batchCase struct {
 	comp       v1beta1.ComponentType
 	mechanism  workloadtypes.UpdateStrategyType // RecreatePod when empty
 	inFlight   int32
+	index      *int32
 	wantHold   bool
 	wantReason string
 }
@@ -471,7 +479,7 @@ func runBatchCases(t *testing.T, cases []batchCase) {
 				}
 				members := map[v1beta1.ComponentType]batchMemberFixture{eng: tc.engine, dec: tc.decoder}
 				isvc := batchService(batchGroupFixture{maxUnavailable: tc.group, maxSurge: tc.groupSurge, tolerance: pacing.tolerance}, members)
-				allowed, gate, reason := batchGate(t, isvc, batchClient(t, members), tc.comp, mechanism, tc.inFlight)
+				allowed, gate, reason := batchGateAt(t, isvc, batchClient(t, members), tc.comp, mechanism, tc.inFlight, GroupDefaults{}, tc.index)
 				if tc.wantHold == allowed {
 					t.Fatalf("allowed=%v, want hold=%v (gate=%q reason=%q)", allowed, tc.wantHold, gate, reason)
 				}
@@ -495,6 +503,7 @@ func runBatchCases(t *testing.T, cases []batchCase) {
 // Instances promoted, moving or ended, may comp open one more drain?", and
 // a hold is reported under the Ratio gate with the batch reason.
 func TestEvaluateUpdateGate_BatchStepPacesDrainFirstMembers(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	six := func(m batchMemberFixture) batchMemberFixture {
@@ -592,8 +601,9 @@ func TestEvaluateUpdateGate_BatchStepPacesDrainFirstMembers(t *testing.T) {
 			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving)",
 		},
 		{
-			name: "a prefill whose attempt ended Failed and waits on the schedule counts as settled: the decoder goes on", group: "3",
+			name: "a fresh decoder waits for the third prefill when its update failed", group: "3",
 			engine: six(batchMemberFixture{promoted: 2, failed: 1, backoff: 1}), decoder: two(batchMemberFixture{promoted: 1}), comp: dec,
+			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed)",
 		},
 		{
 			name: "a prefill batch half served and half failed still waits for its last Instance", group: "3",
@@ -601,8 +611,9 @@ func TestEvaluateUpdateGate_BatchStepPacesDrainFirstMembers(t *testing.T) {
 			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (1 of 3 serving, 1 failed)",
 		},
 		{
-			name: "a parked prefill attempt whose record stands counts as settled: the decoder goes on", group: "3",
+			name: "a fresh decoder waits for the third prefill when its update stopped", group: "3",
 			engine: six(batchMemberFixture{promoted: 2, parked: 1, backoff: 1}), decoder: two(batchMemberFixture{promoted: 1}), comp: dec,
+			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed)",
 		},
 		{
 			name: "a finished decoder no longer paces the engine", group: "3",
@@ -674,40 +685,21 @@ func batchGroupPhaseUnder(policy v1beta1.CoordinationPolicy, members map[v1beta1
 	return ComputeTransition(obs).Phase
 }
 
-// TestEvaluateUpdateGate_BatchStepReadsTheStepFromTheResizedCount is a
-// resize between two batches of the reference roll: 12 prefill rolled 2 at
-// a time beside 8 decode rolled 1 at a time under RecreatePod, the prefill
-// side having served two batches (4 Instances) and the decode side one. The
-// prefill side's next start waits for the decode side's second batch. Each
-// side's step is read from the count its spec asks for now, and its batches
-// are counted again from that step:
-//
-//   - scaled up to 24 prefill (12 Instances still being created), the step is
-//     3 and the 4 started read as one full batch, so the batch step admits the
-//     prefill side's next start; the group's unavailability budget then holds
-//     it, because the 12 Instances the scale-up has not created yet count as
-//     unavailable against the new count, until they serve;
-//   - scaled down to 8 prefill (4 old Instances not yet retired), the step is
-//     1, the 4 started read as four batches, and the prefill side waits for
-//     the decode side's fourth batch while the decode side's own next start
-//     is admitted.
-//
-// Under RollingUpdate the group reads ScalingDown throughout; under BlueGreen
-// the same picture reads Shifting.
+// Increasing or decreasing the prefill count changes how many starts fit in the current batch.
 func TestEvaluateUpdateGate_BatchStepReadsTheStepFromTheResizedCount(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	decoder := batchMemberFixture{desired: 8, step: "10%", strategy: recreate, promoted: 1}
 	cases := []struct {
 		name       string
 		engine     batchMemberFixture
-		wantGate   v1beta1.RolloutHoldGate // the gate that holds the prefill side's next start
+		wantGate   v1beta1.RolloutHoldGate // An empty gate admits the next prefill start.
 		wantReason string
 	}{
 		{name: "before-the-resize", engine: batchMemberFixture{desired: 12, step: "10%", strategy: recreate, promoted: 4},
 			wantGate: v1beta1.RolloutHoldGateRatio, wantReason: "engine batch 3 waits for decoder batch 2 to serve (1 of 2 serving)"},
-		{name: "scaled-up-to-24", engine: batchMemberFixture{desired: 24, step: "10%", strategy: recreate, promoted: 4, creating: 12},
-			wantGate: v1beta1.RolloutHoldGateBudget, wantReason: "unavailable budget 6 exhausted (current 12, in-flight 0, would become 13); counted as unavailable: Instances 12 to 23 still being created"},
+		{name: "scaled-up-to-24", engine: batchMemberFixture{desired: 24, step: "10%", strategy: recreate, promoted: 4, creating: 12}},
 		{name: "scaled-down-to-8", engine: batchMemberFixture{desired: 8, step: "10%", strategy: recreate, promoted: 4, retiring: 4},
 			wantGate: v1beta1.RolloutHoldGateRatio, wantReason: "engine batch 5 waits for decoder batch 4 to serve (1 of 4 serving)"},
 	}
@@ -723,7 +715,10 @@ func TestEvaluateUpdateGate_BatchStepReadsTheStepFromTheResizedCount(t *testing.
 			isvc := batchService(batchGroupFixture{tolerance: ptr.To(int32(20))}, members)
 			c := batchClient(t, members)
 			allowed, gate, reason := batchGate(t, isvc, c, eng, workloadtypes.UpdateStrategyRecreatePod, 0)
-			if allowed || gate != tc.wantGate || reason != tc.wantReason {
+			switch {
+			case tc.wantGate == "" && !allowed:
+				t.Fatalf("engine: held under %q with %q, want its next start admitted", gate, reason)
+			case tc.wantGate != "" && (allowed || gate != tc.wantGate || reason != tc.wantReason):
 				t.Fatalf("engine: allowed=%v gate=%q reason=%q, want a %s hold %q", allowed, gate, reason, tc.wantGate, tc.wantReason)
 			}
 			if allowed, gate, reason := batchGate(t, isvc, c, dec, workloadtypes.UpdateStrategyRecreatePod, 0); !allowed {
@@ -741,6 +736,7 @@ func TestEvaluateUpdateGate_BatchStepReadsTheStepFromTheResizedCount(t *testing.
 // ScalingDown, and the prefill side's next start waits for the decode
 // side's second batch while the decode side's own next start is admitted.
 func TestEvaluateUpdateGate_BatchStepHoldsBetweenBatchesWhileTheGroupReadsScalingDown(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	members := map[v1beta1.ComponentType]batchMemberFixture{
@@ -775,6 +771,7 @@ func TestEvaluateUpdateGate_BatchStepHoldsBetweenBatchesWhileTheGroupReadsScalin
 // surge roll. The batch step admits every one, since none opens a batch
 // past the peer's.
 func TestEvaluateUpdateGate_BatchStepWaivesTheRatioBand(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	cases := []struct {
@@ -827,6 +824,7 @@ func TestEvaluateUpdateGate_BatchStepWaivesTheRatioBand(t *testing.T) {
 // step is its surge budget. A single-pod in-place pairing member leaves the
 // other gates in charge, which admit a start the batch step would hold.
 func TestEvaluateUpdateGate_BatchStepGovernsOnlyDrainFirstGroups(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	cases := []struct {
 		name      string
@@ -893,6 +891,7 @@ func TestEvaluateUpdateGate_BatchStepGovernsOnlyDrainFirstGroups(t *testing.T) {
 // of six at a step of three is admitted while the group budget of six has
 // room, where a peer would have made it batch 2.
 func TestEvaluateUpdateGate_BatchStepIgnoresASingleMemberGroup(t *testing.T) {
+	t.Parallel()
 	eng := v1beta1.EngineComponent
 	members := map[v1beta1.ComponentType]batchMemberFixture{
 		eng: {desired: 6, step: "3", strategy: v1beta1.UpdateStrategyRecreatePod, inFlight: 3},
@@ -909,6 +908,7 @@ func TestEvaluateUpdateGate_BatchStepIgnoresASingleMemberGroup(t *testing.T) {
 // Ratio hold, like the other gates: admitting a drain on unreadable peer
 // state is how a batch runs ahead unseen.
 func TestEvaluateUpdateGate_BatchStepFailsClosedOnAReadError(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	members := map[v1beta1.ComponentType]batchMemberFixture{
 		eng: {desired: 6, step: "3", strategy: v1beta1.UpdateStrategyRecreatePod, promoted: 3},
@@ -947,6 +947,7 @@ func routerFixture(strategy v1beta1.UpdateStrategyType, m batchMemberFixture) ba
 // or has no replica of its own is left out, and the batches neither count
 // nor wait on it while the engine and the decoder keep their lockstep.
 func TestEvaluateUpdateGate_BatchStepGovernsAroundRouters(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	six := func(m batchMemberFixture) batchMemberFixture {
@@ -1046,6 +1047,7 @@ func TestEvaluateUpdateGate_BatchStepGovernsAroundRouters(t *testing.T) {
 // surge is admitted while the first prefill batch starts and a second surge
 // waits on the surge budget, not on an engine batch.
 func TestEvaluateUpdateGate_BatchStepLeavesASurgingMemberToItsOwnGates(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	cases := []struct {
@@ -1102,6 +1104,7 @@ func TestEvaluateUpdateGate_BatchStepLeavesASurgingMemberToItsOwnGates(t *testin
 // under the 25% default), the members start over and the last serving decode
 // gang is admitted at once. The last case is the shape a different rank would give.
 func TestEvaluateUpdateGate_BatchStepRestartsWhenAScaleDownRetiresTheOpenDrain(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	cases := []batchCase{
@@ -1166,6 +1169,7 @@ func TestEvaluateUpdateGate_BatchStepRestartsWhenAScaleDownRetiresTheOpenDrain(t
 // attempt opens; a hand-over in progress is that same start, not a new one,
 // and promoted means the hand-over is complete.
 func TestEvaluateUpdateGate_BatchStepPacesSurgingMembers(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	twelve := func(m batchMemberFixture) batchMemberFixture {
@@ -1229,8 +1233,9 @@ func TestEvaluateUpdateGate_BatchStepPacesSurgingMembers(t *testing.T) {
 			wantHold: true, wantReason: "decoder batch 2 waits for decoder batch 1 to serve (0 of 2 serving)",
 		},
 		{
-			name:   "a surge whose replacement failed and waits on the schedule counts as settled: the decoder goes on",
+			name:   "a fresh decoder waits for the third prefill when its replacement failed",
 			engine: twelve(batchMemberFixture{promoted: 2, failed: 1, backoff: 1}), decoder: eight(batchMemberFixture{promoted: 2}), comp: dec, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed)",
 		},
 		{
 			name:   "a prefill batch one served, one failed and one open still waits for its open Instance",
@@ -1238,8 +1243,9 @@ func TestEvaluateUpdateGate_BatchStepPacesSurgingMembers(t *testing.T) {
 			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (1 of 3 serving, 1 failed)",
 		},
 		{
-			name:   "a parked attempt whose record stands counts as settled: the decoder goes on",
+			name:   "a fresh decoder waits for the third prefill when its replacement stopped",
 			engine: twelve(batchMemberFixture{promoted: 2, parked: 1, backoff: 1}), decoder: eight(batchMemberFixture{promoted: 2}), comp: dec, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed)",
 		},
 		{
 			name:   "the last prefill batch waits for the third decode batch",
@@ -1279,6 +1285,7 @@ func TestEvaluateUpdateGate_BatchStepPacesSurgingMembers(t *testing.T) {
 // its own kind of start, and neither opens its next batch before the
 // other's previous batch serves.
 func TestEvaluateUpdateGate_BatchStepPacesAMixedPair(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge, recreate := v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyRecreatePod
 	six := func(m batchMemberFixture) batchMemberFixture {
@@ -1341,6 +1348,7 @@ func TestEvaluateUpdateGate_BatchStepPacesAMixedPair(t *testing.T) {
 // either kind beside a mixed pair, and is left to its own gates when it
 // drains first beside a pair that only surges.
 func TestEvaluateUpdateGate_BatchStepBatchesRoutersByStepKind(t *testing.T) {
+	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
 	surge, recreate := v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyRecreatePod
 	twelve := func(m batchMemberFixture) batchMemberFixture {
@@ -1447,6 +1455,7 @@ func TestEvaluateUpdateGate_BatchStepBatchesRoutersByStepKind(t *testing.T) {
 // the first decode batch, the hand-over of the three surges already
 // started, which consults only the drain gate, goes through.
 func TestEvaluateUpdateGate_BatchStepNeverHoldsAHandOver(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	members := map[v1beta1.ComponentType]batchMemberFixture{
@@ -1465,23 +1474,10 @@ func TestEvaluateUpdateGate_BatchStepNeverHoldsAHandOver(t *testing.T) {
 	}
 }
 
-// TestEvaluateUpdateGate_BatchStepReadsAFailedSurgeAsEnded holds the batch
-// step to the row the replica publishes for a surge whose replacement
-// failed while the old pod serves: Ready, no operation, the pushed revision
-// kept as the row's target, which the engine reads as Failed. That surge
-// ended, so the retry ladder's next attempt on the Instance is admitted as
-// the re-opening of its own batch, the other side's next batch waits only
-// while that attempt is open, and a hold that waits on the batch names the
-// failed count. With 3 prefill beside 3 decode, both SurgeThenDrain at a
-// maxSurge of 1, both first surges fail and the sides retry one attempt at
-// a time; with 12 prefill beside 8 decode one of the three prefill surges
-// fails and neither side stops. The gang form of the row, the attempt kept
-// at its Surge step while the replacement gang is retired, is never
-// batch-held either; its surge slot is the budget gate's to free. Every
-// failure here is one the side's retry schedule counted, so its record
-// stands in Backoff; an end the record does not count is started again
-// at once and read as still to start (batch_step_starts_again_test.go).
+// Either member can retry its failed replacement. Only a serving instance
+// can supply the other side's next batch when both sides start together.
 func TestEvaluateUpdateGate_BatchStepReadsAFailedSurgeAsEnded(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	three := func(m batchMemberFixture) batchMemberFixture {
@@ -1498,38 +1494,49 @@ func TestEvaluateUpdateGate_BatchStepReadsAFailedSurgeAsEnded(t *testing.T) {
 	}
 	cases := []batchCase{
 		{
-			name:   "3:3 both first surges failed: the engine's retry re-opens its batch",
+			name:   "both first starts failed and prefill retries instance zero",
 			engine: three(batchMemberFixture{failedSurge: 1, backoff: 1}), decoder: three(batchMemberFixture{failedSurge: 1, backoff: 1}), comp: eng, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			index: ptr.To(int32(0)),
 		},
 		{
-			name:   "3:3 both first surges failed: the decoder's retry re-opens its batch",
+			name:   "both first starts failed and decode retries instance zero",
 			engine: three(batchMemberFixture{failedSurge: 1, backoff: 1}), decoder: three(batchMemberFixture{failedSurge: 1, backoff: 1}), comp: dec, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			index: ptr.To(int32(0)),
 		},
 		{
-			name:   "3:3 one-sided: the decoder's first surge served, the engine's failed: the engine's retry is admitted",
+			name:   "prefill retries its failed first start beside a serving decoder",
 			engine: three(batchMemberFixture{failedSurge: 1, backoff: 1}), decoder: three(batchMemberFixture{promoted: 1}), comp: eng, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			index: ptr.To(int32(0)),
 		},
 		{
-			name:   "3:3 one-sided: the decoder's second surge is admitted beside the engine's failed first",
+			name:   "a second decoder waits for the failed prefill",
 			engine: three(batchMemberFixture{failedSurge: 1, backoff: 1}), decoder: three(batchMemberFixture{promoted: 1}), comp: dec, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving, 1 failed)",
 		},
 		{
-			name:   "3:3 the engine's retry is open: the decoder's retry waits for it, one attempt at a time",
+			name:   "decode retries its failed start while prefill retries",
 			engine: three(batchMemberFixture{surging: 1}), decoder: three(batchMemberFixture{failedSurge: 1, backoff: 1}), comp: dec, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
-			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)",
+			index: ptr.To(int32(0)),
 		},
 		{
-			name:   "3:3 the engine's retry is open: the engine's own next batch waits for it",
+			name:   "a fresh prefill waits for the failed decoder",
 			engine: three(batchMemberFixture{surging: 1}), decoder: three(batchMemberFixture{failedSurge: 1, backoff: 1}), comp: eng, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
-			wantHold: true, wantReason: "engine batch 2 waits for engine batch 1 to serve (0 of 1 serving)",
+			wantHold: true, wantReason: "engine batch 2 waits for decoder batch 1 to serve (0 of 1 serving, 1 failed)",
 		},
 		{
-			name:   "12:8 one of the three prefill surges failed: the prefill side's next start is admitted",
+			name:   "prefill retries the third instance in its first batch",
 			engine: twelve(batchMemberFixture{promoted: 2, failedSurge: 1, backoff: 1}), decoder: eight(batchMemberFixture{promoted: 2}), comp: eng, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			index: ptr.To(int32(2)),
 		},
 		{
-			name:   "12:8 one of the three prefill surges failed: the decode side's second batch is admitted",
+			name:   "a fresh decoder waits for the third prefill",
 			engine: twelve(batchMemberFixture{promoted: 2, failedSurge: 1, backoff: 1}), decoder: eight(batchMemberFixture{promoted: 2}), comp: dec, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			wantHold: true, wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed)",
+		},
+		{
+			name:   "the seventh prefill retries while two decoders wait for it to serve",
+			engine: twelve(batchMemberFixture{promoted: 6, failedSurge: 1, backoff: 1}), decoder: eight(batchMemberFixture{promoted: 2}), comp: eng, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			index: ptr.To(int32(6)),
 		},
 		{
 			name:   "12:8 a prefill batch one served, one failed and one open names its failed count",
@@ -1545,10 +1552,12 @@ func TestEvaluateUpdateGate_BatchStepReadsAFailedSurgeAsEnded(t *testing.T) {
 	runBatchCases(t, cases)
 
 	gang := []struct {
-		name    string
-		engine  batchMemberFixture
-		decoder batchMemberFixture
-		comp    v1beta1.ComponentType
+		name       string
+		engine     batchMemberFixture
+		decoder    batchMemberFixture
+		comp       v1beta1.ComponentType
+		index      int32
+		wantReason string
 	}{
 		{
 			name:   "3:3 both first gang surges failed: the engine's retry is not batch-held",
@@ -1559,20 +1568,101 @@ func TestEvaluateUpdateGate_BatchStepReadsAFailedSurgeAsEnded(t *testing.T) {
 			engine: three(batchMemberFixture{failedGangSurge: 1, backoff: 1}), decoder: three(batchMemberFixture{failedGangSurge: 1, backoff: 1}), comp: dec,
 		},
 		{
-			name:   "12:8 one of the three prefill gang surges failed: the decode side's second batch is not batch-held",
-			engine: twelve(batchMemberFixture{promoted: 2, failedGangSurge: 1, backoff: 1}), decoder: eight(batchMemberFixture{promoted: 2}), comp: dec,
+			name:   "a fresh decoder waits for a failed prefill gang",
+			engine: twelve(batchMemberFixture{promoted: 2, failedGangSurge: 1, backoff: 1}), decoder: eight(batchMemberFixture{promoted: 2}), comp: dec, index: 2, wantReason: "decoder batch 2 waits for engine batch 1 to serve (2 of 3 serving, 1 failed)",
 		},
 	}
 	for _, tc := range gang {
 		t.Run(tc.name, func(t *testing.T) {
 			members := map[v1beta1.ComponentType]batchMemberFixture{eng: tc.engine, dec: tc.decoder}
 			isvc := batchService(batchGroupFixture{}, members)
-			allowed, gate, reason := batchGate(t, isvc, batchClient(t, members), tc.comp, workloadtypes.UpdateStrategySurgeThenDrain, 0)
-			if strings.Contains(reason, "batch") {
+			allowed, gate, reason := batchGateAt(t, isvc, batchClient(t, members), tc.comp, workloadtypes.UpdateStrategySurgeThenDrain, 0, GroupDefaults{}, &tc.index)
+			if tc.wantReason != "" {
+				if allowed || gate != v1beta1.RolloutHoldGateRatio || reason != tc.wantReason {
+					t.Fatalf("fresh decode start allowed=%v gate=%q reason=%q, want %q", allowed, gate, reason, tc.wantReason)
+				}
+			} else if strings.Contains(reason, "batch") {
 				t.Fatalf("a failed gang surge ended and must not be batch-waited on: allowed=%v gate=%q reason=%q", allowed, gate, reason)
 			}
 			t.Logf("allowed=%v gate=%q reason=%q", allowed, gate, reason)
 		})
+	}
+}
+
+// A failed attempt owns its place on one instance and one version.
+func TestBatchStepOnlyTheFailedInstanceCanRetry(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	m := batchMemberFixture{desired: 6, surge: "2", strategy: v1beta1.UpdateStrategySurgeThenDrain}
+	m.failedSurge, m.backoff = 1, 1
+	members := map[v1beta1.ComponentType]batchMemberFixture{eng: m, dec: m}
+	service := batchService(batchGroupFixture{maxSurge: "2"}, members)
+	for _, tc := range []struct {
+		name         string
+		index        int32
+		oldTarget    bool
+		oldOperation bool
+		openRetry    bool
+		oldPeer      bool
+		removeRecord bool
+		wantAllowed  bool
+	}{
+		{name: "retry the first prefill", wantAllowed: true},
+		{name: "a fresh prefill in the same batch", index: 1},
+		{name: "a failed prefill on another version", oldTarget: true},
+		{name: "a stopped update that belongs to an older version", oldOperation: true},
+		{name: "the same prefill after its record clears", removeRecord: true, wantAllowed: true},
+		{name: "a fresh prefill during the decoder retry", index: 1, openRetry: true},
+		{name: "a decoder still updating another version", index: 1, openRetry: true, oldPeer: true, wantAllowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefill, decoder := batchReplica(eng, m), batchReplica(dec, m)
+			if tc.oldTarget {
+				prefill.Status.InstanceStatuses[0].TargetRevision = batchRevision(eng, "other")
+			}
+			if tc.oldOperation {
+				prefill.Status.InstanceStatuses[0].Operation = &v1beta1.InstanceOperation{
+					Type: v1beta1.InstanceOperationUpdate, TargetRevision: batchRevision(eng, "other"), Step: workloadtypes.UpdateStepParked,
+				}
+			}
+			if tc.removeRecord {
+				prefill.Status.RetryBlocks = nil
+			}
+			if tc.openRetry {
+				moving := m
+				moving.surging, moving.failedSurge = 1, 0
+				decoder = batchReplica(dec, moving)
+				decoder.Status.RetryBlocks[0].State = v1beta1.RetryBlockRetryInProgress
+			}
+			if tc.oldPeer {
+				decoder.Status.InstanceStatuses[0].Operation.TargetRevision = batchRevision(dec, "other")
+			}
+			allowed, gate, reason := batchGateAt(t, service, canaryUnitClient(t, prefill, decoder), eng,
+				workloadtypes.UpdateStrategySurgeThenDrain, 0, GroupDefaults{}, &tc.index)
+			if allowed != tc.wantAllowed || !allowed && (gate != v1beta1.RolloutHoldGateRatio || !strings.Contains(reason, "decoder")) {
+				t.Errorf("prefill instance %d allowed=%t, want %t, gate=%s reason=%s", tc.index, allowed, tc.wantAllowed, gate, reason)
+			}
+		})
+	}
+}
+
+// Two failures in a wider batch can still retry when the operator narrows it.
+func TestFailedInstancesCanRetryAfterTheirBatchSizeShrinks(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	member := batchMemberFixture{
+		desired: 4, surge: "1", strategy: v1beta1.UpdateStrategySurgeThenDrain, failedSurge: 2, backoff: 1,
+	}
+	members := map[v1beta1.ComponentType]batchMemberFixture{eng: member, dec: member}
+	service := batchService(batchGroupFixture{maxSurge: "2"}, members)
+	c := batchClient(t, members)
+	for side := range members {
+		for _, index := range []int32{0, 1, 2} {
+			allowed, gate, reason := batchGateAt(t, service, c, side, workloadtypes.UpdateStrategySurgeThenDrain, 0, GroupDefaults{}, &index)
+			if allowed != (index < 2) || !allowed && gate != v1beta1.RolloutHoldGateRatio {
+				t.Errorf("%s instance %d allowed=%t gate=%s reason=%s", side, index, allowed, gate, reason)
+			}
+		}
 	}
 }
 
@@ -1588,6 +1678,7 @@ func TestEvaluateUpdateGate_BatchStepReadsAFailedSurgeAsEnded(t *testing.T) {
 // switch of its own: with the ratio rule off it layers on the step's own
 // batches, on a drain-first pair and on a surging pair alike.
 func TestEvaluateUpdateGate_FirstSideMovesFirstInsideEveryBatch(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	shape := func(engine, decoder batchMemberFixture) (batchMemberFixture, batchMemberFixture) {
@@ -1704,6 +1795,7 @@ func TestEvaluateUpdateGate_FirstSideMovesFirstInsideEveryBatch(t *testing.T) {
 // own step, one decode Instance (0:1 at the very start), on the drain-first
 // and the surge path alike.
 func TestEvaluateUpdateGate_KeepRatioWithTheDecoderFirstWalksTheBatches(t *testing.T) {
+	t.Parallel()
 	want := []rollPicture{{0, 1}, {2, 1}, {2, 2}, {4, 2}, {4, 3}, {5, 3}, {5, 4}, {7, 4}, {7, 5}, {8, 5}, {8, 6}, {10, 6}, {10, 7}, {11, 7}, {11, 8}, {12, 8}}
 	for _, tc := range []struct {
 		name      string
@@ -1740,6 +1832,7 @@ func TestEvaluateUpdateGate_KeepRatioWithTheDecoderFirstWalksTheBatches(t *testi
 // its own maxSurge. Without the rule the in-place member is left to the
 // other gates, so absent config changes nothing.
 func TestEvaluateUpdateGate_KeepRatioGovernsEveryUpdatePath(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate, surge, inPlace := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyInPlaceIfPossible
 	cases := []struct {
@@ -1813,6 +1906,7 @@ func TestEvaluateUpdateGate_KeepRatioGovernsEveryUpdatePath(t *testing.T) {
 // beside 8 decode at 10 percent walks 2:1, 4:2, 6:3, 8:4, 10:5, 12:6,
 // 12:7, 12:8 as it does without the rule.
 func TestEvaluateUpdateGate_KeepRatioOptsOutAtToleranceOneHundred(t *testing.T) {
+	t.Parallel()
 	want := []rollPicture{{2, 1}, {4, 2}, {6, 3}, {8, 4}, {10, 5}, {12, 6}, {12, 7}, {12, 8}}
 	engine, decoder := twelveEight(v1beta1.UpdateStrategyRecreatePod)
 	group := batchGroupFixture{maxUnavailable: "10%", tolerance: ptr.To(int32(100))}
@@ -1841,6 +1935,7 @@ func TestEvaluateUpdateGate_KeepRatioOptsOutAtToleranceOneHundred(t *testing.T) 
 // moves at least one Instance per batch, and finishes with both sides on
 // version 2, every picture at most 0.67 decode Instances off the 3:2 line.
 func TestEvaluateUpdateGate_KeepRatioNeverStalls(t *testing.T) {
+	t.Parallel()
 	for _, tolerance := range []int32{5, 0} {
 		for _, tc := range []struct {
 			name      string
@@ -1905,6 +2000,7 @@ func partitionedEightEight(strategy v1beta1.UpdateStrategyType) (engine, decoder
 // prefill have no partner of their version left. The drain-first path and
 // the surge path read alike.
 func TestEvaluateUpdateGate_BatchStepPlansOverTheInstancesAPartitionLetsMove(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	for _, mechanism := range []workloadtypes.UpdateStrategyType{workloadtypes.UpdateStrategyRecreatePod, workloadtypes.UpdateStrategySurgeThenDrain} {
 		t.Run(string(mechanism), func(t *testing.T) {
@@ -2007,6 +2103,7 @@ func TestEvaluateUpdateGate_BatchStepPlansOverTheInstancesAPartitionLetsMove(t *
 // afterwards plans over 12:8 again, so the held Instances start as the
 // plan's last two batches of one, 11:8 then 12:8.
 func TestEvaluateUpdateGate_KeepRatioPlansOverTheMovableInstances(t *testing.T) {
+	t.Parallel()
 	prefillMarks, decodeMarks := pairedBatchPlan(10, 8, 2, 1, 10)
 	want := make([]rollPicture, 0, len(prefillMarks))
 	for i := range prefillMarks {
@@ -2058,6 +2155,7 @@ func TestEvaluateUpdateGate_KeepRatioPlansOverTheMovableInstances(t *testing.T) 
 // is left open), and a group with no first side. The engine's own
 // failed surge is one its schedule counted.
 func TestEvaluateUpdateGate_TheOtherSideReadsHeldWhenTheNamedSideIsHeld(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	three := func(m batchMemberFixture) batchMemberFixture {
@@ -2133,9 +2231,9 @@ func TestEvaluateUpdateGate_TheOtherSideReadsHeldWhenTheNamedSideIsHeld(t *testi
 			wantGate: v1beta1.RolloutHoldGateRatio, wantReason: "decoder batch 3 waits for engine batch 2 to serve (0 of 2 serving, 1 failed)",
 		},
 		{
-			name:   "no first side, the decoder held: the engine waits on the decoder's batch as before",
+			name:   "a fresh prefill waits for the operator to release the failed decoder",
 			engine: three(batchMemberFixture{promoted: 2}), decoder: three(batchMemberFixture{failedSurge: 1, held: 3}), comp: eng,
-			wantGate: v1beta1.RolloutHoldGateRatio, wantReason: "engine batch 3 waits for decoder batch 2 to serve (0 of 2 serving, 1 failed)",
+			wantGate: v1beta1.RolloutHoldGateHeld, wantReason: "engine batch 3 waits for decoder batch 2 to serve (0 of 2 serving, 1 failed). The decoder is held (update to svc-decoder-target held after 3 failed attempt(s): the image cannot be pulled). Deploy a corrected revision. To retry this revision, fix the cause and set ome.io/release-held-revision=svc-decoder-target on the decoder InferenceReplica.",
 		},
 	}
 	for _, tc := range cases {
@@ -2151,6 +2249,65 @@ func TestEvaluateUpdateGate_TheOtherSideReadsHeldWhenTheNamedSideIsHeld(t *testi
 			}
 			if reason != tc.wantReason {
 				t.Errorf("reason=%q, want %q", reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestEvaluateUpdateGate_ExplainsTheDecoderReadinessWait(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	members := map[v1beta1.ComponentType]batchMemberFixture{
+		eng: {desired: 3, surge: "1", strategy: v1beta1.UpdateStrategySurgeThenDrain, promoted: 1},
+		dec: {desired: 3, surge: "1", strategy: v1beta1.UpdateStrategySurgeThenDrain, surging: 1},
+	}
+	isvc := batchService(batchGroupFixture{}, members)
+	decoder := batchReplica(dec, members[dec])
+	decoder.Status.InstanceStatuses[0].Operation.Waiting = workloadtypes.WaitingReasonReadinessWindow
+	c := fake.NewClientBuilder().WithScheme(pairingScheme(t)).WithObjects(decoder, batchReplica(eng, members[eng])).Build()
+	allowed, gate, reason := batchGate(t, isvc, c, eng, workloadtypes.UpdateStrategySurgeThenDrain, 0)
+	if allowed || gate != v1beta1.RolloutHoldGateRatio || !strings.Contains(reason, "wait for the replacement of decoder Instance 0 to stay Ready for the configured time") {
+		t.Errorf("prefill start allowed=%t, gate=%q, reason=%q", allowed, gate, reason)
+	}
+}
+
+// A prefill retry can run beside a decoder retry. Other starts in its
+// group still have to finish the preceding batch.
+func TestPrefillRetryWaitsForOtherStartsInItsGroup(t *testing.T) {
+	t.Parallel()
+	eng, dec, router := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
+	for _, tc := range []struct {
+		name     string
+		waitFor  v1beta1.ComponentType
+		wantGate v1beta1.RolloutHoldGate
+	}{
+		{"router starting", router, v1beta1.RolloutHoldGateRatio},
+		{"another prefill starting", eng, v1beta1.RolloutHoldGateRatio},
+		{"decoder needs an operator", dec, v1beta1.RolloutHoldGateHeld},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			member := batchMemberFixture{desired: 4, strategy: v1beta1.UpdateStrategySurgeThenDrain, surge: "1"}
+			prefill, decoder, route := member, member, member
+			prefill.failedSurge, prefill.backoff = 1, 1
+			decoder.promoted, route.promoted = 1, 1
+			switch tc.waitFor {
+			case router:
+				route.promoted, route.surging = 0, 1
+			case eng:
+				prefill.surge, prefill.surging = "2", 1
+			case dec:
+				decoder.promoted, decoder.creating, decoder.held = 0, 1, 3
+			}
+			members := map[v1beta1.ComponentType]batchMemberFixture{eng: prefill, dec: decoder, router: route}
+			service := batchService(batchGroupFixture{
+				components: []v1beta1.ComponentType{eng, dec, router}, maxSurge: "3",
+			}, members)
+			failedIndex := prefill.surging
+			allowed, gate, reason := batchGateAt(t, service, batchClient(t, members), eng,
+				workloadtypes.UpdateStrategySurgeThenDrain, 0, GroupDefaults{}, &failedIndex)
+			wait := "batch 2 waits for " + string(tc.waitFor) + " batch 1"
+			if allowed || gate != tc.wantGate || !strings.Contains(reason, wait) {
+				t.Errorf("prefill retry allowed=%t, gate=%s, reason=%q, want %s and %q", allowed, gate, reason, tc.wantGate, wait)
 			}
 		})
 	}

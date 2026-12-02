@@ -3,39 +3,34 @@ package coordination
 import (
 	"testing"
 
+	"k8s.io/utils/ptr"
+
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
-// TestEvaluateUpdateGate_AnAttemptStartedAgainAtOnceIsStillWaitedOn: 12
-// prefill beside 8 decode under RecreatePod at 10 percent, so the steps
-// are 2 and 1. The scheduler cannot place the decoder's first new pod and
-// the placement grace ends the attempt: the row reads Failed with nothing
-// counted on the decoder's retry record, and the decoder's next pass
-// starts the attempt again. The batch step reads such an Instance as
-// still to start, so the prefill side keeps waiting on the decoder's
-// first batch, the hold names the Instance and why it waits, and the
-// decoder's own next start, that attempt, asks as the batch it belongs
-// to and is admitted. An attempt the record counts (a backoff, a Held
-// record) waits on the record and settles its batch as before. An open
-// attempt the scheduler holds is waited on with its reason named. Under
-// SurgeThenDrain the same reading keeps the two sides from waiting on
-// each other when both first surges end this way.
+// A failed placement leaves its batch waiting for that instance. The hold
+// names the placement problem while the scheduler can still place the pod.
 func TestEvaluateUpdateGate_AnAttemptStartedAgainAtOnceIsStillWaitedOn(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	for _, tc := range startsAgainCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			members := map[v1beta1.ComponentType]batchMemberFixture{eng: tc.engine, dec: tc.decoder}
 			isvc := batchService(batchGroupFixture{}, members)
-			allowed, gate, reason := batchGateWith(t, isvc, batchClient(t, members), tc.comp, tc.mechanism, 0, tc.defaults)
+			allowed, gate, reason := batchGateAt(t, isvc, batchClient(t, members), tc.comp, tc.mechanism, 0, tc.defaults, tc.index)
 			if wantHold := tc.wantReason != ""; wantHold == allowed {
 				t.Fatalf("allowed=%v, want hold=%v (gate=%q reason=%q)", allowed, wantHold, gate, reason)
 			}
 			if tc.wantReason == "" {
 				return
 			}
-			if gate != v1beta1.RolloutHoldGateRatio {
-				t.Errorf("gate=%q, want %q (reason=%q)", gate, v1beta1.RolloutHoldGateRatio, reason)
+			wantGate := v1beta1.RolloutHoldGateRatio
+			if tc.decoder.held > 0 {
+				wantGate = v1beta1.RolloutHoldGateHeld
+			}
+			if gate != wantGate {
+				t.Errorf("gate=%q, want %q (reason=%q)", gate, wantGate, reason)
 			}
 			if reason != tc.wantReason {
 				t.Errorf("reason=%q, want %q", reason, tc.wantReason)
@@ -53,6 +48,7 @@ type startsAgainCase struct {
 	engine     batchMemberFixture
 	decoder    batchMemberFixture
 	comp       v1beta1.ComponentType
+	index      *int32
 	mechanism  workloadtypes.UpdateStrategyType
 	defaults   GroupDefaults
 	wantReason string
@@ -94,6 +90,7 @@ func startsAgainCases() []startsAgainCase {
 		{
 			name:   "a prefill attempt the grace ended: the prefill's next start is the attempt again and is admitted",
 			engine: twelve(batchMemberFixture{promoted: 1, graceEnded: 1}), decoder: eight(batchMemberFixture{promoted: 1}), comp: eng, mechanism: workloadtypes.UpdateStrategyRecreatePod,
+			index: ptr.To(int32(1)),
 		},
 		{
 			name:   "a prefill attempt the grace ended: the decoder's second batch waits on it and names it",
@@ -101,12 +98,14 @@ func startsAgainCases() []startsAgainCase {
 			wantReason: "decoder batch 2 waits for engine batch 1 to serve (1 of 2 serving; engine Instance 1 Unschedulable, starts again)",
 		},
 		{
-			name:   "a failure the record counts waits on its backoff and settles its batch: the prefill goes on",
+			name:   "a fresh prefill waits for the decoder to retry placement",
 			engine: twelve(batchMemberFixture{promoted: 2}), decoder: eight(batchMemberFixture{graceEnded: 1, backoff: 1}), comp: eng, mechanism: workloadtypes.UpdateStrategyRecreatePod,
+			wantReason: "engine batch 2 waits for decoder batch 1 to serve (0 of 1 serving, 1 failed)",
 		},
 		{
-			name:   "a Held record: the ended attempt settles its batch for a side that is not the named one",
+			name:   "a fresh prefill waits for the held decoder",
 			engine: twelve(batchMemberFixture{promoted: 2}), decoder: eight(batchMemberFixture{graceEnded: 1, held: 3}), comp: eng, mechanism: workloadtypes.UpdateStrategyRecreatePod,
+			wantReason: "engine batch 2 waits for decoder batch 1 to serve (0 of 1 serving, 1 failed). The decoder is held (update to svc-decoder-target held after 3 failed attempt(s): the image cannot be pulled). Deploy a corrected revision. To retry this revision, fix the cause and set ome.io/release-held-revision=svc-decoder-target on the decoder InferenceReplica.",
 		},
 		{
 			name:   "an open attempt the scheduler holds is waited on with its reason",
@@ -121,15 +120,18 @@ func startsAgainCases() []startsAgainCase {
 		{
 			name:   "3:3 surging, both first surges ended on the grace: the engine's retry is admitted",
 			engine: three(batchMemberFixture{graceEnded: 1}), decoder: three(batchMemberFixture{graceEnded: 1}), comp: eng, mechanism: workloadtypes.UpdateStrategySurgeThenDrain,
+			index: ptr.To(int32(0)),
 		},
 		{
 			name:   "3:3 surging, both ended on the grace, the decoder named: the engine's start waits on the decoder's retry",
 			engine: three(batchMemberFixture{graceEnded: 1}), decoder: three(batchMemberFixture{graceEnded: 1}), comp: eng, mechanism: workloadtypes.UpdateStrategySurgeThenDrain, defaults: decoderFirst,
+			index:      ptr.To(int32(0)),
 			wantReason: "engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving; decoder Instance 0 Unschedulable, starts again)",
 		},
 		{
 			name:   "3:3 surging, both ended on the grace, the decoder named: the decoder's retry is admitted, so the sides never wait on each other",
 			engine: three(batchMemberFixture{graceEnded: 1}), decoder: three(batchMemberFixture{graceEnded: 1}), comp: dec, mechanism: workloadtypes.UpdateStrategySurgeThenDrain, defaults: decoderFirst,
+			index: ptr.To(int32(0)),
 		},
 	}
 }

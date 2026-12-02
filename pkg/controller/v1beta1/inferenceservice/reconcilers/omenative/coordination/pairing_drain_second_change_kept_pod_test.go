@@ -63,6 +63,7 @@ func secondChangeKeptPodFleet(isvc *v1beta1.InferenceService) []client.Object {
 // it starts again toward v3. It pairs with nothing and the v1 pods keep
 // the only pair, so it may leave; the old pod still may not.
 func TestEvaluatePairingDrain_SecondChange_AReplacementWithNoPartnerLeavesAndTheOldPodStays(t *testing.T) {
+	t.Parallel()
 	eng := v1beta1.EngineComponent
 	oldPod, replacement := []string{"llama-engine-0-default-0"}, []string{"llama-engine-0-default-1"}
 
@@ -95,6 +96,7 @@ func TestEvaluatePairingDrain_SecondChange_AReplacementWithNoPartnerLeavesAndThe
 // opens, and the second engine's old pod leaves the moment its own v3
 // replacement serves.
 func TestEvaluatePairingDrain_SecondChange_TheOldEnginePodStaysUntilADecoderServesTheFinalProtocol(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	isvc := pairingISVC("v3")
 	revisions := func() []client.Object {

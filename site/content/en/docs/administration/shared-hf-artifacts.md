@@ -225,9 +225,10 @@ removed but ConfigMap cleanup was interrupted. A new download waits for that
 deletion to finish. Other abandoned download or repair locks are released for
 retry; a matching ready marker completes the pending Ready update instead.
 
-## Evicting a Shared artifact while keeping the model
+## Evicting Direct or Shared artifacts while keeping the model
 
-For a model with a recorded Shared relationship on the node, set:
+For a model with a recorded Shared relationship or a Direct Hugging Face/OCI
+copy on the node, set:
 
 ```yaml
 metadata:
@@ -237,46 +238,88 @@ metadata:
 
 The value is case-sensitive. Each agent on a node matching the model's placement
 withdraws that model's readiness,
-releases its Shared reference, and removes unreferenced local files. The model
+releases any Shared reference, and removes eligible local files. The model
 resource and remote source remain. Its entry in the per-node status ConfigMap
 reports `Evicted` with `modelUID` after cleanup finishes. Shared children,
 ordinary models borrowing the paths, and pending cleanups can keep files
 resident; `Evicted` acknowledges release of this model's ownership, not that
 every shared byte was removed.
 
-Eviction requires persisted Shared ownership. Missing or unsupported ownership
-fails explicitly and preserves files. Failed readiness withdrawal or ownership
-lookups also block cleanup. Interrupted cleanup resumes at its recorded paths;
+Direct eviction cleans the model's independent directory under the configured
+model store root. It requires recorded ownership and refuses paths referenced
+by another model, symlink destinations, and reserved artifact directories.
+Local, PVC, and vendor storage are not supported. The source and Model CR remain;
+the node entry reports `Evicted` after cleanup succeeds.
+
+Direct cleanup persists its model UID and target path before deleting files.
+A later task for that model resumes an unfinished receipt before new file work.
+After restart, it resumes when the CR still requests eviction and the node is
+eligible, when an eligible download is queued, or when a Delete task arrives;
+ineligible models without a new task are not replayed automatically.
+
+Shared eviction follows the persisted relationship, independently of download policy.
+When no artifact ownership is recorded and the destination is absent, the agent
+can acknowledge `Evicted` without deleting files. Otherwise, missing or unsupported
+ownership fails explicitly and preserves any existing unrecorded directory.
+Failed readiness withdrawal or ownership lookups also block cleanup. Interrupted cleanup resumes at its recorded paths;
 do not edit cleanup records or delete lock files. Existing downloads cannot
 publish this model as Ready while `Evicted` remains requested.
 
-Before requesting eviction, ensure no other Model CR uses the same target
-`storage.path`. Different model paths may still share an artifact parent; eviction
-releases only this model's reference and retains files needed by other references.
+### Out of scope
+
+Direct and Shared eviction, and Shared rehydration, do not support:
+
+- Changing an existing Model CR's `storage.path` as part of eviction or rehydration.
+- Evicting a model while another Model CR uses the same target `storage.path`.
+
+Different model paths may still share an artifact parent; eviction releases only
+this model's reference and retains files needed by other references.
 
 Choose eviction only after deciding that serving workloads no longer require
 this model. The agent checks local file ownership, not Pods or serving demand.
 Resident files are not migrated between storage layouts.
 
-## Restoring or validating a Shared artifact
+## Restoring or validating an artifact
 
 Remove `ome.io/artifact-residency: Evicted` and set a new, nonempty
-`ome.io/artifact-rehydration-id` on an eligible Shared model. For example, use
-`restore-20260929-1`. Changing these controls queues
-normal reuse. Shared restoration reattaches a Ready parent without repeating
+`ome.io/artifact-rehydration-id` on an HF or OCI model. For example,
+use `restore-20260929-1`. Update both annotations in one patch. If separate updates
+are necessary, set the new rehydration ID before removing `Evicted`.
+Changing these controls queues normal reuse. Shared restoration reattaches a
+Ready parent without repeating
 its content hashes solely for the new request. Startup integrity checks and
 explicit overrides still apply; missing or failed parents use the existing
 repair flow.
 Direct or Local borrowers and unrecorded child links prevent unsafe replacement;
 tracked Shared siblings use coordinated readiness withdrawal and repair.
 
+Direct HF restoration requires a nonempty `storage.path` under the agent's model
+store. TensorRT-LLM models with missing `additionalMetadata.type` or type
+`Serving` are excluded, as are tasks using a TensorRT-LLM base-model
+shape filter. Eligible directories are validated against an immutable source
+manifest. Healthy files stay at the configured path without
+downloading, even when other models reference them. Missing or corrupt files
+are repaired only after readiness withdrawal and reference checks; inspection
+errors preserve bytes. Non-reuse HF policies continue to use Direct storage.
+
+Direct OCI directories use Object Storage listings and the existing size and
+integrity checks, without requiring HF identity metadata. The agent inspects
+all selected files before removing invalid copies; listing or inspection
+failures preserve existing bytes. Empty listings and unsafe object paths cannot
+complete restoration. TensorRT-LLM serving models retain the current node's
+shape filter, including during periodic recovery. Cancellation interrupts active
+multipart response reads; standard downloads finish the current file, and
+in-flight SDK requests retain their existing retries.
+A canceled OCI transfer keeps its file lock until all transfer workers exit.
+
 Interrupted cleanup finishes at its original paths before restoration proceeds.
 Current source and download policy select the layout at the configured
 destination; an old `Evicted` report does not preserve the former layout.
-An existing ordinary directory is never adopted into Shared storage. This
-request protocol currently supports Shared restoration only; unsupported paths
-do not acknowledge the request. Downloads without this annotation keep their
-existing behavior.
+An existing ordinary directory is never adopted into Shared storage. After
+completed eviction, a reuse-eligible HF source may select Shared at the same
+customer path; HF-origin OCI follows the same existing eligibility rules.
+Ordinary OCI remains Direct. Local restoration remains unsupported.
+Downloads without this annotation keep their existing behavior.
 
 The agent first records `Ready`, `modelUID`, and `artifactRehydrationID`
 in the per-node ConfigMap. Node names must not be reused across Node instances. It then publishes the model's existing
@@ -291,7 +334,8 @@ same validation path. This covers publication failures, exhausted retries,
 restart, and sibling repair. Completed reports with the Ready label do not queue
 work; periodic retries coalesce with pending work and preserve explicit download
 or override requests. Recovery still requires the Node instance observed at
-startup and never adopts an ordinary directory whose ownership record is absent.
+startup. A missing Direct HF or OCI report triggers validation at the configured
+directory and does not change a resident directory's layout.
 An explicitly recorded failure for the same model UID and request ID is not
 retried periodically; after addressing the cause, submit a new request ID.
 

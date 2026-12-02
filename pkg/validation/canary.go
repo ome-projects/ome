@@ -120,45 +120,63 @@ func validateCanaryMembers(gi int, g *v1beta1.RolloutGroup, declared map[v1beta1
 	return nil
 }
 
-// validateCanaryUnits checks that canary group gi names the entrypoint
-// Component of every unit it touches (the router for the router unit, the
-// engine for the engine unit), since the step machine and the traffic weight
-// are driven through it. The roles that pair (engine, decoder, encoder) are
-// one unit, so when the InferenceService declares two or more of them a group
-// names all or none: a new-protocol prefill with no pairable peer fails
-// requests.
-func validateCanaryUnits(gi int, g *v1beta1.RolloutGroup, declared map[v1beta1.ComponentType]struct{}) error {
-	has := map[v1beta1.ComponentType]bool{}
-	for _, comp := range g.Components {
-		has[comp] = true
+// validateCanaryUnits reports a missing entrypoint first when a group also leaves out a pairing role.
+func validateCanaryUnits(groupIndex int, group *v1beta1.RolloutGroup, declared map[v1beta1.ComponentType]struct{}) error {
+	named := canaryNamedComponents(group)
+	if refusal := validateCanaryUnitEntrypoints(groupIndex, group, named); refusal != nil {
+		return refusal
 	}
-	for _, u := range rollout.CanaryUnitsOf(g) {
-		if !has[u] {
+	return validateCanaryPairingRoles(groupIndex, named, declared)
+}
+
+// canaryNamedComponents counts each component once even if the group lists it twice.
+func canaryNamedComponents(group *v1beta1.RolloutGroup) map[v1beta1.ComponentType]bool {
+	named := map[v1beta1.ComponentType]bool{}
+	for _, component := range group.Components {
+		named[component] = true
+	}
+	return named
+}
+
+// validateCanaryUnitEntrypoints requires the component that controls each unit's rollout steps and traffic.
+func validateCanaryUnitEntrypoints(groupIndex int, group *v1beta1.RolloutGroup, named map[v1beta1.ComponentType]bool) error {
+	for _, unit := range rollout.CanaryUnitsOf(group) {
+		if !named[unit] {
 			return fmt.Errorf("spec.rollout.groups[%d]: a canary group covering the %q unit must include its entrypoint Component %q — that is what the step machine and traffic weight are driven through (%s)",
-				gi, u, u, ReasonCanaryInvalid)
+				groupIndex, unit, unit, ReasonCanaryInvalid)
 		}
-	}
-	var pairing []string
-	named := 0
-	for _, r := range v1beta1.Roles {
-		if _, ok := declared[r.Type]; !ok || !r.Pairs {
-			continue
-		}
-		pairing = append(pairing, string(r.Type))
-		if has[r.Type] {
-			named++
-		}
-	}
-	if len(pairing) >= 2 && named > 0 && named < len(pairing) {
-		declares, either, all := "both "+pairing[0]+" and "+pairing[1], "either", "both"
-		if len(pairing) > 2 {
-			declares = strings.Join(pairing[:len(pairing)-1], ", ") + " and " + pairing[len(pairing)-1]
-			either, all = "any of them", "all of them"
-		}
-		return fmt.Errorf("spec.rollout.groups[%d]: this InferenceService declares %s, so a canary group naming %s must name %s — they roll as one unit (%s)",
-			gi, declares, either, all, ReasonCanaryInvalid)
 	}
 	return nil
+}
+
+// validateCanaryPairingRoles requires declared partners to roll together so each can reach a compatible peer.
+func validateCanaryPairingRoles(groupIndex int, named map[v1beta1.ComponentType]bool, declared map[v1beta1.ComponentType]struct{}) error {
+	var pairing []string
+	namedCount := 0
+	for _, role := range v1beta1.Roles {
+		if _, isDeclared := declared[role.Type]; !isDeclared || !role.Pairs {
+			continue
+		}
+		pairing = append(pairing, string(role.Type))
+		if named[role.Type] {
+			namedCount++
+		}
+	}
+	if len(pairing) >= 2 && namedCount > 0 && namedCount < len(pairing) {
+		return pairingSplitRefusal(groupIndex, pairing)
+	}
+	return nil
+}
+
+// pairingSplitRefusal names the declared partners in order and uses "both" for a pair.
+func pairingSplitRefusal(groupIndex int, pairing []string) error {
+	declares, either, all := "both "+pairing[0]+" and "+pairing[1], "either", "both"
+	if len(pairing) > 2 {
+		declares = strings.Join(pairing[:len(pairing)-1], ", ") + " and " + pairing[len(pairing)-1]
+		either, all = "any of them", "all of them"
+	}
+	return fmt.Errorf("spec.rollout.groups[%d]: this InferenceService declares %s, so a canary group naming %s must name %s — they roll as one unit (%s)",
+		groupIndex, declares, either, all, ReasonCanaryInvalid)
 }
 
 // ValidateCanaryPlan enforces the plan-body rules of one canary progression —

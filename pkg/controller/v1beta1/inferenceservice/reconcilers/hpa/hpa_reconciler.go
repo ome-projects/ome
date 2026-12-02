@@ -1,8 +1,6 @@
 package hpa
 
 import (
-	"strconv"
-
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -31,10 +29,7 @@ var kind = ownedscaler.Kind[*autoscalingv2.HorizontalPodAutoscaler]{
 	CopySpec:  func(from, to *autoscalingv2.HorizontalPodAutoscaler) { to.Spec = from.Spec },
 }
 
-// NewHPAReconcilerForTarget builds an HPAReconciler whose HPA targets
-// scaleTargetRef, a Deployment or an InferenceReplica. hpaSpec is the
-// resolved HPAAutoscaler block; nil, or empty Metrics, means one CPU metric at
-// the default utilization.
+// NewHPAReconcilerForTarget builds an HPA for a Deployment or an InferenceReplica.
 func NewHPAReconcilerForTarget(
 	client client.Client,
 	componentMeta metav1.ObjectMeta,
@@ -42,28 +37,22 @@ func NewHPAReconcilerForTarget(
 	hpaSpec *v1beta1.HPAAutoscaler,
 	minReplicas int32,
 	maxReplicas int32,
+	cpuUtilizationPercent *int32,
 ) *HPAReconciler {
-	return ownedscaler.New(client, kind, createHPA(componentMeta, scaleTargetRef, hpaSpec, minReplicas, maxReplicas))
+	return ownedscaler.New(client, kind, createHPA(componentMeta, scaleTargetRef, hpaSpec, minReplicas, maxReplicas, cpuUtilizationPercent))
 }
 
-// createHPA builds the desired HorizontalPodAutoscaler from explicit inputs.
-//
-// scaleTargetRef is forwarded verbatim to the HPA spec — callers are expected
-// to supply `{apps/v1, Deployment, <name>}` for Raw Deployment dispatch and
-// `{ome.io/v1beta1, InferenceReplica, <ir-name>}` for the IR-managed path.
-//
-// hpaSpec / minReplicas / maxReplicas come from the resolver or the Raw
-// Deployment shim (createHPAFromComponentExt). When hpaSpec is nil or
-// hpaSpec.Metrics is empty the generator emits a single CPU=80% Resource
-// metric (the default).
+// createHPA prefers explicit metrics over the configured CPU target.
+// Without either, Kubernetes supplies the metrics.
 func createHPA(
 	componentMeta metav1.ObjectMeta,
 	scaleTargetRef autoscalingv2.CrossVersionObjectReference,
 	hpaSpec *v1beta1.HPAAutoscaler,
 	minReplicas int32,
 	maxReplicas int32,
+	cpuUtilizationPercent *int32,
 ) *autoscalingv2.HorizontalPodAutoscaler {
-	metrics := defaultHPAMetrics()
+	metrics := defaultHPAMetrics(cpuUtilizationPercent)
 	var behavior *autoscalingv2.HorizontalPodAutoscalerBehavior
 	if hpaSpec != nil {
 		if len(hpaSpec.Metrics) > 0 {
@@ -89,98 +78,24 @@ func createHPA(
 	}
 }
 
-// createHPAFromComponentExt is the bridge from the Raw Deployment
-// (componentMeta, componentExt) caller to the parameterized createHPA.
-// Reads Autoscaler.HPA when present (the canonical authoring location)
-// and falls back to the CPU=80% default (overridden by the
-// ome.io/targetUtilizationPercentage annotation if set) for ISVCs that
-// don't declare a per-Component autoscaler block at all.
-func createHPAFromComponentExt(
-	componentMeta metav1.ObjectMeta,
-	componentExt *v1beta1.ComponentExtensionSpec,
-) *autoscalingv2.HorizontalPodAutoscaler {
-	scaleTargetRef := autoscalingv2.CrossVersionObjectReference{
-		APIVersion: "apps/v1",
-		Kind:       "Deployment",
-		Name:       componentMeta.Name,
+// defaultHPAMetrics builds a CPU metric when the operator has set a target.
+func defaultHPAMetrics(cpuUtilizationPercent *int32) []autoscalingv2.MetricSpec {
+	if cpuUtilizationPercent == nil {
+		return nil
 	}
-	minReplicas := calculateMinReplicas(componentExt)
-	maxReplicas := calculateMaxReplicas(componentExt, minReplicas)
-
-	var hpaSpec *v1beta1.HPAAutoscaler
-	if componentExt.Autoscaler != nil && componentExt.Autoscaler.HPA != nil {
-		hpaSpec = componentExt.Autoscaler.HPA
-	} else if utilization, ok := utilizationFromAnnotation(componentMeta); ok {
-		// Preserve the ome.io/targetUtilizationPercentage annotation
-		// override for ISVCs that don't declare an Autoscaler.HPA block.
-		// The annotation is the only knob left for the CPU target now
-		// that the legacy ScaleTarget field is gone.
-		hpaSpec = &v1beta1.HPAAutoscaler{
-			Metrics: []autoscalingv2.MetricSpec{
-				{
-					Type: autoscalingv2.ResourceMetricSourceType,
-					Resource: &autoscalingv2.ResourceMetricSource{
-						Name: corev1.ResourceCPU,
-						Target: autoscalingv2.MetricTarget{
-							Type:               "Utilization",
-							AverageUtilization: &utilization,
-						},
-					},
-				},
-			},
-		}
-	}
-
-	return createHPA(componentMeta, scaleTargetRef, hpaSpec, minReplicas, maxReplicas)
-}
-
-// defaultHPAMetrics returns the default metric list: a single
-// Resource{cpu, 80%} entry. Used when the resolver / shim hands back an
-// HPAAutoscaler with no explicit Metrics.
-func defaultHPAMetrics() []autoscalingv2.MetricSpec {
-	utilization := constants.DefaultCPUUtilization
+	utilization := *cpuUtilizationPercent
 	return []autoscalingv2.MetricSpec{
 		{
 			Type: autoscalingv2.ResourceMetricSourceType,
 			Resource: &autoscalingv2.ResourceMetricSource{
 				Name: corev1.ResourceCPU,
 				Target: autoscalingv2.MetricTarget{
-					Type:               "Utilization",
+					Type:               autoscalingv2.UtilizationMetricType,
 					AverageUtilization: &utilization,
 				},
 			},
 		},
 	}
-}
-
-func calculateMinReplicas(componentExt *v1beta1.ComponentExtensionSpec) int32 {
-	if componentExt.MinReplicas == nil || *componentExt.MinReplicas < constants.DefaultMinReplicas {
-		return int32(constants.DefaultMinReplicas)
-	}
-	return int32(*componentExt.MinReplicas)
-}
-
-func calculateMaxReplicas(componentExt *v1beta1.ComponentExtensionSpec, minReplicas int32) int32 {
-	maxReplicas := int32(componentExt.MaxReplicas)
-	if maxReplicas < minReplicas {
-		maxReplicas = minReplicas
-	}
-	return maxReplicas
-}
-
-// utilizationFromAnnotation reads the legacy
-// ome.io/targetUtilizationPercentage annotation as an int32; returns
-// (utilization, true) when present and parseable, else (0, false).
-func utilizationFromAnnotation(metadata metav1.ObjectMeta) (int32, bool) {
-	value, ok := metadata.Annotations[constants.TargetUtilizationPercentage]
-	if !ok {
-		return 0, false
-	}
-	utilization, err := strconv.ParseInt(value, 10, 32)
-	if err != nil {
-		return 0, false
-	}
-	return int32(utilization), true
 }
 
 // specEqual compares the HPA specs, leaving the behavior block out when OME
@@ -192,6 +107,10 @@ func specEqual(desired, existing *autoscalingv2.HorizontalPodAutoscaler) bool {
 	if behaviorUnmanaged(desiredSpec.Behavior) {
 		desiredSpec.Behavior = nil
 		existingSpec.Behavior = nil
+	}
+	// Kubernetes fills an omitted metric on write. Ignore that metric on subsequent reads.
+	if len(desiredSpec.Metrics) == 0 {
+		existingSpec.Metrics = nil
 	}
 	return equality.Semantic.DeepEqual(desiredSpec, existingSpec)
 }

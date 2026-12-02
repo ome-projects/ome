@@ -11,6 +11,8 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
@@ -29,8 +31,8 @@ import (
 // sequential. First denial wins; later gates short-circuit. The caller
 // reads the allowed bit and may also surface gate + denyReason as a
 // RolloutHold; gate names Pairing, Ratio (the batch step reports under
-// it), Held (the batch step's wait on a named first side whose retry
-// record is Held), Budget (surge or unavailability), or Sequential
+// it), Held (a wait on a held first side or a retry that needs a new start
+// from a held peer), Budget (surge or unavailability), or Sequential
 // accordingly. A member of a prefill/decode canary unit stops after the
 // batch step: the canary executor stages its capacity and its own budget
 // paces its starts. A member of a recorded group the spec no longer
@@ -41,7 +43,8 @@ import (
 // counts its drains in batches of its maxUnavailable, a surging member its
 // surges in batches of its maxSurge, and none opens batch b+1 until every
 // one's batch b serves, which keeps the ratio at every step boundary without
-// the serving band. The budget gates still cap each wake-up. Under the
+// the serving band. A surge also checks the serving ratio against each peer
+// that stays on its version for this rollout. The budget gates cap each wake-up. Under the
 // operator's keepRatio setting a pairing member that patches single pods in
 // place steps too, and the two sides' batches are planned to the group's
 // tolerance; under firstSide the named side moves first inside each batch,
@@ -119,37 +122,124 @@ func EvaluateUpdateGateWithPods(
 	inFlightSurge, inFlightUnavail int32,
 	pods PodSource,
 ) (allowed bool, gate v1beta1.RolloutHoldGate, denyReason string) {
+	return EvaluateInstanceUpdateGate(ctx, reads, isvc, component, nil, fromRevision, targetRevision, recorder, defaults, strategy, inFlightSurge, inFlightUnavail, pods)
+}
+
+// EvaluateInstanceUpdateGate checks whether the instance may start its update.
+// A nil index asks about a fresh start.
+func EvaluateInstanceUpdateGate(
+	ctx context.Context,
+	reads client.Reader,
+	isvc *v1beta1.InferenceService,
+	component v1beta1.ComponentType,
+	index *int32,
+	fromRevision string,
+	targetRevision *appsv1.ControllerRevision,
+	recorder record.EventRecorder,
+	defaults GroupDefaults,
+	strategy workloadtypes.UpdateStrategyType,
+	inFlightSurge, inFlightUnavail int32,
+	pods PodSource,
+) (allowed bool, gate v1beta1.RolloutHoldGate, denyReason string) {
+	return evaluateUpdateGate(ctx, reads, isvc, component, fromRevision, targetRevision, recorder, defaults, strategy, inFlightSurge, inFlightUnavail, nil, PassObservation{Pods: pods}, index)
+}
+
+// EvaluateUpdateGateForPass checks the group's rules before another instance starts.
+// The budget counts each start through either its live row or the pass's counters.
+func EvaluateUpdateGateForPass(
+	ctx context.Context,
+	reads client.Reader,
+	isvc *v1beta1.InferenceService,
+	component v1beta1.ComponentType,
+	fromRevision string,
+	targetRevision *appsv1.ControllerRevision,
+	recorder record.EventRecorder,
+	defaults GroupDefaults,
+	strategy workloadtypes.UpdateStrategyType,
+	inFlight workloadtypes.InFlightStarts,
+	pods PodSource,
+) (allowed bool, gate v1beta1.RolloutHoldGate, denyReason string) {
+	return (PassObservation{Pods: pods}).CheckUpdateStart(ctx, reads, isvc, component, nil, fromRevision, targetRevision, recorder, defaults, strategy, inFlight)
+}
+
+// PassObservation supplies the pods and saved worker counts the replica read for this pass.
+type PassObservation struct {
+	Pods                 PodSource
+	WorkerSizeByRevision map[string]int32
+}
+
+// CheckUpdateStart applies the group's rules using the sizes of the versions its gangs run.
+// A nil index asks about a fresh start.
+func (observed PassObservation) CheckUpdateStart(
+	ctx context.Context,
+	reads client.Reader,
+	isvc *v1beta1.InferenceService,
+	component v1beta1.ComponentType,
+	index *int32,
+	fromRevision string,
+	targetRevision *appsv1.ControllerRevision,
+	recorder record.EventRecorder,
+	defaults GroupDefaults,
+	strategy workloadtypes.UpdateStrategyType,
+	inFlight workloadtypes.InFlightStarts,
+) (bool, v1beta1.RolloutHoldGate, string) {
+	return evaluateUpdateGate(ctx, reads, isvc, component, fromRevision, targetRevision, recorder, defaults, strategy, inFlight.Surge, inFlight.Unavailable, inFlight.Instances, observed, index)
+}
+
+// The budget checks use the started indices to avoid counting the same start twice.
+func evaluateUpdateGate(
+	ctx context.Context,
+	reads client.Reader,
+	isvc *v1beta1.InferenceService,
+	component v1beta1.ComponentType,
+	fromRevision string,
+	targetRevision *appsv1.ControllerRevision,
+	recorder record.EventRecorder,
+	defaults GroupDefaults,
+	strategy workloadtypes.UpdateStrategyType,
+	inFlightSurge, inFlightUnavail int32,
+	started []int32,
+	observed PassObservation,
+	index *int32,
+) (allowed bool, gate v1beta1.RolloutHoldGate, denyReason string) {
 	// The gate context is resolved once so the shared prelude (ResolveGroups +
 	// MembershipFor + nil-isvc / no-coord short-circuit) runs once instead of
 	// four times -- see the coordination.GateContext docs.
 	gateCtx := ResolveGateContextWithDefaults(ctx, reads, isvc, component, defaults)
 	gateCtx.TargetRevision = targetRevision
-	gateCtx.ComponentPods = pods
+	gateCtx.ComponentPods = observed.Pods
+	gateCtx.workerSizeByRevision = observed.WorkerSizeByRevision
+	gateCtx.InFlightInstances = started
+	gateCtx.candidateIndex = index
 
 	// The plan gate precedes every content gate: with no pinned run there is
 	// no validated plan to evaluate the other gates against.
 	if gateCtx.Hold {
 		return false, v1beta1.RolloutHoldGatePlan, gateCtx.HoldReason
 	}
+	if reason := rollbackCountHold(ctx, reads, isvc, component, targetRevision, nil); reason != "" {
+		return false, v1beta1.RolloutHoldGatePlan, reason
+	}
 
 	// Pairing runs first, for EVERY strategy: an in-place update keeps net
 	// capacity flat (which is why CheckRatio bypasses it below) but still
 	// moves the instance across pairing cohorts — the exact transition the
 	// pair floor exists to pace.
-	pairing := gateCtx.pairingVerdict(fromRevision, strategy, inFlightSurge, inFlightUnavail)
+	pairing := gateCtx.pairingStartAnswer(fromRevision, strategy, inFlightSurge, inFlightUnavail)
 	if !pairing.allowed {
 		return false, v1beta1.RolloutHoldGatePairing, pairing.reason
 	}
 
 	// The batch step reads every member's replica; a read it cannot make
 	// fails closed like the other gates, under the gate name its hold uses.
-	// A pairing peer the pairing gate holds still is not waited on.
 	batch, err := gateCtx.readBatchStep()
 	if err != nil {
 		return false, v1beta1.RolloutHoldGateRatio, err.Error()
 	}
+	// A peer that still serves on its old pod may need this start to pair
+	// with its replacement.
 	var waived v1beta1.ComponentType
-	if pairing.peerHeldStill {
+	if pairing.peerHeldStill && !batch.waitsForPeerRetry(pairingPeer(component)) {
 		waived = pairingPeer(component)
 	}
 
@@ -183,48 +273,15 @@ func EvaluateUpdateGateWithPods(
 	return gateCtx.checkBudgetAndSequential(strategy, inFlightSurge, inFlightUnavail)
 }
 
-// ratioHold is the batch step's or the ratio band's hold on a start, and
-// "" when neither holds it: the batched members' lockstep when the batch
-// step governs (the engine and decoder both step, so the serving band is
-// not consulted for them); the serving band, projected by the strategy's
-// sign, for a start that changes capacity; and the new-revision lockstep
-// alone for an in-place start, whose band waiver is recorded once the start
-// is admitted. waived is the pairing peer the pairing gate holds still for
-// this start, which neither the batch step nor the lockstep waits on: that
-// peer moves only once this Component has, so a wait on it would be a wait
-// on this Component's own move.
+// A start first checks its batch or its progress beside the other members.
+// The serving ratio also limits extra pods beside a peer that keeps its version.
 func (ctx GateContext) ratioHold(batch batchStep, waived v1beta1.ComponentType, strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32, recorder record.EventRecorder) (v1beta1.RolloutHoldGate, string) {
 	inPlace := strategy == workloadtypes.UpdateStrategyInPlaceIfPossible ||
 		strategy == workloadtypes.UpdateStrategyInPlaceOnly
-	switch {
-	case batch.governs:
-		if gate, reason := batch.hold(waived); gate != "" {
-			return gate, reason
-		}
-	case !inPlace:
-		// Strategy-aware ratio projection. SurgeThenDrain adds a Ready pod
-		// (+1) BEFORE draining the old, so the transient is a capacity GAIN,
-		// not a -1 loss. Projecting -1 for a surge roll mis-models it and
-		// deadlocks symmetric RatioBalanced groups (both members denied at
-		// the start, neither can go first). Drain-first strategies (recreate)
-		// keep the honest -1. Both signs apply the new-revision lockstep
-		// before the band.
-		projDelta := int32(-1)
-		if strategy == workloadtypes.UpdateStrategySurgeThenDrain || strategy == "" {
-			projDelta = 1
-		}
-		ok, reason, outsideTolerance := ctx.checkRatio(inFlightSurge, inFlightUnavail, projDelta, waived)
-		if !ok {
-			return v1beta1.RolloutHoldGateRatio, reason
-		}
-		// A step no single step could keep inside the tolerance is admitted
-		// rather than held for good; the service says so with the numbers.
-		if outsideTolerance && recorder != nil && ctx.ISVC != nil {
-			recorder.Eventf(ctx.ISVC, corev1.EventTypeWarning, EventReasonRatioStepOutsideTolerance,
-				"%s: %s. The serving ratio is outside the tolerance while this step runs; the band admits one such step at a time rather than hold the roll for good. Widen the tolerance or resize the group to a shape one step keeps inside it.",
-				EventReasonRatioStepOutsideTolerance, reason)
-		}
-	default:
+	if batch.governs {
+		return ctx.governedHold(batch, waived, strategy, inFlightSurge, inFlightUnavail)
+	}
+	if inPlace {
 		if ok, reason := ctx.checkRatioLockstep(waived); !ok {
 			return v1beta1.RolloutHoldGateRatio, reason
 		}
@@ -234,6 +291,100 @@ func (ctx GateContext) ratioHold(batch batchStep, waived v1beta1.ComponentType, 
 				"RatioGateBypassed: Component=%s, Strategy=%s. The RatioBalanced serving-capacity band is waived for an in-place start because the drain is paired 1:1 with a same-pod return; the new-revision lockstep still applies, and per-Component pacing (CoordinationPacing.PerComponent) still governs concurrent disruption.",
 				ctx.Component, strategy)
 		}
+		return "", ""
+	}
+	return ctx.servingBandHold(strategy, inFlightSurge, inFlightUnavail, waived, recorder)
+}
+
+// The batch decides which versions can move. A peer that keeps its version
+// still limits how many extra pods can serve beside it.
+func (ctx GateContext) governedHold(batch batchStep, waived v1beta1.ComponentType, strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (v1beta1.RolloutHoldGate, string) {
+	if gate, reason := batch.hold(waived); gate != "" {
+		return gate, reason
+	}
+	if strategy != workloadtypes.UpdateStrategySurgeThenDrain && strategy != "" {
+		return "", ""
+	}
+	if ctx.Group.Pacing.Type != v1beta1.CoordinationPacingRatioBalanced || ctx.Group.Pacing.RatioTolerancePercent == nil {
+		return "", ""
+	}
+	var peers []v1beta1.ComponentType
+	for _, peer := range ctx.Group.Components {
+		if peer != ctx.Component && ctx.keepsVersion(peer, batch.replicas[peer]) {
+			peers = append(peers, peer)
+		}
+	}
+	if len(peers) == 0 {
+		return "", ""
+	}
+	state, decided, allowed, reason := ctx.ratioState(inFlightSurge, inFlightUnavail, batch.replicas)
+	if decided && !allowed {
+		return v1beta1.RolloutHoldGateRatio, reason
+	}
+	if decided {
+		return "", ""
+	}
+	for _, peer := range peers {
+		// The batch already checked progress. This peer supplies only its serving count.
+		pair := state
+		pair.Original = map[v1beta1.ComponentType]int32{ctx.Component: state.Original[ctx.Component], peer: state.Original[peer]}
+		pair.HeldStillPeer = peer
+		if d := EvaluateSurge(ctx.Group.Pacing, pair, ctx.Component, 1); d.AllowedSurgeDelta == 0 {
+			return v1beta1.RolloutHoldGateRatio, d.Reason
+		}
+	}
+	return "", ""
+}
+
+// A return to a stable version can still have updates to finish.
+func (ctx GateContext) keepsVersion(comp v1beta1.ComponentType, ir *v1beta1.InferenceReplica) bool {
+	if ir == nil || !StatusObservedTemplates(ir) {
+		return false
+	}
+	target := rollTarget(ir)
+	recorded := ctx.recordedTarget(comp, query.RevisionHashFromControllerRevisionName(target))
+	if recorded == nil || recorded.Revision != recorded.StableRevision {
+		return false
+	}
+	member := readBatchMember(ir, comp, target, ctx.Group.Pacing, stepKindOf(ir), nil)
+	// A new instance can add capacity at the same version before it reports a running pod.
+	moving := member.otherVersion && member.promoted < member.movable()
+	if moving || member.open != 0 || member.openElsewhere != 0 || member.failedStart {
+		return false
+	}
+	if recorded.StartsBeforeRun != nil && member.promoted <= *recorded.StartsBeforeRun {
+		return true
+	}
+	// A peer that finished returning to this version still belongs to the batch.
+	// Growing on the same version can also raise the count, so check its previous target.
+	for _, prior := range ctx.replacedRunTargets() {
+		if prior.Component == comp && prior.Revision != "" && prior.Revision != recorded.Revision {
+			return false
+		}
+	}
+	return true
+}
+
+// servingBandHold is the serving band's hold on a start that changes
+// capacity, projected by the strategy's sign: SurgeThenDrain adds a Ready
+// pod (+1) before draining the old, so the transient is a capacity gain,
+// not a -1 loss, while drain-first strategies keep the honest -1. Both
+// signs apply the new-revision lockstep before the band.
+func (ctx GateContext) servingBandHold(strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32, waived v1beta1.ComponentType, recorder record.EventRecorder) (v1beta1.RolloutHoldGate, string) {
+	projDelta := int32(-1)
+	if strategy == workloadtypes.UpdateStrategySurgeThenDrain || strategy == "" {
+		projDelta = 1
+	}
+	ok, reason, outsideTolerance := ctx.checkRatio(inFlightSurge, inFlightUnavail, projDelta, waived)
+	if !ok {
+		return v1beta1.RolloutHoldGateRatio, reason
+	}
+	// A step no single step could keep inside the tolerance is admitted
+	// rather than held for good; the service says so with the numbers.
+	if outsideTolerance && recorder != nil && ctx.ISVC != nil {
+		recorder.Eventf(ctx.ISVC, corev1.EventTypeWarning, EventReasonRatioStepOutsideTolerance,
+			"%s: %s. The serving ratio is outside the tolerance while this step runs; the band admits one such step at a time rather than hold the roll for good. Widen the tolerance or resize the group to a shape one step keeps inside it.",
+			EventReasonRatioStepOutsideTolerance, reason)
 	}
 	return "", ""
 }
@@ -291,6 +442,68 @@ func EvaluateReplicaPlanGate(isvc *v1beta1.InferenceService, ir *v1beta1.Inferen
 			isvc.Generation, ir.Annotations[constants.InferenceReplicaParentGenerationAnnotationKey])
 	}
 	return true, "", ""
+}
+
+// EvaluateReplicaPlanGateForTarget checks the plan for every fresh start, including
+// a replacement for a pod that already serves nothing.
+func EvaluateReplicaPlanGateForTarget(ctx context.Context, isvc *v1beta1.InferenceService, ir *v1beta1.InferenceReplica, target *appsv1.ControllerRevision) (bool, v1beta1.RolloutHoldGate, string) {
+	if allowed, gate, reason := EvaluateReplicaPlanGate(isvc, ir); !allowed || ir == nil {
+		return allowed, gate, reason
+	}
+	// The plan gate reads the run record alone, with no replica: it is asked
+	// first for every start, and a return admitted in the lag window would
+	// start before the service records its starting counts.
+	if reason := rollbackCountHold(ctx, nil, isvc, ir.Spec.Component, target, nil); reason != "" {
+		return false, v1beta1.RolloutHoldGatePlan, reason
+	}
+	return true, "", ""
+}
+
+// A completed return clears its operation. The service must count both sides before
+// the first return in a paired rolling or blue-green group. The hold lets starts
+// through while the replica lags its generation; it reads the replica only on a rollback shape.
+func rollbackCountHold(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, component v1beta1.ComponentType, target *appsv1.ControllerRevision, ir *v1beta1.InferenceReplica) string {
+	if target == nil || !v1beta1.RolloutRunActive(isvc) {
+		return ""
+	}
+	hash := query.RevisionHashFromControllerRevisionName(target.Name)
+	for _, old := range isvc.Status.Rollout.ActiveRun.TargetRevisions {
+		if old.Component != component || hash == "" || old.StableRevision != hash || old.Revision == "" || old.Revision == hash {
+			continue
+		}
+		group := ResolveGateContext(ctx, nil, isvc, component)
+		if group.Scope != CoordinationGroup || group.BatchGroupMembers() == nil {
+			break
+		}
+		// The run controller skips a retarget while a replica's status lags its
+		// generation, so the hold lets those starts through. Without the replica
+		// the run record decides alone; the later gates fail closed on the error.
+		if ir == nil && reads != nil {
+			if read, rerr := irprojector.ComponentIRFor(ctx, reads, isvc, component); rerr == nil {
+				ir = read
+			}
+		}
+		if ir != nil && ir.Status.ObservedGeneration != ir.Generation {
+			return ""
+		}
+		return "waiting for the service to record how many instances already run the rollback version"
+	}
+	return ""
+}
+
+// EvaluatePauseGate admits a paused member's next start if it belongs to a batch
+// the group has already begun. The plan, budgets and update gate still apply.
+func EvaluatePauseGate(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, component v1beta1.ComponentType, targetRevision *appsv1.ControllerRevision, defaults GroupDefaults) (finishesOpenBatch bool) {
+	gateCtx := ResolveGateContextWithDefaults(ctx, reads, isvc, component, defaults)
+	gateCtx.TargetRevision = targetRevision
+	if gateCtx.Hold || gateCtx.ShortCircuit {
+		return false
+	}
+	batch, err := gateCtx.readBatchStep()
+	if err != nil || !batch.governs {
+		return false
+	}
+	return batch.finishesOpenBatch()
 }
 
 // GateWaitsOnPeerCounters reports whether a hold on gate is released by a

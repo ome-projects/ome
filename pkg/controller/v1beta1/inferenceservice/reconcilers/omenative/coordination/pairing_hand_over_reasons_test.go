@@ -26,6 +26,7 @@ import (
 // start. TestCheckPairing_ReadsAPeerHeldStillWhoseOnlyStartItHolds is the
 // same reading for a peer that has not started.
 func TestCheckPairing_ReadsAPeerHeldStillWhateverKeepsItsHandOver(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge, recreate := v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyRecreatePod
 	withHandOver := func(comp v1beta1.ComponentType, ir *v1beta1.InferenceReplica, index int32) *v1beta1.InferenceReplica {
@@ -124,6 +125,7 @@ func TestCheckPairing_ReadsAPeerHeldStillWhateverKeepsItsHandOver(t *testing.T) 
 // on its batch. With 2 prefill beside 1 decode, both surging, the decode's
 // start is held and the prefill's start reads the decode as unable to move on its own.
 func TestCheckPairing_ReadsAPeerHeldStillWhoseOnlyStartItHolds(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	isvc := pairingISVC("pair-v2")
@@ -215,6 +217,7 @@ func gangPodNames(comp v1beta1.ComponentType, index int, pods int32) []string {
 // twice, with the other side surging and with its old gang the only
 // partner), and one with single-pod prefill beside decode gangs.
 func TestCheckPairing_ReadsAGangPeerHeldStillWhateverKeepsItsHandOver(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge, recreate := v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyRecreatePod
 	cases := []struct {

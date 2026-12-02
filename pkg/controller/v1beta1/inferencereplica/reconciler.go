@@ -54,6 +54,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/obsmetrics"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/sliceadmission"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/audit"
@@ -62,6 +63,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	workloadservice "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/service"
+	workloadstatus "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
 	"sigs.k8s.io/ome/pkg/utils"
@@ -78,7 +80,9 @@ import (
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=controllerrevisions,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=workloads,verbs=get;delete
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=workloads,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=workloads/status,verbs=get;patch
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=localqueues;clusterqueues;admissionchecks,verbs=get;list;watch
 // +kubebuilder:rbac:groups=accelerator.gke.io,resources=slices,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=ome.io,resources=basemodels;clusterbasemodels;servingruntimes;clusterservingruntimes;finetunedweights,verbs=get;list;watch
@@ -206,6 +210,11 @@ type Reconciler struct {
 	// TPUSliceProvisioning is set and the Slice CRD is installed; nil
 	// provisions no TPU slices.
 	sliceReader client.Reader
+	// sliceChecks finds the Kueue admission checks the controller answers
+	// for TPU slices. SetupWithManager sets it when slices are provisioned,
+	// an admission check is configured and the Workload CRD is installed;
+	// nil answers none.
+	sliceChecks *sliceadmission.Checks
 
 	// Clock supplies wall-clock time to the workload lifecycle layer.
 	// SetupWithManager defaults it to the real clock; tests may inject a fake.
@@ -435,6 +444,9 @@ type replicaPass struct {
 	// its first reader built. Nil until the engine's deps are built; the
 	// publication of a pass that ends before them lists on its own.
 	cachedPods *workloadtypes.CachedPodList
+
+	// All instances selected for cleanup share one live replica read per pass.
+	cleanupRows *workloadtypes.WorkloadObservedState
 }
 
 // passStep is one step of a pass. It reports whether the pass goes on; a
@@ -468,7 +480,7 @@ func (p *replicaPass) run(ctx context.Context) (result ctrl.Result, err error) {
 		p.ensureSpecRevision,
 		p.resolveRollbackTarget,
 		p.wireCoordinationGates,
-		p.readRevisionWidths,
+		p.readRevisionContracts,
 		p.buildPlan,
 		p.clearIdleScaleDownGauges,
 		p.openNodeReading,
@@ -600,6 +612,7 @@ func (p *replicaPass) renderPodTemplates(ctx context.Context) (bool, error) {
 // hold from one that never ran, which the status writer reads differently.
 func (p *replicaPass) buildEngineInput(ctx context.Context) (bool, error) {
 	p.input = p.reconciler.buildReconcileInput(ctx, p.ir, p.runners, p.parent, p.retryPolicy, p.forceDeletePolicy, p.settings, p.autoMigrateBudget, p.coordDefaults)
+	p.input.ConfirmCleanupInstance = p.confirmCleanupInstance
 	p.input.ScaleUpPodBatchSize = p.reconciler.ScaleUpPodBatchSize
 	p.input.ScaleDownPodBatchSize = p.reconciler.ScaleDownPodBatchSize
 	p.input.ScaleDownRequeueInterval = p.reconciler.ScaleDownRequeueInterval
@@ -609,6 +622,27 @@ func (p *replicaPass) buildEngineInput(ctx context.Context) (bool, error) {
 		p.hold = hold
 	}
 	return true, nil
+}
+
+// confirmCleanupInstance compares the planned instance with the replica at
+// this pass's first cleanup read. A later pass reads the replica again.
+func (p *replicaPass) confirmCleanupInstance(ctx context.Context, planned *workloadtypes.InstanceStatus) (bool, error) {
+	if p.cleanupRows == nil {
+		live := &v1beta1.InferenceReplica{}
+		_, err := irstatus.GetDecoded(ctx, p.reconciler.liveReader(), client.ObjectKeyFromObject(p.ir), live)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return false, fmt.Errorf("read replica before pod cleanup: %w", err)
+		}
+		p.cleanupRows = &workloadtypes.WorkloadObservedState{}
+		if err == nil && live.UID == p.ir.UID && live.Generation == p.ir.Generation &&
+			live.DeletionTimestamp == nil && live.Status.UpdateRevision == p.ir.Status.UpdateRevision {
+			rows := observedFromIR(live)
+			rows.IndexRows()
+			p.cleanupRows = &rows
+		}
+	}
+	row := p.cleanupRows.Instance(planned.Index)
+	return row != nil && workloadstatus.Capture(planned).Matches(*row), nil
 }
 
 // readNodeExclusions removes the relocation records of Instances observed
@@ -746,21 +780,26 @@ func (p *replicaPass) wireCoordinationGates(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// readRevisionWidths reads the worker width recorded by every revision the
-// rows reference and by the roll target. Each Instance renders the width its
-// own revision recorded, so the plan needs them all.
-func (p *replicaPass) readRevisionWidths(ctx context.Context) (bool, error) {
+// readRevisionContracts reads the worker width and the topology key recorded
+// by every revision the rows reference and by the revision the status
+// reports as current; the roll target renders the desired ones. Each
+// Instance renders the contract its own revision recorded, and a new
+// Instance the contract of the revision it is built on, so the plan needs
+// them all.
+func (p *replicaPass) readRevisionContracts(ctx context.Context) (bool, error) {
 	rollTargetName := ""
 	if p.rollTarget != nil {
 		rollTargetName = p.rollTarget.Name
 	}
-	widths, err := revision.WorkerSizesByRevision(ctx, p.reconciler.Client, p.ir.Namespace,
-		revision.ReferencedRevisionNames(p.input.ObservedState.InstanceStatuses, rollTargetName))
+	observed := &p.input.ObservedState
+	names := revision.ReferencedRevisionNames(observed.InstanceStatuses, observed.CurrentRevision, rollTargetName)
+	widths, topologyKeys, err := revision.InstanceLayoutsByRevision(ctx, p.reconciler.Client, p.ir.Namespace, names)
 	if err != nil {
-		return false, fmt.Errorf("InferenceReplica reconciler: read revision widths (ir=%s/%s): %w",
+		return false, fmt.Errorf("InferenceReplica reconciler: read worker counts and topology keys (ir=%s/%s): %w",
 			p.ir.Namespace, p.ir.Name, err)
 	}
 	p.input.ObservedState.WorkerSizeByRevision = widths
+	p.input.ObservedState.TopologyKeyByRevision = topologyKeys
 	return true, nil
 }
 
@@ -850,6 +889,9 @@ func (p *replicaPass) snapshotLivePodsForScaleDown(ctx context.Context) (bool, e
 		OwnerUID:   p.ir.UID,
 		Pods:       owned,
 		ByInstance: query.BucketPodsByInstanceIdx(owned),
+	}
+	if err := workload.RankScaleDownInstances(ctx, workloadtypes.Deps{NodePresence: p.nodes}, p.input, &p.plan); err != nil {
+		return false, fmt.Errorf("observe the pods serving during scale-down: %w", err)
 	}
 	return true, nil
 }
@@ -1009,21 +1051,35 @@ func (p *replicaPass) runEngine(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// tendSlices recovers the TPU slices of Instances whose slice was lost and
-// sweeps the slices no Instance needs, after an engine pass that returned no
-// error. A slice failure replaces the engine's result with its own error.
+// tendSlices answers the TPU slice admission checks of the pass's gated
+// pods, then, after an engine pass that returned no error, recovers the TPU
+// slices of Instances whose slice was lost and sweeps the slices no
+// Instance needs. The answers do not wait for the engine: a pod that needs
+// only its check answered must not wait on another Instance's failure. A
+// slice failure replaces a clean engine pass's result with its own error;
+// the answers' failure comes last, so recovery and the sweep still run.
 func (p *replicaPass) tendSlices(ctx context.Context) (bool, error) {
-	if p.err != nil {
-		return true, nil
+	engineFailed := p.err != nil
+	answers, answerErr := p.answerSliceChecks(ctx)
+	if !engineFailed {
+		if err := p.reconciler.recoverLostSlices(ctx, p.deps.Client, p.ir, p.input, p.slices); err != nil {
+			p.result = ctrl.Result{}
+			p.err = fmt.Errorf("InferenceReplica reconciler: recover lost TPU slices (component=%s): %w", p.ir.Spec.Component, err)
+		} else if err := p.slices.sweep(ctx, p.input, p.plan); err != nil {
+			p.result = ctrl.Result{}
+			p.err = fmt.Errorf("InferenceReplica reconciler: sweep TPU slices (component=%s): %w", p.ir.Spec.Component, err)
+		}
 	}
-	if err := p.reconciler.recoverLostSlices(ctx, p.deps.Client, p.ir, p.input, p.slices); err != nil {
+	switch {
+	case answerErr != nil && p.err == nil:
 		p.result = ctrl.Result{}
-		p.err = fmt.Errorf("InferenceReplica reconciler: recover lost TPU slices (component=%s): %w", p.ir.Spec.Component, err)
-		return true, nil
-	}
-	if err := p.slices.sweep(ctx, p.input, p.plan); err != nil {
-		p.result = ctrl.Result{}
-		p.err = fmt.Errorf("InferenceReplica reconciler: sweep TPU slices (component=%s): %w", p.ir.Spec.Component, err)
+		p.err = fmt.Errorf("InferenceReplica reconciler: answer TPU slice admission checks (component=%s): %w", p.ir.Spec.Component, answerErr)
+	case answerErr != nil:
+		p.log.V(1).Error(answerErr, "Answering TPU slice admission checks also failed; primary error preserved")
+	case answers.requeue && p.err == nil && p.result.IsZero():
+		p.result = ctrl.Result{Requeue: true}
+	case answers.deadline > 0 && p.err == nil:
+		p.result = workloadtypes.EarliestWake(p.result, answers.deadline)
 	}
 	return true, nil
 }
@@ -1241,13 +1297,15 @@ func (p *replicaPass) observePodGroupInventory(ctx context.Context) (*workloadga
 	return workloadgang.ObserveCachedPodGroups(ctx, p.deps.Client, p.input.OwnerObject)
 }
 
+// podsControlledBy keeps the pods the owner controls. The owner check reads
+// the pod's own reference: the copying check would copy it once per pod.
 func podsControlledBy(pods []*corev1.Pod, ownerUID types.UID) []*corev1.Pod {
 	owned := make([]*corev1.Pod, 0, len(pods))
 	for _, pod := range pods {
 		if pod == nil {
 			continue
 		}
-		controller := metav1.GetControllerOf(pod)
+		controller := metav1.GetControllerOfNoCopy(pod)
 		if controller != nil && controller.UID == ownerUID {
 			owned = append(owned, pod)
 		}
@@ -1532,13 +1590,9 @@ func (r *Reconciler) resolveLifecycleSettings(log logr.Logger) lifecycleSettings
 // raises it.
 const instanceReadyTimeoutUnsetMessage = "no instanceReadyTimeout is set on the Component or in lifecycle.instanceReadyTimeout; operations open with no readiness deadline"
 
-// reportInstanceReadyTimeout surfaces the Component's effective readiness
-// backstop as a condition: True (degraded) when neither the per-resource
-// lifecycle value nor the operator's supplies one, False once either does.
-// An unset window is legal — an Instance that never becomes Ready then waits
-// for an operator instead of being failed — so it is reported, never an
-// error. The Warning is edge-triggered off the standing condition, so it
-// fires once per episode rather than every pass.
+// reportInstanceReadyTimeout records the readiness deadline and warns once when neither
+// the component nor the operator supplies one. The condition tracks the deadline alone,
+// so scaling the replica leaves the condition and its transition time intact.
 func (r *Reconciler) reportInstanceReadyTimeout(ctx context.Context, log logr.Logger,
 	ir *v1beta1.InferenceReplica, input workloadtypes.ReconcileInput, timeout time.Duration) {
 	cond := metav1.Condition{
@@ -1547,7 +1601,6 @@ func (r *Reconciler) reportInstanceReadyTimeout(ctx context.Context, log logr.Lo
 		Reason:             string(workloadtypes.ReasonInstanceReadyTimeoutConfigured),
 		Message:            fmt.Sprintf("Instance readiness deadline is %s", timeout),
 		LastTransitionTime: metav1.NewTime(r.now()),
-		ObservedGeneration: ir.Generation,
 	}
 	if timeout <= 0 {
 		cond.Status = metav1.ConditionTrue

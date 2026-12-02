@@ -64,6 +64,7 @@ func requireHeld(t *testing.T, allowed bool, gate v1beta1.RolloutHoldGate, reaso
 // no serving engine, so retiring a v1 decoder would trade serving capacity
 // for none. The drain is held until a v2 engine serves.
 func TestEvaluatePairingDrain_6P2D_DecoderReadyFirst_HoldsTheOldDecoder(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	objs := surgingPair(isvc)
 	objs = append(objs, fleetPods(v1beta1.EngineComponent, 0, 6, 0, "v1", true)...)
@@ -77,6 +78,7 @@ func TestEvaluatePairingDrain_6P2D_DecoderReadyFirst_HoldsTheOldDecoder(t *testi
 
 // The mirror: three new engines Ready first, the new decoder still loading.
 func TestEvaluatePairingDrain_6P2D_EnginesReadyFirst_HoldsTheOldEngines(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	objs := surgingPair(isvc)
 	objs = append(objs, fleetPods(v1beta1.EngineComponent, 0, 6, 0, "v1", true)...)
@@ -92,6 +94,7 @@ func TestEvaluatePairingDrain_6P2D_EnginesReadyFirst_HoldsTheOldEngines(t *testi
 // replacement Ready, still with no v2 engine serving. The third old decoder
 // stays too; the floor does not thin out to one old pair.
 func TestEvaluatePairingDrain_6P4D_HoldsEveryOldDecoderUntilAnEngineServes(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	objs := surgingPair(isvc)
 	objs = append(objs, fleetPods(v1beta1.EngineComponent, 0, 6, 0, "v1", true)...)
@@ -107,6 +110,7 @@ func TestEvaluatePairingDrain_6P4D_HoldsEveryOldDecoderUntilAnEngineServes(t *te
 // Once one v2 engine serves, the v2 decoders are real capacity and the old
 // decoder's drain proceeds; the old engines' drains proceed as well.
 func TestEvaluatePairingDrain_6P2D_FirstPeerServing_ReleasesTheDrains(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	objs := surgingPair(isvc)
 	objs = append(objs, fleetPods(v1beta1.EngineComponent, 0, 6, 0, "v1", true)...)
@@ -127,6 +131,7 @@ func TestEvaluatePairingDrain_6P2D_FirstPeerServing_ReleasesTheDrains(t *testing
 // by another v2 decoder while no v2 engine serves trades nothing away, and
 // the old pair stays intact behind it.
 func TestEvaluatePairingDrain_UnpairableSourceIsNotHeld(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	objs := surgingPair(isvc)
 	objs = append(objs, fleetPods(v1beta1.EngineComponent, 0, 6, 0, "v1", true)...)
@@ -143,6 +148,7 @@ func TestEvaluatePairingDrain_UnpairableSourceIsNotHeld(t *testing.T) {
 // anything, so a v2 decoder replacement is capacity from the moment it
 // serves and the old decoder's drain proceeds.
 func TestEvaluatePairingDrain_EmptyProtocolPeerPairsWithTheReplacement(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	objs := surgingPair(isvc)
 	objs = append(objs, fleetPods(v1beta1.EngineComponent, 0, 2, 0, "", true)...)
@@ -185,6 +191,7 @@ func withRows(ir *v1beta1.InferenceReplica, rows ...v1beta1.OMENativeInstanceSta
 // gate admits them beside the kept pod), and the first decoder pod that
 // serves v2 releases it.
 func TestEvaluatePairingDrain_SurgingSideWaitsForADrainFirstPeerPodOfTheNewCohort(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	const v1Rev, v2Rev = "llama-decoder-v1", "llama-decoder-v2"
 	settled := []v1beta1.OMENativeInstanceStatus{
@@ -244,6 +251,7 @@ func TestEvaluatePairingDrain_SurgingSideWaitsForADrainFirstPeerPodOfTheNewCohor
 // whether the first engine's relabel is in flight, has not started, or
 // moves toward another cohort, and leaves once an engine serves v2.
 func TestEvaluatePairingDrain_SurgingSideWaitsForAnInPlacePeerPodOfTheNewCohort(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	const v1Rev, v2Rev = "llama-engine-v1", "llama-engine-v2"
 	fleet := func(first v1beta1.OMENativeInstanceStatus, enginePods ...client.Object) []client.Object {
@@ -284,6 +292,7 @@ func TestEvaluatePairingDrain_SurgingSideWaitsForAnInPlacePeerPodOfTheNewCohort(
 // fails closed with a retryable Pairing hold rather than guess which cohort
 // the old pods are traded for.
 func TestEvaluatePairingDrain_FailsClosedWhenThePinnedRevisionCannotBeRead(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	objs := []client.Object{
 		withRows(sizedReplica(isvc, v1beta1.EngineComponent, v1beta1.UpdateStrategySurgeThenDrain, 2, 0),
@@ -306,6 +315,7 @@ func TestEvaluatePairingDrain_FailsClosedWhenThePinnedRevisionCannotBeRead(t *te
 // waited on; a peer whose replica does not exist is read from its pods alone
 // and waited on all the same.
 func TestEvaluatePairingDrain_PeerStrategyDefaultsAndUnknownReplica(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	pods := []client.Object{}
 	pods = append(pods, fleetPods(v1beta1.EngineComponent, 0, 2, 0, "v1", true)...)
@@ -321,6 +331,7 @@ func TestEvaluatePairingDrain_PeerStrategyDefaultsAndUnknownReplica(t *testing.T
 }
 
 func TestEvaluatePairingDrain_FailsClosedWhenThePeerReplicaCannotBeRead(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	var objs []client.Object
 	objs = append(objs, fleetPods(v1beta1.EngineComponent, 0, 2, 0, "v1", true)...)
@@ -365,6 +376,7 @@ func requireFloorHeld(t *testing.T, allowed bool, gate v1beta1.RolloutHoldGate, 
 // a floor of 6. The drain waits until each of those engines has a v2
 // replacement in rotation; a budget of one lets one of them wait.
 func TestEvaluatePairingDrain_6P2D_LastOldDecoderWaitsUntilEveryOldEngineHasAPartner(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	fleet := func(engineBudget int) []client.Object {
 		objs := []client.Object{
@@ -421,6 +433,7 @@ func TestEvaluatePairingDrain_6P2D_LastOldDecoderWaitsUntilEveryOldEngineHasAPar
 // decoder pod of v2, under an engine budget of one as well; once the
 // recreated decoder serves, it goes.
 func TestEvaluatePairingDrain_SurgingEngineWaitsForTheDecoderAlreadyRecreating(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v2")
 	fleet := func(engineBudget int, decoderReady bool) []client.Object {
 		objs := []client.Object{
@@ -477,6 +490,7 @@ func TestEvaluatePairingDrain_SurgingEngineWaitsForTheDecoderAlreadyRecreating(t
 // partner, 3 of 6 under a floor of 6, so the drain is held on the pairing
 // gate until those engines have v1 replacements in rotation.
 func TestEvaluatePairingDrain_ThenBack_HoldsTheOldProtocolUntilTheOtherSideHasMovedBack(t *testing.T) {
+	t.Parallel()
 	isvc := pairingISVC("v1")
 	stable := pairingCR(isvc.Namespace, isvc.Name, v1beta1.DecoderComponent, "stable", "v1")
 	objs := []client.Object{

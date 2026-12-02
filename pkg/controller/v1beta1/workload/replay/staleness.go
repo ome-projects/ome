@@ -7,7 +7,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
@@ -54,67 +53,38 @@ func (d *driver) snapshotCluster(ctx context.Context) (client.Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), nil
+	return d.reads.ClientForScriptedPass(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()), nil
 }
 
-// listItems detaches a list's items as independent objects.
+// listItems chooses the deep copy method for each list a replay snapshot supports.
 func listItems(list client.ObjectList) ([]client.Object, error) {
-	var out []client.Object
-	add := func(obj runtime.Object) error {
-		copied, ok := obj.DeepCopyObject().(client.Object)
-		if !ok {
-			return fmt.Errorf("replay: snapshot: %T is not an object", obj)
-		}
-		out = append(out, copied)
-		return nil
-	}
-	switch l := list.(type) {
+	switch list := list.(type) {
 	case *corev1.PodList:
-		for i := range l.Items {
-			if err := add(&l.Items[i]); err != nil {
-				return nil, err
-			}
-		}
+		return copyListItems(list.Items, (*corev1.Pod).DeepCopy), nil
 	case *discoveryv1.EndpointSliceList:
-		for i := range l.Items {
-			if err := add(&l.Items[i]); err != nil {
-				return nil, err
-			}
-		}
+		return copyListItems(list.Items, (*discoveryv1.EndpointSlice).DeepCopy), nil
 	case *corev1.ServiceList:
-		for i := range l.Items {
-			if err := add(&l.Items[i]); err != nil {
-				return nil, err
-			}
-		}
+		return copyListItems(list.Items, (*corev1.Service).DeepCopy), nil
 	case *corev1.ConfigMapList:
-		for i := range l.Items {
-			if err := add(&l.Items[i]); err != nil {
-				return nil, err
-			}
-		}
+		return copyListItems(list.Items, (*corev1.ConfigMap).DeepCopy), nil
 	case *corev1.NodeList:
-		for i := range l.Items {
-			if err := add(&l.Items[i]); err != nil {
-				return nil, err
-			}
-		}
+		return copyListItems(list.Items, (*corev1.Node).DeepCopy), nil
 	case *appsv1.ControllerRevisionList:
-		for i := range l.Items {
-			if err := add(&l.Items[i]); err != nil {
-				return nil, err
-			}
-		}
+		return copyListItems(list.Items, (*appsv1.ControllerRevision).DeepCopy), nil
 	case *schedulingv1alpha1.PodGroupList:
-		for i := range l.Items {
-			if err := add(&l.Items[i]); err != nil {
-				return nil, err
-			}
-		}
+		return copyListItems(list.Items, (*schedulingv1alpha1.PodGroup).DeepCopy), nil
 	default:
 		return nil, fmt.Errorf("replay: snapshot: unhandled list %T", list)
 	}
-	return out, nil
+}
+
+// copyListItems returns independent copies in list order. An empty list yields a nil slice.
+func copyListItems[Item any, Object client.Object](items []Item, deepCopy func(*Item) Object) []client.Object {
+	var copies []client.Object
+	for index := range items {
+		copies = append(copies, deepCopy(&items[index]))
+	}
+	return copies
 }
 
 // cachedClient is the client the engine reads its cache through this

@@ -299,7 +299,7 @@ func TestUpdateModelMountsSkipShardedModel(t *testing.T) {
 	container := &v1.Container{}
 	podSpec := &v1.PodSpec{}
 
-	render.UpdateVolumeMounts(&b.Piece, isvc, container, objectMeta)
+	g.Expect(render.UpdateVolumeMounts(&b.Piece, isvc, container, objectMeta)).To(gomega.Succeed())
 	render.UpdatePodSpecVolumes(&b.Piece, isvc, podSpec, objectMeta)
 
 	g.Expect(container.VolumeMounts).To(gomega.BeEmpty())

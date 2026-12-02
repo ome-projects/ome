@@ -391,6 +391,62 @@ func TestStampRestarting_ContinuesASpentRepairsRetryCount(t *testing.T) {
 	}
 }
 
+// A repair can share its version's hold time. Its readiness window starts when the repair opens.
+func TestStartRepairForRevision_OnlyTheMatchingHoldSetsTheStart(t *testing.T) {
+	held := metav1.NewTime(time.Unix(0, 0).UTC())
+	opened := held.Add(10 * time.Second)
+	window := 5 * time.Second
+	for _, tc := range []struct {
+		name         string
+		heldRevision string
+		wantStart    time.Time
+	}{
+		{"running version stopped", "rev-a", held.Time},
+		{"target version stopped", "rev-b", opened},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRowWriter(types.InstanceStatus{Index: 0, Incarnation: 1, Phase: types.InstancePhaseReady,
+				RunningRevision: "rev-a", TargetRevision: "rev-b"})
+			input := w.input(opened)
+			input.NewRetryHolds = map[string]metav1.Time{tc.heldRevision: held}
+			if _, err := StartRepairForRevision(t.Context(), input, 0, "pod failed", window, nil, ""); err != nil {
+				t.Fatal(err)
+			}
+			op := w.rows[0].Operation
+			if op == nil {
+				t.Fatal("expected an open repair")
+			}
+			if !op.StartedAt.Time.Equal(tc.wantStart) {
+				t.Errorf("repair start = %v, want %v", op.StartedAt.Time, tc.wantStart)
+			}
+			if !op.LastProgressAt.Time.Equal(opened) || !op.Deadline.Time.Equal(opened.Add(window)) {
+				t.Errorf("last progress = %v, deadline = %v, want %v and %v", op.LastProgressAt.Time, op.Deadline.Time, opened, opened.Add(window))
+			}
+		})
+	}
+}
+
+func TestStartRepairFromPods_SavesTheVersionWhenTheRepairOpens(t *testing.T) {
+	held := metav1.NewTime(time.Unix(0, 0).UTC())
+	opened := held.Add(time.Second)
+	w := newRowWriter(types.InstanceStatus{Index: 0, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "rev-a"})
+	input := w.input(opened)
+	input.NewRetryHolds = map[string]metav1.Time{"rev-b": held}
+	lost := func(nextSet int64) string {
+		if nextSet != 2 {
+			t.Fatalf("looking up pods for set %d, want the repair opening set 2", nextSet)
+		}
+		return "rev-b"
+	}
+	if _, err := StartRepairFromPods(t.Context(), input, 0, "pod failed", time.Minute, nil, "", lost); err != nil {
+		t.Fatal(err)
+	}
+	row := w.rows[0]
+	if w.writes != 1 || row.RunningRevision != "rev-b" || row.Operation == nil || !row.Operation.StartedAt.Equal(&held) {
+		t.Fatalf("after %d writes, got %+v, want one write with version rev-b and start %v", w.writes, row, held)
+	}
+}
+
 // TestStampRestartRevision_OnlyAnOpenRepairRecordsIt: the stamp moves the
 // running revision of a Restarting row and leaves every other row as it
 // is, so a repair that ended, or a row another pass owns, never has its
@@ -599,6 +655,8 @@ func TestInPlaceEntry_OpensANewAttemptOnlyOnTheRowThePassRead(t *testing.T) {
 		Index: 0, Incarnation: 1, Phase: types.InstancePhaseUpdating, RunningRevision: "rev-a", TargetRevision: "rev-b",
 		Operation: &types.InstanceOperation{ID: "update-0-1", Type: types.InstanceOperationUpdate, Step: types.UpdateStepInPlace, TargetRevision: "rev-b", Strategy: types.UpdateStrategyInPlaceIfPossible},
 	}
+	otherSlot := midRoll
+	otherSlot.ActiveOrdinal = 1
 	finished := types.InstanceStatus{Index: 0, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "rev-b"}
 	repaired := types.InstanceStatus{
 		Index: 0, Incarnation: 2, Phase: types.InstancePhaseRestarting, RunningRevision: "rev-a",
@@ -616,6 +674,7 @@ func TestInPlaceEntry_OpensANewAttemptOnlyOnTheRowThePassRead(t *testing.T) {
 	}{
 		{name: "the row as the pass read it opens the attempt", read: before, live: before, want: InPlaceEntry{Open: true, Began: true}, wantWrite: true},
 		{name: "a later pass of the attempt finds it open", read: midRoll, live: midRoll, want: InPlaceEntry{Open: true}},
+		{name: "a pass behind the open attempt keeps the active pod in the live row", read: before, live: otherSlot, want: InPlaceEntry{Open: true, ActiveOrdinal: 1}},
 		{name: "a row read mid-roll and finished since is left alone", read: midRoll, live: finished},
 		{name: "a row read before its roll and finished since is left alone", read: before, live: finished},
 		{name: "a row read before its roll and rolling toward the target since goes on with no second start", read: before, live: midRoll, want: InPlaceEntry{Open: true}},
@@ -783,11 +842,15 @@ func TestEntryStamps_LadderFlipFollowsTheAttempt(t *testing.T) {
 		// zero leaves the row Ready, so the stamp opens the attempt.
 		openedAgo time.Duration
 		// dueIn is when the Backoff block becomes due, relative to now.
-		dueIn    time.Duration
-		wantFlip bool
+		dueIn     time.Duration
+		writeTook time.Duration
+		wantFlip  bool
 	}{
 		{name: "the pass that opens the attempt flips the due block", dueIn: -time.Second, wantFlip: true},
+		{name: "a new start leaves a future retry waiting", dueIn: time.Second},
+		{name: "the retry becomes due while the instance write completes", dueIn: time.Second, writeTook: 2 * time.Second},
 		{name: "an attempt opened once the block was due lands the owed flip", openedAgo: 5 * time.Second, dueIn: -10 * time.Second, wantFlip: true},
+		{name: "an earlier start still belongs to the old attempt after the retry becomes due", openedAgo: 10 * time.Second, dueIn: -time.Second},
 		{name: "an attempt open since before the failure leaves the block in Backoff", openedAgo: 10 * time.Minute, dueIn: 20 * time.Second},
 	}
 	for _, st := range stamps {
@@ -807,10 +870,12 @@ func TestEntryStamps_LadderFlipFollowsTheAttempt(t *testing.T) {
 				failed := metav1.NewTime(now.Add(-time.Minute))
 				block := types.RetryBlock{TargetRevision: target, State: types.RetryBlockBackoff, AttemptsStarted: 1,
 					NextRetryAt: &due, FirstFailureAt: &failed, LastFailureAt: &failed}
+				clock := clocktesting.NewFakeClock(now)
 				in := types.ReconcileInput{
-					Clock: clocktesting.NewFakeClock(now),
+					Clock: clock,
 					MutateInstance: func(_ context.Context, _ int32, mutate func(*types.InstanceStatus) bool) error {
 						mutate(&row)
+						clock.Step(tc.writeTook)
 						return nil
 					},
 					MutateRetryBlock: func(_ context.Context, _ string, mutate func(*types.RetryBlock) types.RetryBlockDisposition) error {
@@ -1012,5 +1077,51 @@ func TestResumeRecreating_LeavesARowThatMovedOnAlone(t *testing.T) {
 	set, err := StampRecreating(context.Background(), w.input(now), 0, "rev-b", "revision rev-a -> rev-b", types.UpdateStrategyRecreatePod, time.Hour, false)
 	if err != nil || set != 4 || w.writes != 1 || w.rows[0].Phase != types.InstancePhaseUpdating {
 		t.Errorf("the first pass on a Ready row: set=%d err=%v writes=%d row=%+v, want the attempt opened at set 4", set, err, w.writes, w.rows[0])
+	}
+}
+
+// A retry becomes due at its recorded time. A record without a retry time is due immediately.
+func TestRetryBlockStartAttemptAt_MovesOnlyADueBackoff(t *testing.T) {
+	due := time.Date(2026, time.November, 10, 12, 0, 0, 0, time.UTC)
+	retryAt := metav1.NewTime(due)
+	cases := []struct {
+		name  string
+		block types.RetryBlock
+		at    time.Time
+		moved bool
+	}{
+		{"before its retry time", types.RetryBlock{State: types.RetryBlockBackoff, AttemptsStarted: 2, NextRetryAt: &retryAt}, due.Add(-time.Minute), false},
+		{"one second before", types.RetryBlock{State: types.RetryBlockBackoff, AttemptsStarted: 2, NextRetryAt: &retryAt}, due.Add(-time.Second), false},
+		{"at its retry time", types.RetryBlock{State: types.RetryBlockBackoff, AttemptsStarted: 2, NextRetryAt: &retryAt}, due, true},
+		{"after its retry time", types.RetryBlock{State: types.RetryBlockBackoff, AttemptsStarted: 2, NextRetryAt: &retryAt}, due.Add(time.Minute), true},
+		{"no retry time", types.RetryBlock{State: types.RetryBlockBackoff, AttemptsStarted: 1}, due.Add(-time.Hour), true},
+		{"already in progress", types.RetryBlock{State: types.RetryBlockRetryInProgress, AttemptsStarted: 2, NextRetryAt: &retryAt}, due.Add(time.Minute), false},
+		{"held", types.RetryBlock{State: types.RetryBlockHeld, AttemptsStarted: 3}, due.Add(time.Minute), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			block := tc.block
+			var got types.RetryBlockDisposition
+			input := types.ReconcileInput{
+				Clock: clocktesting.NewFakeClock(tc.at),
+				MutateRetryBlock: func(_ context.Context, rev string, mutate func(*types.RetryBlock) types.RetryBlockDisposition) error {
+					if rev != "rev-b" {
+						t.Fatalf("retry write targeted %q, want rev-b", rev)
+					}
+					got = mutate(&block)
+					return nil
+				},
+			}
+			if err := RetryBlockAttemptStarted(t.Context(), input, "rev-b"); err != nil {
+				t.Fatal(err)
+			}
+			want, change := tc.block, types.RetryBlockUnchanged
+			if tc.moved {
+				want.State, change = types.RetryBlockRetryInProgress, types.RetryBlockPersist
+			}
+			if got != change || !reflect.DeepEqual(block, want) {
+				t.Fatalf("retry write = %v, %+v. Want %v, %+v", got, block, change, want)
+			}
+		})
 	}
 }

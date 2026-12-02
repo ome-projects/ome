@@ -3,6 +3,7 @@ package modelagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -67,7 +68,7 @@ func popArtifactRecovery(t *testing.T, s *Gopher) *GopherTask {
 
 func TestArtifactReportRecoveryRepairsReportsAndReadyLabel(t *testing.T) {
 	for _, request := range []string{"request-1", "restore/request", strings.Repeat("r", 80)} {
-		for _, missing := range []string{"entry", "report", "Ready label", "old request", "old model", "sibling repair"} {
+		for _, missing := range []string{"entry", "report", "Ready label", "old request", "old model", "sibling repair", "parent key"} {
 			t.Run(missing+"/"+request, func(t *testing.T) {
 				s, task, input := newArtifactReportRecoveryFixture(t)
 				ctx := context.Background()
@@ -89,6 +90,8 @@ func TestArtifactReportRecoveryRepairsReportsAndReadyLabel(t *testing.T) {
 					entry, err := existingModelEntry(cm.Data, input.ChildModelKey)
 					require.NoError(t, err)
 					switch missing {
+					case "parent key":
+						entry.HfArtifactKey = ""
 					case "report":
 						entry.ArtifactRehydrationID = ""
 					case "old request":
@@ -229,7 +232,7 @@ func TestArtifactReportRecoverySatisfiedBeforeWorkerAdmission(t *testing.T) {
 }
 
 func TestArtifactReportRecoveryRejectsUnsupportedOrStaleRequests(t *testing.T) {
-	for _, change := range []string{"empty", "evicted", "deleting", "placement", "deleting node", "local", "Direct policy", "resident Direct", "ordinary symlink", "shape filtered"} {
+	for _, change := range []string{"empty", "evicted", "deleting", "placement", "deleting node", "local", "ordinary symlink", "shape filtered"} {
 		t.Run(change, func(t *testing.T) {
 			s, task, input := newArtifactReportRecoveryFixture(t)
 			ctx := context.Background()
@@ -251,20 +254,13 @@ func TestArtifactReportRecoveryRejectsUnsupportedOrStaleRequests(t *testing.T) {
 				require.NoError(t, err)
 			case "local":
 				task.BaseModel.Spec.Storage.StorageUri = ptr("local://" + input.ChildModelPath)
-			case "Direct policy":
-				policy := v1beta1.AlwaysDownload
-				task.BaseModel.Spec.Storage.DownloadPolicy = &policy
 			case "shape filtered":
 				task.BaseModel.Spec.ModelFormat.Name = constants.TensorRTLLM
-			case "resident Direct", "ordinary symlink":
+			case "ordinary symlink":
 				require.NoError(t, os.Remove(input.ChildModelPath))
-				if change == "ordinary symlink" {
-					directory := t.TempDir()
-					require.NoError(t, writeTestHfArtifactFiles(directory))
-					require.NoError(t, os.Symlink(directory, input.ChildModelPath))
-				} else {
-					require.NoError(t, writeTestHfArtifactFiles(input.ChildModelPath))
-				}
+				directory := t.TempDir()
+				require.NoError(t, writeTestHfArtifactFiles(directory))
+				require.NoError(t, os.Symlink(directory, input.ChildModelPath))
 				cm, err := s.configMapReconciler.getConfigMap(ctx)
 				require.NoError(t, err)
 				cm.Data = map[string]string{}
@@ -275,7 +271,7 @@ func TestArtifactReportRecoveryRejectsUnsupportedOrStaleRequests(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, s.recoverArtifactReports(ctx))
 			require.Zero(t, s.taskQueue.len())
-			if change == "resident Direct" || change == "ordinary symlink" {
+			if change == "ordinary symlink" {
 				require.FileExists(t, filepath.Join(input.ChildModelPath, "config.json"))
 			}
 		})
@@ -392,7 +388,13 @@ func TestArtifactReportRecoveryCoalescesActiveAndDelayedTasks(t *testing.T) {
 					return true, s.requeueHfArtifactTask(task, newHfArtifactRetryResult(input.Parent.Key, errors.New("publication unavailable")))
 				}, nil)
 			}()
-			<-started
+			select {
+			case <-started:
+			case err := <-done:
+				t.Fatalf("worker exited before signaling startup: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker did not signal startup before timeout")
+			}
 			for i := 0; i < 3; i++ {
 				require.NoError(t, s.recoverArtifactReports(ctx))
 				require.Zero(t, s.taskQueue.len())
@@ -622,4 +624,42 @@ func TestArtifactReportRecoveryAfterStaleCleanupEnqueue(t *testing.T) {
 			popArtifactRecovery(t, s)
 		})
 	}
+}
+
+func TestArtifactReportChecksReadNodeOnce(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("batch=%v", batch), func(t *testing.T) {
+			s, task, _ := newArtifactReportRecoveryFixture(t)
+			gets := 0
+			s.kubeClient.(*fake.Clientset).PrependReactor("get", "nodes", func(ktesting.Action) (bool, runtime.Object, error) {
+				gets++
+				return false, nil, nil
+			})
+			if batch {
+				other := task.BaseModel.DeepCopy()
+				other.Name, other.UID = "other", "other-uid"
+				_, err := s.omeClient.OmeV1beta1().BaseModels(other.Namespace).Create(context.Background(), other, metav1.CreateOptions{})
+				require.NoError(t, err)
+				require.NoError(t, s.recoverArtifactReports(context.Background()))
+				require.Equal(t, 2, s.taskQueue.len())
+			} else {
+				needed, err := s.artifactReportRecoveryNeeded(context.Background(), task)
+				require.NoError(t, err)
+				require.True(t, needed)
+			}
+			require.Equal(t, 1, gets, "reuse Node within the report check")
+		})
+	}
+}
+
+func TestArtifactWithdrawalReadsNodeOnce(t *testing.T) {
+	s, task, _ := newSharedEvictionFixture(t)
+	gets, patches := 0, 0
+	client := s.kubeClient.(*fake.Clientset)
+	client.PrependReactor("get", "nodes", func(ktesting.Action) (bool, runtime.Object, error) { gets++; return false, nil, nil })
+	client.PrependReactor("patch", "nodes", func(ktesting.Action) (bool, runtime.Object, error) { patches++; return false, nil, nil })
+	guard := &artifactCleanupGuard{gopher: s, task: task}
+	require.NoError(t, guard.withdrawReady(context.Background()))
+	require.Equal(t, 1, gets)
+	require.Equal(t, 1, patches)
 }

@@ -232,26 +232,16 @@ type InferenceReplicaSpec struct {
 	// +optional
 	Autoscaler *ComponentAutoscaler `json:"autoscaler,omitempty"`
 
-	// Paused, when true, stops the InferenceReplica controller from
-	// initiating fleet changes: Update, Create, and Migration
-	// operations are neither started nor advanced. The component's
-	// RestartPolicy keeps repairing existing Instances at their current
-	// revision unless PauseMode is Freeze. In-flight operations resume
-	// on unpause.
+	// Paused holds scale-up, new migrations and the next rollout batch. Pods may still
+	// start on either side of a prefill and decode batch already under way. An operation
+	// in progress can finish its current step. Scale-down can still release capacity.
 	// +optional
 	Paused bool `json:"paused,omitempty"`
 
-	// PauseMode selects how much of the lifecycle Paused suspends.
-	// Only meaningful while Paused is true.
-	//   - "Recover" (default when empty): fleet changes are suspended;
-	//     the RestartPolicy continues to repair existing Instances at
-	//     the revision they already run.
-	//   - "Freeze": every lifecycle operation is suspended, including
-	//     Instance repair. Only kubelet-level container restarts and
-	//     deliberate replica reduction (scale-down) remain active.
-	// Status stays truthful in every depth: a Ready Instance whose pods
-	// are all gone (and whose RestartPolicy will not repair it) is
-	// demoted to Pending without running any recovery operation.
+	// PauseMode controls repairs while Paused is true. Recover, the default,
+	// allows the RestartPolicy to repair Instances at their running revision.
+	// Freeze holds new repairs and lets each repair in progress finish its step.
+	// Both modes report an Instance as Pending when all its pods are gone and no repair will run.
 	// +optional
 	// +kubebuilder:validation:Enum=Recover;Freeze
 	PauseMode PauseMode `json:"pauseMode,omitempty"`
@@ -305,11 +295,9 @@ func (ir *InferenceReplica) NamePrefix() string {
 type PauseMode string
 
 const (
-	// PauseModeRecover suspends fleet changes while the RestartPolicy
-	// keeps repairing existing Instances at their current revision.
+	// PauseModeRecover allows repairs at the running revision during a rollout pause.
 	PauseModeRecover PauseMode = "Recover"
-	// PauseModeFreeze suspends every lifecycle operation, including
-	// Instance repair.
+	// PauseModeFreeze holds repairs at the end of their current step during a rollout pause.
 	PauseModeFreeze PauseMode = "Freeze"
 )
 

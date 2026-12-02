@@ -18,6 +18,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
@@ -220,6 +221,39 @@ func TestEnsurePodGroups_SinglePodNoPodGroupConditionFalse(t *testing.T) {
 
 	// Condition=False, reason=GangSchedulingAvailable.
 	assertCondition(t, store, metav1.ConditionFalse, string(workloadtypes.ReasonGangSchedulingAvailable))
+}
+
+// The cache can still list a removed worker after the plan and the PodGroup shrink.
+func TestGangDecidedOnCache_ExtraCachedWorker(t *testing.T) {
+	for _, example := range []struct {
+		name            string
+		groupsAvailable bool
+	}{{"without PodGroups", false}, {"with PodGroups", true}} {
+		t.Run(example.name, func(t *testing.T) {
+			leader := leaderPod()
+			worker := workerPod("")
+			worker.Spec.Affinity = nil
+			worker.Labels[query.LabelPodOrdinal] = "0"
+			removedWorker := worker.DeepCopy()
+			removedWorker.Name = query.PodName(cachedPodsOwner, workloadtypes.ComponentEngine, 0, workloadtypes.RunnerWorker, 1)
+			removedWorker.Labels[query.LabelPodOrdinal] = "1"
+			cached := []client.Object{leader, worker, removedWorker}
+			live := []client.Object{leader, worker}
+			if example.groupsAvailable {
+				group := gangGroup(t, newOwner(leader.Namespace, cachedPodsOwner), 1, "")
+				cached = append(cached, group)
+				live = append(live, group.DeepCopy())
+			}
+			readers := newTwoReaders(t, cached, live)
+			if key := readers.pass(t, example.groupsAvailable, 1, ""); key != "" {
+				t.Errorf("the gang has topology key %q, want an empty key", key)
+			}
+			readers.requireReads(t, 1, 0, 0)
+			if example.groupsAvailable {
+				readers.requireGroupReads(t, 1, 0)
+			}
+		})
+	}
 }
 
 // TestEnsurePodGroups_MultiPodCRDAvailableCreatesGang — multi-pod
@@ -467,6 +501,80 @@ func TestEnsurePodGroups_LeaderOnlyTrustsExistingPodGroupTopology(t *testing.T) 
 	}
 }
 
+// A revision-recorded topology answers the contract even when only the
+// leader remains. Once the gang is empty, the Component's desired key takes
+// over so the replacement does not inherit the old revision's contract.
+func TestEnsurePodGroups_RevisionTopologyWithoutWorkerProof(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		recorded string
+	}{
+		{name: "unkeyed revision", recorded: ""},
+		{name: "keyed revision", recorded: "topology.example.com/old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireRevisionTopologyWithoutWorkerProof(t, tc.recorded)
+		})
+	}
+}
+
+// requireRevisionTopologyWithoutWorkerProof runs one gang through a
+// leader-only pass on its revision's recorded key and then through an
+// empty pass on the desired key.
+func requireRevisionTopologyWithoutWorkerProof(t *testing.T, recorded string) {
+	t.Helper()
+	const desired = "topology.example.com/new"
+	owner := newOwner("prod", "llama")
+	pgName := query.PodGroupName("llama", workloadtypes.ComponentEngine, 0)
+	existing := &schedulingv1alpha1.PodGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: pgName, Namespace: "prod"},
+		Spec:       schedulingv1alpha1.PodGroupSpec{MinMember: 2},
+	}
+	leader := topologyLeaderPod("prod", "llama", workloadtypes.ComponentEngine, 0, pgName)
+	c := newGangClient(t, owner, existing, leader)
+	input, _ := inputWithConditionStore(owner, true, 1, true, "")
+	plan := planFor(workloadtypes.ComponentEngine, []int32{0}, true, 1, 5*time.Minute)
+	plan.TopologyKey = desired
+	plan.InstanceTopologyKeys = map[int32]string{0: recorded}
+	ctx := context.Background()
+
+	effective, err := EnsurePodGroupsWithState(ctx, workloadtypes.Deps{Client: c}, input, plan, PodGroupReconcileState{})
+	if err != nil {
+		t.Fatalf("EnsurePodGroupsWithState with revision-recorded topology: %v", err)
+	}
+	if got := effective[0]; got != recorded {
+		t.Fatalf("live effective topology: got %q want %q", got, recorded)
+	}
+	got := &schedulingv1alpha1.PodGroup{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(existing), got); err != nil {
+		t.Fatalf("get live PodGroup: %v", err)
+	}
+	if recorded == "" {
+		if _, found := got.Annotations[query.AnnotationTopologyKey]; found {
+			t.Fatalf("unkeyed live gang gained a topology annotation: %#v", got.Annotations)
+		}
+	} else if got := got.Annotations[query.AnnotationTopologyKey]; got != recorded {
+		t.Fatalf("live PodGroup topology: got %q want %q", got, recorded)
+	}
+
+	if err := c.Delete(ctx, leader); err != nil {
+		t.Fatalf("delete old leader: %v", err)
+	}
+	effective, err = EnsurePodGroupsWithState(ctx, workloadtypes.Deps{Client: c}, input, plan, PodGroupReconcileState{})
+	if err != nil {
+		t.Fatalf("EnsurePodGroupsWithState with empty gang: %v", err)
+	}
+	if got := effective[0]; got != desired {
+		t.Fatalf("empty effective topology: got %q want %q", got, desired)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(existing), got); err != nil {
+		t.Fatalf("get empty PodGroup: %v", err)
+	}
+	if got := got.Annotations[query.AnnotationTopologyKey]; got != desired {
+		t.Fatalf("empty PodGroup topology: got %q want %q", got, desired)
+	}
+}
+
 func TestEnsurePodGroups_CRDMissingPreservesLiveTopology(t *testing.T) {
 	owner := newOwner("prod", "llama")
 	const oldTopology = "topology.example.com/live-old"
@@ -544,6 +652,38 @@ func TestEnsureSurgePodGroup_UsesAPIReaderForTopologySafety(t *testing.T) {
 	}
 	if key != oldTopology {
 		t.Fatalf("surge effective topology from live reader: got %q want %q", key, oldTopology)
+	}
+}
+
+// An instance can keep its own topology key while the component asks for a different key.
+func TestGangDecidedOnCache_InstanceTopologyKey(t *testing.T) {
+	for _, example := range []struct {
+		name            string
+		groupsAvailable bool
+	}{{"without PodGroups", false}, {"with PodGroups", true}} {
+		t.Run(example.name, func(t *testing.T) {
+			leader := leaderPod()
+			objects := []client.Object{leader, workerPod(cachedPodsKey)}
+			if example.groupsAvailable {
+				owner := newOwner(leader.Namespace, cachedPodsOwner)
+				objects = append(objects, gangGroup(t, owner, 1, cachedPodsKey))
+			}
+			readers := newTwoReaders(t, objects, objects)
+			input, plan := readers.planOnKey(example.groupsAvailable, 1, cachedPodsNewKey)
+			plan.InstanceTopologyKeys = map[int32]string{0: cachedPodsKey}
+			state := readers.inventory(t, example.groupsAvailable)
+			topology, readError := EnsurePodGroupsWithState(context.Background(), readers.deps, input, plan, state)
+			if readError != nil {
+				t.Fatal(readError)
+			}
+			if topology[0] != cachedPodsKey {
+				t.Errorf("gang 0 has topology key %q, want the instance's key %q", topology[0], cachedPodsKey)
+			}
+			readers.requireReads(t, 1, 0, 0)
+			if example.groupsAvailable {
+				readers.requireGroupReads(t, 1, 0)
+			}
+		})
 	}
 }
 
@@ -754,6 +894,23 @@ func topologyLeaderPod(namespace, ownerName string, component workloadtypes.Comp
 		},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "test:v1"}}},
 	}
+}
+
+// Without PodGroups, a worker can still supply the gang's topology key during removal.
+func TestGangDecidedOnCache_WithoutPodGroupsDuringRemoval(t *testing.T) {
+	readers := newTwoReaders(t,
+		[]client.Object{leaderPod()},
+		[]client.Object{leaderPod(), workerPod(cachedPodsKey)})
+	input, plan := readers.planOnKey(false, 1, "")
+	state := PodGroupReconcileState{TerminalOwned: map[int32]struct{}{0: {}}}
+	topology, readError := EnsurePodGroupsWithState(context.Background(), readers.deps, input, plan, state)
+	if readError != nil {
+		t.Fatal(readError)
+	}
+	if topology[0] != cachedPodsKey {
+		t.Errorf("gang 0 has topology key %q, want the live worker's key %q", topology[0], cachedPodsKey)
+	}
+	readers.requireReads(t, 1, 1, 0)
 }
 
 // TestEnsurePodGroups_MultiPodCRDMissingSetsConditionTrueNoPodGroup —
@@ -1221,4 +1378,391 @@ func itoaSmall(n int) string {
 		n /= 10
 	}
 	return string(b)
+}
+
+// A cacheDecisionCase gives one gang's cached data and the expected decision and observation.
+type cacheDecisionCase struct {
+	name      string
+	available bool
+	change    func(t *testing.T, fixture *podGroupPassFixture)
+	settled   bool
+	observed  bool
+	// A missing inventory makes the pass read the group by name.
+	withoutInventory bool
+}
+
+// cacheDecisionsWithoutPodGroups covers which topology keys the cached workers can prove.
+func cacheDecisionsWithoutPodGroups() []cacheDecisionCase {
+	const otherKey = "topology.example.com/zone"
+	atRest := func(*testing.T, *podGroupPassFixture) {}
+	return []cacheDecisionCase{
+		{name: "without the api, every pod cached on the plan's key", available: false, change: atRest,
+			settled: true},
+		{name: "without the api, a worker missing from the cache", available: false, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.removeCachedWorker(t, decisionGang, 1)
+		}, settled: true},
+		{name: "without the api, the workers on a key the plan has left", available: false, change: func(_ *testing.T, fixture *podGroupPassFixture) {
+			fixture.plan.TopologyKey = otherKey
+		}, settled: false},
+		{name: "without the api, the gang empty under a key change", available: false, change: func(_ *testing.T, fixture *podGroupPassFixture) {
+			fixture.plan.TopologyKey = otherKey
+			fixture.removeGangPods(decisionGang, false)
+		}, settled: false},
+		{name: "without the api, every pod cached under no key", available: false, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.plan.TopologyKey = ""
+			for ordinal := range 2 {
+				fixture.cachedWorker(t, decisionGang, ordinal).Spec.Affinity = nil
+			}
+		}, settled: true},
+		{name: "without the api, the workers on two keys", available: false, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.setWorkerTermKey(t, decisionGang, 0, otherKey)
+		}, settled: false},
+		{name: "without the api, a leader alone under no key", available: false, change: func(_ *testing.T, fixture *podGroupPassFixture) {
+			fixture.plan.TopologyKey = ""
+			fixture.removeGangPods(decisionGang, true)
+		}, settled: false},
+	}
+}
+
+// cacheDecisionsWithPodGroups covers the group's owner, condition and requested changes.
+func cacheDecisionsWithPodGroups() []cacheDecisionCase {
+	const otherKey = "topology.example.com/zone"
+	atRest := func(*testing.T, *podGroupPassFixture) {}
+	return []cacheDecisionCase{
+		{name: "with the api, a group at rest", available: true, change: atRest,
+			settled: true, observed: true},
+		{name: "with the api, a member count off by one", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.gangGroup(t, decisionGang).Spec.MinMember++
+		}, settled: false, observed: true},
+		{name: "with the api, a free name", available: true, change: func(_ *testing.T, fixture *podGroupPassFixture) {
+			fixture.removeGangGroup(decisionGang)
+		}, settled: false, observed: true},
+		{name: "with the api, a key change with the pods still up", available: true, change: func(_ *testing.T, fixture *podGroupPassFixture) {
+			fixture.plan.TopologyKey = otherKey
+		}, settled: false, observed: true},
+		{name: "with the api, an empty gang under a key change", available: true, change: func(_ *testing.T, fixture *podGroupPassFixture) {
+			fixture.plan.TopologyKey = otherKey
+			fixture.removeGangPods(decisionGang, false)
+		}, settled: false, observed: true},
+		{name: "with the api, an empty gang whose group records the plan's key", available: true, change: func(_ *testing.T, fixture *podGroupPassFixture) {
+			fixture.removeGangPods(decisionGang, false)
+		}, settled: true, observed: true},
+		{name: "with the api, a leader alone under no key whose group records none", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.plan.TopologyKey = ""
+			fixture.removeGangPods(decisionGang, true)
+			fixture.gangGroup(t, decisionGang).Annotations = nil
+		}, settled: false, observed: true},
+		{name: "with the api, every pod cached under no key whose group records none", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.plan.TopologyKey = ""
+			for ordinal := range 2 {
+				fixture.cachedWorker(t, decisionGang, ordinal).Spec.Affinity = nil
+			}
+			fixture.gangGroup(t, decisionGang).Annotations = nil
+		}, settled: true, observed: true},
+		{name: "with the api, a gang the teardown owns, its group drifted", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.state.TerminalOwned = map[int32]struct{}{decisionGang: {}}
+			fixture.gangGroup(t, decisionGang).Spec.MinMember++
+		}, settled: true},
+		{name: "with the api, a failed group the pass may rebuild", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.gangGroup(t, decisionGang).Status.Phase = schedulingv1alpha1.PodGroupFailed
+		}, settled: false, observed: true},
+		{name: "with the api, a failed group on a row the move owns", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.gangGroup(t, decisionGang).Status.Phase = schedulingv1alpha1.PodGroupFailed
+			for rowIndex := range fixture.input.ObservedState.InstanceStatuses {
+				if fixture.input.ObservedState.InstanceStatuses[rowIndex].Index == decisionGang {
+					fixture.input.ObservedState.InstanceStatuses[rowIndex].Operation = &workloadtypes.InstanceOperation{Type: workloadtypes.InstanceOperationMigrate}
+				}
+			}
+		}, settled: true, observed: true},
+		{name: "with the api, a terminating group", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			now := metav1.Now()
+			group := fixture.gangGroup(t, decisionGang)
+			group.DeletionTimestamp = &now
+			group.Finalizers = []string{"example.com/hold"}
+		}, settled: true, observed: true},
+		{name: "with the api, another owner's group on the live read", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.changeLiveGroup(t, decisionGang, func(group *schedulingv1alpha1.PodGroup) {
+				group.OwnerReferences[0].UID = "someone-else-uid"
+			})
+		}, settled: true, observed: true},
+		{name: "with the api, the workers on two keys", available: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.setWorkerTermKey(t, decisionGang, 0, otherKey)
+		}, settled: false, observed: true},
+		{name: "with the api, the name unreadable, the apiserver refusing the read", available: true, withoutInventory: true, change: func(t *testing.T, fixture *podGroupPassFixture) {
+			fixture.deps.APIReader = fakeclient.Wrap(t, fixture.live,
+				fakeclient.FailingVerb(fakeclient.Get, fakeclient.EveryCall, errors.New("the apiserver is unreachable")).OnKind(&schedulingv1alpha1.PodGroup{}))
+		}, settled: false},
+	}
+}
+
+// TestGangDecidedOnCache_DirectDecision checks the cached pod decision and the observation for one gang.
+func TestGangDecidedOnCache_DirectDecision(t *testing.T) {
+	cases := append(cacheDecisionsWithoutPodGroups(), cacheDecisionsWithPodGroups()...)
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			runDecidedCase(t, testCase)
+		})
+	}
+}
+
+// runDecidedCase leaves the inventory empty for cases that exercise a live read by name.
+func runDecidedCase(t *testing.T, testCase cacheDecisionCase) {
+	t.Helper()
+	fixture := newPodGroupPassFixture(t, decisionShape, testCase.available)
+	testCase.change(t, fixture)
+	requestContext := context.Background()
+	pass := newPodGroupPass(fixture.deps, &fixture.input, fixture.plan, fixture.state.Inventory)
+	if testCase.available && !testCase.withoutInventory {
+		if _, readError := pass.readInventory(requestContext); readError != nil {
+			t.Fatalf("readInventory: %v", readError)
+		}
+	}
+	pass.terminalOwned = terminalOwnedIndices(fixture.input.ObservedState.InstanceStatuses, fixture.state.TerminalOwned)
+	pods, readError := pass.listPodsCached(requestContext)
+	if readError != nil {
+		t.Fatalf("listPodsCached: %v", readError)
+	}
+	pass.groupPods(pods)
+	var gang *workloadtypes.InstancePlan
+	for _, instance := range pass.gangs {
+		if instance.Index == decisionGang {
+			gang = instance
+		}
+	}
+	if gang == nil {
+		t.Fatalf("gang %d is not planned", decisionGang)
+	}
+	if settled := pass.gangDecidedOnCache(requestContext, gang, testCase.available); settled != testCase.settled {
+		t.Fatalf("can use the cached pods = %t, want %t", settled, testCase.settled)
+	}
+	observation := fixture.input.Gangs.For(decisionGang)
+	if testCase.observed {
+		if want := query.PodGroupName(fixture.input.Key.OwnerName, fixture.plan.Component, decisionGang); observation.Name != want {
+			t.Fatalf("recorded reading of %q, want the gang's group %q", observation.Name, want)
+		}
+	} else if observation != (workloadtypes.GangObservation{}) {
+		t.Fatalf("recorded reading %+v, want none", observation)
+	}
+	if writes := fixture.writes.Count(); writes != 0 {
+		t.Fatalf("the decision made %d writes, want none", writes)
+	}
+}
+
+func TestGangRevisionMatchesItsLiveMembers(t *testing.T) {
+	owner := newOwner("team-a", "model")
+	component := workloadtypes.ComponentEngine
+	group := query.PodGroupName(owner.GetName(), component, 0)
+	leader := topologyLeaderPod(owner.GetNamespace(), owner.GetName(), component, 0, group)
+	leader.Labels[query.LabelRevisionHash] = "first"
+	plan := planFor(component, []int32{0}, true, 1, 0)
+	plan.TopologyKey = "topology.example.com/new"
+	plan.InstanceTopologyKeys = map[int32]string{0: "topology.example.com/next"}
+	input, _ := inputWithConditionStore(owner, true, 1, false, "")
+	first := query.ControllerRevisionName(owner.GetName(), component, "first")
+	input.ObservedState.TopologyKeyByRevision = map[string]string{first: "topology.example.com/old"}
+	for _, hash := range []string{"first", "unknown"} {
+		t.Run(hash, func(t *testing.T) {
+			member := leader.DeepCopy()
+			member.Labels[query.LabelRevisionHash] = hash
+			deps := workloadtypes.Deps{Client: newGangClient(t, owner, member)}
+			keys, err := EnsurePodGroupsWithState(t.Context(), deps, input, plan, PodGroupReconcileState{})
+			if hash == "unknown" {
+				if err == nil {
+					t.Fatalf("a leader from an unknown revision received key %q", keys[0])
+				}
+				return
+			}
+			if err != nil || keys[0] != input.ObservedState.TopologyKeyByRevision[first] {
+				t.Fatalf("a lone leader needs its own revision's key, got %q, error %v", keys[0], err)
+			}
+			if err := deps.Client.Delete(t.Context(), member); err != nil {
+				t.Fatal(err)
+			}
+			keys, err = EnsurePodGroupsWithState(t.Context(), deps, input, plan, PodGroupReconcileState{})
+			if err != nil || keys[0] != plan.TopologyKey {
+				t.Fatalf("an empty gang needs the requested key, got %q, error %v", keys[0], err)
+			}
+		})
+	}
+}
+
+func TestGangWithRecordedWorkerCountKeepsItsEmptyKey(t *testing.T) {
+	owner := newOwner("team-a", "model")
+	component := workloadtypes.ComponentEngine
+	group := query.PodGroupName(owner.GetName(), component, 0)
+	leader := topologyLeaderPod(owner.GetNamespace(), owner.GetName(), component, 0, group)
+	leader.Labels[query.LabelRevisionHash] = "first"
+	name := query.ControllerRevisionName(owner.GetName(), component, "first")
+	input, _ := inputWithConditionStore(owner, true, 1, false, "")
+	input.ObservedState.TopologyKeyByRevision = map[string]string{name: ""}
+	input.ObservedState.WorkerSizeByRevision = map[string]int32{name: 1}
+	plan := planFor(component, []int32{0}, true, 1, 0)
+	plan.TopologyKey = "topology.example.com/new"
+	deps := workloadtypes.Deps{Client: newGangClient(t, owner, leader)}
+	keys, err := EnsurePodGroupsWithState(t.Context(), deps, input, plan, PodGroupReconcileState{})
+	if key, ok := keys[0]; err != nil || !ok || key != "" {
+		t.Fatalf("the remaining leader needs its revision's empty key, got %q, present %t, error %v", key, ok, err)
+	}
+}
+
+type workerAffinityCase struct {
+	name, workerKey, requested, want string
+	wantError                        bool
+}
+
+func TestGangChecksTheSavedKeyAgainstWorkerAffinity(t *testing.T) {
+	const rack = "topology.example.com/rack"
+	const row = "topology.example.com/row"
+	cases := []workerAffinityCase{
+		{name: "cleared key beside a separate worker rule", workerKey: row},
+		{name: "worker rule on the saved key", workerKey: rack, requested: row, want: rack},
+		{name: "unproven replacement key", workerKey: row, requested: "topology.example.com/zone", wantError: true},
+	}
+	for _, groups := range []bool{true, false} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("PodGroups=%t/%s", groups, tc.name), func(t *testing.T) {
+				checkWorkerAffinityKey(t, groups, rack, tc)
+			})
+		}
+	}
+}
+
+func checkWorkerAffinityKey(t *testing.T, groups bool, saved string, tc workerAffinityCase) {
+	t.Helper()
+	owner := newOwner("team-a", "model")
+	component := workloadtypes.ComponentEngine
+	name := query.PodGroupName(owner.GetName(), component, 0)
+	leader := topologyLeaderPod(owner.GetNamespace(), owner.GetName(), component, 0, name)
+	worker := topologyWorkerPod(owner.GetNamespace(), owner.GetName(), component, 0, name, tc.workerKey)
+	leader.Labels[query.LabelRevisionHash] = "first"
+	worker.Labels[query.LabelRevisionHash] = "first"
+	terms := worker.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	terms[0].LabelSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "example"}}
+	input, _ := inputWithConditionStore(owner, true, 1, groups, "")
+	revision := query.ControllerRevisionName(owner.GetName(), component, "first")
+	input.ObservedState.TopologyKeyByRevision = map[string]string{revision: saved}
+	plan := planFor(component, []int32{0}, true, 1, 0)
+	plan.TopologyKey = tc.requested
+	plan.InstanceTopologyKeys = map[int32]string{0: saved}
+	objects := []client.Object{owner, leader, worker}
+	if groups {
+		objects = append(objects, &schedulingv1alpha1.PodGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: owner.GetNamespace()},
+			Spec:       schedulingv1alpha1.PodGroupSpec{MinMember: 2},
+		})
+	}
+	deps := workloadtypes.Deps{Client: newGangClient(t, objects...)}
+	keys, err := EnsurePodGroupsWithState(t.Context(), deps, input, plan, PodGroupReconcileState{})
+	if tc.wantError {
+		if err == nil || !strings.Contains(err.Error(), "cannot prove active topology") {
+			t.Fatalf("a worker rule on %q cannot confirm %q or %q, got keys %v and error %v", tc.workerKey, saved, tc.requested, keys, err)
+		}
+		return
+	}
+	if got, found := keys[0]; err != nil || !found || got != tc.want {
+		t.Fatalf("gang key = %q, present %t, error %v, want %q", got, found, err, tc.want)
+	}
+	if groups {
+		pg := &schedulingv1alpha1.PodGroup{}
+		if err := deps.Client.Get(t.Context(), client.ObjectKey{Namespace: owner.GetNamespace(), Name: name}, pg); err != nil {
+			t.Fatal(err)
+		}
+		if got, set := pg.Annotations[query.AnnotationTopologyKey]; got != tc.want || set != (tc.want != "") {
+			t.Fatalf("PodGroup key = %q, present %t, want %q", got, set, tc.want)
+		}
+	}
+}
+
+func TestGangKeepsItsPlacementWithAWorkerRuleOnTheSameRack(t *testing.T) {
+	const rack = "topology.example.com/rack"
+	for _, groups := range []bool{false, true} {
+		for _, firstKey := range []string{"", rack, "topology.example.com/row"} {
+			t.Run(fmt.Sprintf("PodGroups=%t/firstKey=%q", groups, firstKey), func(t *testing.T) {
+				checkGangAfterKeyClear(t, groups, rack, firstKey, false)
+			})
+		}
+	}
+	for _, groups := range []bool{false, true} {
+		for _, firstKey := range []string{"", "topology.example.com/row"} {
+			t.Run(fmt.Sprintf("older pods/PodGroups=%t/firstKey=%q", groups, firstKey), func(t *testing.T) {
+				checkGangAfterKeyClear(t, groups, rack, firstKey, true)
+			})
+		}
+	}
+}
+
+func checkGangAfterKeyClear(t *testing.T, groups bool, rack, firstKey string, olderPods bool) {
+	t.Helper()
+	owner := newOwner("team-a", "model")
+	input, _ := inputWithConditionStore(owner, true, 1, groups, "")
+	plan := planFor(workloadtypes.ComponentEngine, []int32{0}, true, 1, 0)
+	revision := query.ControllerRevisionName(owner.GetName(), plan.Component, "first")
+	input.ObservedState.TopologyKeyByRevision = map[string]string{revision: rack}
+	plan.InstanceTopologyKeys = map[int32]string{0: rack}
+	plan.TopologyKey = firstKey
+	deps := workloadtypes.Deps{Client: newGangClient(t, owner)}
+	for pass := 1; pass <= 2; pass++ {
+		keys, err := EnsurePodGroupsWithState(t.Context(), deps, input, plan, PodGroupReconcileState{})
+		if olderPods && !groups && pass == 2 && firstKey != "" {
+			if err == nil || !strings.Contains(err.Error(), "cannot prove active topology") {
+				t.Fatalf("two possible keys for a worker without a placement record: keys %v, error %v", keys, err)
+			}
+			return
+		}
+		if key, found := keys[0]; err != nil || !found || key != firstKey {
+			t.Fatalf("pass %d: key %q, present %t, error %v, want %q", pass, key, found, err, firstKey)
+		}
+		if groups {
+			pg := &schedulingv1alpha1.PodGroup{}
+			name := query.PodGroupName(owner.GetName(), plan.Component, 0)
+			if err := deps.Client.Get(t.Context(), client.ObjectKey{Namespace: owner.GetNamespace(), Name: name}, pg); err != nil {
+				t.Fatal(err)
+			}
+			if key, set := pg.Annotations[query.AnnotationTopologyKey]; key != firstKey || set != (firstKey != "") {
+				t.Fatalf("pass %d: PodGroup key %q, present %t, want %q", pass, key, set, firstKey)
+			}
+		}
+		if pass == 1 {
+			renderPlan := plan
+			renderPlan.InstanceTopologyKeys = keys
+			createGangWithWorkerRackRule(t, deps.Client, input, renderPlan, rack, olderPods)
+			if firstKey == rack {
+				plan.TopologyKey = ""
+			}
+		}
+	}
+}
+
+func createGangWithWorkerRackRule(t *testing.T, c client.Client, input workloadtypes.ReconcileInput, plan workloadtypes.ComponentPlan, rack string, olderPods bool) {
+	t.Helper()
+	instance := plan.Instances[0]
+	for _, runner := range instance.Runners {
+		spec := input.DesiredSpec.PodSpec.DeepCopy()
+		if runner.Name == workloadtypes.RunnerWorker {
+			spec = input.DesiredSpec.WorkerPodSpec.DeepCopy()
+			spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+					TopologyKey:   rack,
+					LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "example"}},
+				}},
+			}}
+			if key := plan.TopologyKey; key != "" && key != rack {
+				affinity := spec.Affinity.PodAffinity
+				term := affinity.RequiredDuringSchedulingIgnoredDuringExecution[0]
+				term.TopologyKey = key
+				affinity.RequiredDuringSchedulingIgnoredDuringExecution = append(affinity.RequiredDuringSchedulingIgnoredDuringExecution, term)
+			}
+		}
+		pod, err := ops.RenderWithRevision(input.OwnerObject, input.OwnerGVK, input.Key, spec, nil,
+			plan, instance, query.PodSetHostnames{}, runner, 0, "first", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if olderPods {
+			delete(pod.Annotations, query.AnnotationGangPlacementKey)
+		}
+		if err := c.Create(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

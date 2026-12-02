@@ -5,8 +5,10 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
@@ -1506,12 +1508,8 @@ func TestInstancePlanIndices_ShrinkingBudgetKeepsTheOpenRecreate(t *testing.T) {
 	}
 }
 
-// TestBuildPlan_InstanceKeepsTheWidthOfItsOwnRevision pins the plan's
-// layout rule: an Instance renders the width the revision it runs
-// recorded, so a gang settled on an older revision keeps its layout until
-// the roll takes it, while a row converging to the target, and an index
-// with no row when no canary step holds the Component, render the desired
-// width.
+// A settled gang keeps its width. A rebuild and a new instance each use
+// the width of the revision chosen for their pods.
 func TestBuildPlan_InstanceKeepsTheWidthOfItsOwnRevision(t *testing.T) {
 	desired := multiPodDesired(3, 2, types.Lifecycle{})
 	observed := types.WorkloadObservedState{
@@ -1533,8 +1531,8 @@ func TestBuildPlan_InstanceKeepsTheWidthOfItsOwnRevision(t *testing.T) {
 	if widths[0] != 5 {
 		t.Errorf("a Ready gang on the old revision keeps that revision's width: got %d pods want 5", widths[0])
 	}
-	if widths[1] != 5 {
-		t.Errorf("a recreating gang still renders its running revision's width on its entry: got %d pods want 5", widths[1])
+	if widths[1] != 3 {
+		t.Errorf("a recreating gang renders the width of the revision its recreate rebuilds it at: got %d pods want 3", widths[1])
 	}
 	if widths[2] != 3 {
 		t.Errorf("an index with no row renders the desired width when no step holds the Component: got %d pods want 3", widths[2])
@@ -1544,6 +1542,91 @@ func TestBuildPlan_InstanceKeepsTheWidthOfItsOwnRevision(t *testing.T) {
 	}
 	if got := (types.InstancePlan{Runners: plan.RunnersFor(plan.Instances[1], "svc-engine-new00000")}).TotalPods(); got != 3 {
 		t.Errorf("the recreate's rebuild renders the target's width: got %d pods want 3", got)
+	}
+}
+
+// A revision's topology is authoritative for the Instances rendering it.
+// In particular, an empty value is an explicit topology-free contract, not
+// an unknown revision that should fall back to the new desired key.
+func TestBuildPlan_InstanceKeepsTopologyOfItsOwnRevision(t *testing.T) {
+	desired := multiPodDesired(3, 1, types.Lifecycle{})
+	desired.TopologyKey = "topology.example.com/new"
+	observed := types.WorkloadObservedState{
+		InstanceStatuses: []types.InstanceStatus{
+			{Index: 0, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "svc-engine-unkeyed", PodCount: 2, ServingPodCount: 2},
+			{Index: 1, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "svc-engine-keyed", PodCount: 2, ServingPodCount: 2},
+		},
+		TopologyKeyByRevision: map[string]string{
+			"svc-engine-unkeyed": "",
+			"svc-engine-keyed":   "topology.example.com/old",
+		},
+	}
+	plan, err := BuildPlan(types.ComponentEngine, desired, observed)
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	if key, found := plan.InstanceTopologyKeys[0]; !found || key != "" {
+		t.Errorf("unkeyed revision override: got %q found=%t, want an explicit empty key", key, found)
+	}
+	if got := plan.TopologyKeyForInstance(0); got != "" {
+		t.Errorf("unkeyed revision topology: got %q want empty", got)
+	}
+	if got := plan.TopologyKeyForInstance(1); got != "topology.example.com/old" {
+		t.Errorf("keyed revision topology: got %q want the old key", got)
+	}
+	if _, found := plan.InstanceTopologyKeys[2]; found {
+		t.Error("a fresh Instance must not inherit another revision's override")
+	}
+	if got := plan.TopologyKeyForInstance(2); got != desired.TopologyKey {
+		t.Errorf("fresh Instance topology: got %q want %q", got, desired.TopologyKey)
+	}
+}
+
+// A Create or recreate uses its named revision even if the rollout target changes again.
+func TestBuildPlan_RebuildingAttemptRendersTheRevisionItNames(t *testing.T) {
+	const running, named = "svc-engine-old00000", "svc-engine-new00000"
+	cases := []struct {
+		name  string
+		phase types.InstancePhase
+		op    *types.InstanceOperation
+		want  int32
+	}{
+		{name: "a recreate renders the revision it rebuilds at", phase: types.InstancePhaseUpdating,
+			op: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepDrain, TargetRevision: named}, want: 3},
+		{name: "a Create attempt on a promoted Instance that lost its pods renders the revision it names", phase: types.InstancePhaseCreating,
+			op: &types.InstanceOperation{Type: types.InstanceOperationCreate, TargetRevision: named}, want: 3},
+		{name: "a failed instance keeps the width of its retained recreate", phase: types.InstancePhaseFailed,
+			op: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepDrain, TargetRevision: named}, want: 3},
+		{name: "a recreate with no named revision keeps the running revision", phase: types.InstancePhaseUpdating,
+			op: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepDrain}, want: 5},
+		{name: "a stopped update renders the width of its own pods", phase: types.InstancePhaseUpdating,
+			op: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepParked, TargetRevision: named}, want: 3},
+		{name: "a stopped recreate keeps its replacement pods", phase: types.InstancePhaseFailed,
+			op: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepParked, TargetRevision: named}, want: 3},
+		{name: "an in-place attempt keeps the running revision", phase: types.InstancePhaseUpdating,
+			op: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepInPlace, TargetRevision: named}, want: 5},
+		{name: "a surge source keeps the running revision", phase: types.InstancePhaseUpdating,
+			op: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepSurge, TargetRevision: named, SurgeIndex: intPtr32(1)}, want: 5},
+		{name: "a restart keeps the running revision", phase: types.InstancePhaseRestarting,
+			op: &types.InstanceOperation{Type: types.InstanceOperationRestart, Step: types.RestartStepDrain}, want: 5},
+		{name: "a row with no attempt keeps the running revision", phase: types.InstancePhaseReady, want: 5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			observed := types.WorkloadObservedState{
+				InstanceStatuses: []types.InstanceStatus{
+					{Index: 0, Incarnation: 2, Phase: tc.phase, RunningRevision: running, Operation: tc.op},
+				},
+				WorkerSizeByRevision: map[string]int32{running: 4, named: 2},
+			}
+			plan, err := BuildPlan(types.ComponentEngine, multiPodDesired(1, 6, types.Lifecycle{}), observed)
+			if err != nil {
+				t.Fatalf("BuildPlan: %v", err)
+			}
+			if got := plan.Instances[0].TotalPods(); got != tc.want {
+				t.Errorf("the entry renders %d pods, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1974,6 +2057,82 @@ func TestBuildPlan_SettledGangsUnderACanaryStepKeepTheirOwnWidth(t *testing.T) {
 
 func intPtr32(v int32) *int32 { return &v }
 
+func TestBuildPlan_DisablingMovesReleasesTheRequestedNode(t *testing.T) {
+	desired := singlePodDesired(1, types.Lifecycle{
+		MigrationPolicy: &types.MigrationPolicy{Mode: types.MigrationModeNever},
+	})
+	recorded := types.NodeExclusion{Node: "node-b", Revision: "example-engine-11111111"}
+	observed := types.WorkloadObservedState{
+		ExcludedNodesByInstance: map[int32][]types.NodeExclusion{0: {recorded}},
+		Migrations: []types.MigrationRecord{{
+			RequestUUID: "move-a", Trigger: types.MigrationTriggerManual,
+			Phase: types.MigrationPhaseAccepted, SourceInstance: 0, FromNode: "node-a",
+		}},
+	}
+	plan, err := BuildPlan(types.ComponentEngine, desired, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]types.NodeExclusion{recorded}, plan.Instances[0].ExcludedNodes); diff != "" {
+		t.Fatalf("disabling moves should leave only the recorded relocation (-want +got):\n%s", diff)
+	}
+}
+
+func TestBuildPlan_ARebuildFollowsTheFirstMoveForItsInstance(t *testing.T) {
+	older := types.MigrationRecord{
+		RequestUUID: "first", Trigger: types.MigrationTriggerManual, Phase: types.MigrationPhaseAccepted,
+		SourceInstance: 0, FromNode: "node-a", StartedAt: metav1.NewTime(time.Unix(1, 0)),
+	}
+	newer := older
+	newer.RequestUUID, newer.FromNode, newer.StartedAt = "second", "node-b", metav1.NewTime(time.Unix(2, 0))
+	check := func(want []types.NodeExclusion) {
+		t.Helper()
+		observed := types.WorkloadObservedState{Migrations: []types.MigrationRecord{newer, older}}
+		plan, err := BuildPlan(types.ComponentEngine, singlePodDesired(1, types.Lifecycle{}), observed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, plan.Instances[0].ExcludedNodes); diff != "" {
+			t.Errorf("rebuild placement while the first request is %s (-want +got):\n%s", older.Phase, diff)
+		}
+	}
+	check([]types.NodeExclusion{{Node: "node-a", EveryRevision: true}})
+	older.Phase, older.SurgeInstance = types.MigrationPhaseSurgePending, intPtr32(1)
+	check(nil)
+	older.Phase = types.MigrationPhaseCompleted
+	check([]types.NodeExclusion{{Node: "node-b", EveryRevision: true}})
+}
+
+func TestBuildPlan_AnOpenMoveRequestKeepsTheRebuildOffItsNode(t *testing.T) {
+	desired := singlePodDesired(3, types.Lifecycle{})
+	observed := types.WorkloadObservedState{
+		InstanceStatuses:        []types.InstanceStatus{{Index: 0}, {Index: 1}, {Index: 2}},
+		ExcludedNodesByInstance: map[int32][]types.NodeExclusion{1: {{Node: "node-x", Revision: "svc-engine-11111111"}}},
+		Migrations: []types.MigrationRecord{
+			{RequestUUID: "open", Trigger: types.MigrationTriggerManual, Phase: types.MigrationPhaseAccepted, SourceInstance: 1, FromNode: "node-b"},
+			{RequestUUID: "closed", Trigger: types.MigrationTriggerManual, Phase: types.MigrationPhaseCompleted, SourceInstance: 0, FromNode: "node-a"},
+			{RequestUUID: "driving", Trigger: types.MigrationTriggerManual, Phase: types.MigrationPhaseSurgePending, SourceInstance: 2, FromNode: "node-c", SurgeInstance: intPtr32(3)},
+			{RequestUUID: "no-node", Trigger: types.MigrationTriggerManual, Phase: types.MigrationPhaseAccepted, SourceInstance: 0},
+		},
+	}
+	plan, err := BuildPlan(types.ComponentEngine, desired, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int32][]types.NodeExclusion{
+		0: nil,
+		1: {{Node: "node-x", Revision: "svc-engine-11111111"}, {Node: "node-b", EveryRevision: true}},
+		2: nil,
+	}
+	got := make(map[int32][]types.NodeExclusion)
+	for _, inst := range plan.Instances {
+		got[inst.Index] = inst.ExcludedNodes
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("excluded nodes by Instance (-want +got):\n%s", diff)
+	}
+}
+
 // TestPlanExcludingRestartSelections_KeepsThePlansOrder: the plan the create
 // pass gets beside a restart lists the Instances that are not restarting in
 // the plan's own order, ascending by index. ComponentPlan.InstanceAt looks
@@ -1991,5 +2150,47 @@ func TestPlanExcludingRestartSelections_KeepsThePlansOrder(t *testing.T) {
 	}
 	if diff := cmp.Diff([]int32{0, 2, 3, 5}, kept); diff != "" {
 		t.Fatalf("the Instances the filtered plan lists (-want +got):\n%s", diff)
+	}
+}
+
+func TestScaleDownKeepsTheServingGangsTopologyKey(t *testing.T) {
+	const owner, first, second = "model", "model-engine-first", "model-engine-second"
+	input := types.ReconcileInput{
+		Key: types.Key{OwnerName: owner}, DesiredSpec: multiPodDesired(1, 1, types.Lifecycle{}),
+		ObservedState: types.WorkloadObservedState{
+			InstanceStatuses: []types.InstanceStatus{
+				{Index: 0, Phase: types.InstancePhaseReady, RunningRevision: first, PodCount: 2, ServingPodCount: 2},
+				{Index: 1, Phase: types.InstancePhaseReady, RunningRevision: second, PodCount: 2, ServingPodCount: 2},
+			},
+			TopologyKeyByRevision: map[string]string{first: "topology.example.com/rack", second: "topology.example.com/row"},
+		},
+	}
+	plan, err := BuildPlan(types.ComponentEngine, input.DesiredSpec, input.ObservedState)
+	if err != nil || plan.InstanceAt(0) == nil || plan.InstanceAt(1) != nil {
+		t.Fatalf("published counts should select gang 0, got %v, error %v", plan.Instances, err)
+	}
+	var pods []*corev1.Pod
+	for _, runner := range []string{types.RunnerLeader, types.RunnerWorker} {
+		pods = append(pods, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   query.PodName(owner, types.ComponentEngine, 1, runner, 0),
+				Labels: map[string]string{query.LabelRunner: runner, query.LabelRevisionHash: "second", query.LabelInstanceIdx: "1"},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+				{Type: corev1.ContainersReady, Status: corev1.ConditionTrue},
+				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+				{Type: podreadiness.ConditionType, Status: corev1.ConditionTrue},
+			}},
+		})
+	}
+	input.AuthoritativePods = &types.ComponentPodSnapshot{Pods: pods, ByInstance: map[int32][]*corev1.Pod{1: pods}}
+	if err := RankScaleDownInstances(t.Context(), types.Deps{}, input, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.InstanceAt(1) == nil || plan.InstanceAt(0) != nil {
+		t.Fatalf("only gang 1 still serves, got %v", plan.Instances)
+	}
+	if diff := cmp.Diff(map[int32]string{1: input.ObservedState.TopologyKeyByRevision[second]}, plan.InstanceTopologyKeys); diff != "" {
+		t.Fatalf("the remaining gang needs its own key (-want +got): %s", diff)
 	}
 }

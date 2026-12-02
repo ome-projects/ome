@@ -2,6 +2,7 @@ package serving_agent
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
@@ -17,22 +18,19 @@ import (
 	"sigs.k8s.io/ome/pkg/zipper"
 )
 
-const (
-	BigFileSizeInMB              = 200
-	DefaultDownloadChunkSizeInMB = 20
-	DefaultDownloadThreads       = 12
-
-	maxRetries = 3
-	retryDelay = 5 * time.Second
-)
-
 type ServingSidecar struct {
 	logger logging.Interface
 	Config Config
 }
 
-// NewServingSidecar constructs a new replica agent from the given configuration.
+// NewServingSidecar checks the download settings before the sidecar starts watching for weights.
 func NewServingSidecar(config *Config) (*ServingSidecar, error) {
+	if config == nil {
+		return nil, errors.New("serving sidecar config is nil")
+	}
+	if err := config.Transfer.validate(); err != nil {
+		return nil, err
+	}
 	return &ServingSidecar{
 		logger: config.AnotherLogger,
 		Config: *config,
@@ -122,30 +120,29 @@ func (s *ServingSidecar) addModel(uri ociobjectstore.ObjectURI) error {
 	return nil
 }
 
-// downloadWithRetries fetches one zipped model into the zipped directory,
-// trying up to maxRetries times with retryDelay between attempts, and returns
-// the last attempt's error.
+// downloadWithRetries waits between failed attempts and returns the last download error.
 func (s *ServingSidecar) downloadWithRetries(uri ociobjectstore.ObjectURI) error {
 	if err := os.MkdirAll(s.Config.ZippedFineTunedWeightDirectory, os.ModePerm); err != nil {
 		return err
 	}
+	transfer := s.Config.Transfer
 	var err error
-	for attempt := 1; attempt <= maxRetries; attempt++ {
+	for attempt := 1; attempt <= transfer.DownloadRetries; attempt++ {
 		err = s.Config.ObjectStorageDataStore.DownloadWithStrategy(
 			uri,
 			s.Config.ZippedFineTunedWeightDirectory,
 			ociobjectstore.WithBaseNameOnly(true),
-			ociobjectstore.WithChunkSize(DefaultDownloadChunkSizeInMB),
-			ociobjectstore.WithThreads(DefaultDownloadThreads),
-			ociobjectstore.WithSizeThreshold(BigFileSizeInMB),
+			ociobjectstore.WithChunkSize(transfer.DownloadChunkSizeMB),
+			ociobjectstore.WithThreads(transfer.DownloadThreads),
+			ociobjectstore.WithSizeThreshold(transfer.BigFileThresholdMB),
 		)
 		if err == nil {
 			return nil
 		}
 		s.logger.Infof("Error when downloading '%s'\n", uri.ObjectName)
-		if attempt < maxRetries {
+		if attempt < transfer.DownloadRetries {
 			s.logger.Infof("Retrying download '%s'\n", uri.ObjectName)
-			time.Sleep(retryDelay)
+			time.Sleep(transfer.DownloadRetryDelay)
 		}
 	}
 	return err

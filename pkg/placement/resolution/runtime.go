@@ -13,6 +13,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 	"sigs.k8s.io/ome/pkg/render"
 	"sigs.k8s.io/ome/pkg/runtimerevision"
@@ -77,6 +78,9 @@ func (r Resolver) Resolve(ctx context.Context, desired, standing *v1beta1.Infere
 	if err != nil {
 		return nil, err
 	}
+	if err := r.checkInheritanceSettings(ctx, reads, service.Namespace, chosen); err != nil {
+		return nil, err
+	}
 	if chosen.spec == nil {
 		return nil, fmt.Errorf("runtime resolution returned no spec")
 	}
@@ -111,9 +115,45 @@ func readModel(ctx context.Context, reads client.Client, service *v1beta1.Infere
 	return resolvedModel{spec: spec, meta: meta}, nil
 }
 
-// runtimeSelector builds the member's catalog reader.
+// runtimeSelector reads the member's inheritance limit.
 func (r Resolver) runtimeSelector(ctx context.Context, reads client.Client, model *v1beta1.BaseModelSpec) (runtimeselector.Selector, error) {
-	return runtimeselector.NewWithConfig(runtimeselector.NewConfig(reads)), nil
+	config := runtimeselector.NewConfig(reads)
+	if r.OperatorNamespace == "" {
+		return runtimeselector.NewWithConfig(config), nil
+	}
+	configMap, err := r.operatorConfigMap(ctx, reads)
+	if apierrors.IsNotFound(err) {
+		return runtimeselector.NewWithConfig(config), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	settings, err := controllerconfig.ParseServingRuntimeConfig(configMap)
+	if err != nil {
+		return nil, err
+	}
+	config.InheritMaxDepth = settings.InheritMaxDepth
+	return runtimeselector.NewWithConfig(config), nil
+}
+
+// A standalone runtime fits every depth limit. An inherited runtime needs the member's setting.
+func (r Resolver) checkInheritanceSettings(ctx context.Context, reads client.Reader, namespace string, chosen runtimeChoice) error {
+	if r.OperatorNamespace != "" {
+		return nil
+	}
+	key := client.ObjectKey{Name: chosen.name}
+	var obj client.Object = &v1beta1.ClusterServingRuntime{}
+	if !chosen.isCluster {
+		key.Namespace = namespace
+		obj = &v1beta1.ServingRuntime{}
+	}
+	if err := reads.Get(ctx, key, obj); err != nil {
+		return err
+	}
+	if obj.GetAnnotations()[constants.RuntimeInheritFromAnnotationKey] != "" {
+		return requireOperatorNamespace(r.OperatorNamespace, "runtime inheritance")
+	}
+	return nil
 }
 
 // runtimeChoice is the runtime the member would deploy: its name, scope and spec.

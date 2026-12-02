@@ -3,6 +3,7 @@ package workload_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
@@ -423,7 +425,8 @@ func newTeardownWaitFixture(t *testing.T, replicas int32, inFlight bool) *teardo
 	in.MigrationAudit = &types.MigrationAuditPolicy{MaxInFlight: 3, MaxPerWindow: 10, Window: time.Hour}
 
 	prior := in.Key.OwnerName + "-engine-priorrev"
-	c := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(teardownWaitObjects(t, in, prior, inFlight)...).Build()
+	stored := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(teardownWaitObjects(t, in, prior, inFlight)...).Build()
+	c := oldPodView{Client: stored, pod: enginePod(in.Key.OwnerName, in.Key.Namespace, teardownWaitSourceIdx).Name}
 
 	f := &teardownWaitFixture{
 		client: c,
@@ -439,18 +442,15 @@ func newTeardownWaitFixture(t *testing.T, replicas int32, inFlight bool) *teardo
 	return f
 }
 
-// teardownWaitObjects is the cluster the fixture reads: the source pod of
-// Instance 0 Terminating on node-a with a finalizer holding it, the prior
-// revision, the serving pods of Instances 1 to 4, and the replacement's
-// routed Service listing it as a Ready endpoint, which the move's tail
-// gate reads every pass. inFlight leaves the source pod inside its
-// deletion grace; otherwise it is past its own deletion deadline.
+// The fake client keeps the source pod visible while its kubelet is gone.
+// The source is overdue unless inFlight leaves it inside its deletion grace.
+// The replacement serves through its routed Service in both cases.
 func teardownWaitObjects(t *testing.T, in types.ReconcileInput, prior string, inFlight bool) []client.Object {
 	t.Helper()
 	now := in.Clock.Now()
 	source := enginePod(in.Key.OwnerName, in.Key.Namespace, 0)
 	source.Spec.NodeName = "node-a"
-	source.Finalizers = []string{"example.com/hold"}
+	source.Finalizers = []string{terminationFinalizer}
 	deadline := now.Add(-time.Minute)
 	if inFlight {
 		deadline = now.Add(time.Minute)
@@ -648,8 +648,8 @@ func TestReconcile_MoveWaitingOnItsKubeletYieldsToThePushAndTheScaleUp(t *testin
 			t.Fatalf("the push starts one Instance beside the waiting move under maxSurge 1; started %v", got)
 		}
 		f.requirePairKept(t)
-		if !strings.Contains(f.records[0].Message, "parked on source teardown") {
-			t.Fatalf("the record names its wait; got %q", f.records[0].Message)
+		if msg := f.records[0].Message; !strings.Contains(msg, "parked on source teardown") || !strings.Contains(msg, oldPodOnlyAPerson) {
+			t.Fatalf("the record must say who can remove the pod, got %q", msg)
 		}
 		if res.RequeueAfter <= 0 || res.RequeueAfter > testRequeueIntervals.Operation {
 			t.Fatalf("the pass keeps the waiting record's cadence; got %+v", res)
@@ -917,8 +917,8 @@ func TestReconcile_MoveDeadlineDueBesideARepairClosesTheMoveThatPass(t *testing.
 			phaseAtDeadline, openPasses, stillOpen, closedAfter, !h.repairInFlight(), *h.migration(move))
 	}
 	if rec.Phase != types.MigrationPhaseFailed || rec.CompletedAt == nil ||
-		rec.Message != "deadline exceeded in phase SurgePending: surge pods never became ready" {
-		t.Fatalf("the move must close Failed naming its deadline; got %+v", *rec)
+		rec.Message != "deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod llama-70b-engine-3-default-0 to be Ready" {
+		t.Fatalf("the move must close Failed naming its deadline and its waiting pod; got %+v", *rec)
 	}
 	if !h.sawEventWith(types.EventReasonMigrationExpired, "deadline exceeded in phase SurgePending") {
 		t.Fatalf("no MigrationExpired event named the deadline: %v", h.events)
@@ -1160,5 +1160,293 @@ func moveWaitsForRollFinishes(t *testing.T, h *recoveryHarness, move string) {
 	if !h.run(80, func() bool { return h.settledOn(h.revFixed, 4) }) {
 		h.dumpState("the roll never finished")
 		t.Fatalf("the push did not land on every Instance after the move")
+	}
+}
+
+func refuseMigrationWrites(_ context.Context, _ string, _ func(*types.MigrationRecord) bool) error {
+	return errMigrationWriteRefused
+}
+
+func TestReconcile_MigratePassReturnPaths(t *testing.T) {
+	rows := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"a move waiting on its teardown that finishes ends the pass with a bare requeue", migratePassTeardownWaitFinishes},
+		{"a head move that finishes ends the pass with a bare requeue", migratePassHeadFinishes},
+		{"a move waiting on its teardown that fails ends the pass with its error", migratePassTeardownWaitFails},
+		{"a head move that fails ends the pass with its error", migratePassHeadFails},
+		{"a roll wait that fails to record ends the pass with its error", migratePassRollWaitFails},
+		{"a teardown wait alone still paces the pass", migratePassTeardownWaitPaces},
+		{"every teardown wait is driven in order", migratePassEveryTeardownWaitInOrder},
+		{"no move requests write no migration record", migratePassQuietWithoutMoves},
+	}
+	for _, row := range rows {
+		t.Run(row.name, row.run)
+	}
+}
+
+func (f *teardownWaitFixture) requestSecondMove() {
+	queued := types.MigrationRecord{
+		RequestUUID: "u-queued-behind", Trigger: types.MigrationTriggerManual,
+		Phase: types.MigrationPhaseAccepted, SourceInstance: 1, FromNode: "node-b",
+		StartedAt: metav1.NewTime(f.input.Clock.Now()),
+	}
+	f.records = append(f.records, queued)
+	f.input.ObservedState.Migrations = append(f.input.ObservedState.Migrations, queued)
+}
+
+func migratePassTeardownWaitFinishes(t *testing.T) {
+	t.Helper()
+	f := newTeardownWaitFixture(t, 4, false)
+	// The cache still lists the terminating source. A live read sees that it has gone.
+	prior := f.input.Key.OwnerName + "-engine-priorrev"
+	gone := enginePod(f.input.Key.OwnerName, f.input.Key.Namespace, teardownWaitSourceIdx).Name
+	var liveObjects []client.Object
+	for _, obj := range teardownWaitObjects(t, f.input, prior, false) {
+		if obj.GetName() == gone {
+			continue
+		}
+		liveObjects = append(liveObjects, obj)
+	}
+	f.deps.APIReader = fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(liveObjects...).Build()
+	f.requestSecondMove()
+	res, err := workload.Reconcile(context.Background(), f.deps, f.input, f.plan, f.target)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !res.Requeue || res.RequeueAfter != 0 {
+		t.Fatalf("a finished move ends the pass with a bare requeue; got %+v", res)
+	}
+	if got := f.records[0]; got.Phase != types.MigrationPhaseCompleted {
+		t.Fatalf("the waiting move must finish; got %+v", got)
+	}
+	if got := f.records[1]; got.Phase != types.MigrationPhaseAccepted || got.SurgeInstance != nil {
+		t.Fatalf("the request behind a finished move stays untouched; got %+v", got)
+	}
+}
+
+func migratePassHeadFinishes(t *testing.T) {
+	t.Helper()
+	f := newTeardownWaitFixture(t, 4, false)
+	// Deleting the source lets the next move finish on this pass.
+	key := client.ObjectKey{Namespace: f.input.Key.Namespace,
+		Name: enginePod(f.input.Key.OwnerName, f.input.Key.Namespace, teardownWaitSourceIdx).Name}
+	pod := &corev1.Pod{}
+	if err := f.client.Get(context.Background(), key, pod); err != nil {
+		t.Fatalf("read the source pod: %v", err)
+	}
+	pod.Finalizers = nil
+	if err := f.client.Update(context.Background(), pod); err != nil {
+		t.Fatalf("clear the source pod finalizers: %v", err)
+	}
+	// Clearing the last finalizer can delete the pod immediately.
+	if err := f.client.Delete(context.Background(), pod); err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("delete the source pod: %v", err)
+	}
+	res, err := workload.Reconcile(context.Background(), f.deps, f.input, f.plan, f.target)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !res.Requeue || res.RequeueAfter != 0 {
+		t.Fatalf("a finished move ends the pass with a bare requeue; got %+v", res)
+	}
+	if got := f.records[0]; got.Phase != types.MigrationPhaseCompleted {
+		t.Fatalf("the head move must finish; got %+v", got)
+	}
+	if got := f.started(); len(got) != 0 {
+		t.Fatalf("a finished move ends the pass ahead of the roll; started %v", got)
+	}
+	if len(f.created) != 0 {
+		t.Fatalf("a finished move ends the pass ahead of the Create pass; created %v", f.created)
+	}
+}
+
+var errMigrationWriteRefused = errors.New("test: the record store refused the write")
+
+func migratePassTeardownWaitFails(t *testing.T) {
+	t.Helper()
+	f := newTeardownWaitFixture(t, 4, false)
+	f.requestSecondMove()
+	f.input.MutateMigration = refuseMigrationWrites
+	_, err := workload.Reconcile(context.Background(), f.deps, f.input, f.plan, f.target)
+	if !errors.Is(err, errMigrationWriteRefused) || !strings.Contains(err.Error(), "workload.Reconcile: migrate instance 0") {
+		t.Fatalf("a failing teardown wait ends the pass with its error; got %v", err)
+	}
+	if got := f.records[1]; got.Phase != types.MigrationPhaseAccepted || got.SurgeInstance != nil {
+		t.Fatalf("the request behind a failing move stays untouched; got %+v", got)
+	}
+}
+
+func migratePassHeadFails(t *testing.T) {
+	t.Helper()
+	f := newParkedDrainFixture(t, true)
+	// Keep only the fresh request: it is the head, and its
+	// surge allocation fails on the refused record write.
+	kept := f.records[:0]
+	for _, r := range f.records {
+		if r.RequestUUID == "u-queued" {
+			kept = append(kept, r)
+		}
+	}
+	f.records = kept
+	f.input.ObservedState.Migrations = append([]types.MigrationRecord(nil), kept...)
+	f.input.MutateMigration = refuseMigrationWrites
+	_, err := workload.Reconcile(context.Background(), f.deps, f.input, f.plan, nil)
+	if !errors.Is(err, errMigrationWriteRefused) || !strings.Contains(err.Error(), "workload.Reconcile: migrate instance 2") {
+		t.Fatalf("a failing head move ends the pass with its error; got %v", err)
+	}
+	if got := f.record(t, "u-queued"); got.Phase != types.MigrationPhaseAccepted || got.SurgeInstance != nil {
+		t.Fatalf("a move that fails to allocate keeps its fresh record; got %+v", got)
+	}
+}
+
+func migratePassRollWaitFails(t *testing.T) {
+	t.Helper()
+	c := fake.NewClientBuilder().WithScheme(makeScheme(t)).Build()
+	in := minimalInput(t)
+	in.ObservedState.InstanceStatuses = []types.InstanceStatus{
+		{Index: 0, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "rev-a"},
+		{Index: 1, Incarnation: 1, Phase: types.InstancePhaseUpdating, RunningRevision: "rev-a",
+			TargetRevision: "rev-b", Operation: &types.InstanceOperation{
+				Type: types.InstanceOperationUpdate, Step: types.UpdateStepSurge, TargetRevision: "rev-b",
+			}},
+	}
+	in.ObservedState.Migrations = []types.MigrationRecord{{
+		RequestUUID: "u-waits-for-roll", Trigger: types.MigrationTriggerManual,
+		Phase: types.MigrationPhaseAccepted, SourceInstance: 0, FromNode: "node-a",
+	}}
+	in.MutateMigration = refuseMigrationWrites
+	plan := minimalPlan()
+	plan.MigrationMode = types.MigrationModeAuto
+	// The plan covers both rows, so no scale-down runs ahead
+	// of the migrate pass.
+	plan.Replicas = 2
+	plan.Instances = append(plan.Instances, types.InstancePlan{Index: 1, Incarnation: 1,
+		Runners: []types.RunnerPlan{{Name: "default", Size: 1}}})
+	_, err := workload.Reconcile(context.Background(), types.Deps{Client: c}, in, plan, nil)
+	want := "workload.Reconcile: record the wait of migration u-waits-for-roll for the roll: record deferred migration: " + errMigrationWriteRefused.Error()
+	if !errors.Is(err, errMigrationWriteRefused) || err.Error() != want {
+		t.Fatalf("a roll wait that fails to record ends the pass with its error; got %v", err)
+	}
+}
+
+func migratePassTeardownWaitPaces(t *testing.T) {
+	t.Helper()
+	f := newTeardownWaitFixture(t, 4, false)
+	f.keepRunningRevision()
+	res := f.pass(t)
+	f.requirePairKept(t)
+	if res.RequeueAfter != testRequeueIntervals.Operation {
+		t.Fatalf("a teardown wait lends the pass its cadence; got %+v", res)
+	}
+}
+
+func migratePassEveryTeardownWaitInOrder(t *testing.T) {
+	t.Helper()
+	f := newTeardownWaitFixture(t, 4, false)
+	// The second source is also past its deletion deadline, and its replacement serves traffic.
+	const secondRequest = "u-teardown-wait-second"
+	now := f.input.Clock.Now()
+	secondSource := enginePod(f.input.Key.OwnerName, f.input.Key.Namespace, 5)
+	secondSource.Spec.NodeName = "node-d"
+	secondSource.Finalizers = []string{terminationFinalizer}
+	secondSource.DeletionTimestamp = &metav1.Time{Time: now.Add(-time.Minute)}
+	secondReplacement := servingEnginePod(6)
+	ready := true
+	secondEndpoints := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "replacement-slice-b", Namespace: f.input.Key.Namespace,
+			Labels: map[string]string{discoveryv1.LabelServiceName: query.PerRevisionServiceName(f.input.Key.OwnerName, types.ComponentEngine, secondReplacement.Labels[query.LabelRevisionHash])},
+		},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints: []discoveryv1.Endpoint{{
+			Addresses:  []string{"10.0.0.6"},
+			Conditions: discoveryv1.EndpointConditions{Ready: &ready, Serving: &ready},
+			TargetRef:  &corev1.ObjectReference{Kind: "Pod", Namespace: secondReplacement.Namespace, Name: secondReplacement.Name},
+		}},
+	}
+	prior := f.input.Key.OwnerName + "-engine-priorrev"
+	objects := append(teardownWaitObjects(t, f.input, prior, false),
+		secondSource, secondReplacement, secondEndpoints, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-d"}})
+	stored := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(objects...).Build()
+	view := oldPodView{Client: stored, pod: enginePod(f.input.Key.OwnerName, f.input.Key.Namespace, teardownWaitSourceIdx).Name}
+	f.client = view
+	f.deps.Client = view
+	secondReplacementIndex := int32(6)
+	secondSourceIndex := int32(5)
+	f.input.ObservedState.InstanceStatuses = append(f.input.ObservedState.InstanceStatuses,
+		types.InstanceStatus{Index: 5, Incarnation: 1, Phase: types.InstancePhaseMigrating, RunningRevision: prior,
+			Operation: &types.InstanceOperation{Type: types.InstanceOperationMigrate, Step: "CreateSurge", RequestUUID: secondRequest, SurgeIndex: &secondReplacementIndex}},
+		types.InstanceStatus{Index: 6, Incarnation: 1, Phase: types.InstancePhaseCreating,
+			Operation: &types.InstanceOperation{Type: types.InstanceOperationMigrate, Step: "CreateSurge", RequestUUID: secondRequest, SurgeIndex: &secondSourceIndex},
+			PodCount:  1, ReadyPodCount: 1, AvailablePodCount: 1},
+	)
+	f.records = append(f.records, types.MigrationRecord{
+		RequestUUID: secondRequest, Trigger: types.MigrationTriggerManual,
+		Phase: types.MigrationPhaseDraining, SourceInstance: 5, SurgeInstance: &secondReplacementIndex, FromNode: "node-d",
+		StartedAt: metav1.NewTime(now.Add(-30 * time.Minute)), Deadline: metav1.NewTime(now.Add(30 * time.Minute)),
+	})
+	f.input.ObservedState.Migrations = append([]types.MigrationRecord(nil), f.records...)
+	f.plan.Instances = append(f.plan.Instances,
+		types.InstancePlan{Index: 5, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
+		types.InstancePlan{Index: 6, Incarnation: 1, Runners: []types.RunnerPlan{{Name: "default", Size: 1}}},
+	)
+	writeMove := f.input.MutateMigration
+	f.input.MutateMigration = func(callContext context.Context, request string, change func(*types.MigrationRecord) bool) error {
+		if request == secondRequest {
+			return refuseMigrationWrites(callContext, request, change)
+		}
+		return writeMove(callContext, request, change)
+	}
+	_, err := workload.Reconcile(context.Background(), f.deps, f.input, f.plan, f.target)
+	if err == nil || !strings.Contains(err.Error(), "workload.Reconcile: migrate instance 5") {
+		t.Fatalf("the pass drives every teardown wait in order; got %v", err)
+	}
+	if msg := f.records[0].Message; !strings.Contains(msg, oldPodOnlyAPerson) {
+		t.Fatalf("the first teardown wait is driven before the second fails; got %q", msg)
+	}
+}
+
+func migratePassQuietWithoutMoves(t *testing.T) {
+	t.Helper()
+	c := fake.NewClientBuilder().WithScheme(makeScheme(t)).Build()
+	in := minimalInput(t)
+	writes := 0
+	in.MutateMigration = func(_ context.Context, _ string, _ func(*types.MigrationRecord) bool) error {
+		writes++
+		return nil
+	}
+	plan := minimalPlan()
+	plan.MigrationMode = types.MigrationModeAuto
+	if _, err := workload.Reconcile(context.Background(), types.Deps{Client: c}, in, plan, desiredRevisionForTest(t, c, in)); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if writes != 0 {
+		t.Fatalf("a pass with no move writes no record; wrote %d", writes)
+	}
+}
+
+func TestReconcile_WaitingMoveKeepsItsIntervalWhenTheNextMoveFinishes(t *testing.T) {
+	fixture := newParkedDrainFixture(t, true)
+	fixture.input.Requeue.Operation = 17 * time.Second
+	waitingRequest := fixture.records[0].RequestUUID
+	nextRequest := fixture.records[1].RequestUUID
+	// The second source already left the node named in its request.
+	fixture.records[1].FromNode = fixture.records[0].FromNode
+	fixture.input.ObservedState.Migrations[1] = fixture.records[1]
+
+	result, err := workload.Reconcile(t.Context(), fixture.deps, fixture.input, fixture.plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if move := fixture.record(t, nextRequest); move.Phase != types.MigrationPhaseCompleted || move.SurgeAllocated() {
+		t.Fatalf("the second move should finish without creating a replacement, got %+v", move)
+	}
+	if move := fixture.record(t, waitingRequest); move.Phase != types.MigrationPhaseDraining {
+		t.Fatalf("the first move should still be waiting for its pod to leave, got %+v", move)
+	}
+	if result.Requeue || result.RequeueAfter != fixture.input.Requeue.Operation {
+		t.Fatalf("the first move requests another check in %v, got %+v", fixture.input.Requeue.Operation, result)
 	}
 }

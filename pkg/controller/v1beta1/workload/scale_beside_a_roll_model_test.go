@@ -26,10 +26,12 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/scaling"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
 	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
@@ -38,6 +40,9 @@ import (
 	"sigs.k8s.io/ome/pkg/rollout"
 	"sigs.k8s.io/ome/pkg/utils"
 )
+
+// chartReplicaDefaults supplies the minimum for a follower that omits its own.
+var chartReplicaDefaults = autoscaler.Defaults{MinReplicas: ptr.To(1)}
 
 // This file drives the production engine of a prefill/decode service while
 // the operator scales it beside an open roll: one workload.Reconcile loop
@@ -696,10 +701,10 @@ func (w *scaleWorld) policyComponents() (map[v1beta1.ComponentType]*v1beta1.Comp
 // whole service.
 func (w *scaleWorld) wire(s *scaleSide) {
 	comp := s.component()
-	s.h.gate = func(from string, strategy workloadtypes.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (bool, workloadtypes.RolloutHoldGate, string) {
+	s.h.gate = func(index int32, from string, strategy workloadtypes.UpdateStrategyType, inFlight workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
 		w.gateCalls++
 		w.consult++
-		allowed, gate, reason := coordination.EvaluateUpdateGate(w.ctx, w.reader(), w.isvc, comp, from, s.h.target, nil, w.defaults, strategy, inFlightSurge, inFlightUnavail)
+		allowed, gate, reason := coordination.EvaluateInstanceUpdateGate(w.ctx, w.reader(), w.isvc, comp, &index, from, s.h.target, nil, w.defaults, strategy, inFlight.Surge, inFlight.Unavailable, nil)
 		return allowed, workloadtypes.RolloutHoldGate(gate), reason
 	}
 	s.h.planGate = func() (bool, workloadtypes.RolloutHoldGate, string) {
@@ -946,7 +951,7 @@ func (w *scaleWorld) servicePass() {
 	w.consult++
 	if w.policy != nil {
 		components, modes := w.policyComponents()
-		targets, err := scaling.ResolveTargets(w.ctx, w.reader(), w.isvc, w.policy, "isvc", components, modes)
+		targets, err := scaling.ResolveTargets(w.ctx, w.reader(), w.isvc, w.policy, "isvc", components, modes, chartReplicaDefaults)
 		if err != nil {
 			w.note("error", "the scaling coordinator failed: %v", err)
 		} else if n := targets.Replicas(v1beta1.DecoderComponent); n != nil && *n != w.decode().h.replicas {
@@ -2019,10 +2024,8 @@ func (w *scaleWorld) checkSourcesKept() {
 	}
 }
 
-// checkScaleUpBuiltAtOnce holds the rule that a scale-up is built at
-// once, by a Sequential chain's waiting member too, so a side below its
-// count has its new rows within three checks unless its retry schedule
-// is spent.
+// A scale-up gets its new rows within three checks. Exhausted retries on
+// this side or a group stop that names the waiting Instances suspend the check.
 func (w *scaleWorld) checkScaleUpBuiltAtOnce() {
 	for _, s := range w.sides {
 		have := int32(0)
@@ -2031,7 +2034,7 @@ func (w *scaleWorld) checkScaleUpBuiltAtOnce() {
 				have++
 			}
 		}
-		if have >= s.h.replicas || s.h.heldOn(s.h.target.Name) {
+		if have >= s.h.replicas || s.h.heldOn(s.h.target.Name) || slotsWaitOnTheHeldRoll(s) {
 			w.belowCount[s] = 0
 			continue
 		}
@@ -2039,6 +2042,63 @@ func (w *scaleWorld) checkScaleUpBuiltAtOnce() {
 		if w.belowCount[s] == 3 {
 			w.note("scale-up-not-built-at-once", "%s stands at %d Instances for %d wanted three checks after the scale: %s", s.comp, have, s.h.replicas, w.picture())
 		}
+	}
+}
+
+func slotsWaitOnTheHeldRoll(s *scaleSide) bool {
+	hold := s.h.hold
+	if hold == nil || hold.Gate != workloadtypes.RolloutHoldGateHeld || hold.Target != s.h.target.Name {
+		return false
+	}
+	in := s.h.buildInput()
+	plan, err := workload.BuildPlan(s.h.component, in.DesiredSpec, in.ObservedState)
+	if err != nil {
+		s.h.t.Fatalf("build the plan for the scale request: %v", err)
+	}
+	var missing []int32
+	for _, inst := range plan.Instances {
+		if in.ObservedState.Instance(inst.Index) == nil {
+			missing = append(missing, inst.Index)
+		}
+	}
+	if len(missing) == 0 {
+		return false
+	}
+	noun, names := workloadtypes.InstanceNoun(missing)
+	action := "wait as empty slots"
+	if len(missing) == 1 {
+		action = "waits as an empty slot"
+	}
+	clause := fmt.Sprintf("%s %s %s until the roll resumes.", noun, names, action)
+	return hold.Reason == clause || strings.HasSuffix(hold.Reason, ". "+clause)
+}
+
+func TestScaleBesideARoll_TheHoldNamesEveryMissingInstance(t *testing.T) {
+	surge := workloadtypes.UpdateStrategySurgeThenDrain
+	cfg := scaleConfig{shape: scaleShape{3, 3, 1}, settings: scaleSettings{prefill: surge, decode: surge}}
+	w := newScaleWorld(t, cfg)
+	w.reachIdle()
+	side := w.prefill()
+	w.setReplicas(side, 5)
+	for _, tc := range []struct {
+		reason string
+		want   int
+	}{
+		{"Instance 3 waits as an empty slot until the roll resumes.", 1},
+		{"Instances 3, 5 wait as empty slots until the roll resumes.", 1},
+		{"Instances 3, 4 wait as empty slots until the roll resumes.", 0},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			side.h.hold = &workloadtypes.RolloutHold{Gate: workloadtypes.RolloutHoldGateHeld, Target: side.h.target.Name, Reason: tc.reason}
+			w.belowCount[side] = 0
+			clear(w.counts)
+			for range 3 {
+				w.checkScaleUpBuiltAtOnce()
+			}
+			if got := w.counts["scale-up-not-built-at-once"]; got != tc.want {
+				t.Errorf("after three passes with slots 3 and 4 empty, the model found %d count errors, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -2518,10 +2578,10 @@ var scaleExpectedEnds = map[string]bool{"held": true, "ends-paused": true, "held
 // lock test that holds the picture.
 var knownScaleFindingClasses = map[string]string{
 	"budget-after-scale":             "a scale-down lands under attempts already open: the engine finishes them rather than stop them, so the share the new count allows is exceeded until they serve",
-	"held-with-the-scale-incomplete": "a scale-up of a side whose retry schedule is spent, or of the side waiting on it, builds nothing or builds on the broken image: the slot stays empty and the hold does not name it",
+	"held-with-the-scale-incomplete": "a side that exhausts its own retries leaves its new Instance unbuilt. A peer that waits for that side names its empty slot",
 	"version-mix-from-the-scale":     "a scale-down removes Instances by index and rank, not by version, so the shares the two sides have moved can end further apart than the tolerance with no start admitted; the gates re-plan from the new counts and the gap closes as the roll goes on",
-	"version-mix-from-a-scale-up":    "a scale-up builds its new Instances on the target revision with no gate asked, so the scaled side's share jumps past the tolerance",
-	"version-mix":                    "under keepRatio a move that changes the plan's inputs mid-roll (a resize, a partition, a roll back) re-plans the batches from the new counts, and a side's started count can fall a batch behind in the new plan, so a side the step was holding opens one more batch than it allowed before (held by TestScaleBesideARoll_ADoubledPrefillBesideAHeldDecoderOpensABatchTheStepHadRefused)",
+	"version-mix-from-a-scale-up":    "adding Instances on the target revision can take the scaled side past the ratio tolerance",
+	"version-mix":                    "under keepRatio a move that changes the plan's inputs mid-roll (a resize, a partition, a roll back) re-plans the batches from the new counts, and a side's started count can fall a batch behind in the new plan, so a side the step was holding opens one more batch than it allowed before",
 	"version-mix-after-a-rebuild":    "an Instance that lost its pods is rebuilt on the target revision, the repair's rule, and counts as a start the batch plan never made, so its side stands one Instance past its batch",
 	"version-mix-by-batch-number":    "under maintainRatio without keepRatio the batch step pairs batch numbers, each side on its own ten-percent step, and the lockstep is not consulted for the members it governs, so wherever the two sides' shares per batch differ (after a resize, under a partition, by shape) their versions drift apart by the difference every batch, past the tolerance with no hold (held by TestScaleBesideARoll_ADecoderScaledToElevenOutrunsTheEngineUnderTheRatioRule)",
 }
@@ -2686,13 +2746,8 @@ func TestScaleBesideARoll_EveryMoveLeavesTheRollAWayOut(t *testing.T) {
 	scaleExplore(t, func(scaleConfig) bool { return true })
 }
 
-// TestScaleBesideARoll_AScaleUpOfAHeldSideLeavesAnEmptySlotTheHoldDoesNotName
-// holds the picture the model found: 12 prefill and 8 decode under
-// RecreatePod at ten percent, the decoder pushed to an image no pod can
-// pull until its retry schedule is spent, then scaled to 9. The ninth
-// Instance is never built, which is right while the revision is broken,
-// and the decoder's hold says nothing about it. A hold that names the
-// empty slot fails this test, and the known class goes with it.
+// Eight decoders exhaust their retries on a broken image. The ninth waits
+// on the decoder's own retry record, which reports the failed attempts.
 func TestScaleBesideARoll_AScaleUpOfAHeldSideLeavesAnEmptySlotTheHoldDoesNotName(t *testing.T) {
 	cfg := scaleConfig{shape: scaleShape{12, 8, 1}, settings: scaleSettings{prefill: workloadtypes.UpdateStrategyRecreatePod, decode: workloadtypes.UpdateStrategyRecreatePod}}
 	w := newScaleWorld(t, cfg)
@@ -2716,18 +2771,55 @@ func TestScaleBesideARoll_AScaleUpOfAHeldSideLeavesAnEmptySlotTheHoldDoesNotName
 	t.Logf("the ninth decoder Instance is not built while the revision is broken, and the hold reads: %s", hold.Reason)
 }
 
-// TestScaleBesideARoll_ADoubledPrefillBesideAHeldDecoderOpensABatchTheStepHadRefused
-// holds the picture the model found: 12 prefill and 8 decode under
-// SurgeThenDrain at ten percent with keepRatio, the decoder pushed to an
-// image no pod can pull until its retry schedule is spent, the prefill
-// side held at three new Instances ("engine batch 3 waits for decoder
-// batch 2"). The operator scales the prefill side to 24. The batch step
-// re-plans from 24 and 8, reads the three as the first batch of three,
-// and admits three more surges at once; with the twelve new Instances
-// built on version 2 the prefill side then stands at 18 of 24 beside a
-// decoder at 0 of 8. When the step keeps the side where it stood, this
-// test fails, and the known class and this lock go with it.
-func TestScaleBesideARoll_ADoubledPrefillBesideAHeldDecoderOpensABatchTheStepHadRefused(t *testing.T) {
+// Three decoders try the broken image first. The fourth prefill Instance
+// waits for the decoder's stop to clear and comes up on the corrected image.
+func TestScaleBesideARoll_AScaleUpOfTheWaitingSideWaitsAsAnEmptySlotTheHoldNames(t *testing.T) {
+	surge := workloadtypes.UpdateStrategySurgeThenDrain
+	cfg := scaleConfig{shape: scaleShape{3, 3, 1}, settings: scaleSettings{prefill: surge, decode: surge, firstSide: v1beta1.DecoderComponent}}
+	w := newScaleWorld(t, cfg)
+	w.reachIdle()
+	w.pushHeld()
+	if !w.playOut(scaleTickBound(false)) || !w.momentReached(scaleAtHeld) {
+		t.Fatalf("the decoder's retry schedule was not spent: %s", w.picture())
+	}
+	prefill := w.prefill()
+	attempts := func() int32 {
+		if b := prefill.h.findBlock(prefill.h.target.Name); b != nil {
+			return b.AttemptsStarted
+		}
+		return 0
+	}
+	attemptsBefore := attempts()
+	w.apply(scaleMove{kind: moveScale, side: 0, delta: 1})
+	if !w.playOut(scaleTickBound(false)) {
+		t.Fatalf("the world did not settle after the scale: %s", w.picture())
+	}
+	if rows := len(w.rows(prefill)); rows != 3 || len(prefill.h.podsOf(3)) != 0 {
+		t.Fatalf("the prefill side has %d rows and %d pods for Instance 3 during the stop", rows, len(prefill.h.podsOf(3)))
+	}
+	if serving := prefill.h.instancesServingOn(goodImage); serving != 3 {
+		t.Fatalf("%d prefill Instances serve the original image during the stop, want 3", serving)
+	}
+	hold := prefill.h.hold
+	if !slotsWaitOnTheHeldRoll(prefill) || !strings.Contains(hold.Reason, "Instance 3 waits as an empty slot") {
+		t.Fatalf("the prefill hold reads %v, want the Held hold naming Instance 3 as an empty slot", hold)
+	}
+	if got := attempts(); got != attemptsBefore {
+		t.Fatalf("the prefill retry record went from %d to %d attempt(s) while the slot waited", attemptsBefore, got)
+	}
+	w.push(fixedImage)
+	if !w.playOut(scaleTickBound(false)) || !w.complete() {
+		t.Fatalf("the corrected push did not finish the roll with the fourth prefill Instance: %s", w.picture())
+	}
+	if serving := prefill.h.instancesServingOn(fixedImage); serving != 4 {
+		t.Fatalf("%d prefill Instances serve the corrected image after release, want 4", serving)
+	}
+	t.Logf("the fourth prefill Instance waited as a named empty slot and was built by the corrected push: %s", w.picture())
+}
+
+// Doubling prefill capacity cannot open an update while the decoder's first
+// batch is held. The existing prefills must keep serving the old version.
+func TestScaleBesideARoll_PrefillScaleUpWaitsForAFailedDecoder(t *testing.T) {
 	surge := workloadtypes.UpdateStrategySurgeThenDrain
 	cfg := scaleConfig{shape: scaleShape{12, 8, 1}, settings: scaleSettings{prefill: surge, decode: surge, keepRatio: true}}
 	w := newScaleWorld(t, cfg)
@@ -2746,16 +2838,13 @@ func TestScaleBesideARoll_ADoubledPrefillBesideAHeldDecoderOpensABatchTheStepHad
 		t.Fatalf("the step admits a prefill start beside the held decoder before the scale: %s", reason)
 	}
 	w.apply(scaleMove{kind: moveScale, side: 0, delta: 12})
-	allowed, reason := ask()
-	if !allowed {
-		t.Fatalf("the picture moved: the step keeps the prefill side where it stood after the scale (%s); remove the known class and this lock", reason)
+	if allowed, reason := ask(); allowed || !strings.Contains(reason, "decoder") {
+		t.Fatalf("fresh prefill after scaling from 12 to 24: allowed=%t, reason=%s", allowed, reason)
 	}
 	w.tick()
-	_, _, _, _ = w.rollCounts(prefill)
-	if open := escalation.CurrentSurgeInFlight(w.rows(prefill)); open != 3 {
-		t.Fatalf("the picture moved: %d prefill surges open after the scale, not three: %s", open, w.picture())
+	if open := escalation.CurrentSurgeInFlight(w.rows(prefill)); open != 0 {
+		t.Fatalf("%d prefill updates opened beside the held decoder, want 0: %s", open, w.picture())
 	}
-	t.Logf("after the scale the step admits a prefill start it refused before, and the pass opens three surges beside the held decoder: %s", w.picture())
 }
 
 // TestScaleBesideARoll_ADecoderScaledToElevenOutrunsTheEngineUnderTheRatioRule
@@ -2858,4 +2947,43 @@ func nodeReadyCondition(t *testing.T, s *scaleSide, name string) corev1.Conditio
 		}
 	}
 	return ""
+}
+
+func TestScaleBesideARoll_ScalingFromZeroWaitsForTheDecoder(t *testing.T) {
+	surge := workloadtypes.UpdateStrategySurgeThenDrain
+	cfg := scaleConfig{shape: scaleShape{3, 3, 1}, settings: scaleSettings{prefill: surge, decode: surge, firstSide: v1beta1.DecoderComponent}}
+	w := newScaleWorld(t, cfg)
+	w.reachIdle()
+	w.pushHeld()
+	if !w.playOut(scaleTickBound(false)) || !w.momentReached(scaleAtHeld) {
+		t.Fatal("the decoder did not exhaust its retries")
+	}
+	prefill := w.prefill()
+	w.isvc.Spec.Engine.MinReplicas = ptr.To(0)
+	prefill.h.replicas = 0
+	w.render(prefill)
+	prefill.h.desired.AllowZeroReplicas = true
+	if !w.playOut(scaleTickBound(false)) || len(w.rows(prefill)) != 0 || len(w.pods(prefill)) != 0 {
+		t.Fatalf("scaling prefill to zero left %d rows and %d pods", len(w.rows(prefill)), len(w.pods(prefill)))
+	}
+	w.apply(scaleMove{kind: moveScale, side: 0, delta: 1})
+	allowed, gate, reason := prefill.h.gate(0, "", surge, workloadtypes.InFlightStarts{})
+	if allowed || gate != workloadtypes.RolloutHoldGateHeld {
+		t.Fatalf("the decoder answered %s (%s) after prefill scaled to one", gate, reason)
+	}
+	w.servicePass()
+	result, err := prefill.h.pass()
+	if err != nil || result.RequeueAfter != prefill.h.requeue.Gate {
+		t.Fatalf("prefill requested another pass after %v, want %v, error %v", result.RequeueAfter, prefill.h.requeue.Gate, err)
+	}
+	if row, pods := prefill.h.instance(0), prefill.h.podsOf(0); row != nil || len(pods) != 0 {
+		t.Fatalf("prefill has %d pods and row %+v while the decoder holds version 2", len(pods), row)
+	}
+	if !slotsWaitOnTheHeldRoll(prefill) || !strings.Contains(prefill.h.hold.Reason, "Instance 0 waits as an empty slot") {
+		t.Fatalf("the hold for Instance 0 reads %+v", prefill.h.hold)
+	}
+	w.push(fixedImage)
+	if !w.playOut(scaleTickBound(false)) || !w.complete() || prefill.h.instancesServingOn(fixedImage) != 1 {
+		t.Fatal("the corrected version did not bring the one requested prefill into service")
+	}
 }

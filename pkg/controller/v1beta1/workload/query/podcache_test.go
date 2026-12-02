@@ -92,8 +92,12 @@ func cachedPodFixture() *corev1.Pod {
 }
 
 func TestPodCacheTransformKeepsWhatTheControllersReadAndDropsTheRest(t *testing.T) {
+	input := cachedPodFixture()
+	if len(input.Spec.Tolerations) == 0 {
+		t.Fatal("the input pod needs a toleration for the cache to drop")
+	}
 	transform := PodCacheTransform()
-	out, err := transform(cachedPodFixture())
+	out, err := transform(input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +108,7 @@ func TestPodCacheTransformKeepsWhatTheControllersReadAndDropsTheRest(t *testing.
 	want.ManagedFields = nil
 	want.Spec.Volumes = nil
 	want.Spec.Overhead, want.Spec.Resources = nil, nil
+	want.Spec.Tolerations = nil
 	for _, c := range [][]corev1.Container{want.Spec.InitContainers, want.Spec.Containers} {
 		c[0].Resources = corev1.ResourceRequirements{}
 		c[0].Command, c[0].Args, c[0].Env, c[0].EnvFrom = nil, nil, nil, nil
@@ -124,7 +129,7 @@ func TestPodCacheTransformKeepsWhatTheControllersReadAndDropsTheRest(t *testing.
 	// The kept parts are the ones the controllers read.
 	status := pod.Status.ContainerStatuses[0]
 	died := status.LastTerminationState.Terminated
-	if pod.Spec.NodeName == "" || pod.Spec.Affinity == nil || len(pod.Spec.Tolerations) == 0 || len(pod.Spec.ReadinessGates) == 0 ||
+	if pod.Spec.NodeName == "" || pod.Spec.Affinity == nil || len(pod.Spec.ReadinessGates) == 0 ||
 		pod.Spec.Containers[0].Image == "" || len(pod.Spec.Containers[0].Ports) == 0 || len(pod.Status.Conditions) == 0 {
 		t.Fatalf("the transform dropped a part the controllers read: %+v", pod)
 	}
@@ -176,5 +181,40 @@ func TestPodCacheTransformIsIdempotentAndLeavesOtherKindsAlone(t *testing.T) {
 	got := out.(*corev1.Node)
 	if got.ManagedFields != nil || !got.Spec.Unschedulable {
 		t.Fatalf("a Node should lose only its managedFields, got %+v", got)
+	}
+}
+
+func TestPodCacheTransformKeepsTheGangMemberCount(t *testing.T) {
+	pod := cachedPodFixture()
+	count := corev1.EnvVar{Name: InstancePodCountEnv, Value: "4"}
+	pod.Spec.Containers = append(pod.Spec.Containers, *pod.Spec.Containers[0].DeepCopy())
+	pod.Spec.Containers[1].Env = append(pod.Spec.Containers[1].Env, count)
+	pod.Spec.InitContainers[0].Env = append(pod.Spec.InitContainers[0].Env, count)
+	pod.Spec.EphemeralContainers[0].Env = append(pod.Spec.EphemeralContainers[0].Env, count)
+
+	transform := PodCacheTransform()
+	for range 2 {
+		out, err := transform(pod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod = out.(*corev1.Pod)
+		if size, ok := RenderedGangWidth(pod); !ok || size != 4 {
+			t.Fatalf("want a cached gang size of 4, got %d, present %v", size, ok)
+		}
+		if diff := cmp.Diff([]corev1.EnvVar{count}, pod.Spec.Containers[1].Env); diff != "" {
+			t.Fatalf("cached container environment differs (-want +got)\n%s", diff)
+		}
+		if len(pod.Spec.Containers[0].Env)+len(pod.Spec.InitContainers[0].Env)+len(pod.Spec.EphemeralContainers[0].Env) != 0 {
+			t.Fatal("only the regular container with the member count should keep an environment variable")
+		}
+	}
+	delete(pod.Labels, LabelManagedBy)
+	out, err := transform(pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := RenderedGangWidth(out.(*corev1.Pod)); ok {
+		t.Fatal("a pod outside OME's managed set should discard its environment")
 	}
 }

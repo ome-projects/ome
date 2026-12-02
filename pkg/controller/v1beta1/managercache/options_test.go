@@ -4,8 +4,10 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
 	"sigs.k8s.io/ome/pkg/constants"
@@ -19,7 +21,7 @@ func TestOptions_PodCacheHoldsOnlyPodsWithTheInferenceServiceLabel(t *testing.T)
 		t.Fatal(err)
 	}
 	if len(opts.ByObject) != 1 {
-		t.Fatalf("ByObject has %d entries, want one for pods", len(opts.ByObject))
+		t.Fatalf("ByObject has %d entries, want one for pods: a slice entry with its own transform would replace the default that trims cached slices", len(opts.ByObject))
 	}
 	selector := podEntry(t, opts).Label
 	if selector == nil {
@@ -106,4 +108,43 @@ func podEntry(t *testing.T, opts cache.Options) cache.ByObject {
 	}
 	t.Fatal("no pod entry in ByObject")
 	return cache.ByObject{}
+}
+
+func TestOptions_ACachedSliceKeepsThePodAddressAndTarget(t *testing.T) {
+	opts, err := Options()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.DefaultTransform == nil {
+		t.Fatal("the cache has no default transform; a cached slice would keep every field")
+	}
+	transform := opts.DefaultTransform
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: "example", ManagedFields: writtenBy},
+		Endpoints: []discoveryv1.Endpoint{{
+			Addresses:  []string{"10.0.0.1", "10.0.0.2"},
+			Conditions: discoveryv1.EndpointConditions{},
+			Hostname:   ptr.To("example-model-engine-0"),
+			TargetRef:  &corev1.ObjectReference{Kind: "Pod", Name: "example-model-engine-0"},
+			NodeName:   ptr.To("node-001"),
+			Zone:       ptr.To("zone-a"),
+		}},
+	}
+	cached, err := transform(slice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := cached.(*discoveryv1.EndpointSlice).Endpoints[0]
+	if endpoint.TargetRef == nil || endpoint.TargetRef.Name != "example-model-engine-0" {
+		t.Errorf("the cache lost the target %+v; the drain readers name the pod through it", endpoint.TargetRef)
+	}
+	if len(endpoint.Addresses) != 1 || endpoint.Addresses[0] != "10.0.0.1" {
+		t.Errorf("cached pod addresses = %v, want the first published address", endpoint.Addresses)
+	}
+	if endpoint.Hostname != nil || endpoint.NodeName != nil || endpoint.Zone != nil {
+		t.Errorf("cached endpoint still has its hostname, node or zone: %+v", endpoint)
+	}
+	if len(cached.(*discoveryv1.EndpointSlice).ManagedFields) != 0 {
+		t.Errorf("the cache keeps %d managedFields entries, want none", len(cached.(*discoveryv1.EndpointSlice).ManagedFields))
+	}
 }

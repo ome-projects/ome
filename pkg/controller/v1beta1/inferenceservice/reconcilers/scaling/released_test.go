@@ -14,6 +14,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -31,6 +32,7 @@ type releaseFixture struct {
 	policy     *v1beta1.ScalingPolicy
 	components map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec
 	modes      map[v1beta1.ComponentType]constants.DeploymentModeType
+	defaults   autoscaler.Defaults
 }
 
 type releaseOptions struct {
@@ -83,7 +85,7 @@ func newReleaseFixture(t *testing.T, opts releaseOptions) *releaseFixture {
 // before the projection, the status after it.
 func (f *releaseFixture) pass() {
 	f.t.Helper()
-	targets, err := ResolveTargets(f.ctx, f.store, f.parent, f.policy, "isvc", f.components, f.modes)
+	targets, err := ResolveTargets(f.ctx, f.store, f.parent, f.policy, "isvc", f.components, f.modes, f.defaults)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -100,7 +102,7 @@ func (f *releaseFixture) pass() {
 		}
 		if targets.Replicas(component) == nil && fixedCount(f.components[component]) {
 			// Nothing owns the count: the projector writes minReplicas.
-			f.write(component, FollowerBounds(f.components[component]).Min)
+			f.write(component, FollowerBounds(f.components[component], f.defaults).Min)
 			continue
 		}
 		f.projector.write(f.t, ir, targets)
@@ -304,6 +306,21 @@ func TestFollowerReleasedToItsAutoscalerIsNotRecorded(t *testing.T) {
 	f.pass()
 	if events := f.releaseEvents(); len(events) != 0 {
 		t.Fatalf("the release warned again: %q", events)
+	}
+}
+
+func TestReleasedFollowerUsesConfiguredMinimum(t *testing.T) {
+	f := newReleaseFixture(t, releaseOptions{})
+	f.components[v1beta1.DecoderComponent].MinReplicas = nil
+	f.defaults.MinReplicas = ptr.To(3)
+	f.pass()
+	f.policy = nil
+	f.pass()
+	f.expectReleased(v1beta1.DecoderComponent, 3, 12)
+	f.defaults.MinReplicas = ptr.To(4)
+	f.pass()
+	if got := f.count(v1beta1.DecoderComponent); got != 4 {
+		t.Fatalf("decoder has %d replicas after its minimum changed, want 4", got)
 	}
 }
 

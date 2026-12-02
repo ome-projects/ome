@@ -31,7 +31,7 @@ type RawKubeReconciler struct {
 	URL                 *knapis.URL
 }
 
-// NewRawKubeReconciler creates raw kubernetes resource reconciler.
+// NewRawKubeReconciler builds the reconcilers for a Deployment and its supporting resources.
 func NewRawKubeReconciler(client client.Client,
 	reader client.Reader,
 	clientset kubernetes.Interface,
@@ -41,11 +41,13 @@ func NewRawKubeReconciler(client client.Client,
 	inferenceServiceSpec *v1beta1.InferenceServiceSpec,
 	podSpec *corev1.PodSpec,
 	resolvedAutoscaler *v1beta1.ComponentAutoscaler,
+	podOnlyAnnotationPrefixes []string,
+	scrape controllerconfig.PodMonitorConfig,
 ) (*RawKubeReconciler, error) {
 	if reader == nil {
 		reader = client
 	}
-	pm := podmonitor.NewPodMonitorReconciler(client, scheme, componentMeta, podSpec)
+	pm := podmonitor.NewPodMonitorReconciler(client, scheme, componentMeta, podSpec, scrape)
 	url, err := createRawURL(clientset, componentMeta)
 	if err != nil {
 		return nil, err
@@ -59,8 +61,8 @@ func NewRawKubeReconciler(client client.Client,
 
 	return &RawKubeReconciler{
 		reader:              reader,
-		Deployment:          deployment.NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, resolvedAutoscaler),
-		Service:             service.NewServiceReconciler(client, scheme, componentMeta, componentExt, podSpec, nil),
+		Deployment:          deployment.NewDeploymentReconciler(client, scheme, componentMeta, componentExt, podSpec, resolvedAutoscaler, podOnlyAnnotationPrefixes),
+		Service:             service.NewServiceReconciler(client, scheme, componentMeta, componentExt, podSpec, nil, podOnlyAnnotationPrefixes),
 		PodDisruptionBudget: pdbReconciler,
 		pdbRequest:          pdbRequest,
 		PodMonitor:          pm,

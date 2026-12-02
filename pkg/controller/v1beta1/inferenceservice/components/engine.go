@@ -37,12 +37,15 @@ func NewEngine(deps *ComponentDeps, in ComponentInputs, engineSpec *v1beta1.Engi
 		BaseComponentFields: base,
 		engineSpec:          engineSpec,
 		deploymentReconciler: &common.DeploymentReconciler{
-			Client:        deps.Client,
-			APIReader:     deps.APIReader,
-			Clientset:     deps.Clientset,
-			Scheme:        deps.Scheme,
-			StatusManager: base.StatusManager,
-			Log:           base.Log,
+			Client:                    deps.Client,
+			APIReader:                 deps.APIReader,
+			Clientset:                 deps.Clientset,
+			Scheme:                    deps.Scheme,
+			StatusManager:             base.StatusManager,
+			ScrapeConfig:              scrapeConfig(&base),
+			Log:                       base.Log,
+			PodOnlyAnnotationPrefixes: deps.Config.PodOnlyPrefixes(),
+			AutoscalerDefaults:        deps.AutoscalerDefaults,
 		},
 	}
 }
@@ -170,6 +173,7 @@ func (e *Engine) reconcileDeployment(ctx context.Context, isvc *v1beta1.Inferenc
 			ISVC:                      isvc,
 			Component:                 v1beta1.EngineComponent,
 			ComponentExt:              &e.engineSpec.ComponentExtensionSpec,
+			DefaultMinReplicas:        e.AutoscalerDefaults.MinReplicas,
 			ObjectMeta:                objectMeta,
 			PodSpec:                   podSpec,
 			WorkerPodSpec:             workerPodSpec,
@@ -187,6 +191,7 @@ func (e *Engine) reconcileDeployment(ctx context.Context, isvc *v1beta1.Inferenc
 			ResolvedAutoscaler:        res.Resolved,
 			PreserveAutoscaler:        res.Hold,
 			QuotaAcceleratorResources: e.QuotaAcceleratorResources,
+			PodOnlyAnnotationPrefixes: e.InferenceServiceConfig.PodOnlyPrefixes(),
 			Client:                    e.Client,
 			Reader:                    e.APIReader,
 		})

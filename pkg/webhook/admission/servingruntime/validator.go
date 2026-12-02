@@ -31,15 +31,17 @@ const (
 // +kubebuilder:webhook:verbs=create;update,path=/validate-ome-io-v1beta1-clusterservingruntime,mutating=false,failurePolicy=fail,groups=ome.io,resources=clusterservingruntimes,versions=v1beta1,name=clusterservingruntime.ome-webhook-server.validator
 
 type ClusterServingRuntimeValidator struct {
-	Client  client.Reader
-	Decoder admission.Decoder
+	Client          client.Reader
+	Decoder         admission.Decoder
+	InheritMaxDepth int
 }
 
 // +kubebuilder:webhook:verbs=create;update,path=/validate-ome-io-v1beta1-servingruntime,mutating=false,failurePolicy=fail,groups=ome.io,resources=servingruntimes,versions=v1beta1,name=servingruntime.ome-webhook-server.validator
 
 type ServingRuntimeValidator struct {
-	Client  client.Reader
-	Decoder admission.Decoder
+	Client          client.Reader
+	Decoder         admission.Decoder
+	InheritMaxDepth int
 }
 
 func (sr *ServingRuntimeValidator) Handle(ctx context.Context, req admission.Request) admission.Response {
@@ -55,7 +57,7 @@ func (sr *ServingRuntimeValidator) Handle(ctx context.Context, req admission.Req
 	if err := validateProfileMarker(servingRuntime.Annotations, servingRuntime.Spec.Disabled); err != nil {
 		return admission.Denied(err.Error())
 	}
-	if err := validateNamespacedRuntimeInheritance(ctx, sr.Client, servingRuntime); err != nil {
+	if err := validateNamespacedRuntimeInheritance(ctx, sr.Client, servingRuntime, sr.InheritMaxDepth); err != nil {
 		return admission.Denied(err.Error())
 	}
 
@@ -77,7 +79,7 @@ func (csr *ClusterServingRuntimeValidator) Handle(ctx context.Context, req admis
 	if err := validateProfileMarker(clusterServingRuntime.Annotations, clusterServingRuntime.Spec.Disabled); err != nil {
 		return admission.Denied(err.Error())
 	}
-	if err := validateClusterRuntimeInheritance(ctx, csr.Client, clusterServingRuntime); err != nil {
+	if err := validateClusterRuntimeInheritance(ctx, csr.Client, clusterServingRuntime, csr.InheritMaxDepth); err != nil {
 		return admission.Denied(err.Error())
 	}
 

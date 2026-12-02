@@ -1957,10 +1957,6 @@ func TestDispatchAutoscaler_ClassSwitch_KEDAToHPA(t *testing.T) {
 	assert.False(t, soExists(), "after class=hpa reconcile, prior SO should be deleted")
 }
 
-// TestDispatchAutoscaler_HPA_DefaultMetric verifies that when the
-// resolved Autoscaler has Class=hpa but HPA=nil (the resolver's default
-// branch), the generated HPA carries the default of a single CPU=80%
-// Resource metric.
 func TestDispatchAutoscaler_HPA_DefaultMetric(t *testing.T) {
 	const (
 		ns   = "test-ns"
@@ -1969,29 +1965,57 @@ func TestDispatchAutoscaler_HPA_DefaultMetric(t *testing.T) {
 	scheme := dispatchScheme(t)
 	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-	err := DispatchAutoscaler(context.Background(), DispatchParams{
-		Client:         cl,
-		Scheme:         scheme,
-		Owner:          dispatchOwner(name),
-		Namespace:      ns,
-		Name:           name,
-		ScaleTargetRef: dispatchScaleTargetRef(name),
-		Autoscaler:     &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerHPA}, // HPA: nil → default CPU=80%
-		MinReplicas:    1,
-		MaxReplicas:    5,
-	})
-	require.NoError(t, err)
+	params := DispatchParams{
+		Client:                cl,
+		Scheme:                scheme,
+		Owner:                 dispatchOwner(name),
+		Namespace:             ns,
+		Name:                  name,
+		ScaleTargetRef:        dispatchScaleTargetRef(name),
+		Autoscaler:            &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerHPA},
+		MinReplicas:           1,
+		MaxReplicas:           5,
+		CPUUtilizationPercent: ptr.To[int32](60),
+		Annotations:           map[string]string{constants.AutoscalerAPIDefaultMetrics: "true"},
+	}
+	require.NoError(t, DispatchAutoscaler(t.Context(), params))
 
 	got := &autoscalingv2.HorizontalPodAutoscaler{}
 	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, got))
 
+	assert.NotContains(t, got.Annotations, constants.AutoscalerAPIDefaultMetrics)
 	require.Len(t, got.Spec.Metrics, 1, "default metric list should have exactly one entry")
 	require.Equal(t, autoscalingv2.ResourceMetricSourceType, got.Spec.Metrics[0].Type)
 	require.NotNil(t, got.Spec.Metrics[0].Resource)
 	assert.EqualValues(t, "cpu", got.Spec.Metrics[0].Resource.Name)
 	assert.Equal(t, autoscalingv2.UtilizationMetricType, got.Spec.Metrics[0].Resource.Target.Type)
 	require.NotNil(t, got.Spec.Metrics[0].Resource.Target.AverageUtilization)
-	assert.Equal(t, int32(80), *got.Spec.Metrics[0].Resource.Target.AverageUtilization)
+	assert.Equal(t, int32(60), *got.Spec.Metrics[0].Resource.Target.AverageUtilization)
+
+	serverMetric := got.Spec.Metrics[0].DeepCopy()
+	params.CPUUtilizationPercent = nil
+	require.NoError(t, DispatchAutoscaler(t.Context(), params))
+	key := types.NamespacedName{Namespace: ns, Name: name}
+	require.NoError(t, cl.Get(t.Context(), key, got))
+	require.Empty(t, got.Spec.Metrics)
+	assert.Equal(t, "true", got.Annotations[constants.AutoscalerAPIDefaultMetrics])
+
+	// The API server supplies a CPU metric when a write omits metrics.
+	serverMetric.Resource.Target.AverageUtilization = ptr.To[int32](80)
+	got.Spec.Metrics = []autoscalingv2.MetricSpec{*serverMetric}
+	require.NoError(t, cl.Update(t.Context(), got))
+	version := got.ResourceVersion
+	require.NoError(t, DispatchAutoscaler(t.Context(), params))
+	require.NoError(t, cl.Get(t.Context(), key, got))
+	assert.Equal(t, version, got.ResourceVersion)
+
+	params.CPUUtilizationPercent = ptr.To[int32](70)
+	require.NoError(t, DispatchAutoscaler(t.Context(), params))
+	require.NoError(t, cl.Get(t.Context(), key, got))
+	assert.NotContains(t, got.Annotations, constants.AutoscalerAPIDefaultMetrics)
+	require.Len(t, got.Spec.Metrics, 1)
+	require.NotNil(t, got.Spec.Metrics[0].Resource)
+	assert.Equal(t, params.CPUUtilizationPercent, got.Spec.Metrics[0].Resource.Target.AverageUtilization)
 }
 
 // TestDispatchAutoscaler_GuardErrors enforces the input-validation

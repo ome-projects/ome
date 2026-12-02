@@ -136,6 +136,7 @@ func servingCountRows() []struct {
 // the serving count's answer on every picture of the table, and the rule
 // written out beside it.
 func TestServingPodsByRevision_CountsAPodWhenItsInstancesRoutedPodServes(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	for _, row := range servingCountRows() {
 		t.Run(row.name, func(t *testing.T) {
@@ -158,6 +159,7 @@ func TestServingPodsByRevision_CountsAPodWhenItsInstancesRoutedPodServes(t *test
 // pods over two revisions, three Instances, the three runners and every
 // state, in any order, and holds the count to the rule written out.
 func TestServingPodsByRevision_AgreesWithTheRuleOnRandomLists(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	hashes := []string{"a", "b"}
 	runners := []v1beta1.RunnerName{v1beta1.RunnerNameDefault, v1beta1.RunnerNameLeader, v1beta1.RunnerNameWorker}

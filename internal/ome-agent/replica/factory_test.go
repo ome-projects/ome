@@ -101,3 +101,9 @@ func TestNewReplicator(t *testing.T) {
 		})
 	}
 }
+
+func TestDependenciesFromCarriesTheTransferTuning(t *testing.T) {
+	config, err := newConfig(transferSettings(), replicaParams{})
+	require.NoError(t, err)
+	require.Equal(t, testTransfer(), dependenciesFrom(*config).Transfer)
+}

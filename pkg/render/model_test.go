@@ -5,12 +5,26 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 )
+
+// A missing claim mount names the required setting before the runner environment changes.
+func TestMissingClaimMountLeavesRunnerEnvironmentIntact(test *testing.T) {
+	piece := modelPathPiece(nil, ptr.To("pvc://weights/models"), nil, "")
+	existing := corev1.EnvVar{Name: "EXAMPLE", Value: "keep"}
+	runner := &corev1.Container{Env: []corev1.EnvVar{existing}}
+	pathError := UpdateEnvVariables(piece, &v1beta1.InferenceService{}, runner, &metav1.ObjectMeta{})
+
+	require.EqualError(test, pathError, "modelPaths.modelMountPath is not set in inferenceservice-config")
+	require.Equal(test, []corev1.EnvVar{existing}, runner.Env)
+}
 
 // TestRenderEngineAcceleratorEnvOrder holds the order of the environment
 // variables an accelerator's overrides add to the runner container. An
@@ -95,6 +109,200 @@ func renderAcceleratorEnvOrder(t *testing.T, multiPod bool) {
 	}
 }
 
+// The runner's distribution and storage select its MODEL_PATH.
+func TestModelPathBySource(test *testing.T) {
+	mergedWeights := &metav1.ObjectMeta{Annotations: map[string]string{
+		constants.FTServingWithMergedWeightsAnnotationKey: "true",
+	}}
+	separateWeights := &metav1.ObjectMeta{Annotations: map[string]string{
+		constants.FTServingWithMergedWeightsAnnotationKey: "false",
+	}}
+	cases := unsetModelPathCases(mergedWeights)
+	cases = append(cases, shardedModelPathCases(mergedWeights)...)
+	cases = append(cases, claimModelPathCases()...)
+	cases = append(cases, nodeModelPathCases(separateWeights)...)
+	for _, example := range cases {
+		test.Run(example.name, func(test *testing.T) {
+			value, set, pathError := modelPathEnvValue(example.piece, example.metadata)
+			require.Equal(test, example.wantValue, value)
+			require.Equal(test, example.wantSet, set)
+			if example.wantError == "" {
+				require.NoError(test, pathError)
+			} else {
+				require.EqualError(test, pathError, example.wantError)
+			}
+		})
+	}
+}
+
+type modelPathCase struct {
+	name      string
+	piece     *Piece
+	metadata  *metav1.ObjectMeta
+	wantValue string
+	wantSet   bool
+	wantError string
+}
+
+// Missing inputs and merged weights can leave the runner without a base model mount.
+func unsetModelPathCases(mergedWeights *metav1.ObjectMeta) []modelPathCase {
+	return []modelPathCase{
+		{name: "no piece sets no variable", metadata: &metav1.ObjectMeta{}},
+		{name: "piece without model sets no variable", piece: &Piece{}, metadata: &metav1.ObjectMeta{}},
+		{name: "model without storage sets no variable", piece: &Piece{BaseModel: &v1beta1.BaseModelSpec{}}, metadata: &metav1.ObjectMeta{}},
+		{
+			name:     "model without object metadata sets no variable",
+			piece:    modelPathPiece(nil, nil, ptr.To("/node/weights"), ""),
+			metadata: nil,
+		},
+		{
+			name:     "merged fine-tuned weights need no mount",
+			piece:    modelPathPiece(nil, nil, ptr.To("/node/weights"), ""),
+			metadata: mergedWeights,
+		},
+		{
+			name:     "claim-backed model with merged weights needs no mount",
+			piece:    modelPathPiece(nil, ptr.To("pvc://weights/models"), nil, "/models/primary"),
+			metadata: mergedWeights,
+		},
+	}
+}
+
+// A sharded model uses its storage address even when the runner skips the base model mount.
+func shardedModelPathCases(mergedWeights *metav1.ObjectMeta) []modelPathCase {
+	sharded := ptr.To(v1beta1.DistributionSharded)
+	return []modelPathCase{
+		{
+			name:     "sharded model without an address sets no variable",
+			piece:    modelPathPiece(sharded, nil, nil, ""),
+			metadata: &metav1.ObjectMeta{},
+		},
+		{
+			name:     "sharded model with an empty address sets no variable",
+			piece:    modelPathPiece(sharded, ptr.To(""), nil, ""),
+			metadata: &metav1.ObjectMeta{},
+		},
+		{
+			name:      "sharded model returns its storage address",
+			piece:     modelPathPiece(sharded, ptr.To("s3://bucket/weights"), nil, ""),
+			metadata:  &metav1.ObjectMeta{},
+			wantValue: "s3://bucket/weights",
+			wantSet:   true,
+		},
+		{
+			name:      "sharded model returns a claim address unchanged",
+			piece:     modelPathPiece(sharded, ptr.To("pvc://weights/models"), nil, ""),
+			metadata:  nil,
+			wantValue: "pvc://weights/models",
+			wantSet:   true,
+		},
+		{
+			name:      "sharded model ignores the merged-weights annotation",
+			piece:     modelPathPiece(sharded, ptr.To("s3://bucket/weights"), nil, ""),
+			metadata:  mergedWeights,
+			wantValue: "s3://bucket/weights",
+			wantSet:   true,
+		},
+	}
+}
+
+// A claim needs a configured mount directory, including when the model also names a path on the node.
+func claimModelPathCases() []modelPathCase {
+	missingMount := controllerconfig.ModelPathNotSet("modelMountPath").Error()
+	return []modelPathCase{
+		{
+			name:      "claim-backed model returns the configured mount directory",
+			piece:     modelPathPiece(nil, ptr.To("pvc://weights/models"), nil, "/models/primary"),
+			metadata:  &metav1.ObjectMeta{},
+			wantValue: "/models/primary",
+			wantSet:   true,
+		},
+		{
+			name:      "claim-backed model without mount directory fails",
+			piece:     modelPathPiece(nil, ptr.To("pvc://weights/models"), nil, ""),
+			metadata:  &metav1.ObjectMeta{},
+			wantError: missingMount,
+		},
+		{
+			name: "claim-backed model without configuration fails",
+			piece: &Piece{BaseModel: &v1beta1.BaseModelSpec{
+				Storage: &v1beta1.StorageSpec{StorageUri: ptr.To("pvc://weights/models")},
+			}},
+			metadata:  &metav1.ObjectMeta{},
+			wantError: missingMount,
+		},
+		{
+			name:      "malformed claim address still reads the mount directory",
+			piece:     modelPathPiece(nil, ptr.To("pvc://"), nil, "/models/primary"),
+			metadata:  &metav1.ObjectMeta{},
+			wantValue: "/models/primary",
+			wantSet:   true,
+		},
+		{
+			name:      "claim mount takes precedence over a node path",
+			piece:     modelPathPiece(nil, ptr.To("pvc://weights/models"), ptr.To("/node/weights"), "/models/primary"),
+			metadata:  &metav1.ObjectMeta{},
+			wantValue: "/models/primary",
+			wantSet:   true,
+		},
+	}
+}
+
+// A model stored on a node uses its local path even when a remote source is available.
+func nodeModelPathCases(separateWeights *metav1.ObjectMeta) []modelPathCase {
+	return []modelPathCase{
+		{
+			name:      "node-path model returns its path",
+			piece:     modelPathPiece(nil, nil, ptr.To("/node/weights"), ""),
+			metadata:  &metav1.ObjectMeta{},
+			wantValue: "/node/weights",
+			wantSet:   true,
+		},
+		{
+			name:     "node-path model with empty path sets no variable",
+			piece:    modelPathPiece(nil, nil, ptr.To(""), ""),
+			metadata: &metav1.ObjectMeta{},
+		},
+		{
+			name:     "model without path or address sets no variable",
+			piece:    modelPathPiece(nil, nil, nil, ""),
+			metadata: &metav1.ObjectMeta{},
+		},
+		{
+			name:     "remote address without node path sets no variable",
+			piece:    modelPathPiece(nil, ptr.To("s3://bucket/weights"), nil, ""),
+			metadata: &metav1.ObjectMeta{},
+		},
+		{
+			name:      "remote address with node path returns the path",
+			piece:     modelPathPiece(nil, ptr.To("s3://bucket/weights"), ptr.To("/node/weights"), ""),
+			metadata:  &metav1.ObjectMeta{},
+			wantValue: "/node/weights",
+			wantSet:   true,
+		},
+		{
+			name:      "merged-weights annotation other than true keeps the mount",
+			piece:     modelPathPiece(nil, nil, ptr.To("/node/weights"), ""),
+			metadata:  separateWeights,
+			wantValue: "/node/weights",
+			wantSet:   true,
+		},
+	}
+}
+
+// Each example sets the model source and the directory available to claim-backed models.
+func modelPathPiece(distribution *v1beta1.Distribution, address, path *string, mount string) *Piece {
+	return &Piece{
+		BaseModel: &v1beta1.BaseModelSpec{
+			Storage:      &v1beta1.StorageSpec{StorageUri: address, Path: path},
+			Distribution: distribution,
+		},
+		InferenceServiceConfig: &controllerconfig.InferenceServicesConfig{
+			ModelPaths: controllerconfig.ModelPathsConfig{ModelMountPath: mount},
+		},
+	}
+}
+
 // requireRunnerEnv requires the environment want on the one runner container
 // of every pod template a render produced: the primary pod, and the worker pod
 // of a leader and worker engine.
@@ -111,5 +319,27 @@ func requireRunnerEnv(t *testing.T, render int, got Rendered, multiPod bool, wan
 		if diff := cmp.Diff(want, pod.Containers[0].Env); diff != "" {
 			t.Fatalf("render %d environment (-want +got):\n%s", render, diff)
 		}
+	}
+}
+
+// The distribution chooses which of two available locations the runner reads.
+func TestModelPathWithBothLocations(test *testing.T) {
+	const address = "s3://bucket/weights"
+	const directory = "/node/weights"
+
+	for _, example := range []struct {
+		distribution v1beta1.Distribution
+		want         string
+	}{
+		{v1beta1.DistributionPerNode, directory},
+		{v1beta1.DistributionSharded, address},
+	} {
+		test.Run(string(example.distribution), func(test *testing.T) {
+			piece := modelPathPiece(&example.distribution, ptr.To(address), ptr.To(directory), "")
+			value, set, pathError := modelPathEnvValue(piece, &metav1.ObjectMeta{})
+			require.NoError(test, pathError)
+			require.True(test, set)
+			require.Equal(test, example.want, value)
+		})
 	}
 }

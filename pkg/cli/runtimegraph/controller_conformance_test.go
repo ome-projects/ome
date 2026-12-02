@@ -12,6 +12,7 @@ import (
 	ctrlclientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	omev1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/runtimeinheritance"
 )
 
@@ -28,7 +29,7 @@ func TestProjectPathMatchesRuntimeInheritanceResolverLookupTrace(t *testing.T) {
 	recorder := newIdentityRecordingClient(t, snapshot)
 
 	_, chain, err := runtimeinheritance.ResolveNamespacedRuntime(
-		context.Background(), recorder, "team-a", "leaf",
+		context.Background(), recorder, "team-a", "leaf", constants.RuntimeInheritMaxDepth,
 	)
 
 	require.NoError(t, err)
@@ -56,7 +57,7 @@ func TestProjectCycleMatchesResolverNameCheckBeforeLookup(t *testing.T) {
 	recorder := newIdentityRecordingClient(t, snapshot)
 
 	_, _, err := runtimeinheritance.ResolveNamespacedRuntime(
-		context.Background(), recorder, "team-a", "same-name",
+		context.Background(), recorder, "team-a", "same-name", constants.RuntimeInheritMaxDepth,
 	)
 
 	var cycle *runtimeinheritance.CycleError

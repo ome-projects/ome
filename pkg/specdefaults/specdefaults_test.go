@@ -108,10 +108,10 @@ func TestEngine_TerminationGracePeriod(t *testing.T) {
 }
 
 func TestEngine_WorkerSize(t *testing.T) {
-	t.Run("declared pair without a size gets one worker", func(t *testing.T) {
+	t.Run("declared pair without a size and no configured size stays unset", func(t *testing.T) {
 		engine := &v1beta1.EngineSpec{Leader: &v1beta1.LeaderSpec{}, Worker: &v1beta1.WorkerSpec{}}
 		Engine(engine, constants.OMENative, nil)
-		assert.Equal(t, ptr.To(1), engine.Worker.Size)
+		assert.Nil(t, engine.Worker.Size)
 	})
 	t.Run("authored size is kept", func(t *testing.T) {
 		engine := &v1beta1.EngineSpec{Leader: &v1beta1.LeaderSpec{}, Worker: &v1beta1.WorkerSpec{Size: ptr.To(4)}}
@@ -123,10 +123,10 @@ func TestEngine_WorkerSize(t *testing.T) {
 		Engine(engine, constants.OMENative, nil)
 		assert.Nil(t, engine.Worker.Size)
 	})
-	t.Run("decoder pair without a size gets one worker", func(t *testing.T) {
+	t.Run("decoder pair without a size and no configured size stays unset", func(t *testing.T) {
 		decoder := &v1beta1.DecoderSpec{Leader: &v1beta1.LeaderSpec{}, Worker: &v1beta1.WorkerSpec{}}
 		Decoder(decoder, constants.OMENative, nil)
-		assert.Equal(t, ptr.To(1), decoder.Worker.Size)
+		assert.Nil(t, decoder.Worker.Size)
 	})
 }
 

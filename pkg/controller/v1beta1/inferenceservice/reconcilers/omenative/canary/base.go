@@ -4,6 +4,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/rollout"
 )
 
@@ -11,10 +12,12 @@ import (
 // record, the phase and traffic derived from it, and the rolled-out revision
 // fields it publishes at the canary's start and end.
 type unitState struct {
-	canary    *v1beta1.CanaryStatus
-	phase     v1beta1.RolloutPhase
-	traffic   []v1beta1.ComponentTrafficTarget
-	revisions rolledOutRevisions
+	canary       *v1beta1.CanaryStatus
+	phase        v1beta1.RolloutPhase
+	traffic      []v1beta1.ComponentTrafficTarget
+	revisions    rolledOutRevisions
+	waitWarnings string
+	tracksWait   bool
 }
 
 // rolledOutRevisions is the executor-published revision triple of one
@@ -45,6 +48,7 @@ func copyTraffic(in []v1beta1.ComponentTrafficTarget) []v1beta1.ComponentTraffic
 
 func (u unitState) equal(o unitState) bool {
 	return u.phase == o.phase && u.revisions == o.revisions &&
+		u.tracksWait == o.tracksWait && u.waitWarnings == o.waitWarnings &&
 		equality.Semantic.DeepEqual(u.canary, o.canary) &&
 		equality.Semantic.DeepEqual(u.traffic, o.traffic)
 }
@@ -59,10 +63,14 @@ type Base struct {
 	// each one's traffic and rolled-out revision fields, and the primary's
 	// record and phase, so a secondary is guarded like the primary although
 	// it carries no record of its own.
-	owned map[v1beta1.ComponentType]struct{}
-	units map[v1beta1.ComponentType]unitState
-	alias *v1beta1.CanaryStatus
-	stale bool
+	owned         map[v1beta1.ComponentType]struct{}
+	units         map[v1beta1.ComponentType]unitState
+	alias         *v1beta1.CanaryStatus
+	stale         bool
+	runID         string
+	waitingStatus *v1beta1.InferenceServiceStatus
+	writtenStatus *v1beta1.InferenceServiceStatus
+	readVersion   string
 }
 
 // NewBase snapshots the executor-owned state of an InferenceService as read.
@@ -72,19 +80,64 @@ func NewBase(isvc *v1beta1.InferenceService) *Base {
 		b.snapshot(nil)
 		return b
 	}
+	b.waitingStatus = irprojector.WaitingStatusAtRead(&isvc.Status)
+	b.readVersion = isvc.ResourceVersion
 	b.snapshot(&isvc.Status)
 	return b
+}
+
+// WaitingStatusForWrite returns the status a newer service should hold after this pass.
+// A cache read can confirm that the pass already saved its edits.
+func (b *Base) WaitingStatusForWrite(cached, desired *v1beta1.InferenceService) func(*v1beta1.InferenceService) *v1beta1.InferenceServiceStatus {
+	cacheWait := irprojector.OnlyReadyExplanationChanged(&cached.Status, &desired.Status)
+	var change *irprojector.WaitingStatusChange
+	var version string
+	if b != nil && b.waitingStatus != nil {
+		change = irprojector.WaitingChangeFromRead(b.waitingStatus, &desired.Status).RemainingAfter(b.writtenStatus)
+		version = b.readVersion
+	}
+	if change == nil && !cacheWait {
+		return nil
+	}
+	if version != cached.ResourceVersion {
+		change = change.RemainingAfter(&cached.Status)
+	}
+	var previous *v1beta1.InferenceServiceStatus
+	return func(live *v1beta1.InferenceService) *v1beta1.InferenceServiceStatus {
+		if cacheWait && cached.ResourceVersion != live.ResourceVersion {
+			return &live.Status
+		}
+		if version == live.ResourceVersion {
+			if b != nil {
+				previous = b.waitingStatus
+			}
+			return nil
+		}
+		change = change.RemainingAfterConflict(previous, &live.Status)
+		merged := change.WithEdits(&live.Status)
+		if merged != nil && merged != &live.Status {
+			// The next read can show which conditions changed while this write was pending.
+			previous = live.Status.DeepCopy()
+		}
+		return merged
+	}
 }
 
 func (b *Base) snapshot(s *v1beta1.InferenceServiceStatus) {
 	b.units = map[v1beta1.ComponentType]unitState{}
 	b.alias = nil
+	b.runID = ""
 	if s == nil {
 		return
 	}
+	if s.Rollout != nil && s.Rollout.ActiveRun != nil {
+		b.runID = s.Rollout.ActiveRun.RunID
+	}
 	b.alias = s.Canary.DeepCopy()
 	for c, cs := range s.Components {
-		b.units[c] = unitStateOf(cs)
+		unit := unitStateOf(cs)
+		unit.waitWarnings, unit.tracksWait = s.Annotations[firstWaitKey(c)]
+		b.units[c] = unit
 	}
 }
 
@@ -128,7 +181,7 @@ func (b *Base) Current(live *v1beta1.InferenceServiceStatus) bool {
 	}
 	current := &Base{}
 	current.snapshot(live)
-	return b.equal(current)
+	return !b.missedRemoval(live.Rollout) && b.equal(current)
 }
 
 // PreserveFresh keeps the live executor state in dst when it no longer
@@ -157,10 +210,48 @@ func (b *Base) PreserveFresh(dst, live *v1beta1.InferenceServiceStatus) bool {
 		entry.LatestRolledoutRevision = u.revisions.latest
 		entry.PreviousRolledoutRevision = u.revisions.previous
 		dst.Components[c] = entry
+		key := firstWaitKey(c)
+		if u.tracksWait {
+			setFirstWaitWarnings(dst, key, u.waitWarnings)
+		} else {
+			delete(dst.Annotations, key)
+		}
 	}
 	dst.Canary = current.alias.DeepCopy()
 	b.stale = true
 	return true
+}
+
+// CarryBinding saves the step and its revisions with the run, including a step stored only on the service.
+// Once the pass sees newer progress, each attempt keeps the step and revisions it reads from the API.
+func (b *Base) CarryBinding(dst, src *v1beta1.InferenceServiceStatus) {
+	if b == nil || b.stale || dst == nil || src == nil {
+		return
+	}
+	current := &Base{}
+	current.snapshot(src)
+	if !equality.Semantic.DeepEqual(b.alias, src.Canary) {
+		dst.Canary = src.Canary.DeepCopy()
+	}
+	if dst.Components == nil {
+		dst.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{}
+	}
+	for c := range b.ownedUnits(current) {
+		entry, ok := src.Components[c]
+		if !ok {
+			continue
+		}
+		carried, present := dst.Components[c]
+		if !present && current.units[c].equal(unitState{}) {
+			continue
+		}
+		carried.Canary = entry.Canary.DeepCopy()
+		carried.RolloutPhase = entry.RolloutPhase
+		carried.LatestReadyRevision = entry.LatestReadyRevision
+		carried.LatestRolledoutRevision = entry.LatestRolledoutRevision
+		carried.PreviousRolledoutRevision = entry.PreviousRolledoutRevision
+		dst.Components[c] = carried
+	}
 }
 
 // Advance records the state a successful write persisted, the base of every
@@ -169,6 +260,9 @@ func (b *Base) Advance(written *v1beta1.InferenceServiceStatus) {
 	if b == nil {
 		return
 	}
+	if b.waitingStatus != nil {
+		b.writtenStatus = written.DeepCopy()
+	}
 	b.snapshot(written)
 }
 
@@ -176,4 +270,36 @@ func (b *Base) Advance(written *v1beta1.InferenceServiceStatus) {
 // pass's decisions; the pass requeues to decide again from that state.
 func (b *Base) Stale() bool {
 	return b != nil && b.stale
+}
+
+// StaleForCompletion marks a pass for retry if a different run already owns the service.
+// The next run can open before its progress changes any canary field.
+func (b *Base) StaleForCompletion(runID string, live *v1beta1.RolloutStatus) bool {
+	if b != nil && len(b.owned) > 0 && live != nil && live.ActiveRun != nil && live.ActiveRun.RunID != runID {
+		b.stale = true
+	}
+	return b.Stale()
+}
+
+// A run can disappear while its saved step and traffic still match what the pass read.
+func (b *Base) missedRemoval(live *v1beta1.RolloutStatus) bool {
+	if b == nil || len(b.owned) == 0 || b.runID == "" {
+		return false
+	}
+	if live == nil {
+		return true
+	}
+	if live.ActiveRun != nil && live.ActiveRun.RunID == b.runID {
+		return false
+	}
+	return live.LastRun == nil || live.LastRun.RunID != b.runID
+}
+
+// RetryAfterRunRemoval leaves the live service with the writer that removed the run.
+func (b *Base) RetryAfterRunRemoval(live *v1beta1.RolloutStatus) bool {
+	if !b.missedRemoval(live) {
+		return false
+	}
+	b.stale = true
+	return true
 }

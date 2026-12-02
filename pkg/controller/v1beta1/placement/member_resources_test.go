@@ -1,11 +1,14 @@
 package placement
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -30,25 +33,16 @@ func resourceFixture() memberResourceFixture {
 		ObjectMeta: metav1.ObjectMeta{Name: "service-engine", UID: "engine-uid"},
 		Spec:       v1beta1.InferenceReplicaSpec{Runners: []v1beta1.Runner{{Name: "default", Size: 1}}},
 		Status: v1beta1.InferenceReplicaStatus{
-			ReadyReplicas: 1,
-			InstanceStatuses: []v1beta1.OMENativeInstanceStatus{{
-				Index: 0, Phase: v1beta1.OMENativeInstanceReady, Admitted: true,
-				RunningRevision: "service-engine-a", PodCount: 1, ServingPodCount: 1,
-			}},
+			ReadyReplicas:    1,
+			InstanceStatuses: []v1beta1.OMENativeInstanceStatus{readyMemberRow()},
 		},
 	}
-	pod := corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "engine-0", UID: "pod-a", Labels: map[string]string{
-			query.LabelInstanceIdx: "0", query.LabelRevisionHash: "a",
-		}, OwnerReferences: []metav1.OwnerReference{{
-			APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: "InferenceReplica", Name: ir.Name, UID: ir.UID, Controller: ptr.To(true),
-		}}},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
-			{Type: corev1.PodReady, Status: corev1.ConditionTrue},
-			{Type: query.ServingConditionType, Status: corev1.ConditionTrue},
-		}},
-	}
-	return memberResourceFixture{ir: ir, pods: []corev1.Pod{pod}}
+	pod := readyMemberLivePod("engine-0")
+	pod.UID = "pod-a"
+	pod.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: "InferenceReplica", Name: ir.Name, UID: ir.UID, Controller: ptr.To(true),
+	}}
+	return memberResourceFixture{ir: ir, pods: []corev1.Pod{*pod}}
 }
 
 func (f *memberResourceFixture) addSurge() {
@@ -293,25 +287,76 @@ func TestMemberGangSizesListsComponentGangsOnce(t *testing.T) {
 	}
 }
 
+func TestMemberGangSizesReadsNextPodAfterList(t *testing.T) {
+	fixture := resourceFixture()
+	fixture.addGang()
+	group := testMemberPodGroup(fixture.ir)
+	labelMemberPodGroup(group, fixture.ir)
+	gets := fakeclient.CountingVerb(fakeclient.Get)
+	changeNextPod := fakeclient.EditedRead(func(_ *unstructured.UnstructuredList) {
+		fixture.pods[1].Labels[query.LabelPodGroup] = "engine-0-b"
+	})
+	reads := fakeclient.New(t, fakeclient.WithObjects(group), gets, changeNextPod)
+	status, err := verifiedComponentAdmission(t.Context(), reads, fixture.ir, fixture.pods)
+	if status != nil || !apierrors.IsNotFound(err) {
+		t.Fatalf("gang on the second pod returned status %v and error %v", status, err)
+	}
+	want := []client.ObjectKey{{Namespace: fixture.ir.Namespace, Name: "engine-0-b"}}
+	if diff := cmp.Diff(want, gets.Keys()); diff != "" {
+		t.Errorf("gang reads (-want +got):\n%s", diff)
+	}
+}
+
 func TestMemberGangSizes(t *testing.T) {
+	const unknownIdentity = `gang "engine-0-a" has unverified component identity`
+	const unknownSize = `gang "engine-0-a" has unresolved size`
 	for _, tt := range []struct {
-		name    string
-		edit    func(*unstructured.Unstructured)
-		missing bool
-		wantErr bool
+		name        string
+		edit        func(*unstructured.Unstructured)
+		missing     bool
+		want        map[string]int32
+		wantErr     bool
+		wantErrText string
 	}{
 		{name: "owned live gang"},
+		{name: "largest accepted gang width", edit: func(g *unstructured.Unstructured) {
+			g.Object["spec"] = map[string]interface{}{"minMember": int64(math.MaxInt32)}
+		}, want: map[string]int32{"engine-0-a": math.MaxInt32}},
 		{name: "missing gang is unknown", missing: true, wantErr: true},
-		{name: "unidentified gang is unknown", edit: func(g *unstructured.Unstructured) { g.SetUID("") }, wantErr: true},
+		{name: "bad identity wins over bad size", edit: func(g *unstructured.Unstructured) {
+			g.SetUID("")
+			g.Object["spec"] = map[string]interface{}{"minMember": "two"}
+		}, wantErr: true, wantErrText: unknownIdentity},
+		{name: "unidentified gang is unknown", edit: func(g *unstructured.Unstructured) { g.SetUID("") }, wantErr: true, wantErrText: unknownIdentity},
 		{name: "foreign gang is unknown", edit: func(g *unstructured.Unstructured) {
 			owners := g.GetOwnerReferences()
 			owners[0].UID = "other-component"
 			g.SetOwnerReferences(owners)
-		}, wantErr: true},
-		{name: "ownerless gang is unknown", edit: func(g *unstructured.Unstructured) { g.SetOwnerReferences(nil) }, wantErr: true},
-		{name: "missing gang size is unknown", edit: func(g *unstructured.Unstructured) { unstructured.RemoveNestedField(g.Object, "spec", "minMember") }, wantErr: true},
-		{name: "invalid gang size is unknown", edit: func(g *unstructured.Unstructured) { g.Object["spec"] = map[string]interface{}{"minMember": "two"} }, wantErr: true},
-		{name: "non gang size is unknown", edit: func(g *unstructured.Unstructured) { g.Object["spec"] = map[string]interface{}{"minMember": int64(1)} }, wantErr: true},
+		}, wantErr: true, wantErrText: unknownIdentity},
+		{name: "ownerless gang is unknown", edit: func(g *unstructured.Unstructured) { g.SetOwnerReferences(nil) }, wantErr: true, wantErrText: unknownIdentity},
+		{name: "wrong owner kind is unknown", edit: func(g *unstructured.Unstructured) {
+			owners := g.GetOwnerReferences()
+			owners[0].Kind = "InferenceService"
+			g.SetOwnerReferences(owners)
+		}, wantErr: true, wantErrText: unknownIdentity},
+		{name: "wrong owner api version is unknown", edit: func(g *unstructured.Unstructured) {
+			owners := g.GetOwnerReferences()
+			owners[0].APIVersion = "ome.io/v1"
+			g.SetOwnerReferences(owners)
+		}, wantErr: true, wantErrText: unknownIdentity},
+		{name: "deleting gang is unknown", edit: func(g *unstructured.Unstructured) {
+			now := metav1.Now()
+			g.SetFinalizers([]string{"example.com/test-guard"})
+			g.SetDeletionTimestamp(&now)
+		}, wantErr: true, wantErrText: unknownIdentity},
+		{name: "missing gang size is unknown", edit: func(g *unstructured.Unstructured) { unstructured.RemoveNestedField(g.Object, "spec", "minMember") }, wantErr: true, wantErrText: unknownSize},
+		{name: "invalid gang size is unknown", edit: func(g *unstructured.Unstructured) { g.Object["spec"] = map[string]interface{}{"minMember": "two"} }, wantErr: true, wantErrText: unknownSize},
+		{name: "non gang size is unknown", edit: func(g *unstructured.Unstructured) { g.Object["spec"] = map[string]interface{}{"minMember": int64(1)} }, wantErr: true, wantErrText: unknownSize},
+		{name: "zero gang size is unknown", edit: func(g *unstructured.Unstructured) { g.Object["spec"] = map[string]interface{}{"minMember": int64(0)} }, wantErr: true, wantErrText: unknownSize},
+		{name: "negative gang size is unknown", edit: func(g *unstructured.Unstructured) { g.Object["spec"] = map[string]interface{}{"minMember": int64(-2)} }, wantErr: true, wantErrText: unknownSize},
+		{name: "oversized gang is unknown", edit: func(g *unstructured.Unstructured) {
+			g.Object["spec"] = map[string]interface{}{"minMember": int64(math.MaxInt32) + 1}
+		}, wantErr: true, wantErrText: unknownSize},
 	} {
 		// A labeled gang arrives through the component list; an unlabeled one is
 		// read by name. Both paths apply the same identity and size checks.
@@ -336,12 +381,273 @@ func TestMemberGangSizes(t *testing.T) {
 				if (err != nil) != tt.wantErr {
 					t.Fatalf("gang read error = %v, want error %t", err, tt.wantErr)
 				}
+				if tt.wantErrText != "" && (err == nil || err.Error() != tt.wantErrText) {
+					t.Fatalf("gang read error = %v, want %q", err, tt.wantErrText)
+				}
+				if tt.missing && !apierrors.IsNotFound(err) {
+					t.Fatalf("gang read error = %v, want a not-found error", err)
+				}
 				if !tt.wantErr {
-					if diff := cmp.Diff(fixture.gangSizes, got); diff != "" {
+					want := tt.want
+					if want == nil {
+						want = fixture.gangSizes
+					}
+					if diff := cmp.Diff(want, got); diff != "" {
 						t.Errorf("gang widths (-want +got):\n%s", diff)
 					}
 				}
 			})
 		}
+	}
+}
+
+func readyMemberRow() v1beta1.OMENativeInstanceStatus {
+	return v1beta1.OMENativeInstanceStatus{
+		Phase: v1beta1.OMENativeInstanceReady, Admitted: true,
+		RunningRevision: "service-engine-a", PodCount: 1, ServingPodCount: 1,
+	}
+}
+
+func readyMemberLivePod(name string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("pod-" + name), Labels: map[string]string{
+			query.LabelInstanceIdx: "0", query.LabelRevisionHash: "a",
+		}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+			{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+			{Type: query.ServingConditionType, Status: corev1.ConditionTrue},
+		}},
+	}
+}
+
+// labelLiveGang writes the gang name on every live pod the width checks read.
+func labelLiveGang(pods []*corev1.Pod) {
+	for _, pod := range pods {
+		pod.Labels[query.LabelPodGroup] = "engine-0-a"
+	}
+}
+
+type memberRowCase struct {
+	name     string
+	pods     int
+	sizes    map[string]int32
+	editRow  func(*v1beta1.OMENativeInstanceStatus)
+	editPods func([]*corev1.Pod)
+	want     bool
+}
+
+var memberRowCases = []memberRowCase{
+	{name: "steady ready row", pods: 1, want: true},
+	{name: "complete gang proves readiness", pods: 2, sizes: map[string]int32{"engine-0-a": 2},
+		editRow:  func(r *v1beta1.OMENativeInstanceStatus) { r.PodCount, r.ServingPodCount = 2, 2 },
+		editPods: labelLiveGang, want: true},
+	{name: "width one gang report counts", pods: 1, sizes: map[string]int32{"engine-0-a": 1},
+		editPods: labelLiveGang, want: true},
+	{name: "pod without identity matches the zero slot", pods: 1,
+		editRow:  func(r *v1beta1.OMENativeInstanceStatus) { r.RunningRevision = "nodash" },
+		editPods: func(pods []*corev1.Pod) { pods[0].Labels = nil }, want: true},
+	{name: "row still forming", pods: 1,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.Phase = v1beta1.OMENativeInstanceCreating }},
+	{name: "unadmitted row", pods: 1,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.Admitted = false }},
+	{name: "row under operation", pods: 1,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.Operation = &v1beta1.InstanceOperation{} }},
+	{name: "row without pods", editRow: func(r *v1beta1.OMENativeInstanceStatus) {
+		r.PodCount, r.ServingPodCount = 0, 0
+	}},
+	{name: "no live pods for a reported pod"},
+	{name: "live pods fewer than reported", pods: 1,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.PodCount, r.ServingPodCount = 2, 2 }},
+	{name: "live pods more than reported", pods: 2},
+	{name: "extra live pod beyond the report", pods: 2, sizes: map[string]int32{"engine-0-a": 2},
+		editPods: labelLiveGang},
+	{name: "serving count below pod count", pods: 1,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.ServingPodCount = 0 }},
+	{name: "serving count above pod count", pods: 1,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.ServingPodCount = 2 }},
+	{name: "unknown gang width", pods: 1, editPods: labelLiveGang},
+	{name: "gang wider than live pods", pods: 2, sizes: map[string]int32{"engine-0-a": 3},
+		editRow:  func(r *v1beta1.OMENativeInstanceStatus) { r.PodCount, r.ServingPodCount = 2, 2 },
+		editPods: labelLiveGang},
+	{name: "gang narrower than live pods", pods: 2, sizes: map[string]int32{"engine-0-a": 1},
+		editRow:  func(r *v1beta1.OMENativeInstanceStatus) { r.PodCount, r.ServingPodCount = 2, 2 },
+		editPods: labelLiveGang},
+	{name: "negative gang width", pods: 1, sizes: map[string]int32{"engine-0-a": -1}, editPods: labelLiveGang},
+	{name: "ready pod on a later attempt", pods: 1,
+		editRow:  func(r *v1beta1.OMENativeInstanceStatus) { r.Incarnation = 1 },
+		editPods: func(pods []*corev1.Pod) { pods[0].Labels[query.LabelInstanceIncarnation] = "1" }, want: true},
+	{name: "pod ahead of the reported attempt", pods: 1,
+		editPods: func(pods []*corev1.Pod) { pods[0].Labels[query.LabelInstanceIncarnation] = "1" }},
+	{name: "attempt mismatch", pods: 1,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.Incarnation = 1 }},
+	{name: "revision mismatch", pods: 1,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.RunningRevision = "service-engine-b" }},
+	{name: "unready pod", pods: 1, editPods: func(pods []*corev1.Pod) {
+		pods[0].Status.Conditions[0].Status = corev1.ConditionFalse
+	}},
+	{name: "drained pod", pods: 1, editPods: func(pods []*corev1.Pod) {
+		pods[0].Status.Conditions[1].Status = corev1.ConditionFalse
+	}},
+	{name: "terminating pod", pods: 1, editPods: func(pods []*corev1.Pod) {
+		now := metav1.Now()
+		pods[0].DeletionTimestamp = &now
+	}},
+	{name: "pending pod", pods: 1, editPods: func(pods []*corev1.Pod) {
+		pods[0].Status.Phase = corev1.PodPending
+	}},
+	{name: "two single pods are no cohort", pods: 2,
+		editRow: func(r *v1beta1.OMENativeInstanceStatus) { r.PodCount, r.ServingPodCount = 2, 2 }},
+}
+
+func TestMemberRowReady(t *testing.T) {
+	for _, tt := range memberRowCases {
+		t.Run(tt.name, func(t *testing.T) {
+			row := readyMemberRow()
+			if tt.editRow != nil {
+				tt.editRow(&row)
+			}
+			live := make([]*corev1.Pod, tt.pods)
+			for i := range live {
+				live[i] = readyMemberLivePod(fmt.Sprintf("pod-%d", i))
+			}
+			if tt.editPods != nil {
+				tt.editPods(live)
+			}
+			if got := memberRowReady(row, live, tt.sizes); got != tt.want {
+				t.Errorf("row ready = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMemberGangSizesReadsNothingWithoutGang holds that pods without a gang
+// label cause no read and report no widths.
+func TestMemberGangSizesReadsNothingWithoutGang(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*memberResourceFixture)
+	}{
+		{name: "no pods", edit: func(f *memberResourceFixture) { f.pods = nil }},
+		{name: "pods without gang label", edit: func(*memberResourceFixture) {}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := resourceFixture()
+			tt.edit(&fixture)
+			gets, lists := fakeclient.CountingVerb(fakeclient.Get), fakeclient.CountingVerb(fakeclient.List)
+			cl := fakeclient.New(t, gets, lists)
+			got, err := memberGangSizes(t.Context(), cl, fixture.ir, fixture.pods)
+			if err != nil {
+				t.Fatalf("gang read error = %v", err)
+			}
+			if diff := cmp.Diff(map[string]int32{}, got); diff != "" {
+				t.Errorf("gang widths (-want +got):\n%s", diff)
+			}
+			if lists.Count() != 0 || gets.Count() != 0 {
+				t.Errorf("reads = %d lists and %d gets, want none without a gang", lists.Count(), gets.Count())
+			}
+		})
+	}
+}
+
+func TestMemberGangSizesReturnsRefusedGet(t *testing.T) {
+	fixture := resourceFixture()
+	fixture.addGang()
+	refused := errors.New("gang read refused")
+	reads := fakeclient.New(t, fakeclient.FailingVerb(fakeclient.Get, 1, refused))
+	sizes, err := memberGangSizes(t.Context(), reads, fixture.ir, fixture.pods)
+	if sizes != nil || err != refused {
+		t.Fatalf("gang widths = %v, error = %v, want no widths and the original refusal", sizes, err)
+	}
+}
+
+// TestMemberGangSizesRefusedList holds that a refused gang list fails the
+// read with the refusal.
+func TestMemberGangSizesRefusedList(t *testing.T) {
+	fixture := resourceFixture()
+	fixture.ir.Spec.Component = v1beta1.EngineComponent
+	fixture.addGang()
+	listRefused := errors.New("gang list refused")
+	cl := fakeclient.New(t, fakeclient.FailingVerb(fakeclient.List, fakeclient.EveryCall, listRefused))
+	if _, err := memberGangSizes(t.Context(), cl, fixture.ir, fixture.pods); !errors.Is(err, listRefused) {
+		t.Fatalf("gang read error = %v, want the refused list", err)
+	}
+}
+
+func TestMemberGangSizesReadsEachGangOnce(t *testing.T) {
+	fixture := resourceFixture()
+	fixture.ir.Spec.Component = v1beta1.EngineComponent
+	fixture.ir.Spec.ParentRef = &v1beta1.ParentReference{Name: "service"}
+	fixture.addGang()
+	template := fixture.pods[0]
+	second := *template.DeepCopy()
+	second.Name, second.UID = "engine-second", "pod-second"
+	second.Labels[query.LabelPodGroup] = "engine-0-b"
+	for _, tt := range []struct {
+		name       string
+		labelFirst bool
+		labelNext  bool
+		withNext   bool
+		wantGets   int
+	}{
+		{name: "repeated gang through the list", labelFirst: true, wantGets: 0},
+		{name: "repeated gang by name", wantGets: 1},
+		{name: "listed gang then direct gang", labelFirst: true, withNext: true, wantGets: 1},
+		{name: "direct gang then listed gang", labelNext: true, withNext: true, wantGets: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pods := append([]corev1.Pod{}, fixture.pods...)
+			want := map[string]int32{"engine-0-a": 2}
+			if tt.withNext {
+				pods = append(pods, second)
+				want["engine-0-b"] = 2
+			}
+			firstGang := testMemberPodGroup(fixture.ir)
+			nextGang := testMemberPodGroup(fixture.ir)
+			nextGang.SetName("engine-0-b")
+			if tt.labelFirst {
+				labelMemberPodGroup(firstGang, fixture.ir)
+			}
+			if tt.labelNext {
+				labelMemberPodGroup(nextGang, fixture.ir)
+			}
+			gets, lists := fakeclient.CountingVerb(fakeclient.Get), fakeclient.CountingVerb(fakeclient.List)
+			cl := fakeclient.New(t, fakeclient.WithObjects(firstGang, nextGang), gets, lists)
+			got, err := memberGangSizes(t.Context(), cl, fixture.ir, pods)
+			if err != nil {
+				t.Fatalf("gang read error = %v", err)
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("gang widths (-want +got):\n%s", diff)
+			}
+			if lists.Count() != 1 || gets.Count() != tt.wantGets {
+				t.Errorf("reads = %d lists and %d gets, want one list and %d gets", lists.Count(), gets.Count(), tt.wantGets)
+			}
+		})
+	}
+}
+
+func TestMemberGangSizesStopsAtFirstMissingGang(t *testing.T) {
+	fixture := resourceFixture()
+	fixture.ir.Namespace = "models"
+	var pods []corev1.Pod
+	for _, name := range []string{"gang-c", "gang-c", "gang-a", "gang-b"} {
+		pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{query.LabelPodGroup: name}}}
+		pods = append(pods, pod)
+	}
+	first := testMemberPodGroup(fixture.ir)
+	first.SetName("gang-c")
+	gets := fakeclient.CountingVerb(fakeclient.Get)
+	lists := fakeclient.CountingVerb(fakeclient.List)
+	reads := fakeclient.New(t, fakeclient.WithObjects(first), gets, lists)
+	sizes, err := memberGangSizes(t.Context(), reads, fixture.ir, pods)
+	if sizes != nil || !apierrors.IsNotFound(err) {
+		t.Errorf("gang widths = %v, error = %v, want no widths and a missing gang", sizes, err)
+	}
+	want := []client.ObjectKey{{Namespace: "models", Name: "gang-c"}, {Namespace: "models", Name: "gang-a"}}
+	if diff := cmp.Diff(want, gets.Keys()); diff != "" {
+		t.Errorf("gang reads (-want +got):\n%s", diff)
+	}
+	if lists.Count() != 1 {
+		t.Errorf("gang lists = %d, want 1", lists.Count())
 	}
 }

@@ -71,6 +71,8 @@ const (
 	// CapacityTimeout: it names, per member, the Instances that do not serve
 	// it yet and says that the traffic stays where the cutover put it.
 	EventReasonCanaryCutoverTimeout = "CanaryCutoverTimeout"
+	// EventReasonCanaryStepHeld reports the replica's budget once when the canary starts waiting.
+	EventReasonCanaryStepHeld = "CanaryStepHeld"
 	// EventReasonCanaryForceIgnored is recorded when a forced promote is
 	// removed without effect: the rollout is paused or frozen, or the canary
 	// is parked Failed, rolling back or held rolled back.

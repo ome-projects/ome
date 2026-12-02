@@ -10,7 +10,6 @@ import (
 	"knative.dev/pkg/apis"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
-	"sigs.k8s.io/ome/pkg/placement/affinity"
 )
 
 // componentOrder lists the scaled components in the order status reports them.
@@ -31,9 +30,8 @@ func splitDesired(source *v1beta1.InferenceService) (map[string]int32, map[strin
 	return targets, allocations
 }
 
-// componentFloorsFor reports each Split member's floors per component: the floor
-// on its member copy now and the floor at the accepted plan's desired shares.
-// A source with only its primary component reports none.
+// componentFloorsFor reports current and desired minimums for members of a split
+// when the service divides more than one component.
 func componentFloorsFor(source *v1beta1.InferenceService, observations map[string]plannedMemberObservation) map[string][]v1beta1.CandidateComponentFloor {
 	mode := placementMode(source)
 	if (mode != v1beta1.PlacementModeSplit && mode != v1beta1.PlacementModeSplitByCapacity) || source.Status.Placement == nil {
@@ -50,31 +48,39 @@ func componentFloorsFor(source *v1beta1.InferenceService, observations map[strin
 	}
 	out := map[string][]v1beta1.CandidateComponentFloor{}
 	for name := range targets {
-		current := memberFloors(observations[name].Member)
-		want := floorMap(desired[name])
-		var floors []v1beta1.CandidateComponentFloor
-		placed := false
-		for _, component := range componentOrder {
-			if _, scaled := minimums.floors[component]; !scaled {
-				continue
-			}
-			floor := v1beta1.CandidateComponentFloor{Component: component, Current: current[component], Desired: want[component]}
-			placed = placed || floor.Current > 0 || floor.Desired > 0
-			floors = append(floors, floor)
-		}
-		if placed {
-			out[name] = floors
+		if counts := minimums.memberComponentCounts(observations[name].Member, desired[name]); counts != nil {
+			out[name] = counts
 		}
 	}
 	return out
 }
 
-// componentSharesCondition reports how a Split source whose terms set weights
-// splits each component, and which weights go unused because their cluster
-// holds no primary component. Every other source clears it.
+// memberComponentCounts includes every scaled component in status order if the member
+// has a positive current or desired minimum for any of them.
+func (minimums splitMinimums) memberComponentCounts(member *v1beta1.InferenceService, desired []v1beta1.PlacementComponentFloor) []v1beta1.CandidateComponentFloor {
+	current := memberFloors(member)
+	wanted := floorMap(desired)
+	var counts []v1beta1.CandidateComponentFloor
+	hasReplicas := false
+	for _, component := range componentOrder {
+		if _, scaled := minimums.floors[component]; !scaled {
+			continue
+		}
+		count := v1beta1.CandidateComponentFloor{Component: component, Current: current[component], Desired: wanted[component]}
+		hasReplicas = hasReplicas || count.Current > 0 || count.Desired > 0
+		counts = append(counts, count)
+	}
+	if !hasReplicas {
+		return nil
+	}
+	return counts
+}
+
+// componentSharesCondition reports how a weighted Split divides its components and which weights go unused.
+// It clears the condition when there is nothing to report.
 func componentSharesCondition(source *v1beta1.InferenceService) policyCondition {
 	condition := policyCondition{condType: apis.ConditionType(v1beta1.PlacementComponentShares), clear: true}
-	if placementMode(source) != v1beta1.PlacementModeSplit || !affinity.UsesRatios(source.Spec.Placement.ClusterAffinity) || source.Status.Placement == nil {
+	if placementMode(source) != v1beta1.PlacementModeSplit || !usesRatioForm(source) || source.Status.Placement == nil {
 		return condition
 	}
 	minimums, err := splitComponentMinimums(source)
@@ -83,30 +89,10 @@ func componentSharesCondition(source *v1beta1.InferenceService) policyCondition 
 	}
 	targets, allocations := splitDesired(source)
 	weights := splitWeightsOf(source, allocations)
-	own := weights.ownWeights()
-	reason := "FollowEngineShares"
-	var parts, unused []string
+	parts, reason := secondaryShareMessages(minimums, weights)
+	var unused []string
 	for _, component := range componentOrder {
-		if _, secondary := minimums.secondaries()[component]; !secondary {
-			continue
-		}
-		if _, independent := own[component]; independent {
-			parts = append(parts, fmt.Sprintf("%s is split by its own weights", component))
-			reason = "OwnWeights"
-		} else {
-			parts = append(parts, fmt.Sprintf("%s follows the %s shares", component, minimums.primary))
-		}
-	}
-	for _, component := range componentOrder {
-		byCluster := weights.components[component]
-		if component == minimums.primary {
-			byCluster = weights.primary
-		}
-		for _, name := range slices.Sorted(maps.Keys(byCluster)) {
-			if byCluster[name] > 0 && targets[name] == 0 {
-				unused = append(unused, fmt.Sprintf("%s weight on %s", component, name))
-			}
-		}
+		unused = append(unused, weights.unusedMemberWeights(component, minimums.primary, targets)...)
 	}
 	if len(unused) > 0 {
 		parts = append(parts, fmt.Sprintf("unused because the cluster holds no %s: %s", minimums.primary, strings.Join(unused, ", ")))
@@ -117,4 +103,41 @@ func componentSharesCondition(source *v1beta1.InferenceService) policyCondition 
 	condition.clear = false
 	condition.cond = apis.Condition{Status: corev1.ConditionTrue, Reason: reason, Message: strings.Join(parts, "; ")}
 	return condition
+}
+
+// secondaryShareMessages describes each scaled secondary in status order.
+// Any secondary with independent weights sets the reason for the whole condition.
+func secondaryShareMessages(minimums splitMinimums, weights splitWeights) ([]string, string) {
+	secondaries := minimums.secondaries()
+	independent := weights.ownWeights()
+	reason := "FollowEngineShares"
+	var parts []string
+	for _, component := range componentOrder {
+		if _, scaled := secondaries[component]; !scaled {
+			continue
+		}
+		if _, own := independent[component]; own {
+			parts = append(parts, fmt.Sprintf("%s is split by its own weights", component))
+			reason = "OwnWeights"
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s follows the %s shares", component, minimums.primary))
+	}
+	return parts, reason
+}
+
+// unusedMemberWeights names members in alphabetical order when a component has a positive weight
+// and the plan assigns that member zero primary replicas.
+func (weights splitWeights) unusedMemberWeights(component, primary v1beta1.ComponentType, targets map[string]int32) []string {
+	byCluster := weights.components[component]
+	if component == primary {
+		byCluster = weights.primary
+	}
+	var unused []string
+	for _, name := range slices.Sorted(maps.Keys(byCluster)) {
+		if byCluster[name] > 0 && targets[name] == 0 {
+			unused = append(unused, fmt.Sprintf("%s weight on %s", component, name))
+		}
+	}
+	return unused
 }

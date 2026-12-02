@@ -339,6 +339,7 @@ func TestConfig_Validate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			config := tt.setupConfig()
+			config.Transfer = testTransfer()
 			err := config.Validate()
 
 			if tt.expectError {

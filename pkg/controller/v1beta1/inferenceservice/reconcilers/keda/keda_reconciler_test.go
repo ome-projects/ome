@@ -10,64 +10,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ownedscaler"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
-
-func TestCalculateMinMaxReplicas(t *testing.T) {
-	testCases := []struct {
-		name               string
-		componentExt       *v1beta1.ComponentExtensionSpec
-		expectedMinReplica int32
-		expectedMaxReplica int32
-	}{
-		{
-			name: "Default min/max replicas",
-			componentExt: &v1beta1.ComponentExtensionSpec{
-				MinReplicas: nil,
-				MaxReplicas: 0,
-			},
-			expectedMinReplica: 1,
-			expectedMaxReplica: 1,
-		},
-		{
-			name: "Custom min/max replicas",
-			componentExt: &v1beta1.ComponentExtensionSpec{
-				MinReplicas: ptr.To(2),
-				MaxReplicas: 10,
-			},
-			expectedMinReplica: 2,
-			expectedMaxReplica: 10,
-		},
-		{
-			name: "Max replicas less than min - should use min",
-			componentExt: &v1beta1.ComponentExtensionSpec{
-				MinReplicas: ptr.To(5),
-				MaxReplicas: 3,
-			},
-			expectedMinReplica: 5,
-			expectedMaxReplica: 5,
-		},
-	}
-
-	for _, tt := range testCases {
-		t.Run(tt.name, func(t *testing.T) {
-			minReplicas := calculateMinReplicas(tt.componentExt)
-			maxReplicas := calculateMaxReplicas(tt.componentExt, minReplicas)
-
-			if minReplicas != tt.expectedMinReplica {
-				t.Errorf("Expected minReplicas %d, got %d", tt.expectedMinReplica, minReplicas)
-			}
-			if maxReplicas != tt.expectedMaxReplica {
-				t.Errorf("Expected maxReplicas %d, got %d", tt.expectedMaxReplica, maxReplicas)
-			}
-		})
-	}
-}
 
 // TestCreateScaledObject_IRScaleTarget verifies the IR-managed wiring:
 // when the caller passes an InferenceReplica ScaleTarget and a KedaAutoscaler
@@ -195,74 +143,6 @@ func TestCreateScaledObject_PollingCooldownFallback(t *testing.T) {
 	}
 	if diff := cmp.Diff(fallback, got.Spec.Fallback); diff != "" {
 		t.Errorf("Fallback not passed verbatim (-want +got): %s", diff)
-	}
-}
-
-// TestCreateScaledObject_ComponentExtShim_Identical pins the byte-identical
-// contract for the Raw Deployment dispatch path: the shim must emit the
-// same ScaledObject as createScaledObject when given a componentExt with
-// an Autoscaler.Keda block (the canonical authoring location). Also covers
-// the `k8slens-edit-resource-version` label filtering quirk.
-func TestCreateScaledObject_ComponentExtShim_Identical(t *testing.T) {
-	componentMeta := metav1.ObjectMeta{
-		Name:      "raw-engine",
-		Namespace: "ns",
-		Labels: map[string]string{
-			"app":                           "raw-engine",
-			"k8slens-edit-resource-version": "skip-me",
-		},
-		Annotations: map[string]string{"foo": "bar"},
-	}
-	polling := int32(30)
-	keda := &v1beta1.KedaAutoscaler{
-		Triggers: []kedav1.ScaleTriggers{
-			{
-				Type: "prometheus",
-				Metadata: map[string]string{
-					"serverAddress": "http://prom:9090",
-					"metricName":    "tps",
-					"query":         "sum(rate(http_requests_total[1m]))",
-					"threshold":     "10",
-				},
-			},
-		},
-		PollingInterval: &polling,
-	}
-	componentExt := &v1beta1.ComponentExtensionSpec{
-		MinReplicas: ptr.To(2),
-		MaxReplicas: 6,
-		Autoscaler: &v1beta1.ComponentAutoscaler{
-			Class: v1beta1.AutoscalerKEDA,
-			Keda:  keda,
-		},
-	}
-
-	minReplicas := int32(2)
-	maxReplicas := int32(6)
-	expected := &kedav1.ScaledObject{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        utils.GetScaledObjectName("raw-engine"),
-			Namespace:   "ns",
-			Labels:      map[string]string{"app": "raw-engine"},
-			Annotations: map[string]string{"foo": "bar"},
-		},
-		Spec: kedav1.ScaledObjectSpec{
-			ScaleTargetRef: &kedav1.ScaleTarget{
-				APIVersion: "apps/v1",
-				Kind:       "Deployment",
-				Name:       "raw-engine",
-			},
-			MinReplicaCount: &minReplicas,
-			MaxReplicaCount: &maxReplicas,
-			Triggers:        keda.Triggers,
-			PollingInterval: &polling,
-		},
-	}
-
-	got := createScaledObjectFromComponentExt(componentMeta, componentExt)
-
-	if diff := cmp.Diff(expected, got); diff != "" {
-		t.Errorf("ComponentExt shim is not byte-identical (-want +got): %s", diff)
 	}
 }
 

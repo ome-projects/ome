@@ -130,17 +130,28 @@ func TestCompare_CraftedSetsDisagreePerReader(t *testing.T) {
 			},
 		},
 		{
+			// A Service publishes a gang's leader and never a worker, so the
+			// counter reads a gang whose leader is out of rotation as serving
+			// nothing; the reading counts the worker's own conditions.
+			name:    "gang whose leader lost its node while a worker still serves",
+			pods:    fixture.Pods(fixture.Pod("a", fixture.AsLeader, fixture.NodeLost), fixture.Pod("b", fixture.AsWorker)),
+			desired: 2,
+			want: map[string]string{
+				compare.ReaderCountServingPods:   "servingCount/status<reading",
+				compare.ReaderPodSetFullyServing: "fullyServing/query=true/reading=false",
+				compare.ReaderReadyReplicas:      "readyReplicas/status=true/reading=false[not-serving]",
+				compare.ReaderIsServing:          "gateWritten/podreadiness=true/reading=false[not-folded]",
+			},
+		},
+		{
 			name:    "terminal pod whose conditions still read healthy",
 			pods:    fixture.Pods(fixture.Pod(podName, fixture.Failed)),
 			desired: 1,
 			row:     readyRow(1),
 			want: map[string]string{
-				compare.ReaderCountServingPods:       "servingCount/status>reading",
 				compare.ReaderCountReadyPods:         "readyCount/status>reading",
 				compare.ReaderPersistedServingPods:   "persistedServingCount/row>reading",
 				compare.ReaderPersistedAvailablePods: "persistedAvailableCount/row>reading",
-				compare.ReaderPodReadyAndServing:     "podReadyAndServing/coordination=false/podreadiness=true",
-				compare.ReaderIsPodAvailable:         "podAvailable/podreadiness=true/reading=false[not-live]",
 				compare.ReaderPodCount:               "podCount/status>reading[terminal]",
 				compare.ReaderReadyReplicas:          "readyReplicas/status=true/reading=false[dead-pod]",
 				compare.ReaderIsServing:              "gateWritten/podreadiness=true/reading=false[not-live]",
@@ -164,10 +175,10 @@ func TestCompare_CraftedSetsDisagreePerReader(t *testing.T) {
 			desired: 1,
 			row:     failedRow(1),
 			want: map[string]string{
-				compare.ReaderRecreateOfUnservingRow: "recreateOfDarkRow/row=false/reading=true",
-				compare.ReaderPersistedServingPods:   "persistedServingCount/row>reading",
-				compare.ReaderPersistedAvailablePods: "persistedAvailableCount/row>reading[routed-not-serving]",
-				compare.ReaderIsServing:              "gateWritten/podreadiness=true/reading=false[containers-not-ready]",
+				compare.ReaderFreshStartOnUnservingRow: "recreateOfDarkRow/row=false/reading=true",
+				compare.ReaderPersistedServingPods:     "persistedServingCount/row>reading",
+				compare.ReaderPersistedAvailablePods:   "persistedAvailableCount/row>reading[routed-not-serving]",
+				compare.ReaderIsServing:                "gateWritten/podreadiness=true/reading=false[containers-not-ready]",
 			},
 		},
 		{
@@ -176,9 +187,9 @@ func TestCompare_CraftedSetsDisagreePerReader(t *testing.T) {
 			desired: 1,
 			row:     failedRow(0),
 			want: map[string]string{
-				compare.ReaderRecreateOfUnservingRow: "recreateOfDarkRow/row=true/reading=false",
-				compare.ReaderPersistedServingPods:   "persistedServingCount/row<reading",
-				compare.ReaderPersistedAvailablePods: "persistedAvailableCount/row<reading",
+				compare.ReaderFreshStartOnUnservingRow: "recreateOfDarkRow/row=true/reading=false",
+				compare.ReaderPersistedServingPods:     "persistedServingCount/row<reading",
+				compare.ReaderPersistedAvailablePods:   "persistedAvailableCount/row<reading",
 			},
 		},
 		{
@@ -366,12 +377,9 @@ func TestCompare_CraftedSetsDisagreePerReader(t *testing.T) {
 			desired: 1,
 			row:     enteredReady(readyRow(1), now.Add(-30*time.Minute)),
 			want: map[string]string{
-				compare.ReaderCountServingPods:       "servingCount/status>reading",
 				compare.ReaderCountReadyPods:         "readyCount/status>reading",
 				compare.ReaderPersistedServingPods:   "persistedServingCount/row>reading",
 				compare.ReaderPersistedAvailablePods: "persistedAvailableCount/row>reading",
-				compare.ReaderPodReadyAndServing:     "podReadyAndServing/coordination=false/podreadiness=true",
-				compare.ReaderIsPodAvailable:         "podAvailable/podreadiness=true/reading=false[not-live]",
 				compare.ReaderPodCount:               "podCount/status>reading[terminal]",
 				compare.ReaderReadyReplicas:          "readyReplicas/status=true/reading=false[dead-pod]",
 				compare.ReaderIsServing:              "gateWritten/podreadiness=true/reading=false[not-live]",
@@ -450,7 +458,7 @@ func TestCompare_CraftedSetsDisagreePerReader(t *testing.T) {
 		compare.ReaderCountServingPods,
 		compare.ReaderCountReadyPods,
 		compare.ReaderPodSetFullyServing,
-		compare.ReaderRecreateOfUnservingRow,
+		compare.ReaderFreshStartOnUnservingRow,
 		compare.ReaderPersistedServingPods,
 		compare.ReaderPersistedAvailablePods,
 		compare.ReaderPodReadyAndServing,

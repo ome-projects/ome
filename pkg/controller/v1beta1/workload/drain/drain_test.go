@@ -12,6 +12,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -400,6 +401,189 @@ func (r *countingReader) Get(ctx context.Context, key client.ObjectKey, obj clie
 		}
 	}
 	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestRebuiltPodListedChecksIdentityAndService(t *testing.T) {
+	pod := testPod("models", "server")
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "version-one", Namespace: pod.Namespace}}
+	endpoints := sliceForService(pod.Namespace, "members", svc.Name, endpointSpec{podName: pod.Name, ready: ptr.To(true)})
+	endpoints.Endpoints[0].TargetRef.UID = "old-pod"
+	old := endpoints.DeepCopy()
+	endpoints.Endpoints[0].TargetRef.UID = pod.UID
+	for _, tc := range []struct {
+		name  string
+		cache []client.Object
+		live  []client.Object
+		want  bool
+	}{
+		{name: "another pod had the same name", cache: []client.Object{old}},
+		{name: "the rebuilt pod is listed", cache: []client.Object{endpoints}, want: true},
+		{name: "the Service has no endpoints", cache: []client.Object{svc}},
+		{name: "the cache has not seen the Service", live: []client.Object{svc}},
+		{name: "a standalone replica has no version Service", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := RebuiltPodListed(t.Context(), newDrainTestClient(t, tc.cache...), newDrainTestClient(t, tc.live...), svc.Name, pod)
+			if err != nil || got != tc.want {
+				t.Fatalf("listed = %v, error = %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRebuiltPodListedUsesCurrentAddresses(t *testing.T) {
+	pod := testPod("models", "server")
+	pod.Status.PodIP = "192.0.2.11"
+	pod.Status.PodIPs = []corev1.PodIP{{IP: pod.Status.PodIP}, {IP: "2001:db8::11"}}
+	for _, tc := range []struct {
+		name      string
+		family    discoveryv1.AddressType
+		addresses []string
+		uid       types.UID
+		want      bool
+	}{
+		{"same pod with its former address", discoveryv1.AddressTypeIPv4, []string{"192.0.2.10"}, pod.UID, false},
+		{"the IPv4 address receives traffic", discoveryv1.AddressTypeIPv4, []string{"192.0.2.11"}, pod.UID, true},
+		{"the IPv6 address receives traffic", discoveryv1.AddressTypeIPv6, []string{"2001:db8::11"}, "", true},
+		{"only the second address matches", discoveryv1.AddressTypeIPv4, []string{"192.0.2.10", "192.0.2.11"}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es := sliceForService(pod.Namespace, "members", "version-one", endpointSpec{podName: pod.Name, ready: ptr.To(true)})
+			es.AddressType = tc.family
+			es.Endpoints[0].Addresses = tc.addresses
+			es.Endpoints[0].TargetRef.UID = tc.uid
+			reader := newDrainTestClient(t, es)
+			got, err := RebuiltPodListed(t.Context(), reader, reader, "version-one", pod)
+			if err != nil || got != tc.want {
+				t.Fatalf("Service addresses %v, pod addresses %v, listed = %t, want %t, error = %v", tc.addresses, pod.Status.PodIPs, got, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestRebuiltPodListedUsesTheServiceIPFamilies(t *testing.T) {
+	pod := testPod("models", "server")
+	pod.Status.PodIP = "192.0.2.11"
+	pod.Status.PodIPs = []corev1.PodIP{{IP: pod.Status.PodIP}, {IP: "2001:db8::11"}}
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "version-one", Namespace: pod.Namespace}}
+	v4 := sliceForService(pod.Namespace, "members-v4", svc.Name, endpointSpec{podName: pod.Name, address: "192.0.2.10", ready: ptr.To(true)})
+	v6 := sliceForService(pod.Namespace, "members-v6", svc.Name, endpointSpec{podName: pod.Name, address: "2001:db8::11", ready: ptr.To(true)})
+	v4.Endpoints[0].TargetRef.UID = pod.UID
+	v6.Endpoints[0].TargetRef.UID = pod.UID
+	v6.AddressType = discoveryv1.AddressTypeIPv6
+	for _, tc := range []struct {
+		name      string
+		family    corev1.IPFamily
+		clusterIP string
+		liveOnly  bool
+		want      bool
+	}{
+		{"the IPv4 Service still routes to the former address", corev1.IPv4Protocol, "192.0.2.100", false, false},
+		{"the IPv6 Service routes to the current address", corev1.IPv6Protocol, "2001:db8::100", false, true},
+		{"the slices reach the cache before the IPv4 Service", corev1.IPv4Protocol, "192.0.2.100", true, false},
+		{"only the IPv4 cluster address identifies the family", "", "192.0.2.100", false, false},
+		{"only the IPv6 cluster address identifies the family", "", "2001:db8::100", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := svc.DeepCopy()
+			service.Spec.ClusterIP = tc.clusterIP
+			if tc.family != "" {
+				service.Spec.IPFamilies = []corev1.IPFamily{tc.family}
+				service.Spec.ClusterIPs = []string{tc.clusterIP}
+			}
+			live := newDrainTestClient(t, service, v4, v6)
+			cache := live
+			if tc.liveOnly {
+				cache = newDrainTestClient(t, v4, v6)
+			}
+			got, err := RebuiltPodListed(t.Context(), cache, live, svc.Name, pod)
+			if err != nil || got != tc.want {
+				t.Fatalf("Service address %s, families %v, listed = %t, want %t, error = %v", tc.clusterIP, service.Spec.IPFamilies, got, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestRebuiltPodListedAfterServiceDropsIPv6(t *testing.T) {
+	pod := testPod("models", "server")
+	pod.Status.PodIP = "192.0.2.11"
+	pod.Status.PodIPs = []corev1.PodIP{{IP: pod.Status.PodIP}, {IP: "2001:db8::11"}}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace, Name: "version-one"},
+		Spec: corev1.ServiceSpec{
+			ClusterIP:      "192.0.2.100",
+			ClusterIPs:     []string{"192.0.2.100", "2001:db8::100"},
+			IPFamilies:     []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol},
+			IPFamilyPolicy: ptr.To(corev1.IPFamilyPolicyPreferDualStack),
+		},
+	}
+	members := sliceForService(pod.Namespace, "members", service.Name,
+		endpointSpec{podName: pod.Name, address: pod.Status.PodIPs[1].IP, ready: ptr.To(true)})
+	members.AddressType = discoveryv1.AddressTypeIPv6
+	members.Endpoints[0].TargetRef.UID = pod.UID
+	cache := newDrainTestClient(t, service.DeepCopy(), members.DeepCopy())
+	single := service.DeepCopy()
+	single.Spec.IPFamilyPolicy = ptr.To(corev1.IPFamilyPolicySingleStack)
+	single.Spec.ClusterIPs = single.Spec.ClusterIPs[:1]
+	single.Spec.IPFamilies = single.Spec.IPFamilies[:1]
+
+	for _, tc := range []struct {
+		name    string
+		current *corev1.Service
+		want    bool
+	}{
+		{"both families still serve", service, true},
+		{"only IPv4 still serves", single, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := newDrainTestClient(t, tc.current, members)
+			got, err := RebuiltPodListed(t.Context(), cache, live, service.Name, pod)
+			if err != nil || got != tc.want {
+				t.Fatalf("Service families %v, listed = %t, want %t, error = %v", tc.current.Spec.IPFamilies, got, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestRebuiltPodListedUsesCachedPodAddresses(t *testing.T) {
+	pod := testPod("models", "server")
+	pod.Status.PodIP = "192.0.2.11"
+	pod.Status.PodIPs = []corev1.PodIP{{IP: pod.Status.PodIP}}
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "version-one", Namespace: pod.Namespace}}
+	former := "192.0.2.10"
+	for _, tc := range []struct {
+		name      string
+		uid       types.UID
+		addresses []string
+		want      bool
+	}{
+		{"the rebuilt pod receives traffic", pod.UID, []string{pod.Status.PodIP}, true},
+		{"another pod had the same name", "old-pod", []string{pod.Status.PodIP}, false},
+		{"the pod kept its UID and changed address", pod.UID, []string{former}, false},
+		{"only the second address matches", pod.UID, []string{former, pod.Status.PodIP}, false},
+		{"the publisher omitted the UID", "", []string{pod.Status.PodIP}, true},
+		{"the address changed without a published UID", "", []string{former}, false},
+		{"the endpoint has no address", pod.UID, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es := sliceForService(pod.Namespace, "members", svc.Name, endpointSpec{podName: pod.Name, ready: ptr.To(true)})
+			es.Endpoints[0].TargetRef.UID = tc.uid
+			es.Endpoints[0].Addresses = tc.addresses
+			cached, err := query.EndpointSliceCacheTransform()(es.DeepCopy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cache := newDrainTestClient(t, svc.DeepCopy(), cached.(*discoveryv1.EndpointSlice))
+			live := &countingReader{Reader: newDrainTestClient(t, svc.DeepCopy())}
+			got, err := RebuiltPodListed(t.Context(), cache, live, svc.Name, pod)
+			if live.sliceLists != 0 {
+				t.Fatalf("expected zero API requests to list EndpointSlices, got %d", live.sliceLists)
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("Service addresses %v, pod address %s, listed = %t, want %t, error = %v", tc.addresses, pod.Status.PodIP, got, tc.want, err)
+			}
+		})
+	}
 }
 
 func TestBatcher_OneListPerServiceNameAcrossPods(t *testing.T) {
@@ -910,6 +1094,55 @@ func TestBatcher_IsPodRoutedRejectsInvalidInput(t *testing.T) {
 	}
 	if cr.sliceLists != 0 || cr.serviceGets != 0 {
 		t.Errorf("invalid inputs must perform no reads, got LIST=%d GET=%d", cr.sliceLists, cr.serviceGets)
+	}
+}
+
+func TestBatcher_ReplacementWaitsForItsOwnEndpoint(t *testing.T) {
+	withoutAddress := testPod("ns", "replacement")
+	pod := withoutAddress.DeepCopy()
+	pod.Status.PodIP = "192.0.2.1"
+	pod.Status.PodIPs = []corev1.PodIP{{IP: pod.Status.PodIP}, {IP: "2001:db8::2"}}
+	for _, tc := range []struct {
+		name    string
+		pod     *corev1.Pod
+		uid     types.UID
+		address string
+		serves  bool
+	}{
+		{"endpoint still names the previous pod", pod, "previous-uid", pod.Status.PodIP, false},
+		{"endpoint names the current pod", pod, pod.UID, pod.Status.PodIP, true},
+		{"endpoint lists the current pod address", pod, "", pod.Status.PodIP, true},
+		{"endpoint lists the second pod address", pod, "", "2001:db8::2", true},
+		{"endpoint lists the previous pod address", pod, "", "192.0.2.9", false},
+		{"previous UID before the pod has an address", withoutAddress, "previous-uid", pod.Status.PodIP, false},
+		{"current UID before the pod has an address", withoutAddress, pod.UID, pod.Status.PodIP, true},
+		{"name only before the pod has an address", withoutAddress, "", pod.Status.PodIP, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := tc.pod
+			slice := sliceForService(pod.Namespace, "slice", "svc", endpointSpec{
+				podName: pod.Name, address: tc.address, ready: ptr.To(true),
+			})
+			if tc.address == "2001:db8::2" {
+				slice.AddressType = discoveryv1.AddressTypeIPv6
+			}
+			slice.Endpoints[0].TargetRef.UID = tc.uid
+			reader := &countingReader{Reader: newDrainTestClient(t, slice)}
+			routes := NewBatcher(reader, pod.Namespace)
+			if routed, err := routes.IsPodRouted(t.Context(), "svc", pod); err != nil || !routed {
+				t.Fatalf("the Service lists the pod name: routed = %t, error = %v", routed, err)
+			}
+			for _, required := range []bool{true, false} {
+				got, err := routes.PodCanReceiveTraffic(t.Context(), "svc", pod, required)
+				if err != nil || got != tc.serves {
+					t.Fatalf("pod %s with endpoint UID %q, endpoint required %t: can receive traffic = %t, want %t, error = %v",
+						pod.UID, tc.uid, required, got, tc.serves, err)
+				}
+			}
+			if reader.sliceLists != 1 {
+				t.Fatalf("read EndpointSlices %d times, want 1", reader.sliceLists)
+			}
+		})
 	}
 }
 

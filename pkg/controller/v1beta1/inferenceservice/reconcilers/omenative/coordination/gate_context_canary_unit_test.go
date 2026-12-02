@@ -17,6 +17,7 @@ import (
 // and no coordination policy, the drain gate reads the unit past the group
 // check, and the router short-circuits as before.
 func TestGateContext_ACanaryUnitResolvesForTheBatchStepAndThePairingGates(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	isvc := canaryUnitService()
 	c := canaryUnitClient(t, canaryStaged(eng, 30, 27, 0, 0), canaryStaged(dec, 10, 9, 0, 0))

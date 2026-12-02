@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"text/template"
@@ -36,6 +37,7 @@ const (
 	LifecycleConfigName            = "lifecycle"
 	PodDisruptionBudgetConfigName  = "podDisruptionBudget"
 	AcceleratorResourcesConfigName = "acceleratorResources"
+	ModelPathsConfigName           = "modelPaths"
 
 	DefaultDomainTemplate = "{{ .Name }}.{{ .Namespace }}.{{ .IngressDomain }}"
 	DefaultIngressDomain  = "example.com"
@@ -62,6 +64,8 @@ type InferenceServicesConfig struct {
 	PodMonitor PodMonitorConfig `json:"podMonitor,omitempty"`
 	// PodDisruptionBudget carries per-deployment-mode disruption budget policy.
 	PodDisruptionBudget PodDisruptionBudgetConfig `json:"podDisruptionBudget,omitempty"`
+	// ModelPaths supplies the directories shared by the runner and agent containers.
+	ModelPaths ModelPathsConfig `json:"modelPaths,omitempty"`
 	// AcceleratorResources are the extended resource names OME recognizes as
 	// GPU/accelerator capacity when inspecting a container's resources (e.g.
 	// utils.PodRequestsAccelerator, isvcutils.GetGpuCountFromContainer). Exact names, no
@@ -78,6 +82,9 @@ type InferenceServicesConfig struct {
 	// AcceleratorResourceNames applies that documented fallback and should be
 	// used instead of reading this field directly.
 	AcceleratorResources []string `json:"acceleratorResources,omitempty"`
+	// PodOnlyAnnotationPrefixes lists external annotation prefixes to copy onto pod templates
+	// and omit from new Services. An empty list selects no external prefixes.
+	PodOnlyAnnotationPrefixes []string `json:"podOnlyAnnotationPrefixes,omitempty"`
 }
 
 // AcceleratorResourceNames returns the accelerator resource names OME
@@ -176,6 +183,9 @@ type RelabelConfig struct {
 
 // +kubebuilder:object:generate=false
 type IngressConfig struct {
+	// IngressGateway and IngressServiceName accept the gateway keys an
+	// installed ConfigMap may carry. Nothing reads them past this
+	// loader, so an empty value loads the same as a set one.
 	IngressGateway     string `json:"ingressGateway,omitempty"`
 	IngressServiceName string `json:"ingressService,omitempty"`
 	OmeIngressGateway  string `json:"omeIngressGateway,omitempty"`
@@ -385,6 +395,9 @@ type DeployConfig struct {
 	// an absent block, an absent component entry, or an absent field means
 	// unconfigured and the component keeps whatever it authored.
 	UpdateStrategy *UpdateStrategyDefaultsConfig `json:"updateStrategy,omitempty"`
+	// DefaultCPUUtilizationPercent supplies the HPA target when no metric is specified.
+	// A nil target leaves metric selection to Kubernetes.
+	DefaultCPUUtilizationPercent *int32 `json:"defaultCPUUtilizationPercent,omitempty"`
 }
 
 // UpdateStrategyDefaultsConfig is the per-pod-swap defaulting policy loaded
@@ -502,6 +515,10 @@ type ReplicasDefaultsConfig struct {
 	// component. The reconciler raises the filled value to an authored
 	// minReplicas so it never manufactures a min>max conflict.
 	DefaultMaxReplicas ComponentMaxReplicasDefaults `json:"defaultMaxReplicas,omitempty"`
+	// DefaultWorkerSize fills the worker count of a declared leader-and-worker
+	// component whose InferenceService and ServingRuntime both leave
+	// worker.size unset. nil leaves the size unset.
+	DefaultWorkerSize *int `json:"defaultWorkerSize,omitempty"`
 }
 
 // ComponentMaxReplicasDefaults holds the per-component maxReplicas defaults.
@@ -521,6 +538,14 @@ func (c *ReplicasDefaultsConfig) Min() *int {
 		return nil
 	}
 	return c.DefaultMinReplicas
+}
+
+// WorkerSize returns the configured count for a leader-and-worker group with no size.
+func (c *ReplicasDefaultsConfig) WorkerSize() *int {
+	if c == nil {
+		return nil
+	}
+	return c.DefaultWorkerSize
 }
 
 // MaxFor returns the configured maxReplicas default of a component; nil
@@ -548,6 +573,9 @@ func (c *ReplicasDefaultsConfig) MaxFor(component workloadtypes.ComponentType) *
 // zero or below can never be a sane admission stamp, so it is a config
 // error surfaced at load time rather than a bad object stored later.
 func (c *ReplicasDefaultsConfig) validate() error {
+	if c.DefaultWorkerSize != nil && *c.DefaultWorkerSize >= math.MaxInt32 {
+		return fmt.Errorf("invalid deploy config, replicas.defaultWorkerSize %d plus its leader exceeds the largest 32-bit pod count", *c.DefaultWorkerSize)
+	}
 	fields := []struct {
 		name  string
 		value *int
@@ -557,6 +585,7 @@ func (c *ReplicasDefaultsConfig) validate() error {
 		{"defaultMaxReplicas.decoder", c.DefaultMaxReplicas.Decoder},
 		{"defaultMaxReplicas.encoder", c.DefaultMaxReplicas.Encoder},
 		{"defaultMaxReplicas.router", c.DefaultMaxReplicas.Router},
+		{"defaultWorkerSize", c.DefaultWorkerSize},
 	}
 	for _, f := range fields {
 		if f.value != nil && *f.value <= 0 {
@@ -1616,14 +1645,18 @@ func (c *ConfigCache) get(clientset kubernetes.Interface) (*v1.ConfigMap, error)
 	return v.(*v1.ConfigMap), nil
 }
 
-// NewInferenceServicesConfigCached loads the InferenceService configuration
-// through the ConfigCache, the path every reconciler reads it by.
+// NewInferenceServicesConfigCached reads the shared configuration through the cache.
 func NewInferenceServicesConfigCached(cache *ConfigCache, clientset kubernetes.Interface) (*InferenceServicesConfig, error) {
 	cm, err := cache.get(clientset)
 	if err != nil {
 		return nil, err
 	}
-	return inferenceServicesConfigFromConfigMap(cm)
+	cfg, err := inferenceServicesConfigFromConfigMap(cm)
+	if err != nil {
+		return nil, err
+	}
+	notePodOnlyAnnotationPrefixes(cfg.PodOnlyAnnotationPrefixes)
+	return cfg, nil
 }
 
 // validatePodMonitorConfig refuses a scrape path that is not an HTTP path or
@@ -1661,6 +1694,16 @@ func inferenceServicesConfigFromConfigMap(cm *v1.ConfigMap) (*InferenceServicesC
 			return nil, fmt.Errorf("unable to parse %q config json: %w", AcceleratorResourcesConfigName, err)
 		}
 	}
+	prefixes, err := podOnlyAnnotationPrefixesFromConfigMap(cm)
+	if err != nil {
+		return nil, err
+	}
+	cfg.PodOnlyAnnotationPrefixes = prefixes
+	paths, err := ParseModelPathsConfig(cm)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ModelPaths = paths
 	if data, ok := cm.Data[PodDisruptionBudgetConfigName]; ok && strings.TrimSpace(data) != "" {
 		if err := validatePodDisruptionBudgetJSONKeys([]byte(data)); err != nil {
 			return nil, fmt.Errorf("unable to parse %q config json: %w", PodDisruptionBudgetConfigName, err)
@@ -1837,9 +1880,6 @@ func parseIngressConfig(configMap *v1.ConfigMap) (*IngressConfig, error) {
 			return nil, fmt.Errorf("unable to parse ingress config json: %w", err)
 		}
 
-		if ingressConfig.IngressGateway == "" || ingressConfig.IngressServiceName == "" {
-			return nil, fmt.Errorf("invalid ingress config - ingressGateway and ingressService are required")
-		}
 		if ingressConfig.PathTemplate != "" {
 			// TODO: ensure that the generated path is valid, that is:
 			// * both Name and Namespace are used to avoid collisions
@@ -2048,6 +2088,10 @@ func ParseDeployConfig(configMap *v1.ConfigMap) (*DeployConfig, error) {
 
 		if v := deployConfig.MinReadySeconds; v != nil && *v < 0 {
 			return nil, fmt.Errorf("invalid deploy config, minReadySeconds must be >= 0, got %d", *v)
+		}
+
+		if v := deployConfig.DefaultCPUUtilizationPercent; v != nil && (*v < 1 || *v > 100) {
+			return nil, fmt.Errorf("invalid deploy config, defaultCPUUtilizationPercent must be 1 to 100, got %d", *v)
 		}
 
 		if err := deployConfig.UpdateStrategy.validate(); err != nil {

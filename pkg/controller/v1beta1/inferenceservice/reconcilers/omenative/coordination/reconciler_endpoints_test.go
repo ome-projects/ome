@@ -123,6 +123,7 @@ func trafficPercent(t *testing.T, isvc *v1beta1.InferenceService, component v1be
 // routed Service, and the status must say what it waits for; at 73 s the
 // split moves to 75/25 and the wait clears.
 func TestReconcile_TrafficWaitsForTheReplacementToBeListed(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	isvc.Spec.Rollout = singleEngineGroup()
 	engine := v1beta1.EngineComponent
@@ -194,6 +195,7 @@ func TestReconcile_TrafficWaitsForTheReplacementToBeListed(t *testing.T) {
 // routed Service carries no weight, and the status names the wait with
 // the pod count.
 func TestReconcile_TrafficCountsNothingBeforeTheFirstEndpoint(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	engine := v1beta1.EngineComponent
 	served := []*corev1.Pod{instancePod(isvc, engine, "v1", 0, 0), instancePod(isvc, engine, "v1", 1, 0)}

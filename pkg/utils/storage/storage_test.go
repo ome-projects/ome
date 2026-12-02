@@ -1,7 +1,12 @@
 package storage
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"math/rand"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -188,11 +193,28 @@ func TestValidateOCIStorageURI(t *testing.T) {
 }
 
 func TestParsePVCStorageURI(t *testing.T) {
+	// The model status includes the parser's error message.
+	const (
+		missingScheme        = "invalid PVC storage URI format: missing pvc:// prefix"
+		missingContent       = "invalid PVC storage URI format: missing content after prefix"
+		missingSubpath       = "invalid PVC storage URI format: missing subpath"
+		emptyNamespace       = "invalid PVC storage URI format: empty namespace before colon"
+		emptyClaimAfterColon = "invalid PVC storage URI format: empty PVC name after colon"
+		extraColon           = "invalid PVC storage URI format: multiple colons not allowed in namespace:pvc-name"
+		missingClaim         = "invalid PVC storage URI format: missing PVC name"
+		parentSegment        = "invalid PVC storage URI format: subpath must not contain '..' segments"
+	)
+	namespace63 := strings.Repeat("a", 63)
+	namespace64 := strings.Repeat("a", 64)
+	invalidNamespaceMessage := func(namespace string) string {
+		return "invalid PVC storage URI format: invalid namespace " + strconv.Quote(namespace) + ` (must be lowercase alphanumeric with hyphens, max 63 chars)`
+	}
 	tests := []struct {
 		name    string
 		uri     string
 		want    *PVCStorageComponents
 		wantErr bool
+		message string
 	}{
 		{
 			name: "valid uri without namespace - simple path",
@@ -279,6 +301,7 @@ func TestParsePVCStorageURI(t *testing.T) {
 			uri:     "pvc://MyNamespace:my-pvc/models",
 			want:    nil,
 			wantErr: true,
+			message: invalidNamespaceMessage("MyNamespace"),
 		},
 		{
 			name:    "invalid namespace with underscore",
@@ -309,54 +332,63 @@ func TestParsePVCStorageURI(t *testing.T) {
 			uri:     "pvc://:my-pvc/models",
 			want:    nil,
 			wantErr: true,
+			message: emptyNamespace,
 		},
 		{
 			name:    "empty pvc name after colon",
 			uri:     "pvc://default:/models",
 			want:    nil,
 			wantErr: true,
+			message: emptyClaimAfterColon,
 		},
 		{
 			name:    "missing pvc prefix",
 			uri:     "my-pvc/results",
 			want:    nil,
 			wantErr: true,
+			message: missingScheme,
 		},
 		{
 			name:    "empty uri",
 			uri:     "",
 			want:    nil,
 			wantErr: true,
+			message: missingScheme,
 		},
 		{
 			name:    "only prefix",
 			uri:     "pvc://",
 			want:    nil,
 			wantErr: true,
+			message: missingContent,
 		},
 		{
 			name:    "empty pvc name",
 			uri:     "pvc:///results",
 			want:    nil,
 			wantErr: true,
+			message: missingClaim,
 		},
 		{
 			name:    "empty subpath",
 			uri:     "pvc://my-pvc/",
 			want:    nil,
 			wantErr: true,
+			message: missingSubpath,
 		},
 		{
 			name:    "empty subpath with namespace",
 			uri:     "pvc://default:my-pvc/",
 			want:    nil,
 			wantErr: true,
+			message: missingSubpath,
 		},
 		{
 			name:    "subpath with .. traversal rejected",
 			uri:     "pvc://my-pvc/../etc/passwd",
 			want:    nil,
 			wantErr: true,
+			message: parentSegment,
 		},
 		{
 			name:    "subpath with .. nested rejected",
@@ -374,6 +406,7 @@ func TestParsePVCStorageURI(t *testing.T) {
 			uri:     "pvc://my-pvc",
 			want:    nil,
 			wantErr: true,
+			message: missingSubpath,
 		},
 		{
 			name:    "only namespace and pvc provided",
@@ -386,12 +419,127 @@ func TestParsePVCStorageURI(t *testing.T) {
 			uri:     "oci://my-pvc/results",
 			want:    nil,
 			wantErr: true,
+			message: missingScheme,
 		},
 		{
 			name:    "multiple colons in namespace:pvc part",
 			uri:     "pvc://ns:pvc:extra/path",
 			want:    nil,
 			wantErr: true,
+			message: extraColon,
+		},
+		{
+			name:    "refusal of namespaced claim without slash names the missing subpath",
+			uri:     "pvc://ns:pvc:extra",
+			wantErr: true,
+			message: missingSubpath,
+		},
+		{
+			name:    "refusal of empty namespace wins over empty subpath",
+			uri:     "pvc://:my-pvc/",
+			wantErr: true,
+			message: emptyNamespace,
+		},
+		{
+			name:    "refusal of empty claim wins over bad namespace",
+			uri:     "pvc://UPPER:/models",
+			wantErr: true,
+			message: emptyClaimAfterColon,
+		},
+		{
+			name:    "refusal of two colons wins over bad namespace",
+			uri:     "pvc://UPPER:a:b/models",
+			wantErr: true,
+			message: extraColon,
+		},
+		{
+			name:    "refusal of bad namespace wins over parent segment",
+			uri:     "pvc://UPPER:pvc/../models",
+			wantErr: true,
+			message: invalidNamespaceMessage("UPPER"),
+		},
+		{
+			name:    "refusal of long namespace names the namespace",
+			uri:     "pvc://" + namespace64 + ":my-pvc/models",
+			wantErr: true,
+			message: invalidNamespaceMessage(namespace64),
+		},
+		{
+			name:    "refusal of empty claim wins over empty subpath",
+			uri:     "pvc:///",
+			wantErr: true,
+			message: missingClaim,
+		},
+		{
+			name:    "refusal of bare parent segment names the traversal",
+			uri:     "pvc://my-pvc/..",
+			wantErr: true,
+			message: parentSegment,
+		},
+		{
+			name:    "refusal of trailing parent segment names the traversal",
+			uri:     "pvc://my-pvc/a/..",
+			wantErr: true,
+			message: parentSegment,
+		},
+		{
+			name:    "claim keeps uppercase since only the namespace is checked",
+			uri:     "pvc://MyClaim/models",
+			want:    &PVCStorageComponents{PVCName: "MyClaim", SubPath: "models"},
+			wantErr: false,
+		},
+		{
+			name:    "namespaced claim keeps uppercase since only the namespace is checked",
+			uri:     "pvc://default:MyClaim/models",
+			want:    &PVCStorageComponents{Namespace: "default", PVCName: "MyClaim", SubPath: "models"},
+			wantErr: false,
+		},
+		{
+			name:    "subpath keeps a colon since only the first part is split",
+			uri:     "pvc://my-pvc/a:b/c",
+			want:    &PVCStorageComponents{PVCName: "my-pvc", SubPath: "a:b/c"},
+			wantErr: false,
+		},
+		{
+			name:    "namespaced subpath keeps a colon",
+			uri:     "pvc://default:my-pvc/a:b",
+			want:    &PVCStorageComponents{Namespace: "default", PVCName: "my-pvc", SubPath: "a:b"},
+			wantErr: false,
+		},
+		{
+			name:    "subpath keeps an empty segment",
+			uri:     "pvc://my-pvc/a//b",
+			want:    &PVCStorageComponents{PVCName: "my-pvc", SubPath: "a//b"},
+			wantErr: false,
+		},
+		{
+			name: "subpath keeps its first and last slash",
+			uri:  "pvc://claim//weights/",
+			want: &PVCStorageComponents{PVCName: "claim", SubPath: "/weights/"},
+		},
+		{
+			name:    "namespace of 63 characters is accepted",
+			uri:     "pvc://" + namespace63 + ":my-pvc/models",
+			want:    &PVCStorageComponents{Namespace: namespace63, PVCName: "my-pvc", SubPath: "models"},
+			wantErr: false,
+		},
+		{
+			name:    "single character namespace is accepted",
+			uri:     "pvc://a:my-pvc/models",
+			want:    &PVCStorageComponents{Namespace: "a", PVCName: "my-pvc", SubPath: "models"},
+			wantErr: false,
+		},
+		{
+			name:    "subpath of three dots is accepted",
+			uri:     "pvc://my-pvc/...",
+			want:    &PVCStorageComponents{PVCName: "my-pvc", SubPath: "..."},
+			wantErr: false,
+		},
+		{
+			name:    "subpath with dot segments is accepted",
+			uri:     "pvc://my-pvc/./models",
+			want:    &PVCStorageComponents{PVCName: "my-pvc", SubPath: "./models"},
+			wantErr: false,
 		},
 	}
 
@@ -402,8 +550,23 @@ func TestParsePVCStorageURI(t *testing.T) {
 				t.Errorf("ParsePVCStorageURI() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
+			if tt.message != "" && (err == nil || err.Error() != tt.message) {
+				t.Errorf("ParsePVCStorageURI() error = %v, want %q", err, tt.message)
+			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("ParsePVCStorageURI() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClaimAddressWithEmptyNamespace(t *testing.T) {
+	const message = "invalid PVC storage URI format: empty namespace before colon"
+	for _, address := range []string{"pvc://:/weights", "pvc://:a:b/weights"} {
+		t.Run(address, func(t *testing.T) {
+			claim, parseError := ParsePVCStorageURI(address)
+			if claim != nil || parseError == nil || parseError.Error() != message {
+				t.Errorf("%q returned (%v, %v), want (nil, %q)", address, claim, parseError, message)
 			}
 		})
 	}
@@ -492,6 +655,23 @@ func TestIsValidNamespace(t *testing.T) {
 			got := isValidNamespace(tt.namespace)
 			assert.Equal(t, tt.want, got)
 		})
+	}
+}
+
+func TestInvalidNamespaceAppearsQuoted(t *testing.T) {
+	const prefix = "invalid PVC storage URI format: invalid namespace "
+	const suffix = " (must be lowercase alphanumeric with hyphens, max 63 chars)"
+	tests := []struct{ namespace, quoted string }{
+		{`a"b`, `"a\"b"`},
+		{"a\nb", `"a\nb"`},
+	}
+	for _, example := range tests {
+		address := "pvc://" + example.namespace + ":claim/weights"
+		claim, parseError := ParsePVCStorageURI(address)
+		want := prefix + example.quoted + suffix
+		if claim != nil || parseError == nil || parseError.Error() != want {
+			t.Errorf("%q returned (%v, %v), want (nil, %q)", address, claim, parseError, want)
+		}
 	}
 }
 
@@ -1406,5 +1586,64 @@ func TestOCIStorageURIFormsByParser(t *testing.T) {
 				t.Errorf("ParseOCIStorageURI(%q) error = %v, want accepted %v", form.uri, injectorErr, form.injector)
 			}
 		})
+	}
+}
+
+func TestClaimAddressRecording(t *testing.T) {
+	const count = 100000
+	const want = "4f29ffa02fdd5bc03d285b21ac5fb2e243e09077de587cb50a1e4997e13bc6b2"
+	random := rand.New(rand.NewSource(1))
+	digest := sha256.New()
+	for index := range count {
+		address := recordedClaimAddress(random, index)
+		claim, parseError := ParsePVCStorageURI(address)
+		if parseError != nil {
+			if claim != nil {
+				t.Fatalf("%q returned both a claim and an error", address)
+			}
+			_, _ = fmt.Fprintf(digest, "%q ERR %q\n", address, parseError.Error())
+			continue
+		}
+		if claim == nil {
+			t.Fatalf("%q returned neither a claim nor an error", address)
+		}
+		_, _ = fmt.Fprintf(digest, "%q OK %q %q %q\n", address, claim.Namespace, claim.PVCName, claim.SubPath)
+	}
+	if got := fmt.Sprintf("%x", digest.Sum(nil)); got != want {
+		t.Fatalf("the results for %d storage addresses have digest %s, want %s", count, got, want)
+	}
+}
+
+// The seed and the order of these choices reproduce the addresses in the recording.
+func recordedClaimAddress(random *rand.Rand, index int) string {
+	prefixes := [...]string{"pvc://", "pvc://", "pvc://", "pvc://", "pvc://", "", "oci://", "PVC://", "pvc:/", "pvc:///"}
+	claims := [...]string{
+		"my-pvc", "MyClaim", "", "a", "pvc-123", "default:my-pvc", ":my-pvc", "default:", "ns:pvc:extra",
+		"UPPER:pvc", "my_namespace:pvc", "-ns:pvc", "ns-:pvc", "a:b", ":", "a:b:c", "ns:my-pvc", "a:my-pvc",
+		"my-namespace:my-pvc", "0ns:pvc", "ns0:pvc", "with space:pvc", "nsé:pvc", "ns.:pvc", "-:pvc", "ns:-",
+	}
+	separators := [...]string{"/", "/", "/", "", "//"}
+	paths := [...]string{
+		"models", "a/b/c", "", "..", "../x", "a/../b", "a/..", "...", ".", "./models", "a//b", "a:b",
+		"a:b/c", "x/", "/x", "/", "a/./b", "..x", "x..", "a..b", "with space", "deep/nested/path/to/model/files",
+		"a/b/../../c",
+	}
+	switch index % 4 {
+	case 0, 1:
+		return prefixes[random.Intn(len(prefixes))] + claims[random.Intn(len(claims))] +
+			separators[random.Intn(len(separators))] + paths[random.Intn(len(paths))]
+	case 2:
+		namespace := strings.Repeat("a", 60+random.Intn(8))
+		return "pvc://" + namespace + ":my-pvc/" + paths[random.Intn(len(paths))]
+	default:
+		const alphabet = "abcABC019-:./_ @..é"
+		address := make([]byte, random.Intn(41))
+		for i := range address {
+			address[i] = alphabet[random.Intn(len(alphabet))]
+		}
+		if random.Intn(2) == 0 {
+			return "pvc://" + string(address)
+		}
+		return string(address)
 	}
 }

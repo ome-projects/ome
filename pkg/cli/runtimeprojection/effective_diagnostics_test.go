@@ -171,13 +171,33 @@ func TestProjectionRejectsFabricatedActualScopeWithoutLiveSnapshot(t *testing.T)
 	}
 }
 
+// parentGoneClient answers every GET of one ClusterServingRuntime as not
+// found. It stands for a parent that is deleted after the selector listed it.
+type parentGoneClient struct {
+	ctrlclient.Client
+	parent string
+}
+
+func (c parentGoneClient) Get(
+	ctx context.Context, key ctrlclient.ObjectKey, object ctrlclient.Object, options ...ctrlclient.GetOption,
+) error {
+	if _, cluster := object.(*v1beta1.ClusterServingRuntime); cluster && key.Name == c.parent {
+		return apierrors.NewNotFound(
+			schema.GroupResource{Group: "ome.io", Resource: "clusterservingruntimes"}, key.Name)
+	}
+	return c.Client.Get(ctx, key, object, options...)
+}
+
 func TestProjectEffectiveRetainsLiveIdentityWhenInheritanceEvidenceIsUnavailable(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	// The selector merges the runtime with the parent it lists. The parent is
+	// gone by the time the chain is read object by object.
+	parentObject := &v1beta1.ClusterServingRuntime{ObjectMeta: metav1.ObjectMeta{Name: "parent-runtime"}}
 	runtimeObject := &v1beta1.ClusterServingRuntime{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "gpu-runtime", UID: "runtime-uid", Generation: 5,
-			Annotations: map[string]string{constants.RuntimeInheritFromAnnotationKey: "missing-parent"},
+			Annotations: map[string]string{constants.RuntimeInheritFromAnnotationKey: parentObject.Name},
 		},
 		Spec: *projectionRuntimeSpec("private.registry/live:secret"),
 	}
@@ -188,7 +208,11 @@ func TestProjectEffectiveRetainsLiveIdentityWhenInheritanceEvidenceIsUnavailable
 		ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "workloads", UID: "model-uid", Generation: 2},
 		Spec:       v1beta1.BaseModelSpec{ModelFormat: v1beta1.ModelFormat{Name: "pytorch"}},
 	}
-	liveClient := ctrlclientfake.NewClientBuilder().WithScheme(scheme).WithObjects(model, runtimeObject).Build()
+	liveClient := parentGoneClient{
+		Client: ctrlclientfake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(model, runtimeObject, parentObject).Build(),
+		parent: parentObject.Name,
+	}
 	isvc := &v1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "chat", Namespace: "workloads", UID: "isvc-uid", Generation: 7,

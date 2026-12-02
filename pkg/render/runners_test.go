@@ -9,6 +9,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	testingutils "sigs.k8s.io/ome/pkg/utils/testing"
 )
 
 func TestRunnersSinglePod(t *testing.T) {
@@ -86,7 +87,7 @@ func TestTemplateObjectMetaComponentOverridesAndIdentityDropped(t *testing.T) {
 		Annotations: map[string]string{"shared": "component", "only-component": "d"},
 	}
 
-	got := TemplateObjectMeta(meta, ext)
+	got := TemplateObjectMeta(meta, ext, nil)
 
 	// A declared key takes the component's value, OME's own key is kept, and
 	// the service's own key is left off the template.
@@ -102,13 +103,13 @@ func TestTemplateObjectMetaComponentOverridesAndIdentityDropped(t *testing.T) {
 	}
 
 	// Absent maps stay absent; a component with no declarations adds nothing.
-	empty := TemplateObjectMeta(metav1.ObjectMeta{Name: "isvc-engine"}, &v1beta1.ComponentExtensionSpec{})
+	empty := TemplateObjectMeta(metav1.ObjectMeta{Name: "isvc-engine"}, &v1beta1.ComponentExtensionSpec{}, nil)
 	if empty.Labels != nil || empty.Annotations != nil {
 		t.Fatalf("expected nil labels and annotations, got %v %v", empty.Labels, empty.Annotations)
 	}
 
 	// Absent maps are allocated when the component declares keys.
-	allocated := TemplateObjectMeta(metav1.ObjectMeta{Name: "isvc-engine"}, ext)
+	allocated := TemplateObjectMeta(metav1.ObjectMeta{Name: "isvc-engine"}, ext, nil)
 	want = metav1.ObjectMeta{
 		Labels:      map[string]string{"shared": "component", "only-component": "c"},
 		Annotations: map[string]string{"shared": "component", "only-component": "d"},
@@ -118,14 +119,8 @@ func TestTemplateObjectMetaComponentOverridesAndIdentityDropped(t *testing.T) {
 	}
 }
 
-// TestRunnerTemplateCarriesDeclaredAndOMEAnnotationsOnly renders an engine
-// whose service carries four kinds of annotation and reads what reaches the
-// runner template: the key the Component declares, OME's own key and a key
-// under a prefix OME lists as pod-level configuration do; a tool's key written
-// on the service does not, while the component's object metadata, which its
-// Service is built from, still carries it.
 func TestRunnerTemplateCarriesDeclaredAndOMEAnnotationsOnly(t *testing.T) {
-	piece := &Piece{Client: newRenderClient(t), InferenceServiceConfig: &controllerconfig.InferenceServicesConfig{}}
+	piece := &Piece{Client: newRenderClient(t), InferenceServiceConfig: &controllerconfig.InferenceServicesConfig{PodOnlyAnnotationPrefixes: testingutils.ShippedPodOnlyAnnotationPrefixes(t)}}
 	service := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{
 		Name: "service", Namespace: "team-a",
 		Annotations: map[string]string{
@@ -169,6 +164,7 @@ func TestRunnerTemplateCarriesDeclaredAndOMEAnnotationsOnly(t *testing.T) {
 // carries and the kinds it does not.
 func TestAnnotationReachesPods(t *testing.T) {
 	declared := map[string]string{"note": "declared"}
+	prefixes := testingutils.ShippedPodOnlyAnnotationPrefixes(t)
 	for key, want := range map[string]bool{
 		"note":                    true,
 		"ome.io/local-queue":      true,
@@ -183,11 +179,11 @@ func TestAnnotationReachesPods(t *testing.T) {
 		"notome.io/key":                                    false,
 		"unlisted":                                         false,
 	} {
-		if got := AnnotationReachesPods(key, declared); got != want {
+		if got := AnnotationReachesPods(key, declared, prefixes); got != want {
 			t.Errorf("AnnotationReachesPods(%q) = %v, want %v", key, got, want)
 		}
 	}
-	if AnnotationReachesPods("note", nil) {
+	if AnnotationReachesPods("note", nil, prefixes) {
 		t.Errorf("a bare key reaches the pods only when the Component declares it")
 	}
 }

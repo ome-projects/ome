@@ -236,6 +236,234 @@ func TestPublishedStatusEqual_TheStatusBesideTheRowsDecidesToo(t *testing.T) {
 	}
 }
 
+// The operation compare reads two records field by field: both absent is
+// equal, one absent is different, and a record differs from its copy when
+// any one field moves.
+func TestOperationsEqual_ReadsEveryField(t *testing.T) {
+	base := rowWithEveryFieldSet().Operation
+	if !operationsEqual(base, base.DeepCopy()) {
+		t.Fatalf("a record and its copy read as different")
+	}
+	if !operationsEqual(nil, nil) {
+		t.Errorf("two absent records read as different")
+	}
+	if operationsEqual(nil, base) || operationsEqual(base, nil) {
+		t.Errorf("an absent record and a set one read as equal")
+	}
+	moved := func(name string, move func(*v1beta1.InstanceOperation)) {
+		t.Helper()
+		changed := base.DeepCopy()
+		move(changed)
+		if operationsEqual(base, changed) {
+			t.Errorf("%s: the moved record reads as equal", name)
+		}
+	}
+	moved("the operation identifier", func(operation *v1beta1.InstanceOperation) { operation.ID += "x" })
+	moved("the kind", func(operation *v1beta1.InstanceOperation) { operation.Type = v1beta1.InstanceOperationRestart })
+	moved("the step", func(operation *v1beta1.InstanceOperation) { operation.Step += "x" })
+	moved("the start", func(operation *v1beta1.InstanceOperation) { operation.StartedAt = movedASecond(operation.StartedAt) })
+	moved("the last progress", func(operation *v1beta1.InstanceOperation) {
+		operation.LastProgressAt = movedASecond(operation.LastProgressAt)
+	})
+	moved("the deadline", func(operation *v1beta1.InstanceOperation) { operation.Deadline = movedASecond(operation.Deadline) })
+	moved("the retry count", func(operation *v1beta1.InstanceOperation) { operation.RetryCount++ })
+	moved("the target revision", func(operation *v1beta1.InstanceOperation) { operation.TargetRevision += "x" })
+	moved("the reason", func(operation *v1beta1.InstanceOperation) { operation.Reason += "x" })
+	moved("the waiting token", func(operation *v1beta1.InstanceOperation) { operation.Waiting += "x" })
+	moved("the capacity refusal", func(operation *v1beta1.InstanceOperation) {
+		operation.CapacityRefusedAt = movedPointerASecond(operation.CapacityRefusedAt)
+	})
+	moved("the placement wait", func(operation *v1beta1.InstanceOperation) {
+		operation.PlacementWaitSince = movedPointerASecond(operation.PlacementWaitSince)
+	})
+	moved("the strategy", func(operation *v1beta1.InstanceOperation) { operation.Strategy += "x" })
+	moved("the surge index", func(operation *v1beta1.InstanceOperation) { *operation.SurgeIndex++ })
+	moved("the cleared surge index", func(operation *v1beta1.InstanceOperation) { operation.SurgeIndex = nil })
+	moved("the source node", func(operation *v1beta1.InstanceOperation) { operation.FromNode += "x" })
+	moved("the node hints", func(operation *v1beta1.InstanceOperation) {
+		operation.HintTargetNodes = append(operation.HintTargetNodes, "node-3")
+	})
+	moved("the request identifier", func(operation *v1beta1.InstanceOperation) { operation.RequestUUID += "x" })
+}
+
+func movedASecond(at metav1.Time) metav1.Time {
+	return metav1.NewTime(at.Add(time.Second))
+}
+
+func movedPointerASecond(at *metav1.Time) *metav1.Time {
+	moved := movedASecond(*at)
+	return &moved
+}
+
+func TestOperationsEqual_TimeAndListRules(t *testing.T) {
+	instant := time.Unix(0, 0).UTC()
+	elsewhere := instant.In(time.FixedZone("east", 3600))
+	withMonotonic := time.Now()
+	base := rowWithEveryFieldSet().Operation
+	sameInstant := func(name string, set func(*v1beta1.InstanceOperation, metav1.Time)) {
+		t.Helper()
+		first, second := base.DeepCopy(), base.DeepCopy()
+		set(first, metav1.Time{Time: instant})
+		set(second, metav1.Time{Time: elsewhere})
+		if !operationsEqual(first, second) {
+			t.Errorf("%s: one instant in two locations reads as different", name)
+		}
+	}
+	sameInstant("the start", func(operation *v1beta1.InstanceOperation, at metav1.Time) { operation.StartedAt = at })
+	sameInstant("the last progress", func(operation *v1beta1.InstanceOperation, at metav1.Time) { operation.LastProgressAt = at })
+	sameInstant("the deadline", func(operation *v1beta1.InstanceOperation, at metav1.Time) { operation.Deadline = at })
+	sameInstantPointer := func(name string, set func(*v1beta1.InstanceOperation, *metav1.Time)) {
+		t.Helper()
+		first, second := base.DeepCopy(), base.DeepCopy()
+		set(first, &metav1.Time{Time: instant})
+		set(second, &metav1.Time{Time: elsewhere})
+		if !operationsEqual(first, second) {
+			t.Errorf("%s: one instant in two locations reads as different", name)
+		}
+	}
+	sameInstantPointer("the capacity refusal", func(operation *v1beta1.InstanceOperation, at *metav1.Time) { operation.CapacityRefusedAt = at })
+	sameInstantPointer("the placement wait", func(operation *v1beta1.InstanceOperation, at *metav1.Time) { operation.PlacementWaitSince = at })
+	monotonic, wall := base.DeepCopy(), base.DeepCopy()
+	monotonic.StartedAt, wall.StartedAt = metav1.Time{Time: withMonotonic}, metav1.Time{Time: withMonotonic.Round(0)}
+	if !operationsEqual(monotonic, wall) {
+		t.Errorf("one start with and without its monotonic reading reads as different")
+	}
+	missing, empty := base.DeepCopy(), base.DeepCopy()
+	missing.HintTargetNodes, empty.HintTargetNodes = nil, []string{}
+	if !operationsEqual(missing, empty) {
+		t.Errorf("a missing hint list and an empty one read as different")
+	}
+	forward, backward := base.DeepCopy(), base.DeepCopy()
+	forward.HintTargetNodes, backward.HintTargetNodes = []string{"node-1", "node-2"}, []string{"node-2", "node-1"}
+	if operationsEqual(forward, backward) {
+		t.Errorf("the same hints in another order read as equal")
+	}
+}
+
+// The row compare reads every field of a row: a row differs from its copy
+// when any one field moves.
+func TestInstanceStatusEqual_ReadsEveryField(t *testing.T) {
+	base := rowWithEveryFieldSet()
+	if !instanceStatusEqual(&base, base.DeepCopy()) {
+		t.Fatalf("a row and its copy read as different")
+	}
+	moved := func(name string, move func(*v1beta1.OMENativeInstanceStatus)) {
+		t.Helper()
+		changed := base.DeepCopy()
+		move(changed)
+		if instanceStatusEqual(&base, changed) {
+			t.Errorf("%s: the moved row reads as equal", name)
+		}
+	}
+	moved("the index", func(row *v1beta1.OMENativeInstanceStatus) { row.Index++ })
+	moved("the recreation count", func(row *v1beta1.OMENativeInstanceStatus) { row.Incarnation++ })
+	moved("the phase", func(row *v1beta1.OMENativeInstanceStatus) { row.Phase = v1beta1.OMENativeInstancePending })
+	moved("the running revision", func(row *v1beta1.OMENativeInstanceStatus) { row.RunningRevision += "x" })
+	moved("the target revision", func(row *v1beta1.OMENativeInstanceStatus) { row.TargetRevision += "x" })
+	moved("the pod count", func(row *v1beta1.OMENativeInstanceStatus) { row.PodCount++ })
+	moved("the ready count", func(row *v1beta1.OMENativeInstanceStatus) { row.ReadyPodCount++ })
+	moved("the serving count", func(row *v1beta1.OMENativeInstanceStatus) { row.ServingPodCount++ })
+	moved("the available count", func(row *v1beta1.OMENativeInstanceStatus) { row.AvailablePodCount++ })
+	moved("the scheduled count", func(row *v1beta1.OMENativeInstanceStatus) { row.ScheduledPodCount++ })
+	moved("the admission", func(row *v1beta1.OMENativeInstanceStatus) { row.Admitted = !row.Admitted })
+	moved("the occupied nodes", func(row *v1beta1.OMENativeInstanceStatus) { row.NodesOccupied = append(row.NodesOccupied, "node-2") })
+	moved("the conditions", func(row *v1beta1.OMENativeInstanceStatus) {
+		row.Conditions = append(row.Conditions, row.Conditions[0])
+	})
+	moved("the ready time", func(row *v1beta1.OMENativeInstanceStatus) { row.ReadySince = movedPointerASecond(row.ReadySince) })
+	moved("the operation", func(row *v1beta1.OMENativeInstanceStatus) { row.Operation.ID += "x" })
+	moved("the cleared operation", func(row *v1beta1.OMENativeInstanceStatus) { row.Operation = nil })
+	moved("the active slot", func(row *v1beta1.OMENativeInstanceStatus) { row.ActiveOrdinal++ })
+	moved("the last failure", func(row *v1beta1.OMENativeInstanceStatus) { row.LastFailure.Message += "x" })
+	moved("the cleared failure", func(row *v1beta1.OMENativeInstanceStatus) { row.LastFailure = nil })
+	moved("the announcements", func(row *v1beta1.OMENativeInstanceStatus) { row.Announced = append(row.Announced, "engine-4") })
+}
+
+func TestInstanceStatusEqual_TimeListAndConditionRules(t *testing.T) {
+	instant := time.Unix(0, 0).UTC()
+	elsewhere := instant.In(time.FixedZone("east", 3600))
+	base := rowWithEveryFieldSet()
+	first, second := base.DeepCopy(), base.DeepCopy()
+	first.ReadySince, second.ReadySince = &metav1.Time{Time: instant}, &metav1.Time{Time: elsewhere}
+	if !instanceStatusEqual(first, second) {
+		t.Errorf("one ready time in two locations reads as different")
+	}
+	sameList := func(name string, set func(*v1beta1.OMENativeInstanceStatus, []string)) {
+		t.Helper()
+		missing, empty := base.DeepCopy(), base.DeepCopy()
+		set(missing, nil)
+		set(empty, []string{})
+		if !instanceStatusEqual(missing, empty) {
+			t.Errorf("%s: a missing list and an empty one read as different", name)
+		}
+		reordered, flipped := base.DeepCopy(), base.DeepCopy()
+		set(reordered, []string{"node-1", "node-2"})
+		set(flipped, []string{"node-2", "node-1"})
+		if instanceStatusEqual(reordered, flipped) {
+			t.Errorf("%s: the same entries in another order read as equal", name)
+		}
+	}
+	sameList("the occupied nodes", func(row *v1beta1.OMENativeInstanceStatus, nodes []string) { row.NodesOccupied = nodes })
+	sameList("the announcements", func(row *v1beta1.OMENativeInstanceStatus, announced []string) { row.Announced = announced })
+	missing, empty := base.DeepCopy(), base.DeepCopy()
+	missing.Conditions, empty.Conditions = nil, []metav1.Condition{}
+	if !instanceStatusEqual(missing, empty) {
+		t.Errorf("a missing condition list and an empty one read as different")
+	}
+	extra := metav1.Condition{Type: "Serving", Status: metav1.ConditionTrue, Reason: "Serving"}
+	forward, backward := base.DeepCopy(), base.DeepCopy()
+	forward.Conditions, backward.Conditions = append(base.Conditions, extra), append([]metav1.Condition{extra}, base.Conditions...)
+	if instanceStatusEqual(forward, backward) {
+		t.Errorf("the same conditions in another order read as equal")
+	}
+	moved := func(name string, move func(*metav1.Condition)) {
+		t.Helper()
+		changed := base.DeepCopy()
+		move(&changed.Conditions[0])
+		if instanceStatusEqual(&base, changed) {
+			t.Errorf("%s: the moved condition reads as equal", name)
+		}
+	}
+	moved("the condition type", func(condition *metav1.Condition) { condition.Type += "x" })
+	moved("the condition value", func(condition *metav1.Condition) { condition.Status = metav1.ConditionFalse })
+	moved("the condition generation", func(condition *metav1.Condition) { condition.ObservedGeneration++ })
+	moved("the condition clock", func(condition *metav1.Condition) {
+		condition.LastTransitionTime = movedASecond(condition.LastTransitionTime)
+	})
+	moved("the condition reason", func(condition *metav1.Condition) { condition.Reason += "x" })
+	moved("the condition message", func(condition *metav1.Condition) { condition.Message += "x" })
+	atInstant, atElsewhere := base.DeepCopy(), base.DeepCopy()
+	atInstant.Conditions[0].LastTransitionTime, atElsewhere.Conditions[0].LastTransitionTime = metav1.Time{Time: instant}, metav1.Time{Time: elsewhere}
+	if !instanceStatusEqual(atInstant, atElsewhere) {
+		t.Errorf("one condition clock in two locations reads as different")
+	}
+}
+
+func TestOperationsEqual_ReadsLaterNodeHints(t *testing.T) {
+	first := &v1beta1.InstanceOperation{
+		Type:            v1beta1.InstanceOperationMigrate,
+		HintTargetNodes: []string{"node-a", "node-b"},
+	}
+	second := first.DeepCopy()
+	second.HintTargetNodes[1] = "node-c"
+	if operationsEqual(first, second) {
+		t.Error("different second node hints compare equal")
+	}
+}
+
+func TestStatusComparePublishesTheFullPodCount(t *testing.T) {
+	f := newStatusPublicationFixture(t, probeShape)
+	f.storeStatus(t, func(status *v1beta1.InferenceReplicaStatus) {
+		status.InstanceStatuses[0].PodCount = 257
+	})
+	f.decodePassCopy(t)
+	reads, writes := f.runCounting(t)
+	expectCounts(t, "one pod remains", reads, 1, writes, 1)
+	if got := f.stored(t).Status.InstanceStatuses[0].PodCount; got != 1 {
+		t.Errorf("stored pod count = %d, want 1", got)
+	}
+}
+
 // statusCompareFixture is the pass's copy of a replica at rest and the
 // status the write recomputes from it, built as the write builds them: the
 // two statuses the write compares before it decides that the live object

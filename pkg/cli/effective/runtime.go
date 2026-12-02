@@ -360,12 +360,19 @@ type RuntimeResolver struct {
 	resolveMu    sync.Mutex
 }
 
+// newRuntimeSelector builds the shared selector with the chain length the CLI checks.
+func newRuntimeSelector(client ctrlclient.Client) runtimeselector.Selector {
+	config := runtimeselector.NewConfig(client)
+	config.InheritMaxDepth = constants.RuntimeInheritMaxDepth
+	return runtimeselector.NewWithConfig(config)
+}
+
 func NewRuntimeResolver(client ctrlclient.Client) *RuntimeResolver {
 	if client == nil {
 		return &RuntimeResolver{}
 	}
 	tracked := newRuntimeSnapshotClient(client)
-	return newRuntimeResolver(tracked, runtimeselector.New(tracked))
+	return newRuntimeResolver(tracked, newRuntimeSelector(tracked))
 }
 
 func newRuntimeResolver(client ctrlclient.Client, selector runtimeSelector) *RuntimeResolver {

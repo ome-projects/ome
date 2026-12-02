@@ -3,6 +3,7 @@ package replay
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,23 +18,29 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/audit"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
 	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/replay/podscheduler"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 	workloadservice "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/service"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	types "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
-	"sigs.k8s.io/ome/pkg/utils"
+	"sigs.k8s.io/ome/pkg/render"
+	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
 // Options names the fixture identities a run is built on. Every field has
@@ -54,6 +61,12 @@ type Options struct {
 	// ran in, after the pass and the deadline park/rearm step. It writes
 	// nothing, so a trace is the same with or without it.
 	Observer TickObserver
+	// ObserveEventTime receives the clock after each timeline event, in input order.
+	ObserveEventTime func(time.Time)
+	// ReadAudit includes the workload owner's audit ConfigMap in each observed tick.
+	ReadAudit bool
+	// ReadServices includes the namespace's stored Services in each observed tick.
+	ReadServices bool
 }
 
 // DefaultOptions returns the fixture identities scenarios are written
@@ -66,6 +79,80 @@ func DefaultOptions() Options {
 		Start:         time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
 		ContainerName: "main",
 	}
+}
+
+// PodBeforeEvent reads the pod a timeline event addresses. Earlier events
+// of its tick have run, and the controller has yet to answer them.
+func PodBeforeEvent(ctx context.Context, s *Scenario, tick, offset int, opts Options) (*corev1.Pod, error) {
+	pod, _, err := readPodBeforeEvent(ctx, s, tick, offset, opts)
+	return pod, err
+}
+
+// PodAndRollTargetBeforeEvent reads the addressed pod and the revision requested by the preceding writes.
+// If the pod lookup fails, it returns the requested revision alongside the lookup error.
+func PodAndRollTargetBeforeEvent(ctx context.Context, s *Scenario, tick, offset int, opts Options) (*corev1.Pod, string, error) {
+	pod, d, podErr := readPodBeforeEvent(ctx, s, tick, offset, opts)
+	if d == nil {
+		return nil, "", podErr
+	}
+	if d.rollbackRevision != nil {
+		return pod, d.rollbackRevision.Name, podErr
+	}
+	target, err := d.ensureRevision(ctx, d.spec.Image)
+	if err != nil {
+		return nil, "", err
+	}
+	return pod, target.Name, podErr
+}
+
+// PodsBeforeEvent returns the addressed pod and its component's candidates after the earlier inputs on this tick.
+func PodsBeforeEvent(ctx context.Context, s *Scenario, tick, offset int, opts Options) (*corev1.Pod, []*corev1.Pod, error) {
+	pod, d, err := readPodBeforeEvent(ctx, s, tick, offset, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	peers, err := query.ListOMENativePodsByName(ctx, d.cli, d.opts.Namespace, d.opts.OwnerName, d.opts.Component, false)
+	return pod, peers, err
+}
+
+func readPodBeforeEvent(ctx context.Context, s *Scenario, tick, offset int, opts Options) (*corev1.Pod, *driver, error) {
+	if tick < 1 || tick > len(s.Timeline) || offset < 0 || offset >= len(s.Timeline[tick-1].Events) {
+		return nil, nil, fmt.Errorf("replay: no event %d at tick %d", offset, tick)
+	}
+	events := s.Timeline[tick-1].Events
+	ref, err := requirePod(events[offset])
+	if err != nil {
+		return nil, nil, err
+	}
+	d, err := newDriver(ctx, s, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, earlier := range s.Timeline[:tick-1] {
+		if err := d.runTick(ctx, earlier); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := d.applyTickEvents(ctx, s.Timeline[tick-1], events[:offset]); err != nil {
+		return nil, nil, err
+	}
+	pod, err := d.getPod(ctx, d.podName(ref))
+	return pod, d, err
+}
+
+func (d *driver) applyTickEvents(ctx context.Context, tick Tick, events []TimelineEvent) error {
+	d.trace.beginTick(tick.Tick, tick.Note)
+	d.store.BeginPass()
+	d.tickHolds, d.tickCommits, d.tickRetryCommits, d.tickMigrationWrites, d.tickPodWrites = nil, nil, nil, nil, nil
+	for _, ev := range events {
+		if err := d.apply(ctx, ev); err != nil {
+			return err
+		}
+		if d.opts.ObserveEventTime != nil {
+			d.opts.ObserveEventTime(d.clock.Now())
+		}
+	}
+	return nil
 }
 
 // parentUID is the revision-scope identity every run shares, so a
@@ -85,7 +172,11 @@ func Run(ctx context.Context, s *Scenario, opts Options) (string, error) {
 		return "", err
 	}
 	for _, tick := range s.Timeline {
+		d.startConsults = orderedStartConsults{remaining: tick.StartConsults}
 		if err := d.runTick(ctx, tick); err != nil {
+			return d.trace.String(), err
+		}
+		if err := d.startConsults.finish(tick.Tick); err != nil {
 			return d.trace.String(), err
 		}
 	}
@@ -99,7 +190,9 @@ type driver struct {
 	clock *clocktesting.FakeClock
 
 	cli          client.Client
+	reads        fakeclient.ReplayReads
 	owner        *v1beta1.InferenceReplica
+	parent       *v1beta1.InferenceService
 	store        *RowStore
 	expectations *types.Expectations
 	recorder     *traceRecorder
@@ -107,12 +200,18 @@ type driver struct {
 	spec SpecState
 	cfg  ConfigState
 
+	runtimeScheduler string
+	// A replica that renders from a runtime can receive a new template without a write to its spec.
+	runtimeRunners []v1beta1.Runner
+
 	// rejections are the injected apiserver refusals still owed to a
 	// matching write.
 	rejections []*pendingRejection
 	// quota is the namespace's pod-count quota the run enforces, nil when
 	// the scenario names none.
 	quota *QuotaSpec
+	// nodesSeeded enables placement checks for walks that supply the cluster's nodes.
+	nodesSeeded bool
 	// collisionCount salts the revision hash; the driver never bumps it,
 	// but the engine's hash inputs include it.
 	collisionCount *int32
@@ -138,6 +237,8 @@ type driver struct {
 	// open — the instant each landed on the injected clock, and whether a
 	// dead kubelet is what keeps the object from leaving.
 	terminating map[string]*podTeardown
+	// The UID keeps a kubelet's delay with the pod that the scenario named.
+	kubeletRemovals map[k8stypes.UID]bool
 	// goneNodes names the Nodes a scenario has deleted under a bound pod.
 	// The fake cluster holds no Node until a scenario names one, so the
 	// engine's reading of which Nodes exist is answered from this set: a
@@ -173,9 +274,9 @@ type driver struct {
 	staleCache     client.Reader
 	staleCacheTick int
 	stalePass      bool
-	// rollbackImage pins the roll to the stored revision that image's
-	// template minted. Empty rolls toward the rendered template.
-	rollbackImage string
+	// A rollback keeps its stored template even if the spec changes mid-roll.
+	rollbackRevision *appsv1.ControllerRevision
+	rollbackImage    string
 	// pairingHolds is the pairing drain gate's standing answer, by pod
 	// name: the reason a drain question naming the pod is held with. Nil
 	// until a scenario stages a gate verdict; the drain gate is wired only
@@ -186,7 +287,8 @@ type driver struct {
 	// scenario staged with gate.deny[<gate>] and no pod. Empty while none
 	// is staged; a start the engine exempts from the consult never meets
 	// it.
-	startHold startTimeHold
+	startHold     startTimeHold
+	startConsults orderedStartConsults
 	// tickHolds, tickCommits, tickRetryCommits and tickMigrationWrites are
 	// the rollout holds the pass recorded and the row, retry-block and
 	// migration record writes resolved in the current tick, kept for the
@@ -198,6 +300,9 @@ type driver struct {
 	// tickPodWrites are the engine's pod writes of the current tick, in
 	// order, each with the pod as stored once the write landed.
 	tickPodWrites []PodWrite
+	imageWrites   map[k8stypes.UID]podImageWrite
+	// A restart may supply the previous exit when the wait left it unreported.
+	waitingExits map[string]waitingRunnerExit
 	// passClocks is the clock reading of every pass that ran, in order:
 	// the instants the engine can have stamped an expectation at, since
 	// the clock does not move inside a pass. ttl is the expectation
@@ -238,7 +343,12 @@ func newDriver(ctx context.Context, s *Scenario, opts Options) (*driver, error) 
 	if opts.OwnerName == "" {
 		opts.OwnerName = defaults.OwnerName
 	}
-	if opts.Component == "" {
+	if component := s.Initial.Spec.Component; component != "" {
+		if _, ok := v1beta1.RoleOf(v1beta1.ComponentType(component)); !ok {
+			return nil, fmt.Errorf("replay: initial.spec.component %q is not a component role", component)
+		}
+		opts.Component = types.ComponentType(component)
+	} else if opts.Component == "" {
 		opts.Component = defaults.Component
 	}
 	if opts.Start.IsZero() {
@@ -260,6 +370,9 @@ func newDriver(ctx context.Context, s *Scenario, opts Options) (*driver, error) 
 		cfg:          s.Initial.Config,
 		terminating:  map[string]*podTeardown{},
 		goneNodes:    map[string]bool{},
+
+		kubeletRemovals:  map[k8stypes.UID]bool{},
+		runtimeScheduler: s.Initial.Runtime.SchedulerName,
 	}
 	d.recorder = &traceRecorder{trace: d.trace}
 
@@ -267,7 +380,21 @@ func newDriver(ctx context.Context, s *Scenario, opts Options) (*driver, error) 
 	if err != nil {
 		return nil, err
 	}
+	if d.spec.PairingProtocol != nil {
+		if err := validateProtocolToken(d.spec.PairingProtocol); err != nil {
+			return nil, err
+		}
+		if _, err := d.projectedProtocol(PairingProtocolPatch{Protocol: d.spec.PairingProtocol}); err != nil {
+			return nil, fmt.Errorf("replay: initial.spec.pairingProtocol: %w", err)
+		}
+	}
+	d.parent = &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{
+		Namespace: opts.Namespace, Name: opts.OwnerName, UID: parentUID,
+	}}
 	d.owner = &v1beta1.InferenceReplica{
+		Spec: v1beta1.InferenceReplicaSpec{
+			Component: v1beta1.ComponentType(opts.Component), Replicas: ptr.To(d.spec.Replicas), PairingProtocol: d.spec.PairingProtocol,
+		},
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: opts.Namespace,
 			Name:      opts.OwnerName + "-" + string(opts.Component),
@@ -281,12 +408,17 @@ func newDriver(ctx context.Context, s *Scenario, opts Options) (*driver, error) 
 			}},
 		},
 	}
-	d.cli = fake.NewClientBuilder().
+	d.owner.Spec.Runners, err = d.renderRunners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	store := fake.NewClientBuilder().
 		WithScheme(scheme).
+		WithObjectTracker(fakeclient.NewManagedFieldsTracker(scheme)).
 		WithStatusSubresource(&v1beta1.InferenceReplica{}).
-		WithObjects(d.owner).
-		WithInterceptorFuncs(d.interceptors()).
+		WithObjects(d.parent, d.owner).
 		Build()
+	d.cli = interceptor.NewClient(d.reads.ClientForScriptedPass(store), fakeclient.WithReplicaScale(d.interceptors()))
 
 	if err := workloadservice.ReconcileHeadlessService(ctx, d.cli, types.PerComponentServiceSpec{
 		Name:      query.HeadlessServiceName(opts.OwnerName, opts.Component),
@@ -298,6 +430,9 @@ func newDriver(ctx context.Context, s *Scenario, opts Options) (*driver, error) 
 	}
 
 	if err := d.seedQuota(ctx, s.Initial.Quota); err != nil {
+		return nil, err
+	}
+	if err := d.seedNodes(ctx, s.Initial.Nodes); err != nil {
 		return nil, err
 	}
 	if err := d.seedMigrations(s.Initial.Migrations); err != nil {
@@ -383,6 +518,19 @@ func (d *driver) containerName() string {
 // edit that is not an image rewrite mints a revision the in-place
 // strategies are not allowed to converge on.
 func (d *driver) podTemplate(image string) *corev1.PodSpec {
+	return d.runnerPodTemplate(image, DefaultRunner)
+}
+
+func (d *driver) runnerPodTemplate(image, runner string) *corev1.PodSpec {
+	env := d.spec.Env
+	if runner == RunnerWorker {
+		if d.spec.WorkerImage != "" {
+			image = d.spec.WorkerImage
+		}
+		if d.spec.WorkerEnv != nil {
+			env = d.spec.WorkerEnv
+		}
+	}
 	if image == "" {
 		image = "registry.example.com/runtime:v1"
 	}
@@ -391,10 +539,16 @@ func (d *driver) podTemplate(image string) *corev1.PodSpec {
 		Containers: []corev1.Container{{
 			Name:      d.containerName(),
 			Image:     image,
-			Env:       sortedEnv(d.spec.Env),
+			Ports:     d.spec.Ports,
+			Env:       sortedEnv(env),
 			Resources: corev1.ResourceRequirements{Requests: requestList(d.spec.Requests)},
 		}},
 	}
+	probe := d.spec.ReadinessProbe
+	if runner == RunnerWorker {
+		probe = d.spec.WorkerReadinessProbe
+	}
+	template.Containers[0].ReadinessProbe = probe.DeepCopy()
 	if grace := d.spec.TerminationGracePeriodSeconds; grace != nil {
 		seconds := *grace
 		template.TerminationGracePeriodSeconds = &seconds
@@ -517,12 +671,14 @@ func (d *driver) desiredSpec() (types.WorkloadDesiredSpec, error) {
 	if d.spec.MigrationMode != "" {
 		lifecycle.MigrationPolicy = &types.MigrationPolicy{Mode: types.MigrationMode(d.spec.MigrationMode)}
 	}
+	tmpl := d.template(d.spec.Image)
 	desired := types.WorkloadDesiredSpec{
 		Replicas:                d.spec.Replicas,
 		MinReadySeconds:         d.spec.MinReadySeconds,
 		Runners:                 []types.Runner{{Name: DefaultRunner, Size: 1}},
-		PodSpec:                 d.podTemplate(d.spec.Image),
-		PodTemplateObjectMeta:   d.podMeta(),
+		PodSpec:                 tmpl.PodSpec,
+		PodTemplateObjectMeta:   tmpl.Meta,
+		PairingProtocol:         ptr.Deref(d.spec.PairingProtocol, ""),
 		Lifecycle:               lifecycle,
 		Paused:                  d.spec.Paused,
 		PauseFreeze:             d.spec.PauseFreeze,
@@ -538,25 +694,61 @@ func (d *driver) desiredSpec() (types.WorkloadDesiredSpec, error) {
 	if d.spec.Workers > 0 {
 		desired.MultiPod = true
 		desired.Runners = []types.Runner{{Name: RunnerLeader, Size: 1}, {Name: RunnerWorker, Size: d.spec.Workers}}
-		desired.WorkerPodSpec = d.podTemplate(d.spec.Image)
+		desired.WorkerPodSpec = tmpl.WorkerPodSpec
 		desired.TopologyKey = d.spec.TopologyKey
 	}
 	return desired, nil
 }
 
-// template is what the adapter hashes for an image: the leader template and
-// its metadata, and for a gang the worker template beside it, the topology
-// key and the worker count.
-func (d *driver) template(image string) revision.Template {
-	t := revision.Template{PodSpec: d.podTemplate(image), Meta: d.podMeta()}
+func (d *driver) specTemplate(image string) revision.Template {
+	t := revision.Template{PodSpec: d.podTemplate(image), Meta: d.podMeta(), PairingProtocol: ptr.Deref(d.spec.PairingProtocol, "")}
 	if d.spec.Workers > 0 {
-		t.WorkerPodSpec = d.podTemplate(image)
+		t.WorkerPodSpec = d.runnerPodTemplate(image, RunnerWorker)
 		t.TopologyKey = d.spec.TopologyKey
 		if !d.seedWithoutWidth {
 			t.WorkerSize = d.spec.Workers
 		}
 	}
 	return t
+}
+
+// Each version keeps its image. The replica supplies the scheduler for each runner.
+func (d *driver) template(image string) revision.Template {
+	t := d.specTemplate(image)
+	if d.runtimeScheduler != "" {
+		runners := d.owner.Spec.Runners
+		if d.runtimeRunners != nil {
+			runners = d.runtimeRunners
+		}
+		stored := v1beta1convert.PodTemplatesOf(runners)
+		t.PodSpec.SchedulerName = stored.Primary.SchedulerName
+		if t.WorkerPodSpec != nil {
+			t.WorkerPodSpec.SchedulerName = stored.Worker.SchedulerName
+		}
+	}
+	return t
+}
+
+func (d *driver) renderRunners(ctx context.Context) ([]v1beta1.Runner, error) {
+	t := d.specTemplate(d.spec.Image)
+	if err := podscheduler.Project(ctx, d.owner.Spec.Component, d.runtimeScheduler, t); err != nil {
+		return nil, err
+	}
+	return render.Runners(render.Templates{
+		Primary: t.PodSpec, Worker: t.WorkerPodSpec, WorkerSize: int(d.spec.Workers), MultiPod: t.WorkerPodSpec != nil,
+	}, &v1beta1.ComponentExtensionSpec{Labels: d.spec.PodLabels, Annotations: d.spec.PodAnnotations}), nil
+}
+
+func (d *driver) writeRunners(ctx context.Context) error {
+	runners, err := d.renderRunners(ctx)
+	if err != nil {
+		return err
+	}
+	if err := d.writeOwnerSpec(ctx, func(spec *v1beta1.InferenceReplicaSpec) { spec.Runners = runners }); err != nil {
+		return err
+	}
+	d.runtimeRunners = nil
+	return nil
 }
 
 // observedWorkerWidth reads the worker count the seeded gangs run on a
@@ -633,16 +825,23 @@ func (d *driver) ensureRevision(ctx context.Context, image string) (*appsv1.Cont
 // an owner whose generation never moves turns that guard into a
 // tautology.
 func (d *driver) bumpGeneration(ctx context.Context) error {
-	d.owner.Generation++
+	return d.writeOwnerSpec(ctx, nil)
+}
+
+func (d *driver) writeOwnerSpec(ctx context.Context, edit func(*v1beta1.InferenceReplicaSpec)) error {
 	stored := &v1beta1.InferenceReplica{}
 	key := client.ObjectKeyFromObject(d.owner)
 	if err := d.cli.Get(ctx, key, stored); err != nil {
 		return fmt.Errorf("replay: read owner for generation bump: %w", err)
 	}
-	stored.Generation = d.owner.Generation
+	if edit != nil {
+		edit(&stored.Spec)
+	}
+	stored.Generation++
 	if err := d.staging(func() error { return d.cli.Update(ctx, stored) }); err != nil {
 		return fmt.Errorf("replay: bump owner generation: %w", err)
 	}
+	d.owner = stored
 	return nil
 }
 
@@ -966,6 +1165,9 @@ func (d *driver) seedPods(ctx context.Context, specs []PodSpec) error {
 		if err := d.staging(func() error { return d.cli.Create(ctx, pod) }); err != nil {
 			return fmt.Errorf("replay: seed pod %s: %w", pod.Name, err)
 		}
+		if spec.WaitForKubelet {
+			d.kubeletRemovals[pod.UID] = true
+		}
 		if err := d.applyPodStatus(ctx, pod.Name, spec); err != nil {
 			return err
 		}
@@ -988,7 +1190,7 @@ func (d *driver) renderPod(spec PodSpec, rev *appsv1.ControllerRevision) (*corev
 	if incarnation == 0 {
 		incarnation = 1
 	}
-	plan := types.ComponentPlan{Component: d.opts.Component, Replicas: d.spec.Replicas}
+	plan := types.ComponentPlan{Component: d.opts.Component, Replicas: d.spec.Replicas, PairingProtocol: revision.PairingProtocolFromRevision(rev)}
 	inst := types.InstancePlan{
 		Index:       spec.Index,
 		Incarnation: incarnation,
@@ -1002,9 +1204,14 @@ func (d *driver) renderPod(spec PodSpec, rev *appsv1.ControllerRevision) (*corev
 	if spec.PreviousImage != "" {
 		image = spec.PreviousImage
 	}
+	tmpl := d.template(image)
+	podSpec := tmpl.PodSpec
+	if runner.Name == RunnerWorker && tmpl.WorkerPodSpec != nil {
+		podSpec = tmpl.WorkerPodSpec
+	}
 	pod, err := workloadops.RenderWithRevision(
 		d.owner, v1beta1.SchemeGroupVersion.WithKind("InferenceReplica"), d.key(),
-		d.podTemplate(image), d.podMeta(), plan, inst, query.PodSetHostnames{}, runner, spec.Ordinal,
+		podSpec, tmpl.Meta, plan, inst, query.PodSetHostnames{}, runner, spec.Ordinal,
 		query.RevisionHashFromControllerRevisionName(rev.Name), nil,
 	)
 	if err != nil {
@@ -1040,20 +1247,37 @@ func (d *driver) applyPodStatus(ctx context.Context, name string, spec PodSpec) 
 		}
 		if spec.Ready {
 			setPodCondition(pod, corev1.PodReady, corev1.ConditionTrue, readyAt)
-			setContainerStatusesReady(pod)
+			setContainerStatusesReady(pod, readyAt)
 		}
 	})
 }
 
-// runTick applies a tick's events and then runs exactly one reconcile.
-func (d *driver) runTick(ctx context.Context, tick Tick) error {
-	d.trace.beginTick(tick.Tick, tick.Note)
-	d.store.BeginPass()
-	d.tickHolds, d.tickCommits, d.tickRetryCommits, d.tickMigrationWrites, d.tickPodWrites = nil, nil, nil, nil, nil
-	for _, ev := range tick.Events {
-		if err := d.apply(ctx, ev); err != nil {
+// An observed revision with a serving port has a Service before its first
+// ready endpoint appears. A surge keeps its source serving during that wait.
+func (d *driver) ensureRoutingServices(ctx context.Context) error {
+	ports := coordination.ServingPortsFromRunners(d.owner.Spec.Runners)
+	if len(ports) == 0 {
+		return nil
+	}
+	component := d.owner.Spec.Component
+	counts, _, routing, _, err := coordination.ObservePerRevisionPods(ctx, d.cli, d.parent, []v1beta1.ComponentType{component}, false)
+	if err != nil {
+		return err
+	}
+	for _, hash := range coordination.SortedRevisionHashes(counts[component]) {
+		if _, err := coordination.EnsurePerRevisionServices(ctx, d.cli, d.parent, component, hash, routing[component][hash], ports, nil); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// runTick applies a tick's events and then runs exactly one reconcile.
+func (d *driver) runTick(ctx context.Context, tick Tick) error {
+	endReads := d.reads.BeginPass()
+	defer endReads()
+	if err := d.applyTickEvents(ctx, tick, tick.Events); err != nil {
+		return err
 	}
 	// The adapter's teardown pass checks the deadline before it dispatches
 	// anything, and once the owner is gone a reconcile finds no object and
@@ -1071,6 +1295,9 @@ func (d *driver) runTick(ctx context.Context, tick Tick) error {
 	}
 	if overdue {
 		return d.releaseTeardown(ctx, tick.Tick)
+	}
+	if err := d.staging(func() error { return d.ensureRoutingServices(ctx) }); err != nil {
+		return err
 	}
 
 	desired, err := d.desiredSpec()
@@ -1092,11 +1319,7 @@ func (d *driver) runTick(ctx context.Context, tick Tick) error {
 	// UpdateRevision keeps reporting the spec target. The forward-roll
 	// machinery then drains the current pods onto the pinned revision.
 	target := specTarget
-	if d.rollbackImage != "" {
-		pinned, perr := d.ensureRevision(ctx, d.rollbackImage)
-		if perr != nil {
-			return perr
-		}
+	if pinned := d.rollbackRevision; pinned != nil {
 		payload, perr := revision.PayloadFromControllerRevision(pinned)
 		if perr != nil {
 			return fmt.Errorf("replay: rollback revision payload: %w", perr)
@@ -1106,6 +1329,9 @@ func (d *driver) runTick(ctx context.Context, tick Tick) error {
 		}
 		desired.PodSpec = payload.PodSpec
 		desired.WorkerPodSpec = payload.WorkerPodSpec
+		current := desired.PodTemplateObjectMeta
+		desired.PodTemplateObjectMeta = revision.ComposeMeta(current, revision.TemplateMeta(current), payload.PodMeta)
+		desired.PairingProtocol = ptr.Deref(payload.PairingProtocol, "")
 		if payload.WorkerSize != nil {
 			desired.Runners = types.RunnersWithWorkerSize(desired.Runners, *payload.WorkerSize)
 		}
@@ -1125,12 +1351,13 @@ func (d *driver) runTick(ctx context.Context, tick Tick) error {
 		RetryBlocks:      d.store.RetryBlocks(),
 		Migrations:       append([]types.MigrationRecord(nil), d.migrations...),
 	}
-	// As the adapter does: each Instance renders the width its own revision
-	// recorded, read from the revisions the rows reference beside the target.
-	observed.WorkerSizeByRevision, err = revision.WorkerSizesByRevision(ctx, d.cli, d.opts.Namespace,
-		revision.ReferencedRevisionNames(observed.InstanceStatuses, target.Name))
+	// As the adapter does: each Instance renders the width and the topology
+	// its own revision recorded, read from the revisions the rows reference
+	// and the one the status reports as current, beside the target.
+	names := revision.ReferencedRevisionNames(observed.InstanceStatuses, observed.CurrentRevision, target.Name)
+	observed.WorkerSizeByRevision, observed.TopologyKeyByRevision, err = revision.InstanceLayoutsByRevision(ctx, d.cli, d.opts.Namespace, names)
 	if err != nil {
-		return fmt.Errorf("replay: read revision widths: %w", err)
+		return fmt.Errorf("replay: read worker counts and topology keys: %w", err)
 	}
 	if observed.CordonedInstances, err = d.cordonedInstances(ctx, desired, observed); err != nil {
 		return err
@@ -1139,8 +1366,6 @@ func (d *driver) runTick(ctx context.Context, tick Tick) error {
 	if err != nil {
 		return fmt.Errorf("replay: build plan: %w", err)
 	}
-	d.plan = plan
-
 	input, err := d.buildInput(ctx, desired, observed, target)
 	if err != nil {
 		return err
@@ -1162,9 +1387,13 @@ func (d *driver) runTick(ctx context.Context, tick Tick) error {
 		Clock:        d.clock,
 		NodePresence: scenarioNodes{gone: d.goneNodes},
 	}
-	if err := d.reconcileGangs(ctx, &deps, input, plan); err != nil {
+	if err := workload.RankScaleDownInstances(ctx, deps, input, &plan); err != nil {
+		return fmt.Errorf("replay: observe the pods serving during scale-down: %w", err)
+	}
+	if err := d.reconcileGangs(ctx, &deps, input, &plan); err != nil {
 		return err
 	}
+	d.plan = plan
 	// Pausing parks every in-flight deadline before the dispatcher runs, so
 	// a pause that lands mid-operation cannot spend the operation's clock
 	// while nothing is allowed to progress.
@@ -1220,6 +1449,9 @@ func (d *driver) notePassClock() {
 // records are copies of the owner's list; the grace is the one the pass's
 // readers received.
 func (d *driver) observe(ctx context.Context, tick int, desired types.WorkloadDesiredSpec, stuckPodGrace time.Duration) error {
+	if err := podscheduler.Check(ctx, d.cli, client.ObjectKeyFromObject(d.parent), d.runtimeScheduler, tick); err != nil {
+		return err
+	}
 	if d.opts.Observer == nil {
 		return nil
 	}
@@ -1257,7 +1489,12 @@ func (d *driver) observe(ctx context.Context, tick int, desired types.WorkloadDe
 	if err != nil {
 		return err
 	}
-	d.opts.Observer(TickView{
+	phases := make(map[int32]types.InstancePhase, len(d.published))
+	for index, row := range d.published {
+		phases[index] = row.phase
+	}
+	view := TickView{
+		PublishedPhases: phases,
 		Tick:            tick,
 		Now:             d.clock.Now(),
 		Rows:            rows,
@@ -1272,9 +1509,26 @@ func (d *driver) observe(ctx context.Context, tick int, desired types.WorkloadDe
 		Spec:            spec,
 		StuckPodGrace:   stuckPodGrace,
 		PodWrites:       append([]PodWrite(nil), d.tickPodWrites...),
+		imageWrites:     maps.Clone(d.imageWrites),
 		Revisions:       revisions,
 		RollTarget:      d.rollTarget,
-	})
+	}
+	if d.opts.ReadServices {
+		var services corev1.ServiceList
+		if err := d.cli.List(ctx, &services, client.InNamespace(d.opts.Namespace)); err != nil {
+			return fmt.Errorf("replay: list Services on tick %d: %w", tick, err)
+		}
+		view.Services = services.Items
+	}
+	if d.opts.ReadAudit {
+		cm := &corev1.ConfigMap{}
+		key := client.ObjectKey{Namespace: d.parent.Namespace, Name: audit.ConfigMapNameForOwner(d.parent)}
+		view.AuditReadError = d.cli.Get(ctx, key, cm)
+		if view.AuditReadError == nil {
+			view.AuditConfigMap = cm
+		}
+	}
+	d.opts.Observer(view)
 	return nil
 }
 
@@ -1297,9 +1551,10 @@ func (d *driver) revisionTemplates(ctx context.Context) (map[string]RevisionTemp
 			continue
 		}
 		template := RevisionTemplate{
-			Images:   imagesByContainer(payload.PodSpec),
-			Env:      literalEnvByContainer(payload.PodSpec),
-			Requests: requestsByContainer(payload.PodSpec),
+			PairingProtocol: ptr.Deref(payload.PairingProtocol, ""),
+			Images:          imagesByContainer(payload.PodSpec),
+			Env:             literalEnvByContainer(payload.PodSpec),
+			Requests:        requestsByContainer(payload.PodSpec),
 		}
 		if payload.WorkerPodSpec != nil {
 			template.WorkerImages = imagesByContainer(payload.WorkerPodSpec)
@@ -1422,7 +1677,7 @@ func (d *driver) releaseTeardown(ctx context.Context, tick int) error {
 // every tick after it. The view is read the way a pass's is, from the
 // spec the scenario holds and the pods the fake apiserver still lists.
 func (d *driver) observeWithoutPass(ctx context.Context, tick int) error {
-	if d.opts.Observer == nil {
+	if d.opts.Observer == nil && d.runtimeScheduler == "" {
 		return nil
 	}
 	desired, err := d.desiredSpec()
@@ -1524,6 +1779,7 @@ func (d *driver) podsByInstanceFrom(ctx context.Context, reader client.Reader) (
 // publication writes more onto a row (the ready and scheduled counts, the
 // admitted flag, the nodes occupied); no pass reads those.
 type publishedCounters struct {
+	phase             types.InstancePhase
 	podCount          int32
 	servingPodCount   int32
 	availablePodCount int32
@@ -1630,6 +1886,7 @@ func (d *driver) publish(ctx context.Context, pods workload.PodObservation, plan
 	var pending []int32
 	for i := range rows {
 		published[rows[i].Index] = publishedCounters{
+			phase:             rows[i].Phase,
 			podCount:          rows[i].PodCount,
 			servingPodCount:   rows[i].ServingPodCount,
 			availablePodCount: rows[i].AvailablePodCount,
@@ -1726,9 +1983,12 @@ func (d *driver) buildInput(ctx context.Context, desired types.WorkloadDesiredSp
 	input := types.ReconcileInput{
 		OwnerObject:               d.owner,
 		OwnerGVK:                  v1beta1.SchemeGroupVersion.WithKind("InferenceReplica"),
+		LedgerOwner:               d.parent,
+		LedgerOwnerGVK:            v1beta1.SchemeGroupVersion.WithKind("InferenceService"),
 		EventTarget:               d.owner,
 		Key:                       d.key(),
 		DesiredSpec:               desired,
+		RequireRoutedEndpoint:     len(coordination.ServingPortsFromRunners(d.owner.Spec.Runners)) > 0,
 		ObservedState:             observed,
 		ScaleDownRequeueInterval:  scaleDown,
 		StuckPodGrace:             grace,
@@ -1751,6 +2011,9 @@ func (d *driver) buildInput(ctx context.Context, desired types.WorkloadDesiredSp
 	}
 	if budget := d.cfg.GroupMaxUnavailable; budget != "" && !intOrPercent.MatchString(budget) {
 		return types.ReconcileInput{}, fmt.Errorf("replay: config.groupMaxUnavailable %q is not an integer or a percent", budget)
+	}
+	if budget := d.cfg.GroupMaxSurge; budget != "" && !intOrPercent.MatchString(budget) {
+		return types.ReconcileInput{}, fmt.Errorf("replay: config.groupMaxSurge %q is not an integer or a percent", budget)
 	}
 	if batch := d.cfg.ScaleDownPodBatchSize; batch != "" {
 		if !intOrPercent.MatchString(batch) {
@@ -1884,28 +2147,30 @@ func (d *driver) wrapCallbacks(ctx context.Context, input *types.ReconcileInput,
 	d.wrapGateCallbacks(ctx, input, target)
 }
 
-// wrapGateCallbacks installs the stand-ins for the coordination gates. The
-// update gate admits every fresh start, as a Component in no group is
-// admitted, unless the scenario has staged a start-time gate's standing
-// answer (gate.deny[<gate>] with no pod) or stands in for a group's
-// unavailability budget (config.groupMaxUnavailable). The drain-time gate answers from the
-// staged pairing holds: a question naming a held pod is denied under the
-// Pairing gate, any other is admitted. Every consult is traced, so a golden
-// shows what the engine asked before it started an Instance or took pods
-// out of rotation.
+// Each start reads the group's answer before the workload opens the update.
+// A drain reads the staged pairing hold for the pods it takes out of rotation.
 func (d *driver) wrapGateCallbacks(ctx context.Context, input *types.ReconcileInput, target *appsv1.ControllerRevision) {
 	gate := groupGateStandIn{
-		rows:   input.ObservedState.InstanceStatuses,
 		window: workloadops.ProvenWindowSeconds(d.spec.MinReadySeconds, input.StuckPodGrace),
 		target: target,
 	}
 	if d.cfg.GroupMaxUnavailable != "" {
 		gate.pods, gate.podsErr = d.podsByInstance(ctx)
 	}
-	input.UpdateGate = func(_ string, strategy types.UpdateStrategyType, inFlightSurge, inFlightUnavail int32) (bool, types.RolloutHoldGate, string) {
-		consult := fmt.Sprintf("gate consult strategy=%s surge=%d unavail=%d", strategy, inFlightSurge, inFlightUnavail)
-		if hold, text, held := d.updateGateHold(gate, strategy, inFlightUnavail); held {
-			d.trace.callback("%s verdict=deny gate=%s reason=%s", consult, hold.gate, text)
+	if d.cfg.GroupMaxSurge != "" {
+		input.RecoverySurgeCapacity = func() (bool, string) {
+			hold := d.groupSurgeHold(types.InFlightStarts{})
+			return hold.reason == "", hold.reason
+		}
+	}
+	input.UpdateGate = func(_ int32, from string, strategy types.UpdateStrategyType, inFlight types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+		consult := fmt.Sprintf("gate consult strategy=%s surge=%d unavail=%d", strategy, inFlight.Surge, inFlight.Unavailable)
+		if hold := d.updateGateHold(gate, from, strategy, inFlight); hold.reason != "" {
+			reason := hold.reason
+			if d.startHold.reason != "" || d.startConsults.remaining != nil {
+				reason = d.norm.text(reason)
+			}
+			d.trace.callback("%s verdict=deny gate=%s reason=%s", consult, hold.gate, reason)
 			return false, hold.gate, hold.reason
 		}
 		d.trace.callback("%s verdict=allow", consult)
@@ -1934,75 +2199,19 @@ type startTimeHold struct {
 	reason string
 }
 
-// updateGateHold is the stand-in update gate's answer for one consult:
-// the staged start-time hold first, else the group's unavailability
-// budget. The text is the reason as the trace spells it.
-func (d *driver) updateGateHold(gate groupGateStandIn, strategy types.UpdateStrategyType, inFlightUnavail int32) (startTimeHold, string, bool) {
-	if hold := d.startHold; hold.reason != "" {
-		return hold, d.norm.text(hold.reason), true
+func (d *driver) updateGateHold(gate groupGateStandIn, from string, strategy types.UpdateStrategyType, inFlight types.InFlightStarts) startTimeHold {
+	hold := d.startHold
+	if hold.reason == "" {
+		hold = d.groupBudgetHold(gate, strategy, inFlight)
 	}
-	if held, reason := d.groupUnavailabilityHold(gate, strategy, inFlightUnavail); held {
-		return startTimeHold{gate: types.RolloutHoldGateBudget, reason: reason}, reason, true
+	if d.startConsults.remaining != nil {
+		return d.startConsults.answer(d.store.rows, d.rollTarget, from, strategy, inFlight.Surge, inFlight.Unavailable, hold)
 	}
-	return startTimeHold{}, "", false
+	return hold
 }
 
 // intOrPercent is the shape of a budget string: an integer or a percent.
 var intOrPercent = regexp.MustCompile(`^[0-9]+%?$`)
-
-// groupGateStandIn is what the stand-in group gate reads for one pass: the
-// rows as the pass observed them, which stand for the published counters;
-// the Component's pods listed once before the pass writes, as the adapter
-// hands the gate one list per pass from a cache that has not seen the
-// pass's own writes, so an Instance the gate counts as down at its first
-// consult stays counted at every later one; the proven window; and the
-// target the roll moves to.
-type groupGateStandIn struct {
-	rows    []types.InstanceStatus
-	pods    map[int32][]*corev1.Pod
-	podsErr error
-	window  int32
-	target  *appsv1.ControllerRevision
-}
-
-// groupUnavailabilityHold is the stand-in group gate's answer for a
-// drain-first start: held while the Instances the published counters do
-// not count as serving, plus the Instances those counters carry as
-// serving whose own pods say otherwise (workloadops.ServingInstancesDown:
-// a routed pod that came back and has not held Ready for the window, or
-// one that left rotation since the publication), plus the starts this
-// pass opened, plus this one, exceed config.groupMaxUnavailable resolved
-// against the replica count, the way the group's unavailability gate
-// projects a start and in its words. A surge start, or a scenario with no
-// group budget, is never held; a pod list the gate could not make fails
-// closed, as the gate's does.
-func (d *driver) groupUnavailabilityHold(gate groupGateStandIn, strategy types.UpdateStrategyType, inFlightUnavail int32) (bool, string) {
-	if d.cfg.GroupMaxUnavailable == "" || strategy == types.UpdateStrategySurgeThenDrain || strategy == "" {
-		return false, ""
-	}
-	budgetSpec := intstr.Parse(d.cfg.GroupMaxUnavailable)
-	budget := utils.ScaledCountFromIntOrString(&budgetSpec, d.spec.Replicas, true)
-	var serving int32
-	for i := range gate.rows {
-		if status.InstanceMeetsThreshold(gate.rows[i].PodCount, gate.rows[i].ServingPodCount, d.plan.DesiredPodsFor(gate.rows[i].Index, gate.rows[i].PodCount)) {
-			serving++
-		}
-	}
-	if gate.podsErr != nil {
-		return true, fmt.Sprintf("cannot list %s pods, failing closed: %v", d.opts.Component, gate.podsErr)
-	}
-	targetName, targetBorn := "", time.Time{}
-	if gate.target != nil {
-		targetName, targetBorn = gate.target.Name, gate.target.CreationTimestamp.Time
-	}
-	down, reasons, _ := workloadops.ServingInstancesDown(gate.rows, gate.pods,
-		func(row *types.InstanceStatus) int32 { return d.plan.DesiredPodsFor(row.Index, row.PodCount) }, targetName, targetBorn, gate.window, d.clock.Now())
-	unavailable := max(d.spec.Replicas-serving, 0) + int32(len(down))
-	if unavailable+inFlightUnavail+1 > budget {
-		return true, coordination.UnavailableBudgetHold(budget, unavailable, inFlightUnavail, "", reasons)
-	}
-	return false, ""
-}
 
 // cloneMigrationRecord isolates a record from the store so a mutation
 // cannot reach back through a shared pointer.

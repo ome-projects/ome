@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -128,6 +129,7 @@ func Migrate(ctx context.Context, deps workload.Deps, input workload.ReconcileIn
 		move.startDeadlineAfterRoll,
 		move.waitForPlacementPause,
 		move.loadHistory,
+		move.resumePlacedSurge,
 		move.resumePair,
 		move.admitFreshRequest,
 		move.requeueGangForPodGroup,
@@ -293,6 +295,43 @@ func (m *migrationPass) loadHistory(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
+// A move can outlast the placement grace period. Once its replacement pods have
+// nodes, restore Creating so the next pass checks readiness under the same deadline.
+func (m *migrationPass) resumePlacedSurge(ctx context.Context) (bool, error) {
+	if !m.record.SurgeAllocated() {
+		return false, nil
+	}
+	surgeIdx := *m.record.SurgeInstance
+	surge := m.input.ObservedState.Instance(surgeIdx)
+	if !status.MigrationSurgeStoppedByPlacement(surge, m.requestUUID, m.sourceIdx) {
+		return false, nil
+	}
+	pods, err := m.livePods(ctx, surgeIdx)
+	if err != nil {
+		return false, fmt.Errorf("Migrate: list surge pods (instance=%d): %w", surgeIdx, err)
+	}
+	if !everyPodPlaced(pods) {
+		return false, nil
+	}
+	if err := status.ResumeMigrationSurge(ctx, m.input, surgeIdx, m.requestUUID, m.sourceIdx); err != nil {
+		return false, fmt.Errorf("Migrate: resume placed surge (instance=%d): %w", surgeIdx, err)
+	}
+	m.accepted = true
+	return true, nil
+}
+
+func everyPodPlaced(pods []*corev1.Pod) bool {
+	if len(pods) == 0 {
+		return false
+	}
+	for _, pod := range pods {
+		if pod.Spec.NodeName == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // resumePair picks up a move whose record already names its surge index:
 // the record owns the pair, so the request counts as accepted. While the
 // record is still before SurgeReady the source has not begun draining,
@@ -358,11 +397,8 @@ func (m *migrationPass) admitFreshRequest(ctx context.Context) (bool, error) {
 	})
 }
 
-// refuseSourceThatCannotMove answers a fresh request whose source no
-// operation in flight will bring back: a source with no row, a source
-// Failed on a revision it never started, or a source running a revision
-// whose retry record holds. Each is closed Failed now with the reason on
-// the record, rather than waited on until the deadline blames the surge.
+// A fresh request fails if the source is missing, never started the requested revision,
+// or runs a revision held after repeated failures.
 func (m *migrationPass) refuseSourceThatCannotMove(ctx context.Context) (bool, error) {
 	if m.source == nil {
 		return m.reject(ctx, "source InstanceStatus missing")
@@ -415,6 +451,8 @@ func (m *migrationPass) resolveNodeToLeave(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("Migrate: resolve source node (instance=%d): %w", m.sourceIdx, err)
 	case wait:
 		return true, nil
+	case rejection == sourceRemovedByScaleDown:
+		return m.reject(ctx, fmt.Sprintf("Instance %d is an extra copy beyond the Component's count of %d. Let the scale-down remove it.", m.sourceIdx, m.plan.Replicas))
 	case rejection != "":
 		workload.RecordWarning(m.deps.Recorder, workload.EventTarget(m.input), workload.EventReasonMigrationFromNodeMismatch,
 			"OMENative migration uuid=%s rejected: %s", m.requestUUID, rejection)
@@ -506,8 +544,8 @@ func (m *migrationPass) resolveReplacementRevision(ctx context.Context) (bool, e
 	if rev == nil || payload == nil {
 		return true, nil
 	}
-	if m.overlayConflicts(payload.PodSpec, payload.WorkerPodSpec) {
-		return m.rejectOverlayConflict(ctx)
+	if stop, err := m.checkTemplatePlacement(ctx, payload.PodSpec, payload.WorkerPodSpec); stop || err != nil {
+		return stop, err
 	}
 	m.surgeRevision, m.surgePayload = rev, payload
 	return false, nil
@@ -843,7 +881,12 @@ func (m *migrationPass) surgeLayout() ([]workload.RunnerPlan, []workload.NodeExc
 	runners := []workload.RunnerPlan{{Name: "default", Size: 1}}
 	var excludedNodes []workload.NodeExclusion
 	if source := planInstance(m.plan, m.sourceIdx); source != nil {
-		excludedNodes = source.ExcludedNodes
+		// Later requests wait for this move to finish. Its copy still avoids recorded relocations.
+		for _, exclusion := range source.ExcludedNodes {
+			if !exclusion.EveryRevision {
+				excludedNodes = append(excludedNodes, exclusion)
+			}
+		}
 		if m.gang {
 			runners = append([]workload.RunnerPlan(nil), source.Runners...)
 		}
@@ -866,7 +909,7 @@ func (m *migrationPass) overlay() *workload.MigrationOverlay {
 // request is refused now.
 func (m *migrationPass) refuseOverlayConflict(ctx context.Context) (bool, error) {
 	if m.overlayConflicts(m.surgeTemplate.podSpec, m.surgeTemplate.workerPodSpec) {
-		return m.rejectOverlayConflict(ctx)
+		return m.rejectPlacement(ctx, m.surgeTemplate.podSpec, m.surgeTemplate.workerPodSpec)
 	}
 	return false, nil
 }
@@ -880,13 +923,84 @@ func (m *migrationPass) overlayConflicts(podSpec, workerPodSpec *corev1.PodSpec)
 		(workerPodSpec != nil && WouldOverlayConflictWithNodeAffinity(workerPodSpec, overlay))
 }
 
-// rejectOverlayConflict closes the request on the overlay conflict and
-// warns.
-func (m *migrationPass) rejectOverlayConflict(ctx context.Context) (bool, error) {
-	reason := fmt.Sprintf("source PodSpec NodeAffinity requires kubernetes.io/hostname=%s; overlay's NotIn[%s] would make scheduling impossible", m.req.FromNode, m.req.FromNode)
+// Reject a move that takes a member off its only permitted node before creating the copy.
+func (m *migrationPass) checkTemplatePlacement(ctx context.Context, podSpec, workerPodSpec *corev1.PodSpec) (bool, error) {
+	if m.req.FromNode == "" {
+		return false, nil
+	}
+	if m.overlayConflicts(podSpec, workerPodSpec) {
+		return m.rejectPlacement(ctx, podSpec, workerPodSpec)
+	}
+	tmpl := podTemplate{podSpec: podSpec, workerPodSpec: workerPodSpec}
+	choices, err := tmpl.memberNodeChoices(ctx, m.deps.Reader(), m.gang, nil)
+	if err != nil {
+		return false, err
+	}
+	for _, allowed := range choices {
+		if len(allowed) == 1 && allowed.Has(m.req.FromNode) {
+			return m.rejectPlacement(ctx, podSpec, workerPodSpec)
+		}
+	}
+	return false, nil
+}
+
+// A hostname can belong to several nodes. The reply tells the operator which template rule prevents the move.
+func (m *migrationPass) rejectPlacement(ctx context.Context, podSpec, workerPodSpec *corev1.PodSpec) (bool, error) {
+	node := m.req.FromNode
+	reason := fmt.Sprintf("the pod template requires node %s, which the move must leave", node)
+	for _, spec := range []*corev1.PodSpec{podSpec, workerPodSpec} {
+		if message := moveHostnameConflict(spec, node); message != "" {
+			reason = message
+			break
+		}
+	}
 	workload.RecordWarning(m.deps.Recorder, workload.EventTarget(m.input), workload.EventReasonMigrationNodeAffinityConflict,
 		"OMENative migration uuid=%s rejected: %s", m.requestUUID, reason)
 	return m.reject(ctx, reason)
+}
+
+func moveHostnameConflict(spec *corev1.PodSpec, node string) string {
+	if spec == nil {
+		return ""
+	}
+	if spec.NodeSelector[corev1.LabelHostname] == node {
+		return fmt.Sprintf("the pod's nodeSelector requires %s=%s, which the move excludes", corev1.LabelHostname, node)
+	}
+	if spec.Affinity == nil || spec.Affinity.NodeAffinity == nil || spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		return ""
+	}
+	allNeedNode, allNeedHostname := true, true
+	hasTerm := false
+	excluded := map[string]struct{}{node: {}}
+	for _, term := range spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		names := valuesRequiredBy(term.MatchFields, metav1.ObjectNameField)
+		if len(term.MatchFields)+len(term.MatchExpressions) == 0 || !termAllowsNodeName(term, names) {
+			continue
+		}
+		if spec.NodeName != "" && len(names) != 0 && !slices.Contains(names, spec.NodeName) {
+			continue
+		}
+		hosts, possible := termHostnames(term.MatchExpressions, spec.NodeSelector, nil)
+		if !possible {
+			continue
+		}
+		needsNode := termRequiresExcludedNode(term, excluded)
+		needsHostname := len(hosts) == 1 && hosts.Has(node)
+		if !needsNode && !needsHostname {
+			return ""
+		}
+		// Both requirements can apply in one term. Each must hold across every term to apply to the pod.
+		hasTerm = true
+		allNeedNode = allNeedNode && needsNode
+		allNeedHostname = allNeedHostname && needsHostname
+	}
+	if hasTerm && allNeedHostname {
+		return fmt.Sprintf("the replacement pod's NodeAffinity requires %s=%s, which the move excludes", corev1.LabelHostname, node)
+	}
+	if allNeedNode || spec.NodeName == node {
+		return ""
+	}
+	return fmt.Sprintf("the pod permits node %s or nodes with %s=%s, and the move excludes both", node, corev1.LabelHostname, node)
 }
 
 // freeSurgePodNames stops the pass while a surge pod name is held by a
@@ -975,12 +1089,23 @@ func (m *migrationPass) answerSurgeCreateError(ctx context.Context, cerr error) 
 	return false, fmt.Errorf("Migrate: create surge pod set: %w", cerr)
 }
 
+// Once the source starts draining, its message describes that work.
+func (m *migrationPass) waitOnReplacement(ctx context.Context) (bool, error) {
+	if workload.MigrationPhaseAtOrPast(m.record.Phase, workload.MigrationPhaseSurgeReady) {
+		return true, nil
+	}
+	if err := m.recordSurgeWait(ctx); err != nil {
+		return true, fmt.Errorf("record wait for replacement pods: %w", err)
+	}
+	return true, nil
+}
+
 // waitForSurge stops the pass until every surge pod's containers run,
 // then lets the surge serve: the serving gate goes true and kubelet
 // folds it into PodReady.
 func (m *migrationPass) waitForSurge(ctx context.Context) (bool, error) {
 	if !query.AllPodsRuntimeReady(m.surgePods) {
-		return true, nil
+		return m.waitOnReplacement(ctx)
 	}
 	for _, pod := range m.surgePods {
 		if podreadiness.IsServing(pod) {
@@ -1002,7 +1127,7 @@ func (m *migrationPass) recordSurgeReady(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("Migrate: %w", err)
 	}
 	if !ready {
-		return true, nil
+		return m.waitOnReplacement(ctx)
 	}
 	confirmed, err := confirmMigrationDrainPair(ctx, m.input, m.source, m.surge, m.requestUUID, m.surgeIdx, m.surgeRevision.Name, len(m.sourcePods) == 0)
 	if err != nil {
@@ -1015,6 +1140,77 @@ func (m *migrationPass) recordSurgeReady(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("Migrate: record Phase=SurgeReady (uuid=%s): %w", m.requestUUID, err)
 	}
 	return false, nil
+}
+
+// recordSurgeWait updates the message only while the same replacement is starting.
+func (m *migrationPass) recordSurgeWait(ctx context.Context) error {
+	publishedPods, publishedAvailable := workload.AdapterPublished(m.input.ObservedState.Instance(m.surgeIdx))
+	msg, ok := migrationSurgeWaitMessage(publishedPods, publishedAvailable, m.surgePods, m.plan.MinReadySeconds, m.input.Now())
+	if !ok || m.record.Message == msg {
+		return nil
+	}
+	return m.input.MutateMigration(ctx, m.requestUUID, func(current *workload.MigrationRecord) bool {
+		if current.Phase != workload.MigrationPhaseSurgePending || !current.SurgeAllocated() ||
+			*current.SurgeInstance != m.surgeIdx || current.Message == msg {
+			return false
+		}
+		current.Message = msg
+		return true
+	})
+}
+
+// The count comes from the last status update. The pod names come from this pass.
+func migrationSurgeWaitMessage(publishedPods, publishedAvailable int32, surgePods []*corev1.Pod, window int32, now time.Time) (string, bool) {
+	live := make([]*corev1.Pod, 0, len(surgePods))
+	for _, pod := range surgePods {
+		if pod == nil || pod.DeletionTimestamp != nil {
+			continue
+		}
+		live = append(live, pod)
+	}
+	if len(live) == 0 {
+		return "", false
+	}
+	sort.Slice(live, func(i, j int) bool { return live[i].Name < live[j].Name })
+	var notReady, inWindow []string
+	for _, pod := range live {
+		if query.IsTerminalPod(pod) || !podreadiness.IsPodReady(pod) {
+			notReady = append(notReady, pod.Name)
+			continue
+		}
+		if ready, _ := podreadiness.IsPodAvailable(pod, window, now); !ready {
+			inWindow = append(inWindow, pod.Name)
+		}
+	}
+	head := fmt.Sprintf("%d of %d replacement pods Available", publishedAvailable, len(live))
+	changedSize := publishedPods > 0 && publishedPods != int32(len(live))
+	if changedSize || publishedAvailable > int32(len(live)-len(notReady)-len(inWindow)) {
+		head = fmt.Sprintf("last status reported %d of %d replacement pods Available", publishedAvailable, publishedPods)
+	}
+	var waits []string
+	if len(notReady) > 0 {
+		waits = append(waits, podsWaitingOn(notReady)+" to be Ready")
+	}
+	if len(inWindow) > 0 {
+		waits = append(waits, podsWaitingOn(inWindow)+" to be Available")
+	}
+	switch {
+	case len(waits) > 0:
+		return head + "; waiting on " + strings.Join(waits, " and "), true
+	case changedSize:
+		return fmt.Sprintf("%s; the current pod list contains %d", head, len(live)), true
+	case publishedPods > 0 && publishedAvailable >= publishedPods:
+		return head + "; check the replacement's Service endpoints", true
+	default:
+		return fmt.Sprintf("%s; waiting for all %d replacement pods to be Available", head, len(live)), true
+	}
+}
+
+func podsWaitingOn(names []string) string {
+	if len(names) == 1 {
+		return "pod " + names[0]
+	}
+	return "pods " + strings.Join(names, ", ")
 }
 
 // drainSource takes the source out of traffic: the serving gate goes
@@ -1059,7 +1255,7 @@ func (m *migrationPass) drainSource(ctx context.Context) (bool, error) {
 // the force-delete escalation runs before the expectations gate.
 //
 // Once every source pod has stood past its deletion time for one
-// requeue of this pass, the record waits on the kubelet and says so,
+// requeue of this pass, the record says why deletion is waiting,
 // and the pass returns without the deletes, which would skip every pod
 // anyway. The requeue is the wait because a healthy teardown reads the
 // same way for a moment: the kubelet's last delete moves the deletion
@@ -1686,6 +1882,8 @@ func advanceMigrationPhase(ctx context.Context, input workload.ReconcileInput, u
 	})
 }
 
+const sourceRemovedByScaleDown = "the scale-down removes the source instance"
+
 // resolveSourceNode live-reads the source pods and names the node the
 // source runs on, read against FromNode, the node the requester saw it
 // on: FromNode itself while a source pod still sits there, else the node
@@ -1760,6 +1958,10 @@ func resolveSourceNode(ctx context.Context, deps workload.Deps, input workload.R
 			continue
 		}
 		if observed != node {
+			// A scale-down can remove any index. The plan lists the copies it keeps.
+			if plan.InstanceAt(sourceIdx) == nil {
+				return "", false, sourceRemovedByScaleDown, nil
+			}
 			return "", false, "source pods span multiple nodes (" + observed + ", " + node + ")", nil
 		}
 	}
@@ -1952,17 +2154,24 @@ func deferMigration(ctx context.Context, deps workload.Deps, input workload.Reco
 	return nil
 }
 
-// migrationParkedMessage is what a record waiting on its source teardown
-// carries: the first source pod (by name) the kubelet has not removed
-// past the pod's own deadline, and, when no force-delete policy is
-// configured, that nothing automated will remove it. The same across
-// passes, so the write below happens once per wait.
+// Name the first remaining pod. A different order of the same pods or
+// finalizers must keep the same message so the move raises one warning.
 func migrationParkedMessage(input workload.ReconcileInput, sourcePods []*corev1.Pod) string {
-	name := ""
+	var first *corev1.Pod
 	for _, pod := range sourcePods {
-		if pod != nil && (name == "" || pod.Name < name) {
-			name = pod.Name
+		if pod != nil && (first == nil || pod.Name < first.Name) {
+			first = pod
 		}
+	}
+	name := ""
+	if first != nil {
+		name = first.Name
+	}
+	if first != nil && len(first.Finalizers) > 0 {
+		finalizers := slices.Clone(first.Finalizers)
+		slices.Sort(finalizers)
+		return fmt.Sprintf("pod %s is past its deletion deadline. Its finalizers are %s. Each controller must remove the finalizer it owns",
+			name, strings.Join(finalizers, ", "))
 	}
 	msg := fmt.Sprintf("parked on source teardown: pod %s is Terminating past its own deletion deadline", name)
 	if input.ForceDelete == nil {

@@ -3,6 +3,8 @@ package replay
 import (
 	"context"
 	"fmt"
+	"net/netip"
+	"slices"
 	"sort"
 	"time"
 
@@ -17,6 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary"
 	"sigs.k8s.io/ome/pkg/rollout"
@@ -32,8 +36,28 @@ type Options struct {
 	Start time.Time
 	// Observer, when set, receives a read-only view of every tick a pass
 	// ran in, after the pass. It writes nothing, so a trace is the same
-	// with or without it.
+	// with or without it. A caller can run its own checks here in order.
 	Observer TickObserver
+	// ObserveReplicaWrites reports the writes a replica would make from the published state.
+	ObserveReplicaWrites bool
+	// CheckRecreateStarts asks the replica which Instances may drain before the next tick changes any pods.
+	CheckRecreateStarts bool
+	// BeforeSurge reads the published objects just before a walk stages replacement pods.
+	BeforeSurge func(TickView, TimelineEvent) error
+	// ObserveReplicaUpdates includes the result of one replica reconcile on a copy of each observed component.
+	ObserveReplicaUpdates bool
+	// ObserveRevisionWrite receives the components whose requested templates changed in one service write.
+	ObserveRevisionWrite func([]v1beta1.ComponentType)
+	// UpdatePreview asks the replica controller which updates it would start after the service pass.
+	UpdatePreview *UpdatePreviewOptions
+	// ObservePairing receives each protocol edit and replica publication in write order.
+	ObservePairing func(PairingPublication)
+	// ObservePodRevision reports whether a lost or crashing pod ran the current or target revision, in event order.
+	ObservePodRevision func(current, target bool)
+	// ObserveReplicaPodDeletes also reports which pods the copied replica pass removes.
+	ObserveReplicaPodDeletes bool
+	// ObserveMoves receives each active move and the live pods immediately before each timeline event.
+	ObserveMoves func([]MoveObservation, []MovePod)
 }
 
 // DefaultOptions returns the fixture identities scenarios are written
@@ -59,6 +83,11 @@ func Run(ctx context.Context, s *Scenario, opts Options) (string, error) {
 		return "", err
 	}
 	for _, tick := range s.Timeline {
+		if opts.CheckRecreateStarts {
+			if err := d.checkRecreateStarts(ctx, tick); err != nil {
+				return d.trace.String(), err
+			}
+		}
 		if err := d.runTick(ctx, tick); err != nil {
 			return d.trace.String(), err
 		}
@@ -67,17 +96,26 @@ func Run(ctx context.Context, s *Scenario, opts Options) (string, error) {
 }
 
 type driver struct {
-	opts    Options
-	norm    *normalizer
-	trace   *Trace
-	clock   *clocktesting.FakeClock
-	cluster *cluster
+	opts                Options
+	measurePairingHolds bool
+	previewStarts       []UpdateStart
+	norm                *normalizer
+	trace               *Trace
+	clock               *clocktesting.FakeClock
+	cluster             *cluster
 	// recorder receives the engines' Kubernetes events.
 	recorder record.EventRecorder
 
 	service ServiceState
 	cfg     ConfigState
-	members map[v1beta1.ComponentType]*member
+	// The replica uses this window when its component supplies none.
+	configuredReadyTimeout time.Duration
+	members                map[v1beta1.ComponentType]*member
+	stablePodLosses        []StablePodLoss
+	// endpointIP is the last address assigned to a fixture pod.
+	endpointIP netip.Addr
+	// A stale target can name a routing Service seen on an earlier pass.
+	publishedRoutingProtocols map[string]routingServiceObservation
 	// runtime is the ServingRuntime the service names, nil when it names
 	// none.
 	runtime *runtimeFixture
@@ -90,7 +128,7 @@ type driver struct {
 	removedPolicies map[string]*v1beta1.RolloutPolicy
 	// collected names the revisions a scenario garbage-collected, per
 	// Component, so nothing re-mints one by accident.
-	collected map[v1beta1.ComponentType]map[string]bool
+	collected map[v1beta1.ComponentType]map[*memberVersion]bool
 	// stage names the stage of the pass an engine write lands in.
 	stage string
 	// staleClaim is the stale-read variant staged for the next pass, checked
@@ -124,23 +162,29 @@ func newDriver(ctx context.Context, s *Scenario, opts Options) (*driver, error) 
 		return nil, err
 	}
 	norm := &normalizer{start: opts.Start}
+	lifecycle := controllerconfig.LifecycleConfig{InstanceReadyTimeout: s.Initial.Config.InstanceReadyTimeout}
+	// An invalid operator setting leaves each component's own window in force.
+	timeout, _ := lifecycle.ToInstanceReadyTimeout()
 	d := &driver{
-		opts:            opts,
-		norm:            norm,
-		clock:           clk,
-		cluster:         cl,
-		trace:           newTrace(norm, clk.Now),
-		service:         cloneService(s.Initial.Service),
-		cfg:             s.Initial.Config,
-		members:         map[v1beta1.ComponentType]*member{},
-		departed:        map[v1beta1.ComponentType]bool{},
-		removedPolicies: map[string]*v1beta1.RolloutPolicy{},
-		collected:       map[v1beta1.ComponentType]map[string]bool{},
+		opts:                   opts,
+		measurePairingHolds:    s.PairingHold != nil,
+		norm:                   norm,
+		clock:                  clk,
+		cluster:                cl,
+		trace:                  newTrace(norm, clk.Now),
+		service:                cloneService(s.Initial.Service),
+		cfg:                    s.Initial.Config,
+		configuredReadyTimeout: timeout,
+		members:                map[v1beta1.ComponentType]*member{},
+		departed:               map[v1beta1.ComponentType]bool{},
+		removedPolicies:        map[string]*v1beta1.RolloutPolicy{},
+		collected:              map[v1beta1.ComponentType]map[*memberVersion]bool{},
 	}
 	if d.service.Runtime != nil {
 		d.runtime = newRuntimeFixture(d.service.Runtime)
 	}
 	d.recorder = &traceRecorder{trace: d.trace}
+	cl.observePairing = opts.ObservePairing
 	cl.observe = func(w writeRecord) {
 		if d.stage != "" {
 			w.detail = joinFields(nonEmpty("stage="+d.stage, w.detail))
@@ -166,13 +210,19 @@ func newDriver(ctx context.Context, s *Scenario, opts Options) (*driver, error) 
 // cloneService detaches the driver's mutable spec from the scenario, so a
 // run never writes into the state the next run starts from.
 func cloneService(in ServiceState) ServiceState {
-	out := ServiceState{Components: map[string]ComponentState{}, Annotations: copyMap(in.Annotations)}
+	out := ServiceState{ContainerName: in.ContainerName, Components: map[string]ComponentState{}, Annotations: copyMap(in.Annotations)}
+	if in.DeploymentMode != nil {
+		mode := *in.DeploymentMode
+		out.DeploymentMode = &mode
+	}
 	for name, cs := range in.Components {
 		if cs.Partition != nil {
 			partition := *cs.Partition
 			cs.Partition = &partition
 		}
+		cs.Annotations = copyMap(cs.Annotations)
 		cs.UpdateStrategy = cs.UpdateStrategy.DeepCopy()
+		cs.InstanceReadyTimeout = cs.InstanceReadyTimeout.DeepCopy()
 		if cs.RestartPolicy != nil {
 			policy := *cs.RestartPolicy
 			cs.RestartPolicy = &policy
@@ -181,6 +231,10 @@ func cloneService(in ServiceState) ServiceState {
 	}
 	for _, g := range in.Groups {
 		out.Groups = append(out.Groups, *g.DeepCopy())
+	}
+	if in.GroupOrdering != nil {
+		order := *in.GroupOrdering
+		out.GroupOrdering = &order
 	}
 	if in.PairingProtocol != nil {
 		protocol := *in.PairingProtocol
@@ -193,6 +247,8 @@ func cloneService(in ServiceState) ServiceState {
 			autoSync := *in.Runtime.AutoSync
 			runtime.AutoSync = &autoSync
 		}
+		runtime.Env = slices.Clone(in.Runtime.Env)
+		runtime.Args = slices.Clone(in.Runtime.Args)
 		out.Runtime = &runtime
 	}
 	return out
@@ -275,16 +331,19 @@ func (d *driver) liveService(ctx context.Context) (*v1beta1.InferenceService, er
 // componentExt is the merged Component extension the projection and the
 // canary partition read for one Component: its count, the restart policy
 // and the update strategy the scenario declares for it, and the user's
-// partition inside that strategy's rollingUpdate block. A Component that
-// declares none of the three carries no lifecycle block.
+// partition inside that strategy's rollingUpdate block. The lifecycle also
+// carries the component's readiness timeout when the scenario supplies one.
 func (d *driver) componentExt(c v1beta1.ComponentType) *v1beta1.ComponentExtensionSpec {
 	cs := d.service.Components[string(c)]
 	replicas := int(cs.Replicas)
-	ext := &v1beta1.ComponentExtensionSpec{MinReplicas: &replicas, MaxReplicas: replicas}
-	if cs.UpdateStrategy == nil && cs.Partition == nil && cs.RestartPolicy == nil {
+	ext := &v1beta1.ComponentExtensionSpec{MinReplicas: &replicas, MaxReplicas: replicas, Annotations: cs.Annotations}
+	if cs.ExternalScaler {
+		ext.Autoscaler = &v1beta1.ComponentAutoscaler{Class: v1beta1.AutoscalerExternal}
+	}
+	if cs.UpdateStrategy == nil && cs.Partition == nil && cs.RestartPolicy == nil && cs.InstanceReadyTimeout == nil {
 		return ext
 	}
-	ext.Lifecycle = &v1beta1.LifecycleSpec{}
+	ext.Lifecycle = &v1beta1.LifecycleSpec{InstanceReadyTimeout: cs.InstanceReadyTimeout.DeepCopy()}
 	if cs.RestartPolicy != nil {
 		policy := *cs.RestartPolicy
 		ext.Lifecycle.RestartPolicy = &policy
@@ -309,7 +368,15 @@ func (d *driver) componentExt(c v1beta1.ComponentType) *v1beta1.ComponentExtensi
 
 // isvcSpec renders the service spec from the driver's mutable copy.
 func (d *driver) isvcSpec() v1beta1.InferenceServiceSpec {
-	spec := v1beta1.InferenceServiceSpec{}
+	spec := v1beta1.InferenceServiceSpec{DeploymentMode: d.service.DeploymentMode}
+	if cs := d.service.Components[string(v1beta1.EngineComponent)]; cs.Workers > 0 {
+		spec.Engine = &v1beta1.EngineSpec{}
+		spec.Engine.Leader, spec.Engine.Worker = cs.gangSpecs()
+	}
+	if cs := d.service.Components[string(v1beta1.DecoderComponent)]; cs.Workers > 0 {
+		spec.Decoder = &v1beta1.DecoderSpec{}
+		spec.Decoder.Leader, spec.Decoder.Worker = cs.gangSpecs()
+	}
 	for _, c := range v1beta1.RoleTypes() {
 		cs, ok := d.service.Components[string(c)]
 		if !ok {
@@ -317,34 +384,80 @@ func (d *driver) isvcSpec() v1beta1.InferenceServiceSpec {
 		}
 		v1beta1.DeclareRole(&spec, c)
 		view := v1beta1.SpecOf(&spec, c)
-		// A Component that renders the runtime's piece names no container
-		// of its own, so a runtime edit moves no field of the service.
-		if cs.Image != "" {
-			view.PodSpec.Containers = d.podTemplate(cs.Image).Containers
+		if !cs.singleRunner {
+			d.setServiceContainers(view, cs)
 		}
 		*view.Extension = *d.componentExt(c)
 	}
 	if d.runtime != nil {
 		spec.Runtime = &v1beta1.ServingRuntimeRef{Name: d.runtime.name, AutoSync: d.runtime.autoSync}
 	}
-	if len(d.service.Groups) > 0 || d.service.PairingProtocol != nil {
-		spec.Rollout = &v1beta1.RolloutSpec{Groups: append([]v1beta1.RolloutGroup(nil), d.service.Groups...), PairingProtocol: d.service.PairingProtocol}
+	if len(d.service.Groups) > 0 || d.service.GroupOrdering != nil || d.service.PairingProtocol != nil || d.service.hasRollout {
+		spec.Rollout = &v1beta1.RolloutSpec{
+			Groups:          append([]v1beta1.RolloutGroup(nil), d.service.Groups...),
+			GroupOrdering:   d.service.GroupOrdering,
+			PairingProtocol: d.service.PairingProtocol,
+		}
 	}
 	return spec
 }
 
-// writeSpec rewrites the live service's spec from the driver's copy; the
-// store bumps the generation when the spec moved.
+// Each gang runner declares only the image and environment the service supplies.
+func (d *driver) setServiceContainers(view *v1beta1.RoleView, cs ComponentState) {
+	if view.Worker == nil {
+		if cs.Image != "" || len(cs.Env) != 0 {
+			view.PodSpec.Containers = d.podTemplate(cs.Image, cs.Env).Containers
+		}
+		return
+	}
+	tmpl := d.memberTemplate(cs.Workers, cs.Image, cs.Env)
+	leader, worker := tmpl.PodSpec.Containers[0], tmpl.WorkerPodSpec.Containers[0]
+	if d.runtime != nil {
+		leader.Ports, worker.Ports = nil, nil
+	}
+	if leader.Image != "" || len(leader.Env) != 0 {
+		view.Leader.Runner = &v1beta1.RunnerSpec{Container: leader}
+	}
+	if m := d.members[view.Type]; m != nil {
+		worker.Image, worker.Env = m.workerImage, m.workerEnv
+		if m.workerFromRuntime {
+			worker.Image = ""
+		}
+	}
+	if worker.Image != "" || len(worker.Env) != 0 {
+		view.Worker.Runner = &v1beta1.RunnerSpec{Container: worker}
+	}
+}
+
 func (d *driver) writeSpec(ctx context.Context) (int64, error) {
-	isvc, err := d.liveService(ctx)
+	isvc, err := d.writeServiceSpec(ctx)
 	if err != nil {
 		return 0, err
 	}
-	isvc.Spec = d.isvcSpec()
-	if err := d.cluster.staging(func() error { return d.cluster.cli.Update(ctx, isvc) }); err != nil {
-		return 0, fmt.Errorf("replay: write service spec: %w", err)
-	}
 	return isvc.Generation, nil
+}
+
+// A runner edit uses the service metadata from the same API write to render its template.
+func (d *driver) writeServiceSpec(ctx context.Context) (*v1beta1.InferenceService, error) {
+	isvc, err := d.liveService(ctx)
+	if err != nil {
+		return nil, err
+	}
+	isvc.Spec = d.isvcSpec()
+	if err := d.setPushedRunners(&isvc.Spec); err != nil {
+		return nil, err
+	}
+	for name, cs := range d.service.Components {
+		if cs.readinessProbe != nil {
+			if err := d.setRunnerProbe(&isvc.Spec, v1beta1.ComponentType(name), cs.readinessProbe); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := d.cluster.staging(func() error { return d.cluster.cli.Update(ctx, isvc) }); err != nil {
+		return nil, fmt.Errorf("replay: write service spec: %w", err)
+	}
+	return isvc, nil
 }
 
 // setAnnotation writes, or with an empty value removes, one annotation on
@@ -436,6 +549,9 @@ func (d *driver) seed(ctx context.Context, s *Scenario) error {
 	sort.Strings(names)
 	for _, name := range names {
 		cs := d.service.Components[name]
+		if err := cs.checkWorkers(v1beta1.ComponentType(name)); err != nil {
+			return err
+		}
 		image := d.imageOf(v1beta1.ComponentType(name))
 		if image == "" {
 			return fmt.Errorf("replay: component %s declares no image and the service names no runtime", name)
@@ -443,13 +559,40 @@ func (d *driver) seed(ctx context.Context, s *Scenario) error {
 		if cs.Replicas <= 0 {
 			return fmt.Errorf("replay: component %s declares no replicas", name)
 		}
-		d.members[v1beta1.ComponentType(name)] = &member{
-			component: v1beta1.ComponentType(name),
-			image:     image,
-			current:   image,
-			target:    image,
-			revisions: map[string]*appsv1.ControllerRevision{},
+		m := &member{
+			component:          v1beta1.ComponentType(name),
+			workers:            cs.Workers,
+			separateGangStarts: s.namesGangEvent(name, "member.surgePodCreated"),
+			reportsProbes:      s.namesGangEvent(name, "member.readyOnTarget"),
+			seedProtocols:      d.service.RevisionProtocols,
+			revisions:          map[*memberVersion]*appsv1.ControllerRevision{},
 		}
+		if config := d.cfg.UpdateRetry; config != nil {
+			policy, err := config.ToPolicy()
+			if err != nil {
+				return err
+			}
+			m.retryPolicy = policy
+		}
+		probes, err := d.renderRunnerProbes(ctx, isvc, m.component)
+		if err != nil {
+			return err
+		}
+		cs.probes = probes
+		d.service.Components[name] = cs
+		m.initialProbes = cs.probes
+		if cs.Workers > 0 {
+			m.workerImage, m.workerEnv = image, slices.Clone(cs.Env)
+			m.workerFromRuntime = cs.Image == ""
+		}
+		m.desired = m.version(image, isvc.Spec.RolloutPairingProtocol(), cs)
+		if d.runtime.hasRunnerFields(m.component) {
+			m.desired, err = d.requestedRunnerVersion(isvc, m, image, isvc.Spec.RolloutPairingProtocol())
+			if err != nil {
+				return err
+			}
+		}
+		d.members[m.component] = m
 	}
 	// The replicas are projected by the production projector with the
 	// partition the first pass would project, so that pass changes nothing.
@@ -467,7 +610,9 @@ func (d *driver) seed(ctx context.Context, s *Scenario) error {
 	}
 	for _, c := range d.components() {
 		m := d.members[c]
-		if err := d.seedMember(ctx, m, s.Initial.Replicas[string(c)]); err != nil {
+		state := s.Initial.Replicas[string(c)]
+		m.readPodObservations(s)
+		if err := d.seedMember(ctx, m, state); err != nil {
 			return err
 		}
 		if err := d.sync(ctx, m); err != nil {
@@ -477,37 +622,78 @@ func (d *driver) seed(ctx context.Context, s *Scenario) error {
 	return nil
 }
 
+// A node outage uses the same headless Service that the replica reads for available pods.
+func (m *member) readPodObservations(s *Scenario) {
+	for _, step := range s.Timeline {
+		for _, ev := range step.Events {
+			if ev.Args.Component == string(m.component) {
+				m.outageAvailability = m.outageAvailability || ev.Args.KubeletStopped
+				m.observesUnassignedPods = m.observesUnassignedPods || ev.Args.Unassigned
+			}
+		}
+	}
+}
+
 // noCurrentRevision is the Current a scenario names for a replica that has
 // promoted no current revision yet.
 const noCurrentRevision = "none"
 
-// seedMember fills a member from the scenario's initial replica state: one
-// Ready row and pod per replica on the current revision unless the
-// scenario says otherwise; with no current revision, one Create attempt per
-// replica toward the target with a pod that is not Ready, as the replica
-// controller's first pass leaves a new replica.
+// A scheduler observation names a node that exists in the cluster.
+func (d *driver) ensurePodNode(ctx context.Context, name string) error {
+	if name == "" {
+		return nil
+	}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+	}
+	return d.cluster.staging(func() error { return client.IgnoreAlreadyExists(d.cluster.cli.Create(ctx, node)) })
+}
+
+// Each row starts with its declared runners on the current revision.
+// A replica without a current revision starts its pods unready on the target.
 func (d *driver) seedMember(ctx context.Context, m *member, state ReplicaState) error {
+	m.nodeName = state.NodeName
+	m.headlessEndpoints = state.HeadlessEndpoints
+	if len(state.PodNodes) > 0 {
+		m.podNodes = make(map[string]podNodePlan, len(state.PodNodes))
+	}
+	nodes := []string{m.nodeName}
+	for pod, names := range state.PodNodes {
+		m.podNodes[pod] = podNodePlan{next: names}
+		nodes = append(nodes, names...)
+	}
+	for _, name := range nodes {
+		if err := d.ensurePodNode(ctx, name); err != nil {
+			return fmt.Errorf("replay: create node %s: %w", name, err)
+		}
+	}
+	m.terminationGrace = state.TerminationGracePeriodSeconds
 	unpromoted := state.Current == noCurrentRevision
-	current := ""
+	var current *memberVersion
 	if !unpromoted {
 		var err error
-		if current, err = m.resolveImage(state.Current); err != nil {
+		if current, err = m.resolveVersion(state.Current); err != nil {
 			return err
 		}
 	}
 	m.current = current
 	m.target = current
 	if unpromoted {
-		m.target = m.image
+		m.target = m.desired
 	}
 	var err error
 	if state.Target != "" {
-		if m.target, err = m.resolveImage(state.Target); err != nil {
+		if m.target, err = m.resolveVersion(state.Target); err != nil {
 			return err
 		}
 	}
 	m.stale = state.Stale
 	replicas := d.service.Components[string(m.component)].Replicas
+	if state.WorkloadResize || m.separateGangStarts {
+		m.workloadResize = true
+		m.observedScale = &replicas
+	}
 	if len(state.Rows) == 0 {
 		for i := int32(0); i < replicas; i++ {
 			row := rowState{index: i, phase: v1beta1.OMENativeInstanceReady, running: m.current, readySince: d.opts.Start, served: true}
@@ -525,14 +711,19 @@ func (d *driver) seedMember(ctx context.Context, m *member, state ReplicaState) 
 			row.phase = v1beta1.OMENativeInstanceReady
 		}
 		row.served = row.phase == v1beta1.OMENativeInstanceReady
-		if row.running, err = m.resolveImage(spec.RunningRevision); err != nil {
+		if row.running, err = m.resolveVersion(spec.RunningRevision); err != nil {
 			return err
 		}
 		if spec.RunningRevision == "" {
 			row.running = m.current
 		}
 		if spec.TargetRevision != "" {
-			if row.target, err = m.resolveImage(spec.TargetRevision); err != nil {
+			if row.target, err = m.resolveVersion(spec.TargetRevision); err != nil {
+				return err
+			}
+		}
+		if spec.SurgeStartedAt != "" {
+			if err := d.seedSurge(ctx, m, &row, spec.SurgeStartedAt); err != nil {
 				return err
 			}
 		}
@@ -547,20 +738,26 @@ func (d *driver) seedMember(ctx context.Context, m *member, state ReplicaState) 
 	}
 	if len(state.Pods) == 0 {
 		for _, row := range m.rows {
-			m.pods = append(m.pods, podState{index: row.index, image: row.attemptImage(), ready: row.phase == v1beta1.OMENativeInstanceReady, serving: row.phase == v1beta1.OMENativeInstanceReady})
+			ready := row.phase == v1beta1.OMENativeInstanceReady
+			pod := newMemberPod(row.index, row.attemptVersion(), ready, d.clock.Now())
+			m.pods = append(m.pods, m.podSet(pod)...)
 		}
 	}
 	for _, spec := range state.Pods {
-		pod := podState{index: spec.Index, ordinal: spec.Ordinal, ready: spec.Ready, serving: spec.Ready}
+		role, err := m.seedPodRole(spec)
+		if err != nil {
+			return err
+		}
+		pod := newMemberPod(spec.Index, m.rowRunning(spec.Index), spec.Ready, d.clock.Now())
+		pod.role, pod.ordinal = role, spec.Ordinal
 		if spec.Serving != nil {
 			pod.serving = *spec.Serving
 		}
 		if pod.listedAfter, err = ParseDuration("pods.listedAfter", spec.ListedAfter); err != nil {
 			return err
 		}
-		pod.image = m.rowRunning(spec.Index)
 		if spec.Revision != "" {
-			if pod.image, err = m.resolveImage(spec.Revision); err != nil {
+			if pod.version, err = m.resolveVersion(spec.Revision); err != nil {
 				return err
 			}
 		}
@@ -569,13 +766,35 @@ func (d *driver) seedMember(ctx context.Context, m *member, state ReplicaState) 
 	return nil
 }
 
+func (d *driver) seedSurge(ctx context.Context, m *member, row *rowState, value string) error {
+	if m.workers > 0 || row.phase != v1beta1.OMENativeInstanceUpdating || row.running == nil || row.target == nil || row.running == row.target {
+		return fmt.Errorf("replay: rows.surgeStartedAt needs an updating Instance with a different target revision")
+	}
+	offset, err := ParseDuration("rows.surgeStartedAt", value)
+	if err != nil {
+		return err
+	}
+	if offset > 0 {
+		return fmt.Errorf("replay: rows.surgeStartedAt falls after the walk starts")
+	}
+	ir, err := d.replica(ctx, m.component)
+	if err != nil {
+		return err
+	}
+	if lc := ir.Spec.Lifecycle; lc != nil && lc.UpdateStrategy != nil && lc.UpdateStrategy.Type != "" && lc.UpdateStrategy.Type != v1beta1.UpdateStrategySurgeThenDrain {
+		return fmt.Errorf("replay: rows.surgeStartedAt needs a single-pod surge")
+	}
+	row.openSurge(row.target, d.opts.Start.Add(offset), d.instanceReadyTimeout(ir))
+	return nil
+}
+
 // rowRunning is the revision the row at index renders (its running
 // revision, or its Create attempt's), the current revision when no row
 // carries the index.
-func (m *member) rowRunning(index int32) string {
+func (m *member) rowRunning(index int32) *memberVersion {
 	for _, row := range m.rows {
 		if row.index == index {
-			return row.attemptImage()
+			return row.attemptVersion()
 		}
 	}
 	return m.current
@@ -586,12 +805,27 @@ func (m *member) rowRunning(index int32) string {
 // canary step's partition, the stable revision the Component's unit keeps a
 // side on, and the update strategy a running canary force needs.
 func (d *driver) project(ctx context.Context, cached client.Client, live client.Reader, isvc *v1beta1.InferenceService, c v1beta1.ComponentType, policies rollout.Policies) (*v1beta1.InferenceReplica, error) {
+	ext := d.componentExt(c)
+	ext.Annotations = v1beta1.SpecOf(&isvc.Spec, c).Extension.Annotations
+	tmpl, err := d.projectionTemplate(isvc, c)
+	if err != nil {
+		return nil, err
+	}
+	probes, err := d.renderRunnerProbes(ctx, isvc, c)
+	if err != nil {
+		return nil, err
+	}
+	probes.apply(tmpl)
 	ir, err := irprojector.EnsureInferenceReplica(ctx, irprojector.Params{
 		ISVC:                   isvc,
 		Component:              c,
-		ComponentExt:           d.componentExt(c),
+		ComponentExt:           ext,
+		ResolvedAutoscaler:     ext.Autoscaler,
 		ObjectMeta:             metav1.ObjectMeta{Labels: d.selectorLabels(c)},
-		PodSpec:                d.podTemplate(d.imageOf(c)),
+		PodSpec:                tmpl.PodSpec,
+		MultiPod:               tmpl.WorkerPodSpec != nil,
+		WorkerSize:             int(tmpl.WorkerSize),
+		WorkerPodSpec:          tmpl.WorkerPodSpec,
 		PacingPartition:        d.partitionFor(isvc, policies, c),
 		RollbackToRevision:     canary.StableSideTarget(isvc, policies, c),
 		UpdateStrategyOverride: canary.UpdateStrategyOverride(isvc, policies, c),
@@ -601,15 +835,42 @@ func (d *driver) project(ctx context.Context, cached client.Client, live client.
 	if err != nil {
 		return nil, fmt.Errorf("replay: project %s: %w", c, err)
 	}
+	if tmpl.WorkerPodSpec != nil {
+		if err := d.recordGangTemplate(ctx, isvc, c, tmpl); err != nil {
+			return nil, err
+		}
+	}
+	if m := d.members[c]; m.workloadResize && m.pendingTarget.projectedOn(ir) && m.target != m.pendingTarget {
+		m.retarget(m.pendingTarget)
+	}
 	return ir, nil
 }
 
 // runTick applies a tick's events, lets every replica publish, and runs
 // exactly one pass.
 func (d *driver) runTick(ctx context.Context, tick Tick) error {
+	endReads := d.cluster.reads.BeginPass()
+	defer endReads()
+	d.stablePodLosses = nil
 	d.trace.beginTick(tick.Tick, tick.Note)
 	d.cluster.beginPass()
+	// A deferred replica pass cannot open a gate for a kubelet report anywhere in this tick.
 	for _, ev := range tick.Events {
+		if ev.ID == "ir.stale" && ev.Args.Lag == "status" {
+			if m := d.members[v1beta1.ComponentType(ev.Args.Component)]; m != nil {
+				m.keepStatus = true
+			}
+		}
+	}
+	if err := d.observeGangTemplates(ctx); err != nil {
+		return err
+	}
+	for _, ev := range tick.Events {
+		if d.opts.ObserveMoves != nil {
+			if err := d.observeMoves(ctx); err != nil {
+				return err
+			}
+		}
 		if err := d.apply(ctx, ev); err != nil {
 			return err
 		}
@@ -642,54 +903,169 @@ func (d *driver) runTick(ctx context.Context, tick Tick) error {
 	if unfired := d.cluster.unfiredConflicts(); len(unfired) > 0 {
 		return fmt.Errorf("replay: tick %d: api.conflict armed for status write %v, but the pass made no such write", tick.Tick, unfired)
 	}
+	if err := d.checkPodSchedulers(ctx, tick.Tick); err != nil {
+		return err
+	}
+	if tick.ReadReset {
+		isvc, err := d.liveService(ctx)
+		if err != nil {
+			return err
+		}
+		_, present := isvc.Annotations[constants.ResetInstancesAnnotationKey]
+		d.trace.line("resetInstances present=%t", present)
+	}
 	return d.observe(ctx, tick.Tick)
 }
 
-// observe hands the tick's end state to the observer, when one is set:
-// the service and the replicas as the apiserver holds them, every
-// Component's pods in name order, the revisions in name order, and the
-// run layer's outcome.
-func (d *driver) observe(ctx context.Context, tick int) error {
-	if d.opts.Observer == nil {
-		return nil
+// A gang can start between service passes once its replica has both templates.
+func (d *driver) observeGangTemplates(ctx context.Context) error {
+	for _, c := range d.components() {
+		m := d.members[c]
+		if m.workers == 0 || m.keepStatus || m.pendingTarget == nil {
+			continue
+		}
+		ir, err := d.replica(ctx, c)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		d.acceptProjectedTarget(m, ir)
 	}
+	return nil
+}
+
+// observe checks the Services that routers read after the pass. An observer also
+// receives the published service, replicas, pods, revisions and rollout result.
+func (d *driver) observe(ctx context.Context, tick int) error {
 	isvc, err := d.liveService(ctx)
 	if err != nil {
 		return err
 	}
+	if err := d.checkRoutingServiceProtocols(ctx, isvc); err != nil {
+		return fmt.Errorf("replay: tick %d: %w", tick, err)
+	}
+	if d.opts.Observer == nil {
+		return nil
+	}
+	view, err := d.readPublishedView(ctx, tick, isvc, "")
+	if err != nil {
+		return err
+	}
+	if err := d.readUpdatePreview(ctx, &view); err != nil {
+		return err
+	}
+	d.opts.Observer(view)
+	return nil
+}
+
+func (d *driver) beforeSurge(ctx context.Context, event TimelineEvent, index int32) error {
+	if d.opts.BeforeSurge == nil {
+		return nil
+	}
+	event.Args.Index = &index
+	isvc, err := d.liveService(ctx)
+	if err != nil {
+		return err
+	}
+	view, err := d.readPublishedView(ctx, d.trace.tick, isvc, v1beta1.ComponentType(event.Args.Component))
+	if err != nil {
+		return err
+	}
+	return d.opts.BeforeSurge(view, event)
+}
+
+// Between service passes, another component's replica can be absent while a pod starts.
+func (d *driver) readPublishedView(ctx context.Context, tick int, isvc *v1beta1.InferenceService, starting v1beta1.ComponentType) (TickView, error) {
+	view, err := d.readTickView(ctx, tick, isvc, starting)
+	if err != nil {
+		return TickView{}, err
+	}
+	if d.opts.ObserveReplicaUpdates || d.opts.ObserveReplicaPodDeletes {
+		if err := d.observeReplicaUpdates(ctx, &view); err != nil {
+			return TickView{}, err
+		}
+	}
+	if err := view.ReadRouting(ctx, d.cluster.cli); err != nil {
+		return TickView{}, err
+	}
+	return view, nil
+}
+
+// readTickView collects the objects published when the driver takes the sample.
+func (d *driver) readTickView(ctx context.Context, tick int, isvc *v1beta1.InferenceService, starting v1beta1.ComponentType) (TickView, error) {
 	view := TickView{
-		Tick:     tick,
-		Now:      d.clock.Now(),
-		Service:  isvc,
-		Replicas: map[v1beta1.ComponentType]*v1beta1.InferenceReplica{},
-		Pods:     map[v1beta1.ComponentType][]*corev1.Pod{},
-		Run:      d.tickRun,
-		Policies: d.tickPolicies,
+		Tick:            tick,
+		Now:             d.clock.Now(),
+		Service:         isvc,
+		Replicas:        map[v1beta1.ComponentType]*v1beta1.InferenceReplica{},
+		Pods:            map[v1beta1.ComponentType][]*corev1.Pod{},
+		StablePodLosses: d.stablePodLosses,
+		Run:             d.tickRun,
+		Policies:        d.tickPolicies,
 	}
 	revisions := &appsv1.ControllerRevisionList{}
 	if err := d.cluster.cli.List(ctx, revisions, client.InNamespace(d.opts.Namespace)); err != nil {
-		return fmt.Errorf("replay: list revisions for the observer: %w", err)
+		return TickView{}, fmt.Errorf("replay: list revisions for the observer: %w", err)
 	}
 	sort.Slice(revisions.Items, func(i, j int) bool { return revisions.Items[i].Name < revisions.Items[j].Name })
 	for i := range revisions.Items {
 		view.Revisions = append(view.Revisions, &revisions.Items[i])
 	}
-	for _, c := range d.components() {
-		ir, err := d.replica(ctx, c)
+	if d.opts.ObserveReplicaWrites {
+		view.ReplicaWrites = make(map[v1beta1.ComponentType]ReplicaWrites)
+	}
+	for _, component := range d.components() {
+		if err := d.readReplicaAndPods(ctx, component, starting, &view); err != nil {
+			return TickView{}, err
+		}
+	}
+	return view, nil
+}
+
+// readReplicaAndPods keeps each component's pods with their replica and orders them by name.
+func (d *driver) readReplicaAndPods(ctx context.Context, component, starting v1beta1.ComponentType, view *TickView) error {
+	replica, err := d.replica(ctx, component)
+	if err == nil {
+		view.Replicas[component] = replica
+	} else if starting == "" || starting == component || !apierrors.IsNotFound(err) {
+		return err
+	}
+	if d.opts.ObserveReplicaWrites && replica != nil {
+		writes, err := d.observeReplicaWrites(ctx, replica, view.Tick)
 		if err != nil {
 			return err
 		}
-		view.Replicas[c] = ir
-		pods := &corev1.PodList{}
-		if err := d.cluster.cli.List(ctx, pods, client.InNamespace(d.opts.Namespace), client.MatchingLabels(d.selectorLabels(c))); err != nil {
-			return fmt.Errorf("replay: list pods of %s for the observer: %w", c, err)
-		}
-		sort.Slice(pods.Items, func(i, j int) bool { return pods.Items[i].Name < pods.Items[j].Name })
-		for i := range pods.Items {
-			view.Pods[c] = append(view.Pods[c], &pods.Items[i])
-		}
+		view.ReplicaWrites[component] = writes
 	}
-	d.opts.Observer(view)
+	pods := &corev1.PodList{}
+	if err := d.cluster.cli.List(ctx, pods, client.InNamespace(d.opts.Namespace), client.MatchingLabels(d.selectorLabels(component))); err != nil {
+		return fmt.Errorf("replay: list pods of %s for the observer: %w", component, err)
+	}
+	sort.Slice(pods.Items, func(i, j int) bool { return pods.Items[i].Name < pods.Items[j].Name })
+	for i := range pods.Items {
+		view.Pods[component] = append(view.Pods[component], &pods.Items[i])
+	}
+	return nil
+}
+
+// readUpdatePreview saves the starts that the next tick checks before creating a replacement pod.
+func (d *driver) readUpdatePreview(ctx context.Context, view *TickView) error {
+	options := d.opts.UpdatePreview
+	if options == nil {
+		return nil
+	}
+	replica := view.Replicas[options.Component]
+	if replica == nil {
+		return fmt.Errorf("replay: tick %d has no replica for %s", view.Tick, options.Component)
+	}
+	preview, err := d.previewUpdates(ctx, replica, options)
+	if err != nil {
+		return fmt.Errorf("replay: tick %d preview %s updates: %w", view.Tick, options.Component, err)
+	}
+	view.UpdatePreview = preview
+	d.previewStarts = preview.Starts
 	return nil
 }
 

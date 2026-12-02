@@ -12,18 +12,21 @@ import (
 )
 
 func TestResolveGroups_NilSpecReturnsNil(t *testing.T) {
+	t.Parallel()
 	if got := ResolveGroups(nil, GroupDefaults{}); got != nil {
 		t.Errorf("nil spec: got %+v want nil", got)
 	}
 }
 
 func TestResolveGroups_EmptyGroupsReturnsNil(t *testing.T) {
+	t.Parallel()
 	if got := ResolveGroups(&v1beta1.RolloutSpec{}, GroupDefaults{}); got != nil {
 		t.Errorf("empty Groups: got %+v want nil", got)
 	}
 }
 
 func TestResolveGroups_AppliesPacingDefaults(t *testing.T) {
+	t.Parallel()
 	spec := &v1beta1.RolloutSpec{
 		Groups: []v1beta1.RolloutGroup{
 			{
@@ -52,6 +55,7 @@ func TestResolveGroups_AppliesPacingDefaults(t *testing.T) {
 }
 
 func TestResolveGroups_NoProgressionDefaultsBlueGreen(t *testing.T) {
+	t.Parallel()
 	// A group that names no progression (no canary/blueGreen/rollingUpdate) is the
 	// ergonomic "just roll this" spelling; the resolve layer treats it as
 	// blueGreen. This is what makes `components: [engine]` with no progression a
@@ -71,6 +75,7 @@ func TestResolveGroups_NoProgressionDefaultsBlueGreen(t *testing.T) {
 }
 
 func TestResolveGroups_NoProgressionPairCollapsesSequential(t *testing.T) {
+	t.Parallel()
 	// The intuitive "roll decoder, then engine" spelling: two single-Component
 	// groups, neither naming a progression. Each defaults to blueGreen, so the run
 	// collapses into one Sequential group whose Order is the list order. Without
@@ -97,6 +102,7 @@ func TestResolveGroups_NoProgressionPairCollapsesSequential(t *testing.T) {
 }
 
 func TestResolveGroups_RatioBalancedTolerancePropagates(t *testing.T) {
+	t.Parallel()
 	// v2: cross-Component ratio guarding is expressed via MaintainRatio on a
 	// multi-Component group; it maps to RatioBalanced pacing for both
 	// rollingUpdate (this test) and blueGreen (see
@@ -122,6 +128,7 @@ func TestResolveGroups_RatioBalancedTolerancePropagates(t *testing.T) {
 }
 
 func TestResolveGroups_MaintainRatioOnBlueGreen(t *testing.T) {
+	t.Parallel()
 	// maintainRatio guards the cross-Component replica ratio on ANY
 	// multi-Component group regardless of progression — blueGreen included (the
 	// canonical PD rollout pairs blueGreen with maintainRatio). resolveGroup
@@ -147,6 +154,7 @@ func TestResolveGroups_MaintainRatioOnBlueGreen(t *testing.T) {
 }
 
 func TestResolveGroups_MaintainRatioIgnoredOnSingleComponent(t *testing.T) {
+	t.Parallel()
 	// maintainRatio is meaningful only on multi-Component groups — there is no
 	// cross-Component ratio for one Component — so the field doc says it is
 	// ignored on single-Component groups and the resolved pacing stays
@@ -167,6 +175,7 @@ func TestResolveGroups_MaintainRatioIgnoredOnSingleComponent(t *testing.T) {
 }
 
 func TestResolveGroups_ToleranceDefaultResolution(t *testing.T) {
+	t.Parallel()
 	// The effective ratio tolerance follows a strict precedence: an explicit
 	// per-group tolerance (including 0) wins; an omitted tolerance takes the
 	// operator-configured default; with neither, it stays nil — the ratio
@@ -215,6 +224,7 @@ func TestResolveGroups_ToleranceDefaultResolution(t *testing.T) {
 }
 
 func TestResolveGroups_DedupComponentsWithinGroup(t *testing.T) {
+	t.Parallel()
 	spec := &v1beta1.RolloutSpec{
 		Groups: []v1beta1.RolloutGroup{
 			{
@@ -237,6 +247,7 @@ func TestResolveGroups_DedupComponentsWithinGroup(t *testing.T) {
 }
 
 func TestResolveGroups_PreservesUserSuppliedPacing(t *testing.T) {
+	t.Parallel()
 	// The surge budget rides on a rollingUpdate group's MaxSurge. (There is
 	// no Independent policy: a Component left out of every group rolls
 	// independently with no resolved pacing to assert against, so the
@@ -259,6 +270,7 @@ func TestResolveGroups_PreservesUserSuppliedPacing(t *testing.T) {
 }
 
 func TestMembershipFor_FindsComponentsAcrossGroups(t *testing.T) {
+	t.Parallel()
 	// v2: each group declares its own progression. The router's own
 	// single-Component blueGreen group is the v2 spelling of "router rolls
 	// on its own" (Independent is gone). The 2-Component engine+decoder
@@ -278,6 +290,7 @@ func TestMembershipFor_FindsComponentsAcrossGroups(t *testing.T) {
 }
 
 func TestMembershipFor_UnknownComponentReturnsFalse(t *testing.T) {
+	t.Parallel()
 	groups := ResolveGroups(&v1beta1.RolloutSpec{
 		Groups: []v1beta1.RolloutGroup{
 			{Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, BlueGreen: &v1beta1.GroupBlueGreen{}},
@@ -289,6 +302,7 @@ func TestMembershipFor_UnknownComponentReturnsFalse(t *testing.T) {
 }
 
 func TestValidateGroupShape_BlueGreen(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
@@ -300,6 +314,7 @@ func TestValidateGroupShape_BlueGreen(t *testing.T) {
 }
 
 func TestValidateGroupShape_RejectsEmptyComponents(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:   "0",
 		Policy: v1beta1.CoordinationPolicyBlueGreen,
@@ -310,6 +325,7 @@ func TestValidateGroupShape_RejectsEmptyComponents(t *testing.T) {
 }
 
 func TestValidateGroupShape_RollingUpdateSingleComponentAllowed(t *testing.T) {
+	t.Parallel()
 	// v2: rollingUpdate is a per-group progression that is meaningful for a
 	// single Component (gradual pod replacement, paced by the per-pod
 	// updateStrategy beneath it). The engine drives a one-Component rollingUpdate
@@ -327,6 +343,7 @@ func TestValidateGroupShape_RollingUpdateSingleComponentAllowed(t *testing.T) {
 }
 
 func TestCollapseSequential_LastGroupSoakIgnored(t *testing.T) {
+	t.Parallel()
 	// Soak is "the wait AFTER this group completes, before the next begins" and
 	// is ignored on the LAST group (nothing follows it). collapseSequential folds
 	// per-group soaks into one scalar via max(); it must exclude the last group so
@@ -347,6 +364,7 @@ func TestCollapseSequential_LastGroupSoakIgnored(t *testing.T) {
 }
 
 func TestValidateGroupShape_SequentialRequiresOrder(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -358,6 +376,7 @@ func TestValidateGroupShape_SequentialRequiresOrder(t *testing.T) {
 }
 
 func TestValidateGroupShape_SequentialOrderMustCoverComponents(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent, v1beta1.RouterComponent},
@@ -370,6 +389,7 @@ func TestValidateGroupShape_SequentialOrderMustCoverComponents(t *testing.T) {
 }
 
 func TestValidateGroupShape_SequentialOrderMustNotIntroduceForeignComponents(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.DecoderComponent, v1beta1.EngineComponent},
@@ -382,6 +402,7 @@ func TestValidateGroupShape_SequentialOrderMustNotIntroduceForeignComponents(t *
 }
 
 func TestValidateGroupShape_RejectsUnknownPolicy(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
@@ -393,6 +414,7 @@ func TestValidateGroupShape_RejectsUnknownPolicy(t *testing.T) {
 }
 
 func TestValidateGroupShape_SequentialSingleComponent(t *testing.T) {
+	t.Parallel()
 	g := ResolvedGroup{
 		Name:       "0",
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
@@ -405,6 +427,7 @@ func TestValidateGroupShape_SequentialSingleComponent(t *testing.T) {
 }
 
 func TestResolveGroups_PolicyRefCanarySkipped(t *testing.T) {
+	t.Parallel()
 	// A group whose progression comes from a policyRef has no inline canary arm
 	// to test. Resolving it here would hand a Component with a declared analysis
 	// gate to the coordination engine, which would surge it blue-green with
@@ -433,6 +456,7 @@ func TestResolveGroups_PolicyRefCanarySkipped(t *testing.T) {
 }
 
 func TestResolveGroups_PolicyRefCanaryDoesNotCollapseSequential(t *testing.T) {
+	t.Parallel()
 	// The collapse fires on 2+ single-Component blueGreen groups. Two
 	// policyRef-canary groups must not reach it: folding them would publish a
 	// Sequential policy, ordering Components the operator declared independent,
@@ -458,6 +482,7 @@ func TestResolveGroups_PolicyRefCanaryDoesNotCollapseSequential(t *testing.T) {
 }
 
 func TestResolveGroups_InlineProgressionOutranksPolicyRef(t *testing.T) {
+	t.Parallel()
 	// The ref is a sibling of the progression one-of, not an arm of it: an
 	// inline body wins and the ref is preview-only. A group spelling blueGreen
 	// inline stays a coordination group even while its ref declares canary.
@@ -480,6 +505,7 @@ func TestResolveGroups_InlineProgressionOutranksPolicyRef(t *testing.T) {
 }
 
 func TestResolveGroups_PolicyRefRollingUpdateResolvesRollingUpdate(t *testing.T) {
+	t.Parallel()
 	// Same misread as the canary case, milder blast radius: a ref-only
 	// rollingUpdate group has no inline arm, and reading it as the blueGreen
 	// default both runs the wrong progression and makes the group collapsible
@@ -508,6 +534,7 @@ func TestResolveGroups_PolicyRefRollingUpdateResolvesRollingUpdate(t *testing.T)
 }
 
 func TestResolveGroups_PolicyRefBlueGreenStillCollapses(t *testing.T) {
+	t.Parallel()
 	// The ref declares blueGreen, which is a coordination progression, so the
 	// pair is the classic one-at-a-time shape and must sequence exactly as the
 	// inline spelling does — admission accepted it on that promise.

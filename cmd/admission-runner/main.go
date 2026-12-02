@@ -42,6 +42,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"sigs.k8s.io/ome/pkg/version"
 )
@@ -89,9 +90,11 @@ var supported = map[string]bool{
 	"InferenceService": true, "ServingRuntime": true, "ClusterServingRuntime": true,
 	"BaseModel": true, "ClusterBaseModel": true,
 	"RolloutPolicy": true, "AutoscalerPolicy": true,
+	"WorkloadCluster": true, "AcceleratorQuota": true,
 }
 
 var optionalPolicyKinds = map[string]bool{"RolloutPolicy": true, "AutoscalerPolicy": true}
+var additionalProbeKinds = map[string]bool{"WorkloadCluster": true, "AcceleratorQuota": true}
 
 // splitPlanValidatorPath is the path of the InferenceService Split plan
 // validator, which only a control-plane manager serves.
@@ -178,7 +181,7 @@ func loadResourceCRDs(root string) ([]*apiextensions.CustomResourceDefinition, e
 			}
 		}
 	}
-	if len(crds) < len(supported)-len(optionalPolicyKinds)+1 {
+	if len(crds) < len(supported)-len(optionalPolicyKinds)-len(additionalProbeKinds)+1 {
 		return nil, fmt.Errorf("expected the five resource CRDs and InferenceReplica, got %d", len(crds))
 	}
 	return crds, nil
@@ -197,8 +200,8 @@ type webhookConfigurations struct {
 // keeps the hooks the runner serves. Each runtime preset mutator must appear
 // exactly once, and the common validators must number one per kind the role
 // validates. Policy validators follow the selected charts' feature settings.
-func loadWebhookConfigurations(path, role string) (webhookConfigurations, error) {
-	objects, err := documents(path)
+func loadWebhookConfigurations(manifestPath, role string) (webhookConfigurations, error) {
+	objects, err := documents(manifestPath)
 	if err != nil {
 		return webhookConfigurations{}, err
 	}
@@ -206,40 +209,62 @@ func loadWebhookConfigurations(path, role string) (webhookConfigurations, error)
 		"/mutate-ome-io-v1beta1-servingruntime-preset":        false,
 		"/mutate-ome-io-v1beta1-clusterservingruntime-preset": false,
 	}
-	var hooks webhookConfigurations
-	canonical := 0
-	for _, obj := range objects {
-		switch obj.GetKind() {
-		case "MutatingWebhookConfiguration":
-			config, err := presetMutators(obj, presetPaths)
-			if err != nil {
-				return webhookConfigurations{}, err
-			}
-			if config != nil {
-				hooks.mutating = append(hooks.mutating, config)
-			}
-		case "ValidatingWebhookConfiguration":
-			config, err := canonicalValidators(obj, role)
-			if err != nil {
-				return webhookConfigurations{}, err
-			}
-			if config != nil {
-				hooks.validating = append(hooks.validating, config)
-				if servesSupportedKind(config, role) {
-					canonical++
-				}
-			}
-		}
+	hooks, canonical, err := selectRunnerHooks(objects, role, presetPaths)
+	if err != nil {
+		return webhookConfigurations{}, err
 	}
 	if expected := expectedValidators(role); canonical != expected {
 		return webhookConfigurations{}, fmt.Errorf("expected %d canonical webhook configurations, got %d", expected, canonical)
 	}
-	for path, found := range presetPaths {
-		if !found {
-			return webhookConfigurations{}, fmt.Errorf("missing runtime preset webhook: %s", path)
-		}
+	if err := checkPresetsSeen(presetPaths); err != nil {
+		return webhookConfigurations{}, err
 	}
 	return hooks, nil
+}
+
+// Configurations keep the order in which the manifest lists them.
+func selectRunnerHooks(objects []*unstructured.Unstructured, role string, presetPaths map[string]bool) (webhookConfigurations, int, error) {
+	var hooks webhookConfigurations
+	canonical := 0
+	for _, document := range objects {
+		count, err := hooks.keepConfigurationHooks(document, role, presetPaths)
+		if err != nil {
+			return webhookConfigurations{}, 0, err
+		}
+		canonical += count
+	}
+	return hooks, canonical, nil
+}
+
+// A configuration that validates several common kinds counts once.
+func (hooks *webhookConfigurations) keepConfigurationHooks(document *unstructured.Unstructured, role string, presetPaths map[string]bool) (int, error) {
+	switch document.GetKind() {
+	case "MutatingWebhookConfiguration":
+		mutating, err := presetMutators(document, presetPaths)
+		if err != nil || mutating == nil {
+			return 0, err
+		}
+		hooks.mutating = append(hooks.mutating, mutating)
+	case "ValidatingWebhookConfiguration":
+		validating, err := canonicalValidators(document, role)
+		if err != nil || validating == nil {
+			return 0, err
+		}
+		hooks.validating = append(hooks.validating, validating)
+		if servesSupportedKind(validating, role) {
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
+func checkPresetsSeen(presetPaths map[string]bool) error {
+	for path, found := range presetPaths {
+		if !found {
+			return fmt.Errorf("missing runtime preset webhook: %s", path)
+		}
+	}
+	return nil
 }
 
 // presetMutators keeps the runtime preset hooks of one mutating configuration
@@ -298,7 +323,7 @@ func canonicalValidators(obj *unstructured.Unstructured, role string) (*admissio
 // canonical validator of a common kind, which the role's count covers.
 func servesSupportedKind(config *admissionv1.ValidatingWebhookConfiguration, role string) bool {
 	for _, hook := range config.Webhooks {
-		if path, ok := servicePath(hook.ClientConfig); ok && validatesSupportedKind(path, role) && !isPolicyValidator(path) {
+		if path, ok := servicePath(hook.ClientConfig); ok && validatesSupportedKind(path, role) && !isPolicyValidator(path) && path != quotaValidatorPath {
 			return true
 		}
 	}
@@ -332,6 +357,9 @@ func splitPlanValidatorInstalled(ctx context.Context, api client.Client) (bool, 
 // no InferenceService.
 func validatesSupportedKind(path, role string) bool {
 	for kind := range supported {
+		if kind == "WorkloadCluster" {
+			continue
+		}
 		if role == "control-plane" && kind == "InferenceService" {
 			continue
 		}
@@ -345,7 +373,7 @@ func validatesSupportedKind(path, role string) bool {
 // expectedValidators is the number of validator configurations the role
 // requires: one per common kind, less the InferenceService on a control plane.
 func expectedValidators(role string) int {
-	required := len(supported) - len(optionalPolicyKinds)
+	required := len(supported) - len(optionalPolicyKinds) - len(additionalProbeKinds)
 	if role == "control-plane" {
 		return required - 1
 	}
@@ -457,7 +485,7 @@ func managerIdentity(ctx context.Context, api client.Client, cfg *rest.Config, d
 	return path, nil
 }
 
-func startProxy(options envtest.WebhookInstallOptions, targetPort int, calls *trace, headerTimeout time.Duration) (*http.Server, error) {
+func startProxy(options envtest.WebhookInstallOptions, targetPort int, calls *trace, headerTimeout time.Duration, quotaHook *admission.Webhook) (*http.Server, error) {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(options.LocalServingCAData) {
 		return nil, fmt.Errorf("missing webhook CA")
@@ -483,6 +511,14 @@ func startProxy(options envtest.WebhookInstallOptions, targetPort int, calls *tr
 		calls.calls = append(calls.calls, hookCall{r.URL.Path, string(review.Request.Operation), review.Request.DryRun != nil && *review.Request.DryRun})
 		calls.Unlock()
 		r.Body = io.NopCloser(bytes.NewReader(data))
+		if path.Clean(r.URL.Path) == quotaValidatorPath {
+			if quotaHook == nil {
+				http.Error(w, "quota webhook is not configured", http.StatusServiceUnavailable)
+				return
+			}
+			quotaHook.ServeHTTP(w, r)
+			return
+		}
 		proxy.ServeHTTP(w, r)
 	})
 	server := &http.Server{Addr: net.JoinHostPort(options.LocalServingHost, strconv.Itoa(options.LocalServingPort)), Handler: handler, ReadHeaderTimeout: headerTimeout}
@@ -563,11 +599,26 @@ func parseRunnerFlags() runnerFlags {
 // timeout; an identity lifetime longer than the timeout; an image that names
 // its digest; a hexadecimal revision; and an IPv4 loopback host.
 func (f runnerFlags) incomplete(namespace, image, revision string) bool {
-	ip := net.ParseIP(f.host)
-	return f.root == "" || f.assets == "" || f.output == "" || f.command == "" || namespace == "" || f.identityName == "" ||
-		f.metricsAddress == "" || f.healthAddress == "" || f.readinessInterval <= 0 || f.headerTimeout <= 0 ||
+	return missingRunnerInputs(f, namespace) || invalidRunnerTimeouts(f) ||
 		!imageByDigest.MatchString(image) || !shortRevision.MatchString(revision) ||
-		ip == nil || !ip.IsLoopback() || ip.To4() == nil || f.timeout <= 0 || f.identityTTL <= f.timeout
+		invalidRunnerHost(f.host)
+}
+
+func missingRunnerInputs(flags runnerFlags, namespace string) bool {
+	return flags.root == "" || flags.assets == "" || flags.output == "" || flags.command == "" || namespace == "" || flags.identityName == "" ||
+		flags.metricsAddress == "" || flags.healthAddress == ""
+}
+
+// invalidRunnerTimeouts reports whether a duration is missing or the identity
+// lifetime does not outlast the run.
+func invalidRunnerTimeouts(flags runnerFlags) bool {
+	return flags.readinessInterval <= 0 || flags.headerTimeout <= 0 || flags.timeout <= 0 || flags.identityTTL <= flags.timeout
+}
+
+// invalidRunnerHost reports whether the host is not an IPv4 loopback address.
+func invalidRunnerHost(host string) bool {
+	address := net.ParseIP(host)
+	return address == nil || !address.IsLoopback() || address.To4() == nil
 }
 
 // clusterImage reads the resolved image digests at path and returns the
@@ -647,11 +698,16 @@ func managerEnvironment(kubeconfig, dir, namespace string) []string {
 	return env
 }
 
+// managerLogPath is the manager's log beside the JSON report.
+func managerLogPath(output string) string {
+	return filepath.Join(filepath.Dir(output), "manager.log")
+}
+
 // startManager starts the prebuilt manager with its output in logs and
 // returns the channel that carries its exit and a stop that ends it, waits
 // for it and closes the log. On an error nothing is left running or open.
 func startManager(ctx context.Context, f runnerFlags, role, certDir string, port int, kubeconfig, dir, namespace string) (<-chan error, func(), error) {
-	logs, err := os.Create(filepath.Join(filepath.Dir(f.output), "manager.log"))
+	logs, err := os.Create(managerLogPath(f.output))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -826,84 +882,177 @@ func probeAndReport(ctx context.Context, api client.Client, calls *trace, f runn
 	return failedProbe(r.Results)
 }
 
+// run sends probe objects to the admission webhooks of the selected cluster
+// and reports the answers. Each step returns its error at once, so the run
+// stops at the first failure.
 func run() error {
 	flags := parseRunnerFlags()
-	if flags.requireKinds != "" {
-		for _, kind := range strings.Split(flags.requireKinds, ",") {
-			if !supported[kind] {
-				return fmt.Errorf("runner does not probe required kind %q", kind)
-			}
-		}
-	}
-	if flags.requireRevision && !releaseRevision.MatchString(version.GitCommit) {
-		return fmt.Errorf("runner has no embedded release revision")
-	}
-	plan, err := readPlan(filepath.Join(flags.root, "plan.json"))
+	plan, err := readRunnerPlan(flags)
 	if err != nil {
 		return err
 	}
+	image, err := selectedManagerImage(flags, plan)
+	if err != nil {
+		return err
+	}
+	return probeAdmissionWebhooks(flags, plan, image)
+}
+
+// readRunnerPlan checks the requested kinds and revision before opening the plan.
+func readRunnerPlan(flags runnerFlags) (clusterPlan, error) {
+	if err := checkRequiredKinds(flags.requireKinds); err != nil {
+		return clusterPlan{}, err
+	}
+	if err := checkEmbeddedRevision(flags.requireRevision); err != nil {
+		return clusterPlan{}, err
+	}
+	return readPlan(filepath.Join(flags.root, "plan.json"))
+}
+
+func selectedManagerImage(flags runnerFlags, plan clusterPlan) (string, error) {
 	image, err := clusterImage(flags.images, plan.Cluster)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if flags.incomplete(plan.ManagerNamespace, image, plan.OMERevision) {
-		return fmt.Errorf("required flags include loopback, timeout, selected revision and digest-pinned image")
+		return "", fmt.Errorf("required flags include loopback, timeout, selected revision and digest-pinned image")
 	}
+	return image, nil
+}
+
+// checkRequiredKinds refuses a coverage requirement the runner never probes.
+func checkRequiredKinds(required string) error {
+	if required == "" {
+		return nil
+	}
+	for _, kind := range strings.Split(required, ",") {
+		if !supported[kind] {
+			return fmt.Errorf("runner does not probe required kind %q", kind)
+		}
+	}
+	return nil
+}
+
+// checkEmbeddedRevision requires a full forty-character embedded revision
+// when asked.
+func checkEmbeddedRevision(required bool) error {
+	if required && !releaseRevision.MatchString(version.GitCommit) {
+		return fmt.Errorf("runner has no embedded release revision")
+	}
+	return nil
+}
+
+// Registration probes use the schema alone. Quota probes also require the
+// selected quota webhook and its depth setting.
+func loadProbeEnvironment(flags runnerFlags, plan clusterPlan) (*envtest.Environment, error) {
 	env, err := loadEnvironment(flags.root, flags.assets, flags.host, flags.timeout, plan.ManagerRole)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkAdditionalProbeCoverage(env, plan, flags.root, flags.requireKinds); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+// probeAdmissionWebhooks records startup time until the webhooks are installed.
+// The manager keeps answering while the runner sends the probes.
+func probeAdmissionWebhooks(flags runnerFlags, plan clusterPlan, image string) error {
+	environment, err := loadProbeEnvironment(flags, plan)
 	if err != nil {
 		return err
 	}
 	startup := time.Now()
-	cfg, hooks, err := startControlPlane(env)
-	defer func() { _ = env.Stop() }()
+	connection, hooks, err := startControlPlane(environment)
+	defer func() { _ = environment.Stop() }()
 	if err != nil {
 		return err
 	}
-	api, err := apiClient(cfg)
+	clusterClient, err := apiClient(connection)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), flags.timeout)
+	requestContext, cancel := context.WithTimeout(context.Background(), flags.timeout)
 	defer cancel()
-	dir, err := os.MkdirTemp("", "prebuilt-admission-manager-")
+	var manager managerSession
+	defer manager.stop()
+	if err := manager.start(requestContext, clusterClient, connection, environment, flags, plan); err != nil {
+		return err
+	}
+	embedded, agreement, err := managerRevision(managerLogPath(flags.output), plan.OMERevision)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
-	kubeconfig, err := managerIdentity(ctx, api, cfg, dir, plan.ManagerNamespace, flags.identityName, flags.identityTTL)
-	if err != nil {
-		return err
-	}
-	if err := createConfigMaps(ctx, api, filepath.Join(flags.root, "configmap.yaml"), plan.ManagerNamespace); err != nil {
-		return err
-	}
-	port, err := freeLoopbackPort(flags.host)
-	if err != nil {
-		return err
-	}
-	exited, stopManager, err := startManager(ctx, flags, plan.ManagerRole, env.WebhookInstallOptions.LocalServingCertDir, port, kubeconfig, dir, plan.ManagerNamespace)
-	if err != nil {
-		return err
-	}
-	defer stopManager()
-	if err := awaitManagerReady(ctx, flags.host, port, env.WebhookInstallOptions.LocalServingCAData, flags.readinessInterval, exited); err != nil {
-		return err
-	}
-	embedded, agreement, err := managerRevision(filepath.Join(filepath.Dir(flags.output), "manager.log"), plan.OMERevision)
-	if err != nil {
-		return err
-	}
-	calls := &trace{}
-	proxy, err := startProxy(env.WebhookInstallOptions, port, calls, flags.headerTimeout)
+	calls, proxy, err := traceWebhooks(environment, manager.port, flags.headerTimeout, plan.QuotaValidation, manager.kubeconfig)
 	if err != nil {
 		return err
 	}
 	defer proxy.Close()
-	if err := installWebhooks(ctx, api, env, cfg, hooks, flags.root); err != nil {
+	if err := installWebhooks(requestContext, clusterClient, environment, connection, hooks, flags.root); err != nil {
 		return err
 	}
-	r := report{OMERevision: plan.OMERevision, ManagerImage: image, EmbeddedRevision: embedded, RevisionEvidence: agreement, StartupSecs: time.Since(startup).Seconds()}
-	return probeAndReport(ctx, api, calls, flags, plan.ManagerRole, r)
+	runReport := report{OMERevision: plan.OMERevision, ManagerImage: image, EmbeddedRevision: embedded, RevisionEvidence: agreement, StartupSecs: time.Since(startup).Seconds()}
+	return probeAndReport(requestContext, clusterClient, calls, flags, plan.ManagerRole, runReport)
+}
+
+// managerSession owns the temporary files and the process that reads them.
+type managerSession struct {
+	directory   string
+	kubeconfig  string
+	port        int
+	stopProcess func()
+}
+
+func (manager *managerSession) stop() {
+	if manager.directory != "" {
+		defer os.RemoveAll(manager.directory)
+	}
+	if manager.stopProcess != nil {
+		manager.stopProcess()
+	}
+}
+
+// start records each resource as soon as it is available so the caller can
+// release it if a later step fails.
+func (manager *managerSession) start(requestContext context.Context, clusterClient client.Client, connection *rest.Config, environment *envtest.Environment, flags runnerFlags, plan clusterPlan) error {
+	var err error
+	manager.directory, err = os.MkdirTemp("", "prebuilt-admission-manager-")
+	if err != nil {
+		return err
+	}
+	manager.kubeconfig, err = managerIdentity(requestContext, clusterClient, connection, manager.directory, plan.ManagerNamespace, flags.identityName, flags.identityTTL)
+	if err != nil {
+		return err
+	}
+	if err := createConfigMaps(requestContext, clusterClient, filepath.Join(flags.root, "configmap.yaml"), plan.ManagerNamespace); err != nil {
+		return err
+	}
+	manager.port, err = freeLoopbackPort(flags.host)
+	if err != nil {
+		return err
+	}
+	options := environment.WebhookInstallOptions
+	exited, stop, err := startManager(requestContext, flags, plan.ManagerRole, options.LocalServingCertDir, manager.port, manager.kubeconfig, manager.directory, plan.ManagerNamespace)
+	if err != nil {
+		return err
+	}
+	manager.stopProcess = stop
+	return awaitManagerReady(requestContext, flags.host, manager.port, options.LocalServingCAData, flags.readinessInterval, exited)
+}
+
+// traceWebhooks serves the selected quota validator beside the trace proxy
+// that records every admission call the private API server sends.
+func traceWebhooks(env *envtest.Environment, port int, headerTimeout time.Duration, options *quotaValidationOptions, kubeconfig string) (*trace, *http.Server, error) {
+	calls := &trace{}
+	quotaHook, err := quotaWebhook(options, kubeconfig)
+	if err != nil {
+		return nil, nil, err
+	}
+	proxy, err := startProxy(env.WebhookInstallOptions, port, calls, headerTimeout, quotaHook)
+	if err != nil {
+		return nil, nil, err
+	}
+	return calls, proxy, nil
 }
 
 func main() {

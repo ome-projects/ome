@@ -48,6 +48,7 @@ func pointAt(ir *v1beta1.InferenceReplica, name string) *v1beta1.InferenceReplic
 // ControllerRevision is retained for it, else its update revision, else its
 // current one; nothing for no replica.
 func TestReplicaRollTargetHash(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	for _, tc := range []struct {
 		name string
@@ -95,6 +96,7 @@ func (f failingReader) Get(context.Context, client.ObjectKey, client.Object, ...
 // A read of the rollback target that fails for any reason but absence
 // propagates: the sweep must not guess an empty target.
 func TestReplicaRollTargetHash_ReadErrorPropagates(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	ir := pointAt(retentionReplica(isvc), isvc.Name+"-engine-hash1")
 	boom := errors.New("apiserver unavailable")
@@ -110,6 +112,7 @@ func TestReplicaRollTargetHash_ReadErrorPropagates(t *testing.T) {
 // whether the sweep reads the replica or a caller hands it the replica it
 // read.
 func TestSweepPerRevisionServices_KeepsTheRollTargetOnly(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	ir := retentionReplica(isvc)
 	services := func(hash string) []runtime.Object {
@@ -186,6 +189,7 @@ func expectEngineServices(t *testing.T, c client.Client, isvc *v1beta1.Inference
 
 // A sweep whose replica read fails deletes nothing and reports the error.
 func TestSweepPerRevisionServices_ReadErrorDeletesNothing(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	ir := pointAt(retentionReplica(isvc), isvc.Name+"-engine-hash1")
 	name := PerRevisionServiceName(isvc.Name, v1beta1.EngineComponent, "hash2")
@@ -204,6 +208,7 @@ func TestSweepPerRevisionServices_ReadErrorDeletesNothing(t *testing.T) {
 // rollback target names; when that read fails it deletes nothing and
 // reports the error.
 func TestSweepPerRevisionServicesOfReplica_RevisionReadErrorDeletesNothing(t *testing.T) {
+	t.Parallel()
 	isvc := testOMENativeISVC()
 	ir := pointAt(retentionReplica(isvc), isvc.Name+"-engine-hash1")
 	name := PerRevisionServiceName(isvc.Name, v1beta1.EngineComponent, "hash2")
@@ -220,6 +225,7 @@ func TestSweepPerRevisionServicesOfReplica_RevisionReadErrorDeletesNothing(t *te
 
 // A nil client is a no-op, as every sweep caller without a writer expects.
 func TestSweepPerRevisionServices_NilClient(t *testing.T) {
+	t.Parallel()
 	if err := SweepPerRevisionServices(context.Background(), nil, nil, testOMENativeISVC(), v1beta1.EngineComponent, nil); err != nil {
 		t.Fatalf("nil client: %v", err)
 	}

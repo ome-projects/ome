@@ -548,6 +548,134 @@ func TestCreate_RetryBlockHeld_DeniesRemainderOfInFlightAttempt(t *testing.T) {
 	}
 }
 
+func TestCreate_TheRemainingGangMemberUsesTheOriginalStartTime(t *testing.T) {
+	for _, batched := range []bool{false, true} {
+		for _, start := range []time.Duration{-10 * time.Second, 0} {
+			t.Run(fmt.Sprintf("batched=%t/start=%v", batched, start), func(t *testing.T) {
+				checkGangRetryWhenWorkerJoins(t, batched, start)
+			})
+		}
+	}
+}
+
+func checkGangRetryWhenWorkerJoins(t *testing.T, batched bool, start time.Duration) {
+	t.Helper()
+	due := metav1.NewTime(time.Unix(120, 0).UTC())
+	now := due.Add(5 * time.Second)
+	opened := metav1.NewTime(due.Add(start))
+	input, _, target, calls, c, owner := createGateFixture(t, now, v1beta1.OMENativeInstanceStatus{
+		Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceCreating,
+		Operation: &v1beta1.InstanceOperation{Type: v1beta1.InstanceOperationCreate, Step: status.CreateStepCreatePods, StartedAt: opened},
+	})
+	input.ObservedState.InstanceStatuses[0].Operation.TargetRevision = target.Name
+	err := input.MutateInstance(t.Context(), 0, func(row *workload.InstanceStatus) bool {
+		row.Operation.TargetRevision = target.Name
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batched {
+		input.ApplyInstanceMutationsWithRetryBlock = func(ctx context.Context, mutations []workload.InstanceMutation, rev string, record func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+			for _, mutation := range mutations {
+				if err := input.MutateInstance(ctx, mutation.Index, mutation.Mutate); err != nil {
+					return err
+				}
+			}
+			if record != nil {
+				return input.MutateRetryBlock(ctx, rev, record)
+			}
+			return nil
+		}
+	}
+	input.ObservedState.RetryBlocks = []workload.RetryBlock{{
+		TargetRevision: target.Name, State: workload.RetryBlockBackoff, AttemptsStarted: 1, NextRetryAt: &due,
+	}}
+	plan := legacyMultiPodComponentPlan(workload.UpdateStrategySurgeThenDrain)
+	createGateGangPod(t, c, owner, 0, "leader", 0)
+	pinPodRevision(t, c, owner, query.PodName(owner.Name, workload.ComponentEngine, 0, "leader", 0), target)
+	if _, err := Create(t.Context(), legacyTestDeps(c), *input, plan, target); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(createGatePods(t, c, owner.Namespace)); got != 2 {
+		t.Fatalf("got %d pods, want the leader and the missing worker", got)
+	}
+	if moved := len(persistCalls(*calls)) > 0; moved != (start == 0) {
+		t.Errorf("gang opened at %v, retry due at %v, worker created at %v, marked in progress = %t", opened, due, now, moved)
+	}
+	if len(*calls) > 0 {
+		input.ObservedState.RetryBlocks[0] = (*calls)[len(*calls)-1].block
+	}
+	denied, _, _ := retryRecordRefusesCreate(*input, workload.InstancePlan{Index: 1}, nil, target.Name)
+	if denied != (start == 0) {
+		t.Fatalf("the next instance's fresh start was denied = %t, want %t", denied, start == 0)
+	}
+}
+
+func TestCreate_AReplacedAttemptCannotClaimTheEarlierVersionsRetry(t *testing.T) {
+	for _, batched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("batched=%t", batched), func(t *testing.T) {
+			checkRetryAfterCreateChangesVersion(t, batched)
+		})
+	}
+}
+
+func checkRetryAfterCreateChangesVersion(t *testing.T, batched bool) {
+	t.Helper()
+	due := metav1.NewTime(time.Unix(120, 0).UTC())
+	start := metav1.NewTime(due.Add(-10 * time.Second))
+	row := v1beta1.OMENativeInstanceStatus{
+		Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceCreating,
+		Operation: &v1beta1.InstanceOperation{ID: "first", Type: v1beta1.InstanceOperationCreate,
+			Step: status.CreateStepCreatePods, StartedAt: start},
+	}
+	input, _, target, _, c, owner := createGateFixture(t, due.Time, row)
+	input.ObservedState.InstanceStatuses[0].Operation.TargetRevision = target.Name
+	input.ObservedState.RetryBlocks = []workload.RetryBlock{{
+		TargetRevision: target.Name, State: workload.RetryBlockBackoff, AttemptsStarted: 1, NextRetryAt: &due,
+	}}
+	// The persisted Create belongs to the new version while the pass still sees the first attempt.
+	plan := legacyMultiPodComponentPlan(workload.UpdateStrategySurgeThenDrain)
+	next := legacyEnsureTargetCR(t, c, owner, legacyTargetSpecImage("example:v2"))
+	replace, ok := retireSupersededCreateMutation(*input, 0, nil, next, plan.InstanceReadyTimeout)
+	live := cloneTerminalStatus(input.ObservedState.InstanceStatuses[0])
+	if !ok || !replace.mutation.Mutate(&live) {
+		t.Fatal("the new version did not open its Create operation")
+	}
+	input.Clock = clocktesting.NewFakeClock(due.Add(5 * time.Second))
+	store := &terminalMutationStore{
+		ownerUID: owner.UID, statuses: map[int32]workload.InstanceStatus{0: live},
+		retryBlock: map[string]workload.RetryBlock{target.Name: input.ObservedState.RetryBlocks[0]},
+	}
+	if batched {
+		input.ApplyInstanceMutationsWithRetryBlock = store.apply
+	} else {
+		input.ApplyInstanceMutations = func(ctx context.Context, mutations []workload.InstanceMutation) error {
+			return store.apply(ctx, mutations, "", nil)
+		}
+		input.MutateRetryBlock = func(ctx context.Context, rev string, mutate func(*workload.RetryBlock) workload.RetryBlockDisposition) error {
+			return store.apply(ctx, nil, rev, mutate)
+		}
+	}
+	createGateGangPod(t, c, owner, 0, "leader", 0)
+	pinPodRevision(t, c, owner, query.PodName(owner.Name, workload.ComponentEngine, 0, "leader", 0), target)
+	if _, err := Create(t.Context(), legacyTestDeps(c), *input, plan, target); err != nil {
+		t.Fatal(err)
+	}
+	if store.applyCall == 0 {
+		t.Fatal("the pass did not try to finish the gang")
+	}
+	got := store.retryBlock[target.Name]
+	input.ObservedState.RetryBlocks[0] = got
+	denied, _, _ := retryRecordRefusesCreate(*input, workload.InstancePlan{Index: 1}, nil, target.Name)
+	if got.State != workload.RetryBlockBackoff || denied {
+		t.Errorf("version 2 claimed the retry for version 1: state=%s, next instance denied=%t", got.State, denied)
+	}
+	if count := len(createGatePods(t, c, owner.Namespace)); count != 1 {
+		t.Fatalf("the pass built a worker for the replaced gang: got %d pods, want only the existing leader", count)
+	}
+}
+
 // pinPodRevision restamps a seeded pod with the target ControllerRevision's
 // hash, so the pass reads it as a member of the attempt pinned to that
 // revision rather than as wreckage a retired attempt left behind.
@@ -1503,12 +1631,29 @@ func TestMaybeWarnGangSplitRisk_RecommendationIsProviderNeutral(t *testing.T) {
 
 // placer is a Provisioner that readies every slot not in withheld,
 // confining each to selector, and records every slot it is asked to
-// place.
+// place. With queued set, it confines every slot through Confine instead,
+// to selector and annotations, and records those slots in confined.
 type placer struct {
-	withheld map[string]bool
-	selector map[string]string
-	err      error
-	placed   []string
+	withheld    map[string]bool
+	selector    map[string]string
+	annotations map[string]string
+	queued      bool
+	err         error
+	placed      []string
+	confined    []string
+}
+
+func (p *placer) Queued(context.Context, workload.ReconcileInput, workload.ComponentPlan, workload.InstancePlan) (bool, error) {
+	return p.queued, nil
+}
+
+func (p *placer) Confine(_ context.Context, _ workload.ReconcileInput, _ workload.ComponentPlan, _ workload.InstancePlan, runner workload.RunnerPlan, ordinal int32) (map[string]string, map[string]string, bool, error) {
+	slot := placerSlot(runner.Name, ordinal)
+	p.confined = append(p.confined, slot)
+	if p.withheld[slot] {
+		return nil, nil, false, nil
+	}
+	return p.selector, p.annotations, true, nil
 }
 
 func placerSlot(runner string, ordinal int32) string {
@@ -1572,6 +1717,76 @@ func TestCreate_ProvisionerWithholdsThePodUntilItsCapacityIsReady(t *testing.T) 
 	}
 	if got := pods[0].Spec.NodeSelector[provisionedSelectorKey]; got != "unit-a" {
 		t.Errorf("nodeSelector[%s] = %q, want the provisioned capacity", provisionedSelectorKey, got)
+	}
+}
+
+// TestCreate_QueuedInstanceIsConfinedWithoutWaiting: an Instance whose pods
+// wait on a queue is created at once, confined by the provisioner's Confine
+// and carrying its annotations; Place is never asked, so nothing waits for
+// capacity before the queue admits the pods.
+func TestCreate_QueuedInstanceIsConfinedWithoutWaiting(t *testing.T) {
+	input, plan, tcr, _, c, isvc := createGateFixture(t, time.Now())
+	p := &placer{
+		queued:      true,
+		selector:    map[string]string{provisionedSelectorKey: "unit-a"},
+		annotations: map[string]string{"example.com/created-before-capacity": "true"},
+	}
+	deps := legacyTestDeps(c)
+	deps.Provisioner = p
+
+	if _, err := Create(context.Background(), deps, *input, plan, tcr); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	pods := createGatePods(t, c, isvc.Namespace)
+	if len(pods) != 1 {
+		t.Fatalf("a queued Instance's pod must be created at once: got %d", len(pods))
+	}
+	if got := pods[0].Spec.NodeSelector[provisionedSelectorKey]; got != "unit-a" {
+		t.Errorf("nodeSelector[%s] = %q, want the confined capacity", provisionedSelectorKey, got)
+	}
+	if got := pods[0].Annotations["example.com/created-before-capacity"]; got != "true" {
+		t.Errorf("annotation = %q, want the provisioner's annotation", got)
+	}
+	if len(p.placed) != 0 {
+		t.Errorf("Place asked about %v, want never for a queued Instance", p.placed)
+	}
+	if want := []string{placerSlot(workload.RunnerDefault, 0)}; !reflect.DeepEqual(p.confined, want) {
+		t.Errorf("confined = %v, want %v", p.confined, want)
+	}
+}
+
+// TestCreate_UnqueuedInstanceWaitsForPlace: an Instance no queue governs
+// waits for Place, and Confine is never asked.
+func TestCreate_UnqueuedInstanceWaitsForPlace(t *testing.T) {
+	input, plan, tcr, _, c, isvc := createGateFixture(t, time.Now())
+	p := &placer{withheld: map[string]bool{placerSlot(workload.RunnerDefault, 0): true}}
+	deps := legacyTestDeps(c)
+	deps.Provisioner = p
+
+	if _, err := Create(context.Background(), deps, *input, plan, tcr); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if pods := createGatePods(t, c, isvc.Namespace); len(pods) != 0 {
+		t.Fatalf("a withheld pod must not be created: got %d", len(pods))
+	}
+	if len(p.confined) != 0 {
+		t.Errorf("Confine asked about %v, want never for an Instance no queue governs", p.confined)
+	}
+}
+
+// TestConfineRefusesAConflictingAnnotation: an annotation the template sets
+// to another value is not overwritten.
+func TestConfineRefusesAConflictingAnnotation(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"example.com/a": "template"}}}
+	if err := confine(pod, nil, map[string]string{"example.com/a": "provisioner"}); err == nil {
+		t.Fatal("confine overwrote an annotation the template sets")
+	}
+	pod = &corev1.Pod{}
+	if err := confine(pod, map[string]string{provisionedSelectorKey: "unit-a"}, map[string]string{"example.com/a": "true"}); err != nil {
+		t.Fatalf("confine: %v", err)
+	}
+	if pod.Annotations["example.com/a"] != "true" || pod.Spec.NodeSelector[provisionedSelectorKey] != "unit-a" {
+		t.Fatalf("confine = %+v, want the selector and the annotation merged", pod)
 	}
 }
 
@@ -1649,7 +1864,7 @@ func TestProvisionPods_AnInstanceStartsTogether(t *testing.T) {
 
 	t.Run("one withheld member withholds all", func(t *testing.T) {
 		p := &placer{withheld: map[string]bool{placerSlot(workload.RunnerLeader, 0): true}}
-		_, ready, err := provisionPods(context.Background(), workload.Deps{Provisioner: p}, workload.ReconcileInput{}, plan, inst, targets)
+		_, _, ready, err := provisionPods(context.Background(), workload.Deps{Provisioner: p}, workload.ReconcileInput{}, plan, inst, targets)
 		if err != nil || ready {
 			t.Fatalf("provisionPods = ready %v, err %v; want withheld", ready, err)
 		}
@@ -1660,7 +1875,7 @@ func TestProvisionPods_AnInstanceStartsTogether(t *testing.T) {
 
 	t.Run("ready members carry their selectors in target order", func(t *testing.T) {
 		p := &placer{selector: map[string]string{provisionedSelectorKey: "unit-a"}}
-		selectors, ready, err := provisionPods(context.Background(), workload.Deps{Provisioner: p}, workload.ReconcileInput{}, plan, inst, targets)
+		selectors, _, ready, err := provisionPods(context.Background(), workload.Deps{Provisioner: p}, workload.ReconcileInput{}, plan, inst, targets)
 		if err != nil || !ready {
 			t.Fatalf("provisionPods = ready %v, err %v; want ready", ready, err)
 		}
@@ -1670,7 +1885,7 @@ func TestProvisionPods_AnInstanceStartsTogether(t *testing.T) {
 	})
 
 	t.Run("no provisioner places every member unconfined", func(t *testing.T) {
-		selectors, ready, err := provisionPods(context.Background(), workload.Deps{}, workload.ReconcileInput{}, plan, inst, targets)
+		selectors, _, ready, err := provisionPods(context.Background(), workload.Deps{}, workload.ReconcileInput{}, plan, inst, targets)
 		if err != nil || !ready || len(selectors) != len(targets) {
 			t.Fatalf("provisionPods = %v, ready %v, err %v; want every target ready and unconfined", selectors, ready, err)
 		}
@@ -1689,7 +1904,7 @@ func TestConfine(t *testing.T) {
 	selector := map[string]string{provisionedSelectorKey: "unit-a"}
 
 	pod := &corev1.Pod{}
-	if err := confine(pod, selector); err != nil {
+	if err := confine(pod, selector, nil); err != nil {
 		t.Fatalf("confine: %v", err)
 	}
 	if pod.Spec.NodeSelector[provisionedSelectorKey] != "unit-a" {
@@ -1701,7 +1916,7 @@ func TestConfine(t *testing.T) {
 	}
 
 	agreeing := &corev1.Pod{Spec: corev1.PodSpec{NodeSelector: map[string]string{provisionedSelectorKey: "unit-a", "zone": "z1"}}}
-	if err := confine(agreeing, selector); err != nil {
+	if err := confine(agreeing, selector, nil); err != nil {
 		t.Errorf("an agreeing template: %v", err)
 	}
 	if agreeing.Spec.NodeSelector["zone"] != "z1" {
@@ -1709,11 +1924,11 @@ func TestConfine(t *testing.T) {
 	}
 
 	conflicting := &corev1.Pod{Spec: corev1.PodSpec{NodeSelector: map[string]string{provisionedSelectorKey: "unit-b"}}}
-	if err := confine(conflicting, selector); err == nil {
+	if err := confine(conflicting, selector, nil); err == nil {
 		t.Error("a template selecting other capacity must be refused")
 	}
 
-	if err := confine(&corev1.Pod{}, nil); err != nil {
+	if err := confine(&corev1.Pod{}, nil, nil); err != nil {
 		t.Errorf("no selector is a no-op: %v", err)
 	}
 }
@@ -2505,7 +2720,7 @@ func TestCreate_StableSideAttemptFinishesWhileTheStepHoldsAndIsRetiredOnRelease(
 // whichever phase its pods last gave it. While a live pod of the set
 // stands the row is the roll's, in either phase; a set left only in dead
 // pods is gone.
-func TestCreateFreshStart_ParkedAttemptIsAFreshStart(t *testing.T) {
+func TestCreateFreshStart_StoppedAttemptIsAFreshStart(t *testing.T) {
 	parked := func(phase workload.InstancePhase) *workload.InstanceStatus {
 		return &workload.InstanceStatus{Index: 0, Phase: phase, Operation: &workload.InstanceOperation{
 			Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepParked, TargetRevision: "rev-b",
@@ -2704,6 +2919,90 @@ func TestCreate_MigrationPairStandsUnderModeNever(t *testing.T) {
 	}
 }
 
+// A refill can choose a different width after the plan has sized the group.
+func TestCreateMissingPods_SizesTheGangsGroupForTheSetItCreates(t *testing.T) {
+	const plannedKey = "topology.example.com/planned"
+	const groupKey = "topology.example.com/group"
+	writeErr := errors.New("group write failed")
+	cases := []struct {
+		name        string
+		setWorkers  int32
+		index       int32
+		ensureErr   error
+		wantErr     error
+		wantEnsured bool
+		wantPods    int
+	}{
+		{name: "a set narrower than the plan's entry", setWorkers: 1, wantEnsured: true, wantPods: 2},
+		{name: "a set wider than the plan's entry", setWorkers: 5, wantEnsured: true, wantPods: 6},
+		{name: "a single pod needs no group", setWorkers: 0, wantPods: 1},
+		{name: "a failed group write stops creation", setWorkers: 1, ensureErr: writeErr, wantEnsured: true, wantErr: writeErr},
+		{name: "the set the plan sizes", setWorkers: 3, wantPods: 4},
+		{name: "an index the plan has no entry for", setWorkers: 1, index: 7, wantPods: 2},
+		{name: "a name this owner cannot write", setWorkers: 1, ensureErr: fmt.Errorf("%w: terminating", workload.ErrGangNameUnusable), wantEnsured: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			legacyResetExpectations(t)
+			isvc := legacyMinimalISVC("example-model", "namespace-a", 1)
+			c := legacyNewFakeClient(t, isvc)
+			input := legacyTestInput(isvc, c, workload.ComponentEngine)
+			plan := gangOfFourPlan(workload.UpdateStrategyRecreatePod)
+			plan.InstanceTopologyKeys = map[int32]string{tc.index: plannedKey}
+			set := plan.Instances[0]
+			set.Index = tc.index
+			set.Runners = append([]workload.RunnerPlan(nil), set.Runners...)
+			set.Runners[1].Size = tc.setWorkers
+			var ensured []int32
+			deps := legacyTestDeps(c)
+			deps.EnsureGangPodGroup = func(_ context.Context, _ workload.ReconcileInput, _ workload.ComponentPlan, inst workload.InstancePlan) (string, error) {
+				ensured = append(ensured, inst.TotalPods())
+				if n := len(createGatePods(t, c, isvc.Namespace)); n != 0 {
+					t.Errorf("the group was ensured after %d member(s) were created", n)
+				}
+				return groupKey, tc.ensureErr
+			}
+			rev := query.RevisionFromName("example-model-engine-v1")
+			created, err := createMissingPods(context.Background(), deps, input, plan, set, set.Index,
+				expectedPodNamesForInstance(input, plan, set), nil, desiredTemplate(input, plan, rev))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("createMissingPods error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantEnsured && (len(ensured) != 1 || ensured[0] != set.TotalPods()) {
+				t.Errorf("the group was ensured for sets of %v pods, want once for %d", ensured, set.TotalPods())
+			}
+			if !tc.wantEnsured && len(ensured) != 0 {
+				t.Errorf("the group was ensured for sets of %v pods, want no ensure", ensured)
+			}
+			pods := createGatePods(t, c, isvc.Namespace)
+			if created != tc.wantPods || len(pods) != tc.wantPods {
+				t.Errorf("created=%d, %d pod(s) stored, want %d", created, len(pods), tc.wantPods)
+			}
+			if got := plan.TopologyKeyForInstance(tc.index); got != plannedKey {
+				t.Errorf("creating the set changed the shared plan's topology key to %q", got)
+			}
+			wantKey := plannedKey
+			if tc.wantEnsured {
+				wantKey = groupKey
+			}
+			checkWorkerTopologyKey(t, pods, wantKey)
+		})
+	}
+}
+
+func checkWorkerTopologyKey(t *testing.T, pods []corev1.Pod, want string) {
+	t.Helper()
+	for i := range pods {
+		if pods[i].Labels[query.LabelRunner] != workload.RunnerWorker {
+			continue
+		}
+		terms := requiredPodAffinity(&pods[i])
+		if len(terms) != 1 || terms[0].TopologyKey != want {
+			t.Errorf("worker %s has affinity %v, want topology key %q", pods[i].Name, terms, want)
+		}
+	}
+}
+
 func TestCreateMissingPods_RequiresANamedRevision(t *testing.T) {
 	for _, rev := range []query.RevisionID{{}, query.RevisionFromHash("v1"), query.RevisionFromName("example-engine-")} {
 		t.Run(rev.String(), func(t *testing.T) {
@@ -2886,8 +3185,11 @@ func TestSurgeFreeIndex_AFailedRowJoinsTheFreshScopeOnTheTargetOrUnderTheHold(t 
 		row  workload.InstanceStatus
 		held bool
 		want bool
+		pods []*corev1.Pod
 	}{
 		{name: "on the target it is the fresh scope's", row: failed(target.Name, "", nil), want: true},
+		{name: "a failed first attempt with a live pod stays with the roll", row: failed("", "", nil), pods: []*corev1.Pod{{Status: corev1.PodStatus{Phase: corev1.PodRunning}}}},
+		{name: "a failed first attempt with an active update stays with the roll", row: failed("", "", &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: workload.UpdateStepDrain})},
 		{name: "off the target and free it is the roll's", row: failed("svc-engine-prior", "", nil), want: false},
 		{name: "off the target and held it is proved again on its revision", row: failed("svc-engine-prior", "", nil), held: true, want: true},
 		{name: "held but keeping a target toward the roll it is the roll's", row: failed("svc-engine-prior", target.Name, nil), held: true, want: false},
@@ -2896,19 +3198,14 @@ func TestSurgeFreeIndex_AFailedRowJoinsTheFreshScopeOnTheTargetOrUnderTheHold(t 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			input := workload.ReconcileInput{ObservedState: workload.WorkloadObservedState{InstanceStatuses: []workload.InstanceStatus{tc.row}}}
-			if got := surgeFreeIndex(input, 0, target, tc.held); got != tc.want {
+			if got := surgeFreeIndex(input, 0, tc.pods, target, tc.held); got != tc.want {
 				t.Fatalf("surgeFreeIndex = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-// TestStoppedAttemptGoneOnTheTarget_JoinsTheFreshScope: a row that runs the
-// roll target and keeps an Update stopped toward another revision is a
-// fresh start once no live pod of its set is left, so the fresh scope
-// rebuilds it. A live pod keeps it the roll's, a row off the target is the
-// roll's to re-open, and an Update still in flight is its owner's.
-func TestStoppedAttemptGoneOnTheTarget_JoinsTheFreshScope(t *testing.T) {
+func TestStoppedUpdateRebuildsOnTheVersionTheInstanceKeeps(t *testing.T) {
 	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "svc-engine-target"}}
 	update := func(step string) *workload.InstanceOperation {
 		return &workload.InstanceOperation{Type: workload.InstanceOperationUpdate, Step: step, TargetRevision: "svc-engine-left",
@@ -2924,20 +3221,26 @@ func TestStoppedAttemptGoneOnTheTarget_JoinsTheFreshScope(t *testing.T) {
 		row    workload.InstanceStatus
 		pods   []*corev1.Pod
 		target *appsv1.ControllerRevision
+		held   bool
 		want   bool
 	}{
 		{name: "on the target with its set gone it is rebuilt", row: row(target.Name, update(workload.UpdateStepParked)), target: target, want: true},
 		{name: "on the target with only exited pods left it is rebuilt", row: row(target.Name, update(workload.UpdateStepParked)), pods: []*corev1.Pod{exited}, target: target, want: true},
 		{name: "a live pod of the set keeps it the roll's", row: row(target.Name, update(workload.UpdateStepParked)), pods: []*corev1.Pod{live}, target: target, want: false},
 		{name: "off the target it is the roll's to re-open", row: row("svc-engine-prior", update(workload.UpdateStepParked)), target: target, want: false},
+		{name: "partition keeps the instance on its old version", row: row("svc-engine-prior", update(workload.UpdateStepParked)), target: target, held: true, want: true},
+		{name: "held instance has no old version to rebuild", row: workload.InstanceStatus{
+			Phase: workload.InstancePhaseUpdating, Operation: update(workload.UpdateStepParked),
+		}, target: target, held: true},
+		{name: "held instance still has a live pod", row: row("svc-engine-prior", update(workload.UpdateStepParked)), target: target, held: true, pods: []*corev1.Pod{live}},
 		{name: "an Update in flight is its owner's", row: row(target.Name, update(workload.UpdateStepDrain)), target: target, want: false},
 		{name: "with no target nothing is admitted", row: row(target.Name, update(workload.UpdateStepParked)), want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			input := workload.ReconcileInput{ObservedState: workload.WorkloadObservedState{InstanceStatuses: []workload.InstanceStatus{tc.row}}}
-			if got := stoppedAttemptGoneOnTheTarget(input, 0, tc.pods, tc.target); got != tc.want {
-				t.Fatalf("stoppedAttemptGoneOnTheTarget = %v, want %v", got, tc.want)
+			if got := stoppedUpdateNeedsPods(input, 0, tc.pods, tc.target, tc.held); got != tc.want {
+				t.Fatalf("stoppedUpdateNeedsPods = %v, want %v", got, tc.want)
 			}
 		})
 	}

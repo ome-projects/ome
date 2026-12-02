@@ -8,8 +8,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-
-	"sigs.k8s.io/ome/pkg/constants"
 )
 
 // The existing reconciliation loop also repairs missed request reports after
@@ -33,12 +31,20 @@ func (s *Gopher) recoverArtifactReports(ctx context.Context) error {
 	}
 	for _, task := range models {
 		task.TaskType = Download
+		if isDirectOCIRestoreEligible(task) {
+			filter, err := ociRestoreShapeFilter(task, node)
+			if err != nil {
+				s.logger.Debugw("Skipping artifact report recovery after shape filtering failed", "model", getModelInfoForLogging(task), "error", err)
+				continue
+			}
+			task.TensorRTLLMShapeFilter = filter
+		}
 		// Satisfied reports need only this pass's live snapshots, with no
 		// admission or per-model API lookup.
 		if !s.artifactReportNeedsRecovery(task, cm, node) {
 			continue
 		}
-		if err := s.validateArtifactDownload(ctx, task); err != nil {
+		if err := s.validateArtifactDownloadOnNode(ctx, task, true, node); err != nil {
 			if ctx.Err() == nil {
 				s.logger.Debugw("Skipping artifact report recovery after validation failed", "model", getModelInfoForLogging(task), "error", err)
 			}
@@ -51,15 +57,15 @@ func (s *Gopher) recoverArtifactReports(ctx context.Context) error {
 }
 
 func (s *Gopher) artifactReportRecoveryNeeded(ctx context.Context, task *GopherTask) (bool, error) {
-	if err := s.validateArtifactDownload(ctx, task); err != nil {
+	node, err := s.kubeClient.CoreV1().Nodes().Get(ctx, s.configMapReconciler.nodeName, metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	if err := s.validateArtifactDownloadOnNode(ctx, task, true, node); err != nil {
 		return false, err
 	}
 	cm, err := s.configMapReconciler.getConfigMap(ctx)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return false, err
-	}
-	node, err := s.kubeClient.CoreV1().Nodes().Get(ctx, s.configMapReconciler.nodeName, metav1.GetOptions{})
-	if err != nil {
 		return false, err
 	}
 	return s.artifactReportNeedsRecovery(task, cm, node), nil
@@ -73,24 +79,31 @@ func (s *Gopher) artifactReportNeedsRecovery(task *GopherTask, cm *corev1.Config
 		return false
 	}
 	spec := taskModelSpec(task)
-	// Periodic tasks come from live objects, without Scout's task-local GPU
-	// shape filter. Apply the same Shared eligibility exclusion from the spec.
-	modelType, hasModelType := spec.AdditionalMetadata["type"]
-	if spec.ModelFormat.Name == constants.TensorRTLLM && (!hasModelType || modelType == string(constants.ServingBaseModel)) {
-		return false
-	}
 	if !(&Scout{nodeInfo: node, logger: s.logger}).shouldDownloadModel(spec.Storage) {
 		return false
 	}
 	_, eligible, err := newHfArtifactTaskInputForOCI(task, spec.Storage, s.modelRootDir)
-	if err != nil || !eligible && !isDirectHfReuseEligible(task, spec.Storage) {
+	direct := isDirectHfRestoreEligible(task, spec.Storage) || isDirectOCIRestoreEligible(task)
+	if err != nil || !eligible && !direct {
 		return false
 	}
-	// Current reuse policy is not ownership of an existing Direct directory.
-	// Leave such paths untouched even after loss of their ConfigMap entry.
+	// Direct sources use the configured directory, including after loss of their
+	// report. Existing directories are never adopted as Shared parents.
 	path := getDestPath(&spec, s.modelRootDir)
 	info, err := os.Lstat(path)
-	if err != nil && !os.IsNotExist(err) || err == nil && (info.Mode()&os.ModeSymlink == 0 || !isSharedHfArtifactSymlink(path)) {
+	if err != nil && !os.IsNotExist(err) {
+		return false
+	}
+	sharedSymlink := err == nil && info.Mode()&os.ModeSymlink != 0
+	if sharedSymlink {
+		if !isSharedHfArtifactSymlink(path) {
+			return false
+		}
+	} else if direct {
+		if _, err := s.directEvictionPath(path); err != nil {
+			return false
+		}
+	} else if err == nil {
 		return false
 	}
 	if cm == nil {
@@ -107,6 +120,6 @@ func (s *Gopher) artifactReportNeedsRecovery(task *GopherTask, cm *corev1.Config
 	label, labelErr := getModelLabelKey(&NodeLabelOp{BaseModel: task.BaseModel, ClusterBaseModel: task.ClusterBaseModel})
 	return err != nil || labelErr != nil || entry.Status != ModelStatusReady ||
 		entry.ModelUID != types.UID(getModelUID(task)) ||
-		entry.ArtifactRehydrationID != request || entry.HfArtifactKey == "" || entry.HfArtifactPendingDeletion != nil ||
+		entry.ArtifactRehydrationID != request || (!direct || sharedSymlink) && entry.HfArtifactKey == "" || entry.HfArtifactPendingDeletion != nil || entry.DirectArtifactPendingDeletion != nil ||
 		node.Labels[label] != string(Ready)
 }

@@ -319,25 +319,24 @@ func TestUpdateContinuation_PhaseUpdatingOrFailedWithAnUpdateClaim(t *testing.T)
 	}
 }
 
-// Only a fresh start of a Failed row serving nothing, on a strategy that
-// recreates in place, skips the coordination gate.
-func TestRecreateOfUnservingRow_OnlyANonSurgeFreshStartServingNothing(t *testing.T) {
+func TestFreshStartOnUnservingRow_OnlyAFreshStartServingNothing(t *testing.T) {
 	unserving := &InstanceStatus{Phase: InstancePhaseFailed, ServingPodCount: 0}
-	if !RecreateOfUnservingRow(unserving, UpdateStrategyRecreatePod) {
-		t.Error("an unserving Failed row recreated in place skips the gate")
-	}
-	if RecreateOfUnservingRow(unserving, UpdateStrategySurgeThenDrain) {
-		t.Error("a surge strategy keeps the consult: its gate counts surge pods")
+	if !FreshStartOnUnservingRow(unserving) {
+		t.Error("an unserving Failed row skips the gate under every strategy")
 	}
 	serving := &InstanceStatus{Phase: InstancePhaseFailed, ServingPodCount: 1}
-	if RecreateOfUnservingRow(serving, UpdateStrategyRecreatePod) {
+	if FreshStartOnUnservingRow(serving) {
 		t.Error("a row still serving takes capacity offline and is gated")
 	}
+	ready := &InstanceStatus{Phase: InstancePhaseReady, ServingPodCount: 0}
+	if FreshStartOnUnservingRow(ready) {
+		t.Error("a Ready row is read from its pods, not from the counter, which trails them by a pass")
+	}
 	continuation := &InstanceStatus{Phase: InstancePhaseFailed, Operation: &InstanceOperation{Type: InstanceOperationUpdate}}
-	if RecreateOfUnservingRow(continuation, UpdateStrategyRecreatePod) {
+	if FreshStartOnUnservingRow(continuation) {
 		t.Error("a continuation is not a fresh start")
 	}
-	if RecreateOfUnservingRow(nil, UpdateStrategyRecreatePod) {
+	if FreshStartOnUnservingRow(nil) {
 		t.Error("no row, no start")
 	}
 }

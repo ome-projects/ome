@@ -423,6 +423,7 @@ func policyModelRunner(t *testing.T) huntModelRunner {
 // every lead past the allowance or serving ratio outside the tolerance
 // with a known cause.
 func TestRatioGate_ReferenceShapesUnderAScalingPolicyEditedMidRoll(t *testing.T) {
+	t.Parallel()
 	runner := policyModelRunner(t)
 	runner.explore(t, policyModelConfigs(runner.full()))
 }

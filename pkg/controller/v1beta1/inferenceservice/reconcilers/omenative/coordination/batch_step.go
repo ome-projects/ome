@@ -2,6 +2,7 @@ package coordination
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -33,7 +34,8 @@ import (
 // (EvaluateUpdateGate), since that peer moves only once this member has: a
 // peer whose open attempts are all hand-overs that gate holds, or one with
 // no attempt open whose every start that gate holds and this member's
-// start releases. A peer short of serving pods of its own is waited on.
+// start releases. A failed peer that lost its serving pod can retry without
+// this start. A peer that kept its serving pod may still need a new partner.
 //
 // Two operator settings layer on this (GroupDefaults.PrefillDecode). Under
 // keepRatio a pairing member that patches single pods in place steps on
@@ -51,19 +53,8 @@ import (
 // settles nothing, so the other side's start of the same batch reads Held
 // too instead of opening beside a held side.
 //
-// An attempt that ended without serving is settled for its peers only
-// while a retry record for the target stands on the member: the schedule
-// counted the failure and owns the next start, after a backoff, one
-// attempt at a time, or never while Held. With no record, as when the
-// placement grace ended a pod the scheduler could not place, the member's
-// next pass starts the attempt again at once; the Instance reads as still
-// to start, neither started nor settled, so a peer keeps waiting on its
-// batch and the member's own next start, that attempt, asks as the batch
-// it belongs to. An attempt the escalation stopped with its pods kept is
-// one such ended attempt: it is settled while its record stands and still
-// to start once a release or a prune removes it. A hold
-// that waits on such a member names the Instance and why it waits, as it
-// names an open attempt the scheduler or admission holds.
+// When both sides start together, either may retry its failed instance.
+// A fresh start on the other side waits for recovery.
 //
 // A member's batches cover the Instances the roll may move: its count less
 // the Instances its partition holds on their revision, read with the same
@@ -95,19 +86,29 @@ import (
 // its planned batch marks when the ratio rule planned them, and its
 // movable Instances by what the roll has done to them.
 type batchMember struct {
-	component v1beta1.ComponentType
-	desired   int32
-	held      int32 // Instances the partition keeps on their revision; the roll never moves them
-	step      int32
-	marks     []int32 // the count started after each planned batch; nil means batches of step
-	target    string  // the revision the member moves its Instances to
-	promoted  int32   // Instances running the target revision
-	offTarget int32   // Instances not running it: still to move, moving, ended, held, or awaiting retirement
-	open      int32   // Instances with an update attempt toward the target in flight
-	ended     int32   // Instances whose attempt toward the target ended without serving, with a retry record standing
+	component     v1beta1.ComponentType
+	desired       int32
+	held          int32 // Instances the partition keeps on their revision; the roll never moves them
+	step          int32
+	marks         []int32 // the count started after each planned batch; nil means batches of step
+	target        string  // the revision the member moves its Instances to
+	promoted      int32   // Instances running the target revision
+	offTarget     int32   // Instances not running it: still to move, moving, ended, held, or awaiting retirement
+	open          int32   // Instances with an update attempt toward the target in flight
+	openElsewhere int32   // Instances whose row names the target while their accepted update finishes on another version
+	ended         int32   // Instances whose attempt toward the target ended without serving, with a retry record standing
+	retry         bool    // the candidate already started this update and its attempt failed
+	otherVersion  bool    // A movable instance runs or is moving to another version.
+	failedStart   bool    // a failed start on this member still needs to reach its target
+	waitForRetry  bool    // a failed update can recover independently or needs an operator release
+	comingUp      int32   // Instances that can still reach the target while new attempts are held
+	// Instances on a target the active run does not move cannot open a batch during a pause.
+	outsideRun bool
+	// priorStarts counts starts a previous rollout made toward this target.
+	priorStarts int32
 	// heldReason is the member's retry record for the target while it is
 	// Held, in the record's own words: no fresh start opens on the member
-	// until a new revision or an operator release. Empty otherwise.
+	// while the record stands. Empty otherwise.
 	heldReason string
 	// waits names the member's Instances whose attempt waits on the
 	// cluster rather than on the roll, in index order: an open attempt
@@ -132,12 +133,9 @@ func (m batchMember) movable() int32 {
 // since each is written on its row, where the gate reads, before the next
 // start is consulted. An ended attempt the member starts again at once
 // is not among them: its next start is that attempt.
-func (m batchMember) started() int32 { return m.promoted + m.open + m.ended }
+func (m batchMember) started() int32 { return m.promoted + m.open + m.openElsewhere + m.ended }
 
-// settled is what a peer may stop waiting on: Instances serving on the
-// target, plus attempts that ended with a retry record standing, which
-// the schedule starts again later as a fresh start that counts as open
-// again.
+// settled includes attempts that reached the target or ended under its retry schedule.
 func (m batchMember) settled() int32 { return m.promoted + m.ended }
 
 // settledForTheOtherSide is what the other pairing side may stop waiting
@@ -171,10 +169,15 @@ func (m batchMember) mark(b int32) int32 {
 	return movable
 }
 
-// nextBatch is the batch the member's next start belongs to, counted from
-// one: the first batch whose mark its starts have not reached. A member
-// with every batch started is past its last.
+// A member with neither planned marks nor a positive step cannot open a batch.
+func (m batchMember) hasBatches() bool { return m.marks != nil || m.step > 0 }
+
+// nextBatch returns the first batch with room for another start, counting from one.
+// A member without batches stays at one so its zero marks need no search.
 func (m batchMember) nextBatch() int32 {
+	if !m.hasBatches() {
+		return 1
+	}
 	started, movable := m.started(), m.movable()
 	for b := int32(1); ; b++ {
 		mark := m.mark(b)
@@ -183,6 +186,28 @@ func (m batchMember) nextBatch() int32 {
 		}
 		if mark >= movable {
 			return b + 1
+		}
+	}
+}
+
+// pauseCounts leaves out Instances that reached the target before this rollout began.
+func (m batchMember) pauseCounts() batchMember {
+	m.promoted = max(0, m.started()-m.priorStarts)
+	m.open, m.openElsewhere, m.ended = 0, 0, 0
+	return m
+}
+
+// startedBatch returns the batch containing the member's latest start.
+// Zero means the member has no start in any batch. A member the run does
+// not move has none.
+func (m batchMember) startedBatch() int32 {
+	started, movable := m.started(), m.movable()
+	if started <= 0 || !m.hasBatches() || m.outsideRun {
+		return 0
+	}
+	for b := int32(1); ; b++ {
+		if mark := m.mark(b); mark >= started || mark >= movable {
+			return b
 		}
 	}
 }
@@ -196,6 +221,7 @@ type batchStep struct {
 	acting    int
 	members   []batchMember
 	firstSide v1beta1.ComponentType
+	replicas  map[v1beta1.ComponentType]*v1beta1.InferenceReplica
 	// released is true when the acting member's Instances still on their
 	// old revision have no partner of that revision left and no ratio
 	// tolerance is configured: the step then holds none of its starts.
@@ -227,6 +253,14 @@ func stepKindOf(ir *v1beta1.InferenceReplica) stepKind {
 	return stepNone
 }
 
+// BatchGroupMembers lists the members whose progress can open a batch for a sibling.
+func (ctx GateContext) BatchGroupMembers() []v1beta1.ComponentType {
+	if ctx.ShortCircuit || ctx.Scope == RecordedGroupPairing || ctx.Group.Policy == v1beta1.CoordinationPolicySequential || !groupPairsEngineAndDecoder(ctx.Group) {
+		return nil
+	}
+	return ctx.Group.Components
+}
+
 // readBatchStep reads the group's replicas and decides whether the batch
 // step governs this start: the group rolls its members together (not
 // Sequential), lists both engine and decoder, both of them step, and the
@@ -238,7 +272,7 @@ func stepKindOf(ir *v1beta1.InferenceReplica) stepKind {
 // declares is read by the pairing gates alone and is not batched. A read
 // error is returned for the caller to fail closed on.
 func (ctx GateContext) readBatchStep() (batchStep, error) {
-	if ctx.ShortCircuit || ctx.Scope == RecordedGroupPairing || ctx.Group.Policy == v1beta1.CoordinationPolicySequential || !groupPairsEngineAndDecoder(ctx.Group) {
+	if ctx.BatchGroupMembers() == nil {
 		return batchStep{}, nil
 	}
 	rules := ctx.Defaults.PrefillDecode
@@ -266,21 +300,25 @@ func (ctx GateContext) readBatchStep() (batchStep, error) {
 		}
 		reads = append(reads, read{comp: comp, ir: ir, kind: kind})
 	}
-	step := batchStep{acting: -1, firstSide: rules.namedFirstSide()}
+	step := batchStep{acting: -1, firstSide: rules.namedFirstSide(), replicas: make(map[v1beta1.ComponentType]*v1beta1.InferenceReplica, len(reads))}
 	var acting *v1beta1.InferenceReplica
 	for _, r := range reads {
 		if r.comp == ctx.Component {
 			acting = r.ir
 		}
 	}
+	groupChangedTarget := ctx.groupChangedTarget()
 	pair := map[v1beta1.ComponentType]int{}
 	for _, r := range reads {
+		step.replicas[r.comp] = r.ir
 		if !pairingKinds[r.kind] {
 			continue
 		}
 		target := rollTarget(r.ir)
+		var candidate *int32
 		if r.comp == ctx.Component {
 			step.acting = len(step.members)
+			candidate = ctx.candidateIndex
 			if ctx.TargetRevision != nil {
 				target = ctx.TargetRevision.Name
 			}
@@ -288,13 +326,19 @@ func (ctx GateContext) readBatchStep() (batchStep, error) {
 		if r.comp == v1beta1.EngineComponent || r.comp == v1beta1.DecoderComponent {
 			pair[r.comp] = len(step.members)
 		}
-		member := readBatchMember(r.ir, r.comp, target, ctx.Group.Pacing, r.kind)
+		member := readBatchMember(r.ir, r.comp, target, ctx.Group.Pacing, r.kind, candidate)
 		if r.comp != ctx.Component && peerStatusPredatesPush(r.ir, acting) {
 			member = member.notYetObserved()
 		}
+		recorded := ctx.recordedTarget(r.comp, query.RevisionHashFromControllerRevisionName(target))
+		member.outsideRun = recorded == nil || recorded.Revision == recorded.StableRevision || groupChangedTarget
+		if recorded != nil && recorded.StartsBeforeRun != nil {
+			member.outsideRun = false
+			member.priorStarts = *recorded.StartsBeforeRun
+		}
 		step.members = append(step.members, member)
 	}
-	if step.acting < 0 || step.members[step.acting].step <= 0 {
+	if step.acting < 0 || !step.members[step.acting].hasBatches() {
 		return batchStep{}, nil
 	}
 	if rules.KeepRatio {
@@ -343,15 +387,41 @@ func (ctx GateContext) ratioToleranceConfigured() bool {
 // the stable revision comp had when the run opened. A run that records a
 // member at the revision it already runs did not move it.
 func (ctx GateContext) runMoved(comp v1beta1.ComponentType, target string) bool {
+	recorded := ctx.recordedTarget(comp, query.RevisionHashFromControllerRevisionName(target))
+	return recorded != nil && recorded.Revision != recorded.StableRevision
+}
+
+func (ctx GateContext) recordedTarget(comp v1beta1.ComponentType, hash string) *v1beta1.RolloutRunTarget {
 	if ctx.ISVC == nil || ctx.ISVC.Status.Rollout == nil || ctx.ISVC.Status.Rollout.ActiveRun == nil {
-		return false
+		return nil
 	}
-	for _, recorded := range ctx.ISVC.Status.Rollout.ActiveRun.TargetRevisions {
-		if recorded.Component == comp {
-			return recorded.Revision != "" && recorded.Revision == query.RevisionHashFromControllerRevisionName(target) && recorded.Revision != recorded.StableRevision
+	targets := ctx.ISVC.Status.Rollout.ActiveRun.TargetRevisions
+	for i := range targets {
+		if t := &targets[i]; t.Component == comp && t.Revision != "" && t.Revision == hash {
+			return t
 		}
 	}
-	return false
+	return nil
+}
+
+// A group that changed targets can finish its batch only if the run kept the earlier
+// start counts. An older stored run can resume when the operator resumes the rollout.
+func (ctx GateContext) groupChangedTarget() bool {
+	return slices.ContainsFunc(ctx.replacedRunTargets(), func(prior v1beta1.RolloutRunTarget) bool {
+		return slices.Contains(ctx.Group.Components, prior.Component) && ctx.recordedTarget(prior.Component, prior.Revision) == nil
+	})
+}
+
+// The previous run supplies the old targets only if this rollout replaced it in the same pass.
+func (ctx GateContext) replacedRunTargets() []v1beta1.RolloutRunTarget {
+	if ctx.ISVC == nil || ctx.ISVC.Status.Rollout == nil {
+		return nil
+	}
+	active, last := ctx.ISVC.Status.Rollout.ActiveRun, ctx.ISVC.Status.Rollout.LastRun
+	if active == nil || last == nil || last.Outcome != v1beta1.RolloutRunSuperseded || !last.ClosedAt.Equal(&active.OpenedAt) {
+		return nil
+	}
+	return last.TargetRevisions
 }
 
 // batchTolerance is the tolerance the ratio rule sizes batches to: the
@@ -364,44 +434,42 @@ func (ctx GateContext) batchTolerance() *int32 {
 	return ctx.Defaults.RatioTolerancePercent
 }
 
-// hold answers the acting member's next start, which belongs to batch b:
-// every member's batch b-1 but waived's must have settled first, and the
-// first short, peers before self, names the hold under the Ratio gate.
-// When a first side is named, a start of the other pairing side also
-// waits until the named side's batch b has settled, by its served
-// Instances alone while that side's retry record is Held
-// (settledForTheOtherSide). A wait on the named side while its record is
-// Held reads under the Held gate instead (batchStep.wait). A released
-// member is held by neither wait. An empty gate is no hold.
-func (s batchStep) hold(waived v1beta1.ComponentType) (gate v1beta1.RolloutHoldGate, reason string) {
+// Each start checks the preceding batch. A failed instance may retry beside
+// its partner while fresh starts wait for that partner to recover.
+func (s batchStep) hold(waived v1beta1.ComponentType) (v1beta1.RolloutHoldGate, string) {
 	if s.released {
 		return "", ""
 	}
 	me := s.members[s.acting]
 	b := me.nextBatch()
-	if b > 1 {
-		order := make([]int, 0, len(s.members))
-		for i := range s.members {
-			if i != s.acting {
-				order = append(order, i)
-			}
+	peer := s.peerStartingTogether()
+	for _, x := range s.members {
+		if x.component == me.component || x.component == waived {
+			continue
 		}
-		order = append(order, s.acting)
-		for _, i := range order {
-			x := s.members[i]
-			if x.component == waived {
-				continue
-			}
-			if mark := x.mark(b - 1); x.settled() < mark {
-				return s.wait(me, b, x, b-1, mark)
-			}
+		// A fresh partner waits for this retry to serve, even after a resize.
+		if x.component == peer && me.retry && x.heldReason == "" {
+			continue
+		}
+		settled := x.settled()
+		if x.component == peer && !me.retry {
+			settled = x.promoted
+		}
+		if mark := x.mark(b - 1); settled < mark {
+			return s.wait(me, b, x, b-1, mark)
 		}
 	}
-	if s.firstSide != "" && me.component == pairingPeer(s.firstSide) {
-		for _, x := range s.members {
-			if x.component != s.firstSide || x.component == waived {
-				continue
-			}
+	if mark := me.mark(b - 1); me.settled() < mark {
+		return s.wait(me, b, me, b-1, mark)
+	}
+	for _, x := range s.members {
+		if x.component == waived {
+			continue
+		}
+		if x.component == peer && !me.retry && x.failedStart {
+			return s.wait(me, b, x, b, x.promoted+1)
+		}
+		if x.component == s.firstSide && me.component == pairingPeer(s.firstSide) {
 			if mark := x.mark(b); x.settledForTheOtherSide() < mark {
 				return s.wait(me, b, x, b, mark)
 			}
@@ -410,25 +478,69 @@ func (s batchStep) hold(waived v1beta1.ComponentType) (gate v1beta1.RolloutHoldG
 	return "", ""
 }
 
+func (s batchStep) waitsForPeerRetry(peer v1beta1.ComponentType) bool {
+	for _, m := range s.members {
+		if m.component == peer {
+			return m.waitForRetry
+		}
+	}
+	return false
+}
+
+// A prefill and decoder can start together when the operator leaves their order open.
+func (s batchStep) peerStartingTogether() v1beta1.ComponentType {
+	acting := s.members[s.acting].component
+	if s.firstSide == "" && (acting == v1beta1.EngineComponent || acting == v1beta1.DecoderComponent) {
+		return pairingPeer(acting)
+	}
+	return ""
+}
+
 // wait names the acting member's wait on batch `on` of member x, whose
 // settled count is short of mark: under the Ratio gate with the serving
 // count, as "engine batch 2 waits for decoder batch 1 to serve (0 of 1
 // serving)", with "to serve first" when the batch is the member's own,
-// the first-side wait. When x is the named first side and its retry
-// record is Held, nothing of x will serve until the operator acts, so the
-// wait reads under the Held gate and names the side and its record.
+// the first-side wait. A held peer cannot start another Instance. A retry
+// that needs such a start names the peer and the way to resume, as does a
+// wait on the named first side while it is held.
 func (s batchStep) wait(me batchMember, b int32, x batchMember, on, mark int32) (v1beta1.RolloutHoldGate, string) {
 	first := ""
-	if on == b {
+	if on == b && s.firstSide != "" {
 		first = " first"
 	}
 	text := fmt.Sprintf("%s batch %d waits for %s batch %d to serve%s (%d of %d serving%s%s%s)",
 		me.component, b, x.component, on, first, x.promoted, mark, failedNote(x), movableNote(x), waitsNote(x))
-	if x.heldReason != "" && x.component == s.firstSide && x.component != me.component {
+	retryNeedsPeerStart := (me.retry || me.ended > 0) && x.settled()+x.open+x.comingUp < mark
+	if !me.retry && x.component == s.peerStartingTogether() && x.failedStart {
+		retryNeedsPeerStart = x.promoted+x.open+x.comingUp < mark
+	}
+	if x.heldReason != "" && x.component != me.component && (x.component == s.firstSide || retryNeedsPeerStart) {
+		if x.component != s.firstSide {
+			return v1beta1.RolloutHoldGateHeld, fmt.Sprintf("%s. The %s is held (%s). Deploy a corrected revision. To retry this revision, fix the cause and set %s=%s on the %s InferenceReplica.",
+				text, x.component, x.heldReason, constants.ReleaseHeldRevisionAnnotationKey, x.target, x.component)
+		}
 		return v1beta1.RolloutHoldGateHeld, fmt.Sprintf("%s, and the %s is held: %s; a corrected revision, or a release of the held revision on the %s, resumes both sides",
 			text, x.component, x.heldReason, x.component)
 	}
 	return v1beta1.RolloutHoldGateRatio, text
+}
+
+// openBatch is the highest batch any member has started into, zero while
+// nothing has started.
+func (s batchStep) openBatch() int32 {
+	var open int32
+	for _, m := range s.members {
+		if b := m.pauseCounts().startedBatch(); b > open {
+			open = b
+		}
+	}
+	return open
+}
+
+// A paused member may start the rest of a batch that any member has begun.
+func (s batchStep) finishesOpenBatch() bool {
+	acting := s.members[s.acting].pauseCounts()
+	return !acting.outsideRun && acting.nextBatch() <= s.openBatch()
 }
 
 // failedNote names a member's ended attempts in a hold reason.
@@ -457,6 +569,25 @@ func movableNote(m batchMember) string {
 	return ""
 }
 
+// StartsBeforeTargetChange counts the updates a replacement rollout inherits on a decoded replica.
+// An operation already returning to the new target belongs to the replacement rollout.
+func StartsBeforeTargetChange(ir *v1beta1.InferenceReplica, unchanged bool) int32 {
+	target := rollTarget(ir)
+	if unchanged {
+		return readBatchMember(ir, ir.Spec.Component, target, v1beta1.CoordinationPacing{}, stepKindOf(ir), nil).started()
+	}
+	var prior int32
+	for i := range ir.Status.InstanceStatuses {
+		row := &ir.Status.InstanceStatuses[i]
+		op := row.Operation
+		returning := op != nil && op.Type == v1beta1.InstanceOperationUpdate && op.TargetRevision == target
+		if classifyBatchRow(row, target) == batchRowPromoted && !returning {
+			prior++
+		}
+	}
+	return prior
+}
+
 // readBatchMember classifies a replica's Instances against its roll target.
 // The step is the member's own budget of its kind capped by the group's, as
 // the budget gates resolve it. An Instance the partition holds is counted
@@ -465,7 +596,7 @@ func movableNote(m batchMember) string {
 // target, when one stands, travels with it. An ended attempt counts as
 // ended only while a retry record for the target stands; otherwise the
 // member starts it again at once and the Instance is still to start.
-func readBatchMember(ir *v1beta1.InferenceReplica, comp v1beta1.ComponentType, target string, pacing v1beta1.CoordinationPacing, kind stepKind) batchMember {
+func readBatchMember(ir *v1beta1.InferenceReplica, comp v1beta1.ComponentType, target string, pacing v1beta1.CoordinationPacing, kind stepKind, candidate *int32) batchMember {
 	m := batchMember{component: comp, target: target}
 	if kind == stepSurge {
 		m.desired, m.step = resolveSurgeStep(ir, pacing)
@@ -477,58 +608,102 @@ func readBatchMember(ir *v1beta1.InferenceReplica, comp v1beta1.ComponentType, t
 		m.promoted = m.desired
 		return m
 	}
-	m.heldReason = heldUpdateReason(ir, target)
+	block, recorded := irprojector.RetryBlockFor(&ir.Status, target)
+	if recorded && block.State == v1beta1.RetryBlockHeld {
+		m.heldReason = irprojector.HeldUpdateReason(block)
+	}
 	rows := ir.Status.InstanceStatuses
 	held := partitionHeldRows(ir, rows, target)
-	classes := make([]batchRowClass, len(rows))
+	width := podsPerInstance(ir)
+	var openSource bool
 	for i := range rows {
-		if held[rows[i].Index] {
+		row := &rows[i]
+		openSource = openSource || (rowAttemptOpen(row) && !gangSurgeSlot(row))
+		if held[row.Index] {
 			m.held++
 			m.offTarget++
 			continue
 		}
-		classes[i] = classifyBatchRow(&rows[i], target)
-		if classes[i] == batchRowPromoted {
+		class := classifyBatchRow(row, target)
+		if class == batchRowPromoted {
 			m.promoted++
 			continue
 		}
-		if classes[i] == batchRowOpen {
-			m.open++
-		}
 		m.offTarget++
+		m.otherVersion = m.otherVersion || rowHasOtherVersion(row, target)
+		m.countUnmovedRow(row, comp, target, class, block, recorded, width, candidate)
 	}
-	recorded := retryRecordStands(ir, target)
-	for i := range rows {
-		if classes[i] == batchRowEnded && recorded {
-			m.ended++
-			continue
-		}
-		if note, ok := rowWaitNote(&rows[i], comp, classes[i]); ok {
-			m.waits = append(m.waits, note)
-		}
-	}
+	// An open surge can still need this start to release its old pod,
+	// including a surge that the replica accepted on another revision.
+	m.waitForRetry = m.waitForRetry && m.open == 0 && !openSource
 	return m
 }
 
-// retryRecordStands reports whether a retry record for the target stands
-// on the member, in any of its states: the schedule counted a failure
-// there and owns the next start of an ended attempt. With no record the
-// member's next pass starts the attempt again at once.
-func retryRecordStands(ir *v1beta1.InferenceReplica, target string) bool {
-	if ir == nil {
-		return false
+// A new row can begin at the requested version. A row that runs or targets a different version still has work to finish.
+func rowHasOtherVersion(row *v1beta1.OMENativeInstanceStatus, target string) bool {
+	if row.RunningRevision != "" && row.RunningRevision != target {
+		return true
 	}
-	_, ok := irprojector.RetryBlockFor(&ir.Status, target)
-	return ok
+	if row.TargetRevision != "" && row.TargetRevision != target {
+		return true
+	}
+	op := row.Operation
+	return op != nil && op.TargetRevision != "" && op.TargetRevision != target
 }
 
-// attemptStoppedWithItsPods reports a row whose attempt the escalation
-// stopped while its pod set still ran and kept on the row at the step it
-// records for that: an attempt that ended without serving, read like a
-// Failed row.
-// Whether it settles its batch is the retry record's to say, as for every
-// ended attempt; the operator's release of a Held record, or a promote on
-// the side that pruned it, leaves the row with none and still to start.
+// countUnmovedRow counts one row that has not reached the target: an open
+// attempt, an ended attempt the retry record still owns, or an untouched
+// row already coming up on the target while new attempts are held.
+func (m *batchMember) countUnmovedRow(row *v1beta1.OMENativeInstanceStatus, comp v1beta1.ComponentType, target string, class batchRowClass, block v1beta1.RetryBlock, recorded bool, width int32, candidate *int32) {
+	op := row.Operation
+	sameTarget := op == nil || op.TargetRevision == "" || op.TargetRevision == target
+	switch class {
+	case batchRowOpen:
+		if !sameTarget {
+			m.openElsewhere++
+			break
+		}
+		m.open++
+		if recorded && block.State == v1beta1.RetryBlockRetryInProgress {
+			m.failedStart = true
+		}
+	case batchRowEnded:
+		if sameTarget {
+			m.failedStart = true
+			m.waitForRetry = m.waitForRetry || row.ServingPodCount == 0 || m.heldReason != ""
+			m.retry = m.retry || (candidate != nil && row.Index == *candidate)
+		}
+		if recorded {
+			m.ended++
+			return
+		}
+	case batchRowUntouched:
+		if m.heldReason != "" && comingUpOnTarget(row, target, width) {
+			m.comingUp++
+		}
+	}
+	if note, ok := rowWaitNote(row, comp, class); ok {
+		m.waits = append(m.waits, note)
+	}
+}
+
+// A scale-up can finish while retries are held if all its pods exist.
+// An accepted migration can still build missing pods on the revision it chose.
+func comingUpOnTarget(row *v1beta1.OMENativeInstanceStatus, target string, width int32) bool {
+	op := row.Operation
+	if row.Phase != v1beta1.OMENativeInstanceCreating || op == nil {
+		return false
+	}
+	if op.Type != v1beta1.InstanceOperationCreate && op.Type != v1beta1.InstanceOperationMigrate {
+		return false
+	}
+	if row.PodCount < width {
+		return op.Type == v1beta1.InstanceOperationMigrate && op.TargetRevision == target
+	}
+	return op.TargetRevision == target || (op.TargetRevision == "" && row.TargetRevision == target)
+}
+
+// A stopped update can keep its old pods running while it waits to retry.
 func attemptStoppedWithItsPods(row *v1beta1.OMENativeInstanceStatus) bool {
 	op := row.Operation
 	return op != nil && op.Type == v1beta1.InstanceOperationUpdate && op.Step == workloadtypes.UpdateStepParked
@@ -542,6 +717,8 @@ func attemptStoppedWithItsPods(row *v1beta1.OMENativeInstanceStatus) bool {
 // moves from pass to pass and would churn the hold.
 func rowWaitNote(row *v1beta1.OMENativeInstanceStatus, comp v1beta1.ComponentType, class batchRowClass) (string, bool) {
 	switch {
+	case class == batchRowOpen && row.Operation != nil && row.Operation.Waiting == workloadtypes.WaitingReasonReadinessWindow:
+		return fmt.Sprintf("wait for the replacement of %s Instance %d to stay Ready for the configured time", comp, row.Index), true
 	case class == batchRowOpen && row.Operation != nil && row.Operation.Waiting != "":
 		return fmt.Sprintf("%s Instance %d %s", comp, row.Index, row.Operation.Waiting), true
 	case class == batchRowEnded:
@@ -551,19 +728,6 @@ func rowWaitNote(row *v1beta1.OMENativeInstanceStatus, comp v1beta1.ComponentTyp
 		return fmt.Sprintf("%s Instance %d starts again", comp, row.Index), true
 	}
 	return "", false
-}
-
-// heldUpdateReason is the text of a replica's Held retry record for the
-// revision its roll moves Instances to; empty when no such record stands.
-func heldUpdateReason(ir *v1beta1.InferenceReplica, target string) string {
-	if ir == nil {
-		return ""
-	}
-	block, ok := irprojector.HeldRetryBlock(&ir.Status, target)
-	if !ok {
-		return ""
-	}
-	return irprojector.HeldUpdateReason(block)
 }
 
 // partitionHeldRows is the set of a replica's Instances its partition holds

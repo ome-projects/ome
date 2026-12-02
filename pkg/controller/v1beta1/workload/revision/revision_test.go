@@ -1954,8 +1954,9 @@ func TestWorkerSizeFromRevision(t *testing.T) {
 	}
 }
 
-// TestReferencedRevisionNames pins which revisions the rows reference: the
-// one each runs, converges to, or its attempt pinned, without the roll
+// TestReferencedRevisionNames pins which revisions are read: the one the
+// status reports as current, even when no row runs it any more, and the
+// one each row runs, converges to, or its attempt names, without the roll
 // target, each once and in order.
 func TestReferencedRevisionNames(t *testing.T) {
 	rows := []workload.InstanceStatus{
@@ -1965,13 +1966,16 @@ func TestReferencedRevisionNames(t *testing.T) {
 		{Index: 2, Operation: &workload.InstanceOperation{TargetRevision: "svc-engine-bbbb0000"}},
 		{Index: 3},
 	}
-	got := ReferencedRevisionNames(rows, "svc-engine-cccc0000")
-	want := []string{"svc-engine-aaaa0000", "svc-engine-bbbb0000"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	got := ReferencedRevisionNames(rows, "svc-engine-0000dddd", "svc-engine-cccc0000")
+	want := []string{"svc-engine-0000dddd", "svc-engine-aaaa0000", "svc-engine-bbbb0000"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Fatalf("ReferencedRevisionNames = %v, want %v", got, want)
 	}
-	if got := ReferencedRevisionNames(nil, ""); len(got) != 0 {
-		t.Fatalf("no rows reference nothing, got %v", got)
+	if got := ReferencedRevisionNames(rows, "svc-engine-cccc0000", "svc-engine-cccc0000"); len(got) != 2 {
+		t.Fatalf("a current revision that is the roll target is left out with it, got %v", got)
+	}
+	if got := ReferencedRevisionNames(nil, "", ""); len(got) != 0 {
+		t.Fatalf("no rows and no current revision reference nothing, got %v", got)
 	}
 }
 

@@ -37,6 +37,12 @@ func (pic indexPicture) chosen() []int32 {
 	return instancePlanIndices(pic.rows, pic.replicas, pic.blocks, pic.cordoned, pic.rollTarget)
 }
 
+// instancePlanIndices plans from published rows when the caller has no pod observation.
+func instancePlanIndices(rows []types.InstanceStatus, replicas int32, blocks []types.RetryBlock, cordoned map[int32]struct{}, rollTarget string) []int32 {
+	observed := types.WorkloadObservedState{InstanceStatuses: rows, RetryBlocks: blocks, CordonedInstances: cordoned, RollTarget: rollTarget}
+	return plannedInstanceIndices(&observed, replicas, nil)
+}
+
 const (
 	pictureRevisionA = "comp-rev-aaaaaaaa"
 	pictureRevisionB = "comp-rev-bbbbbbbb"

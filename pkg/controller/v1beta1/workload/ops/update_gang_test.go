@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -405,8 +406,8 @@ func TestAbandonFailedGangSurge_RecordsRetryBlockWithPolicy(t *testing.T) {
 	if rec.block.NextRetryAt == nil || !rec.block.NextRetryAt.Time.Equal(t0.Add(time.Minute)) {
 		t.Errorf("NextRetryAt: got %v want %v", rec.block.NextRetryAt, t0.Add(time.Minute))
 	}
-	if rec.block.Reason != "pod gang-a-engine-2-leader-0 stuck (ImagePullBackOff)" {
-		t.Errorf("Reason: got %q want the LastFailure evidence", rec.block.Reason)
+	if rec.block.Reason != "ImagePullBackOff" {
+		t.Errorf("Reason: got %q want ImagePullBackOff", rec.block.Reason)
 	}
 	if prune := (*blockCalls)[1]; prune.rev != "gang-a-engine-goodrev" || prune.disposition != workload.RetryBlockRemove {
 		t.Errorf("prune call: got (rev=%q, disposition=%v) want (gang-a-engine-goodrev, Remove)", prune.rev, prune.disposition)
@@ -877,6 +878,9 @@ func TestMigrateSurge_InheritsExcludedNodes(t *testing.T) {
 		RequestUUID: "uuid-mig-1", Trigger: workload.MigrationTriggerManual,
 		Phase: workload.MigrationPhaseSurgePending, SourceInstance: 0,
 		SurgeInstance: &surgeIdx, FromNode: "node-from",
+	}, {
+		RequestUUID: "second-move", Trigger: workload.MigrationTriggerManual,
+		Phase: workload.MigrationPhaseAccepted, SourceInstance: 0, FromNode: "node-next",
 	}}
 	input.MutateMigration = func(_ context.Context, uuid string, mutate func(*workload.MigrationRecord) bool) error {
 		mutate(&input.ObservedState.Migrations[0])
@@ -889,6 +893,7 @@ func TestMigrateSurge_InheritsExcludedNodes(t *testing.T) {
 	plan.Instances[0].ExcludedNodes = []workload.NodeExclusion{
 		{Node: "node-bad-1", Revision: runningRevision},
 		{Node: "node-bad-2", Revision: runningRevision},
+		{Node: "node-next", EveryRevision: true},
 	}
 	req := &audit.MigrationRequest{
 		Component: string(workload.ComponentEngine),
@@ -910,6 +915,11 @@ func TestMigrateSurge_InheritsExcludedNodes(t *testing.T) {
 	}
 	if len(surgePods) != 1 {
 		t.Fatalf("surge pods: got %d want 1", len(surgePods))
+	}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-next", Labels: map[string]string{corev1.LabelHostname: "node-next"}}}
+	match, err := nodeaffinity.GetRequiredNodeAffinity(surgePods[0]).Match(node)
+	if err != nil || !match {
+		t.Fatalf("the first move must be able to use the second request's node: match=%t err=%v", match, err)
 	}
 	got := hostnameNotInValues(surgePods[0])
 	want := map[string]bool{"node-bad-1": false, "node-bad-2": false, "node-from": false}
@@ -2368,8 +2378,8 @@ func TestAbandonFailedGangSurge_AtomicTailClassifiesFailureCause(t *testing.T) {
 		for wave := int32(1); wave <= policy.MaxAttempts; wave++ {
 			warnings := atomicAbandonWave(t, store, t0, policy, deadline)
 			block, found := store.retryBlock[targetRevision]
-			if !found || block.AttemptsStarted != wave || block.Reason != deadline.Message {
-				t.Fatalf("wave %d: block=%+v found=%v want AttemptsStarted=%d with the deadline evidence", wave, block, found, wave)
+			if !found || block.AttemptsStarted != wave || block.Reason != deadline.Reason {
+				t.Fatalf("wave %d: block=%+v found=%v want AttemptsStarted=%d with reason %q", wave, block, found, wave, deadline.Reason)
 			}
 			if wave < policy.MaxAttempts {
 				if block.State != workload.RetryBlockBackoff || len(warnings) != 0 {
@@ -3865,6 +3875,9 @@ func TestGangSurge_LostMemberIsRebuiltBeforeTheRetryDelayElapses(t *testing.T) {
 		t.Fatalf("ladder after the loss: got %+v, want one Backoff wave counting one attempt", *blockCalls)
 	}
 	backoff := (*blockCalls)[0].block
+	if backoff.Reason != ReplacementLostReason {
+		t.Errorf("retry reason = %q, want %q", backoff.Reason, ReplacementLostReason)
+	}
 	if backoff.NextRetryAt == nil || !backoff.NextRetryAt.Time.Equal(t0.Add(time.Minute)) {
 		t.Fatalf("NextRetryAt: got %v want %v", backoff.NextRetryAt, t0.Add(time.Minute))
 	}
@@ -4015,5 +4028,113 @@ func TestRunGangSurgePhases_StopsAtTheFirstPhaseThatEndsThePass(t *testing.T) {
 	done, err, order = run(phase("fails", true, listFailed), phase("never", true, nil))
 	if !errors.Is(err, listFailed) || done || order != "fails" {
 		t.Fatalf("a phase failed: done=%v err=%v ran=%q, want done=false the phase's error ran=fails", done, err, order)
+	}
+}
+
+func TestGangCleanupKeepsTheLossThatEndedTheAttempt(t *testing.T) {
+	legacyResetExpectations(t)
+	const revision = "recovery-engine-newrev"
+	const surgeIndex int32 = 2
+	source := gangSurgeRecoverySource(surgeIndex, revision)
+	source.Operation.Step = workload.UpdateStepSurgeDrain
+	replacement := workload.InstanceStatus{
+		Index:          surgeIndex,
+		Incarnation:    1,
+		Phase:          workload.InstancePhaseCreating,
+		TargetRevision: revision,
+		PodCount:       2,
+		Operation: &workload.InstanceOperation{
+			Type:           workload.InstanceOperationUpdate,
+			Step:           workload.UpdateStepGangSurgeTarget,
+			TargetRevision: revision,
+		},
+	}
+	refused := errors.New("cannot write the cleanup step")
+	store := &terminalMutationStore{
+		ownerUID: "owner-a",
+		statuses: map[int32]workload.InstanceStatus{source.Index: source, surgeIndex: replacement},
+		applyErr: refused,
+	}
+	input := gangSurgeRecoveryInput(store.ownerUID, "recovery", "test-ns", store, source, replacement)
+	clock := clocktesting.NewFakeClock(time.Unix(100, 0))
+	input.Clock = clock
+	input.UpdateRetryPolicy = &workload.RetryPolicy{MaxAttempts: 1}
+	calls := recordRetryBlockCalls(&input, nil)
+	leader := gangSurgeReadyRecoveryPod("recovery", "test-ns", surgeIndex, "leader", "newrev")
+	deps := legacyTestDeps(legacyNewFakeClient(t, leader))
+	plan := legacyMultiPodComponentPlan(workload.UpdateStrategySurgeThenDrain)
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: revision}}
+	pass := func() error {
+		_, err := gangSurgeUpdate(t.Context(), deps, input, plan, plan.Instances[0], target)
+		return err
+	}
+	if err := pass(); !errors.Is(err, refused) {
+		t.Fatalf("cleanup write returned %v, want %v", err, refused)
+	}
+	first := store.statuses[source.Index].LastFailure
+	if first == nil || !strings.Contains(first.Message, "lost 1 of 2") || !first.Time.Time.Equal(clock.Now()) {
+		t.Fatalf("first loss = %+v, want one missing worker at %s", first, clock.Now())
+	}
+	recorded := *first
+	if len(*calls) != 1 || (*calls)[0].block.State != workload.RetryBlockHeld {
+		t.Fatalf("retry records = %+v, want one held attempt", *calls)
+	}
+
+	store.applyErr = nil
+	clock.Step(time.Minute)
+	if err := deps.Client.Delete(t.Context(), leader); err != nil {
+		t.Fatal(err)
+	}
+	input.ObservedState.InstanceStatuses = []workload.InstanceStatus{store.statuses[source.Index], store.statuses[surgeIndex]}
+	input.ObservedState.RetryBlocks = []workload.RetryBlock{(*calls)[0].block}
+	if err := pass(); err != nil {
+		t.Fatal(err)
+	}
+	row := store.statuses[source.Index]
+	if _, exists := store.statuses[surgeIndex]; exists || row.Operation != nil || row.Phase != workload.InstancePhaseFailed {
+		t.Fatalf("cleanup left replacement=%t and source %+v", exists, row)
+	}
+	if row.LastFailure == nil || !strings.HasPrefix(row.LastFailure.Message, recorded.Message) || !row.LastFailure.Time.Equal(&recorded.Time) {
+		t.Fatalf("cleanup saved %+v, want the loss that ended the attempt: %+v", row.LastFailure, recorded)
+	}
+}
+
+func TestFailedGangRetryWithoutAPodReason(t *testing.T) {
+	const revision = "recovery-engine-newrev"
+	for _, action := range []string{"retry", "roll back"} {
+		t.Run(action, func(t *testing.T) {
+			legacyResetExpectations(t)
+			surgeIndex := int32(2)
+			source := gangSurgeRecoverySource(surgeIndex, revision)
+			source.Phase = workload.InstancePhaseFailed
+			source.LastFailure = &workload.InstanceTermination{Message: "could not start"}
+			var removed []int32
+			input := gangAbandonInput("recovery", "test-ns", &source, &removed)
+			input.ObservedState.InstanceStatuses = []workload.InstanceStatus{source}
+			input.UpdateRetryPolicy = retryTestPolicy()
+			calls := recordRetryBlockCalls(&input, nil)
+			plan := legacyMultiPodComponentPlan(workload.UpdateStrategySurgeThenDrain)
+			deps := legacyTestDeps(legacyNewFakeClient(t))
+			var err error
+			if action == "roll back" {
+				target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: source.RunningRevision}}
+				_, err = CleanupWreckage(t.Context(), deps, input, plan, plan.Instances[0], target, nil)
+			} else {
+				roll := gangSurgeRoll{plan: plan, source: &source, sourceIdx: source.Index, surgeIdx: surgeIndex}
+				_, err = roll.endFailedPair(t.Context(), deps, input)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(*calls) == 0 || (*calls)[0].rev != revision {
+				t.Fatalf("expected a retry record for %s, got %+v", revision, *calls)
+			}
+			if reason := (*calls)[0].block.Reason; reason != string(workload.EventReasonInstanceFailed) {
+				t.Errorf("retry reason = %q, want %q", reason, workload.EventReasonInstanceFailed)
+			}
+			if source.LastFailure == nil || source.LastFailure.Message != "could not start" {
+				t.Errorf("last failure = %+v, want the original message", source.LastFailure)
+			}
+		})
 	}
 }

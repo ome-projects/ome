@@ -39,54 +39,81 @@ func prepare(source *v1beta1.InferenceService, proposal Proposal) (*v1beta1.Plac
 	return planStatus(source, proposal, candidates)
 }
 
-// validateAssignment checks one cluster's allocation against the proposal and
-// returns the copy the plan stores, its lists in canonical order. Every error
-// names the cluster.
+// validateAssignment returns a checked, ordered copy of one cluster's allocation.
+// Every error names the cluster whose assignment the plan cannot store.
 func validateAssignment(source *v1beta1.InferenceService, proposal Proposal, name string, input v1beta1.CandidateAllocationStatus) (*v1beta1.CandidateAllocationStatus, error) {
-	if name == "" || input.ClusterUID == "" || input.OriginalReplicas < 0 || input.CurrentReplicas < 0 || input.DesiredReplicas < 0 {
+	if name == "" || input.ClusterUID == "" || min(input.OriginalReplicas, input.CurrentReplicas, input.DesiredReplicas) < 0 {
 		return nil, fmt.Errorf("cluster %q requires an identity and nonnegative floors", name)
 	}
 	assignment := input.DeepCopy()
+	if err := validateReplicaPolicies(name, proposal, assignment); err != nil {
+		return nil, err
+	}
+	if err := normalizeAssignmentMatches(name, assignment); err != nil {
+		return nil, err
+	}
+	if err := validateAssignmentCapacity(source, name, assignment); err != nil {
+		return nil, err
+	}
+	return assignment, nil
+}
+
+// validateReplicaPolicies checks that the current and desired policies authorize the assigned counts.
+// A draining cluster can keep its current policy when its replica count reaches zero.
+func validateReplicaPolicies(name string, proposal Proposal, assignment *v1beta1.CandidateAllocationStatus) error {
 	if countsNeedClusterAuthority(proposal.Mode, assignment) {
-		return nil, fmt.Errorf("cluster %q full-policy counts require resolved home authority", name)
+		return fmt.Errorf("cluster %q full-policy counts require resolved home authority", name)
 	}
 	for _, policy := range []*v1beta1.PlacementHomePolicy{assignment.CurrentHome, assignment.DesiredHome} {
 		if policy == nil {
 			continue
 		}
 		if err := validateFullPolicy(name, policy, proposal.PauseSurge); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	if assignment.DesiredHome != nil && reservedReplicas(assignment.DesiredHome) != assignment.DesiredReplicas {
-		return nil, fmt.Errorf("cluster %q desired home differs from its reserved floor", name)
+	if policyReservesDifferentCount(assignment.DesiredHome, assignment.DesiredReplicas) {
+		return fmt.Errorf("cluster %q desired home differs from its reserved floor", name)
 	}
-	if assignment.CurrentHome != nil && reservedReplicas(assignment.CurrentHome) != assignment.CurrentReplicas && !(assignment.CurrentReplicas == 0 && assignment.DrainRequested) {
-		return nil, fmt.Errorf("cluster %q current home differs from its reserved floor", name)
+	drained := assignment.DrainRequested && assignment.CurrentReplicas == 0
+	if policyReservesDifferentCount(assignment.CurrentHome, assignment.CurrentReplicas) && !drained {
+		return fmt.Errorf("cluster %q current home differs from its reserved floor", name)
 	}
+	return nil
+}
+
+// normalizeAssignmentMatches checks the static weight and puts the cluster's affinity matches in storage order.
+func normalizeAssignmentMatches(name string, assignment *v1beta1.CandidateAllocationStatus) error {
 	if assignment.Weight != nil && (*assignment.Weight < 0 || assignment.Capacity != nil) {
-		return nil, fmt.Errorf("cluster %q requires a nonnegative static weight or capacity, not both", name)
+		return fmt.Errorf("cluster %q requires a nonnegative static weight or capacity, not both", name)
 	}
 	if !normalizeMatchingTerms(assignment) {
-		return nil, fmt.Errorf("cluster %q matching terms must be distinct nonnegative indexes", name)
+		return fmt.Errorf("cluster %q matching terms must be distinct nonnegative indexes", name)
 	}
 	if err := normalizeComponentMatches(assignment); err != nil {
-		return nil, fmt.Errorf("cluster %q: %w", name, err)
+		return fmt.Errorf("cluster %q: %w", name, err)
 	}
+	return nil
+}
+
+// validateAssignmentCapacity checks and orders any supplied sample. A positive capacity-based assignment
+// requires a sample that describes exactly the engine and decoder components the service declares.
+func validateAssignmentCapacity(source *v1beta1.InferenceService, name string, assignment *v1beta1.CandidateAllocationStatus) error {
 	if assignment.Capacity != nil {
 		if err := normalizeCapacity(assignment.Capacity); err != nil {
-			return nil, fmt.Errorf("cluster %q: %w", name, err)
+			return fmt.Errorf("cluster %q: %w", name, err)
 		}
 	}
-	if source.Spec.Placement.Mode == v1beta1.PlacementModeSplitByCapacity && assignment.DesiredReplicas > 0 {
-		if assignment.Capacity == nil {
-			return nil, fmt.Errorf("cluster %q positive capacity allocation requires demand authority", name)
-		}
-		if err := protocol.ValidateDemandComponents(source, assignment.Capacity.DemandContract); err != nil {
-			return nil, fmt.Errorf("cluster %q: %w", name, err)
-		}
+	if source.Spec.Placement.Mode != v1beta1.PlacementModeSplitByCapacity || assignment.DesiredReplicas <= 0 {
+		return nil
 	}
-	return assignment, nil
+	if assignment.Capacity == nil {
+		return fmt.Errorf("cluster %q positive capacity allocation requires demand authority", name)
+	}
+	if err := protocol.ValidateDemandComponents(source, assignment.Capacity.DemandContract); err != nil {
+		return fmt.Errorf("cluster %q: %w", name, err)
+	}
+	return nil
 }
 
 // countsNeedClusterAuthority reports a full-policy plan (All or Single) that
@@ -118,10 +145,13 @@ func validateFullPolicy(name string, policy *v1beta1.PlacementHomePolicy, pauseS
 	return nil
 }
 
-// reservedReplicas is the whole-replica count a validated policy record holds.
-func reservedReplicas(policy *v1beta1.PlacementHomePolicy) int32 {
-	replicas, _ := protocol.ValidateReplicaFloors(policy.ReplicaFloors)
-	return replicas
+// policyReservesDifferentCount compares the assigned count with the primary component count in a validated policy.
+func policyReservesDifferentCount(policy *v1beta1.PlacementHomePolicy, replicas int32) bool {
+	if policy == nil {
+		return false
+	}
+	reserved, _ := protocol.ValidateReplicaFloors(policy.ReplicaFloors)
+	return reserved != replicas
 }
 
 // normalizeMatchingTerms sorts the cluster's affinity term indexes and reports
@@ -139,38 +169,37 @@ func normalizeMatchingTerms(assignment *v1beta1.CandidateAllocationStatus) bool 
 	return true
 }
 
-// validateSingleMode applies the rules that tie a Single plan's committed
-// cluster, its move and its race together; other modes may name neither a
-// committed cluster nor a move.
+// validateSingleMode checks the committed cluster before any replacement. Only Single placement can
+// commit a cluster, and a move requires both that commitment and a shared surge pause.
 func validateSingleMode(proposal Proposal) error {
 	if proposal.Mode != v1beta1.PlacementModeSingle && proposal.Winner != "" {
 		return fmt.Errorf("only Single placement can commit a winner")
 	}
-	if proposal.SingleMove != nil && (proposal.Mode != v1beta1.PlacementModeSingle || proposal.Winner == "" || !proposal.PauseSurge) {
+	moving := proposal.SingleMove != nil
+	if moving && (proposal.Winner == "" || !proposal.PauseSurge) {
 		return fmt.Errorf("Single movement requires a retained winner and shared surge pause")
 	}
 	if proposal.Mode != v1beta1.PlacementModeSingle {
 		return nil
 	}
-	moving := proposal.SingleMove != nil
+	if proposal.Winner != "" && !committedKeepsFullAuthority(proposal.Assignments[proposal.Winner], moving) {
+		return fmt.Errorf("Single winner requires retained full-home authority")
+	}
+	return validateSingleSelection(proposal)
+}
+
+// validateSingleSelection checks the replacement's policies and replica counts. An open race allows desired
+// allocations on candidates and the committed cluster. A selection limits them to the named cluster.
+func validateSingleSelection(proposal Proposal) error {
 	selected := proposal.Winner
-	if moving {
-		selected = proposal.SingleMove.Selected
-	}
-	if proposal.Winner != "" {
-		committed, exists := proposal.Assignments[proposal.Winner]
-		if !exists || !committedKeepsFullAuthority(committed, moving) {
-			return fmt.Errorf("Single winner requires retained full-home authority")
-		}
-	}
-	if moving && selected != "" {
-		replacement, exists := proposal.Assignments[selected]
-		if !exists || !replacementHasFullAuthority(replacement, selected == proposal.Winner) {
+	if move := proposal.SingleMove; move != nil {
+		selected = move.Selected
+		if selected != "" && !replacementHasFullAuthority(proposal.Assignments[selected], selected == proposal.Winner) {
 			return fmt.Errorf("selected Single replacement requires full-home authority")
 		}
 	}
-	for name, a := range proposal.Assignments {
-		if desiredOutsideRace(name, a, selected, proposal.Winner) {
+	for name, assignment := range proposal.Assignments {
+		if desiredOutsideRace(name, assignment, selected, proposal.Winner) {
 			return fmt.Errorf("Single desired home is neither a race candidate nor its committed winner")
 		}
 	}
@@ -281,39 +310,73 @@ func placementComponent(component v1beta1.ComponentType) bool {
 // every pool is identified and from the one report, no resource and flavor
 // repeats, and the sample's replica count is the smallest pool quotient.
 func normalizeCapacity(sample *v1beta1.PlacementCapacitySample) error {
-	if sample.DemandFingerprint == "" || sample.Replicas < 0 || len(sample.Pools) == 0 {
+	if !sampleHeaderComplete(sample) {
 		return fmt.Errorf("capacity requires a demand fingerprint, nonnegative replicas, and pool evidence")
 	}
+	if err := validateSampleDemand(sample); err != nil {
+		return err
+	}
+	sortCapacityLists(sample)
+	return normalizeCapacityPools(sample)
+}
+
+// sampleHeaderComplete reports a sample that names its demand fingerprint,
+// counts a nonnegative replica figure, and carries pools.
+func sampleHeaderComplete(sample *v1beta1.PlacementCapacitySample) bool {
+	return sample.DemandFingerprint != "" && sample.Replicas >= 0 && len(sample.Pools) > 0
+}
+
+// validateSampleDemand requires the sample to name the demand the member rendered.
+func validateSampleDemand(sample *v1beta1.PlacementCapacitySample) error {
 	if err := protocol.ValidateDemand(sample.DemandContract); err != nil {
 		return err
 	}
 	if sample.DemandFingerprint != sample.DemandContract.Fingerprint {
 		return fmt.Errorf("capacity and member rendering have different demand fingerprints")
 	}
+	return nil
+}
+
+// sortCapacityLists puts the sample's lists in storage order: the demand components
+// by name, the pools by resource and flavor.
+func sortCapacityLists(sample *v1beta1.PlacementCapacitySample) {
 	slices.SortFunc(sample.DemandContract.Components, func(a, b v1beta1.PlacementComponentDemand) int {
 		return cmp.Compare(a.Component, b.Component)
 	})
 	slices.SortFunc(sample.Pools, comparePools)
+}
+
+// normalizeCapacityPools checks each pool in storage order. The pool with
+// room for the fewest whole replicas sets the sample's count.
+func normalizeCapacityPools(sample *v1beta1.PlacementCapacitySample) error {
 	capacity := int64(math.MaxInt64)
-	first := &sample.Pools[0]
 	for i := range sample.Pools {
-		pool := &sample.Pools[i]
-		if !poolIdentified(pool) {
-			return fmt.Errorf("capacity pool requires identified hardware, demand, and complete attribution")
+		if err := normalizeCapacityPool(sample.Pools, i); err != nil {
+			return err
 		}
-		if i > 0 && comparePools(*pool, sample.Pools[i-1]) == 0 {
-			return fmt.Errorf("capacity contains duplicate resource/flavor evidence")
-		}
-		if !sameReport(pool, first) {
-			return fmt.Errorf("capacity pools must belong to one report and attribution mapping")
-		}
-		if len(pool.Attribution.NodeLabels) == 0 {
-			pool.Attribution.NodeLabels = nil
-		}
-		capacity = min(capacity, pool.Allocatable/pool.Demand)
+		capacity = min(capacity, sample.Pools[i].Allocatable/sample.Pools[i].Demand)
 	}
 	if capacity != sample.Replicas {
 		return fmt.Errorf("capacity replicas do not match pool evidence")
+	}
+	return nil
+}
+
+// normalizeCapacityPool stores empty labels as nil after validating the pool.
+// Pools with the same resource and flavor are adjacent in storage order.
+func normalizeCapacityPool(pools []v1beta1.PlacementCapacityPool, i int) error {
+	pool := &pools[i]
+	if !poolIdentified(pool) {
+		return fmt.Errorf("capacity pool requires identified hardware, demand, and complete attribution")
+	}
+	if i > 0 && comparePools(*pool, pools[i-1]) == 0 {
+		return fmt.Errorf("capacity contains duplicate resource/flavor evidence")
+	}
+	if !sameReport(pool, &pools[0]) {
+		return fmt.Errorf("capacity pools must belong to one report and attribution mapping")
+	}
+	if len(pool.Attribution.NodeLabels) == 0 {
+		pool.Attribution.NodeLabels = nil
 	}
 	return nil
 }
@@ -323,14 +386,33 @@ func comparePools(a, b v1beta1.PlacementCapacityPool) int {
 	return cmp.Or(cmp.Compare(a.ResourceName, b.ResourceName), cmp.Compare(a.ResourceFlavor, b.ResourceFlavor))
 }
 
-// poolIdentified reports a pool that names its hardware, carries a positive
-// demand and a nonnegative allocatable count, comes from an identified and
-// dated report, and has a complete attribution with its flavor identity.
+// poolIdentified reports a pool that names its hardware, counts usable demand,
+// comes from a dated report, and carries a complete attribution.
 func poolIdentified(pool *v1beta1.PlacementCapacityPool) bool {
-	return pool.ResourceName != "" && pool.ResourceFlavor != "" &&
-		pool.Demand > 0 && pool.Allocatable >= 0 &&
-		pool.ReportUID != "" && pool.ReportResourceVersion != "" && !pool.ObservedAt.IsZero() &&
-		pool.Attribution.Complete && pool.Attribution.FlavorUID != "" && pool.Attribution.FlavorSetHash != ""
+	return poolHardwareNamed(pool) && poolCountsUsable(pool) && poolReportIdentifiedAndDated(pool) && poolAttributionComplete(pool)
+}
+
+// poolHardwareNamed reports a pool that names its resource and flavor.
+func poolHardwareNamed(pool *v1beta1.PlacementCapacityPool) bool {
+	return pool.ResourceName != "" && pool.ResourceFlavor != ""
+}
+
+// poolCountsUsable reports a pool with a positive demand and a nonnegative
+// allocatable count.
+func poolCountsUsable(pool *v1beta1.PlacementCapacityPool) bool {
+	return pool.Demand > 0 && pool.Allocatable >= 0
+}
+
+// poolReportIdentifiedAndDated reports a pool from an identified report with an
+// observation time.
+func poolReportIdentifiedAndDated(pool *v1beta1.PlacementCapacityPool) bool {
+	return pool.ReportUID != "" && pool.ReportResourceVersion != "" && !pool.ObservedAt.IsZero()
+}
+
+// poolAttributionComplete reports a pool whose attribution is complete and
+// names its flavor.
+func poolAttributionComplete(pool *v1beta1.PlacementCapacityPool) bool {
+	return pool.Attribution.Complete && pool.Attribution.FlavorUID != "" && pool.Attribution.FlavorSetHash != ""
 }
 
 // sameReport reports two pools from one report and one attribution mapping.

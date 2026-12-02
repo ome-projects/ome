@@ -87,6 +87,7 @@ func requireMinimumHeld(t *testing.T, allowed bool, gate v1beta1.RolloutHoldGate
 }
 
 func TestEvaluatePairingDrain_AGroupEditMidRunKeepsThePairableMinimumOfAProtocolChange(t *testing.T) {
+	t.Parallel()
 	dec := v1beta1.DecoderComponent
 	source := []string{"llama-decoder-1-default-0"}
 	for _, kind := range pairingGroupKinds {
@@ -132,6 +133,7 @@ func TestEvaluatePairingDrain_AGroupEditMidRunKeepsThePairableMinimumOfAProtocol
 }
 
 func TestCheckPairing_AGroupEditMidRunKeepsTheStartTimePairableMinimumOfAProtocolChange(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	for _, kind := range pairingGroupKinds {
 		for _, edit := range groupEdits {

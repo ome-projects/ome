@@ -39,6 +39,7 @@ func newUnitFixture() (runtimeFixture, *corev1.ConfigMap) {
 	f.runtime.Spec.EngineConfig.Runner = unitRunner("2")
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: f.namespace, UID: "config-uid"}, Data: map[string]string{
 		controllerconfig.AcceleratorResourcesConfigName: `["example.com/gpu"]`,
+		controllerconfig.ModelPathsConfigName:           `{"modelMountPath": "/models", "servedModelNamePrefix": "/served"}`,
 	}}
 	f.extra = append(f.extra, cm)
 	return f, cm
@@ -152,9 +153,10 @@ func TestResolveRenderedUnit(t *testing.T) {
 			unitGang(f)
 			f.service.Spec.DeploymentMode = ptr.To(constants.RawDeployment)
 		}},
-		{name: "member worker default is applied", want: []pod{{Component: v1beta1.EngineComponent, Name: "primary", Count: 1, GPU: "2"}, {Component: v1beta1.EngineComponent, Name: "workers", Count: 1, GPU: "3"}}, mutate: func(f *runtimeFixture, _ *corev1.ConfigMap) {
+		{name: "member worker default comes from the member's deploy block", want: []pod{{Component: v1beta1.EngineComponent, Name: "primary", Count: 1, GPU: "2"}, {Component: v1beta1.EngineComponent, Name: "workers", Count: 3, GPU: "9"}}, mutate: func(f *runtimeFixture, cm *corev1.ConfigMap) {
 			unitGang(f)
 			f.runtime.Spec.EngineConfig.Worker.Size = nil
+			cm.Data[controllerconfig.DeployConfigName] = `{"defaultDeploymentMode":"RawDeployment","replicas":{"defaultWorkerSize":3}}`
 		}},
 		{name: "engine and decoder are one unit", want: append(primary("2"), pod{Component: v1beta1.DecoderComponent, Name: "primary", Count: 1, GPU: "4"}), mutate: func(f *runtimeFixture, _ *corev1.ConfigMap) {
 			f.service.Spec.Decoder = &v1beta1.DecoderSpec{}
@@ -243,6 +245,10 @@ func TestResolveUnitRejectsUnknownRendering(t *testing.T) {
 			cm.Data[controllerconfig.AcceleratorResourcesConfigName] = "{"
 		}},
 		{name: "invalid deploy configuration", wantError: "must be an object", mutate: func(_ *runtimeFixture, cm *corev1.ConfigMap) { cm.Data[controllerconfig.DeployConfigName] = "null" }},
+		{name: "a worker with no size and no member default", wantError: "positive resolved worker count", mutate: func(f *runtimeFixture, _ *corev1.ConfigMap) {
+			unitGang(f)
+			f.runtime.Spec.EngineConfig.Worker.Size = nil
+		}},
 		{name: "accelerator class missing", wantError: "not found", mutate: func(f *runtimeFixture, _ *corev1.ConfigMap) {
 			unitAccelerator(f)
 			f.extra = f.extra[:1]

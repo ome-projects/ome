@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +30,9 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/rollout"
 	"sigs.k8s.io/ome/pkg/rolloutpolicy"
@@ -51,9 +54,9 @@ type Inputs struct {
 	// the effective view resolves through) and the verb-annotation
 	// consumption writes.
 	Client client.Client
-	// Reader serves the reads a run DECISION depends on (IR revision pairs,
-	// and the referenced policies on the pass that pins them): acting on a
-	// cache-lagged target would pin the wrong plan.
+	// Reader supplies live replica revisions and policies so the run opens on the requested plan.
+	// It carries the replica status decoder, which counts serving instances at a canary cutover
+	// and reads the instance versions when a partition holds part of the rollout back.
 	Reader   client.Reader
 	Recorder record.EventRecorder
 	ISVC     *v1beta1.InferenceService
@@ -91,14 +94,18 @@ type Inputs struct {
 // partition stamp — a dropped in-memory pin reopens the run next pass and
 // flaps the projected spec.
 type Outcome struct {
-	Parked       bool
-	StateChanged bool
-	RequeueAfter time.Duration
+	// FinishedCanary names the run whose revisions must be saved with its Completed result.
+	FinishedCanary *v1beta1.RolloutRun
+	Parked         bool
+	StateChanged   bool
+	RequeueAfter   time.Duration
 	// Opened reports that this pass created a fresh ActiveRun. Adopted
 	// distinguishes status-loss recovery, whose existing executor progress must
 	// be bound to the run without being reset.
-	Opened  bool
-	Adopted bool
+	Opened        bool
+	Adopted       bool
+	adoptedGroups []v1beta1.ComponentType
+	restoringRun  bool
 	// Closed is the run this pass closed ahead of the run it opened, with the
 	// plan it pinned: a unit the fresh run keeps where it stands reads its
 	// recorded step against that plan. Nil when the pass opened over no run,
@@ -108,6 +115,16 @@ type Outcome struct {
 	// observed: the set the executors' effective view resolves through, so
 	// they read every reference the way the run opener did.
 	Policies rollout.Policies
+}
+
+// AdoptedGroup reports whether the new run keeps this group's saved step.
+func (o Outcome) AdoptedGroup(g *v1beta1.RolloutGroup) bool {
+	return slices.Contains(o.adoptedGroups, primaryOfGroup(g))
+}
+
+// RecoveredGroup reports whether OME is restoring a run that disappeared while this group was rolling.
+func (o Outcome) RecoveredGroup(g *v1beta1.RolloutGroup) bool {
+	return o.restoringRun && o.AdoptedGroup(g)
 }
 
 // composedPlan is one rendered effective plan: the pinnable groups plus their
@@ -188,6 +205,20 @@ func reconcile(ctx context.Context, in Inputs, policies rollout.Policies) (Outco
 			return Outcome{RequeueAfter: shortRequeue}, nil
 		}
 		if retargeted(isvc, active, targets) {
+			state, err := confirmsCanaryCutover(ctx, in, active, targets)
+			if err != nil {
+				return Outcome{}, err
+			}
+			switch state {
+			case cutoverWaitingForStatus:
+				return Outcome{RequeueAfter: shortRequeue}, nil
+			case cutoverComplete:
+				closeAndRest(in, active, v1beta1.RolloutRunCompleted, now, "run %s closed: %s", active.RunID, v1beta1.RolloutRunCompleted)
+				return Outcome{StateChanged: true, RequeueAfter: shortRequeue, FinishedCanary: active}, nil
+			}
+			if err := recordPriorStarts(in.Reader, active, targets); err != nil {
+				return Outcome{}, err
+			}
 			for _, target := range active.TargetRevisions {
 				// An unknown stable stays unknown only for a component that
 				// moved. A component still on its pinned revision is on its
@@ -210,6 +241,11 @@ func reconcile(ctx context.Context, in Inputs, policies rollout.Policies) (Outco
 			closedRun, active = active, nil
 			// fall through to the open path with a fresh render.
 		} else if outcome, done := closedOutcome(isvc, active, targets, left); done {
+			if outcome == v1beta1.RolloutRunCompleted {
+				if err := recordRestingRevisions(in, active, targets, left); err != nil {
+					return Outcome{}, err
+				}
+			}
 			closeAndRest(in, active, outcome, now, "run %s closed: %s", active.RunID, outcome)
 			return Outcome{StateChanged: true}, nil
 		} else {
@@ -266,8 +302,11 @@ func reconcile(ctx context.Context, in Inputs, policies rollout.Policies) (Outco
 	if closedRun != nil {
 		emitRetargetClose(in, closedRun, "opening a fresh run")
 	}
-	adopting := closedRun == nil && midFlight
-	openRun(isvc, plan, targets, stableOverrides, adopting, now)
+	adopted := openRun(isvc, plan, targets, stableOverrides, closedRun == nil && midFlight, now)
+	adopting := len(adopted) > 0
+	// A recorded close or an invalid plan explains the absence of a run. Those rollouts continue normally.
+	previousPlan := isvc.Status.GetCondition(v1beta1.RolloutPlanReadyCondition)
+	restoring := previousPlan == nil || (previousPlan.Status != corev1.ConditionFalse && previousPlan.Reason != v1beta1.RolloutPlanReasonNoRun)
 	recordRunOpened(isvc, plan, adopting)
 	setPlanReady(isvc, corev1.ConditionTrue, v1beta1.RolloutPlanReasonPinned,
 		fmt.Sprintf("run %s pinned", isvc.Status.Rollout.ActiveRun.RunID), now)
@@ -279,7 +318,7 @@ func reconcile(ctx context.Context, in Inputs, policies rollout.Policies) (Outco
 		emit(in.Recorder, isvc, corev1.EventTypeNormal, EventRunOpened,
 			"run %s opened (%s)", isvc.Status.Rollout.ActiveRun.RunID, combinedPlanDigest(plan.digests))
 	}
-	return Outcome{StateChanged: true, RequeueAfter: shortRequeue, Opened: true, Adopted: adopting, Closed: closedRun}, nil
+	return Outcome{StateChanged: true, RequeueAfter: shortRequeue, Opened: true, Adopted: adopting, adoptedGroups: adopted, restoringRun: restoring, Closed: closedRun}, nil
 }
 
 // emitRetargetClose records the close of a run whose target moved on, with
@@ -423,7 +462,8 @@ func composePlan(in Inputs, policies rollout.Policies) (composedPlan, string, st
 // adopted mid-revert is the exception: it is pinned at the rejected revision,
 // the target the lost run held, so the revert completes under the run and
 // closes it RolledBack.
-func openRun(isvc *v1beta1.InferenceService, plan composedPlan, targets map[v1beta1.ComponentType]targetPair, stableOverrides map[v1beta1.ComponentType]string, adopting bool, now metav1.Time) {
+func openRun(isvc *v1beta1.InferenceService, plan composedPlan, targets map[v1beta1.ComponentType]targetPair, stableOverrides map[v1beta1.ComponentType]string, adopting bool, now metav1.Time) []v1beta1.ComponentType {
+	var adopted []v1beta1.ComponentType
 	rejected := stickyRejectHashes(isvc, targets)
 	var pinned []v1beta1.RolloutRunTarget
 	seen := map[v1beta1.ComponentType]bool{}
@@ -432,7 +472,10 @@ func openRun(isvc *v1beta1.InferenceService, plan composedPlan, targets map[v1be
 		// Adoption is a unit's: only the Components of the unit whose ladder
 		// the run adopts are mid-roll, so only they resolve their stable from
 		// the records; every other unit resolves as in a fresh run.
-		unitAdopting := adopting && unitLadderInFlight(isvc, g)
+		unitAdopting := adopting && g.Canary != nil && unitMidFlight(isvc, g, targets)
+		if unitAdopting {
+			adopted = append(adopted, primaryOfGroup(g))
+		}
 		// Adoption does not reset the unit, so the pin must be the target the
 		// executor's hold is keyed on; the run's close then recognizes the
 		// rollback as its own.
@@ -454,11 +497,15 @@ func openRun(isvc *v1beta1.InferenceService, plan composedPlan, targets map[v1be
 			if hold := rejected[comp]; hold != "" && rev == hold && stable != "" && !reverting {
 				rev = stable
 			}
-			pinned = append(pinned, v1beta1.RolloutRunTarget{
+			target := v1beta1.RolloutRunTarget{
 				Component:      comp,
 				Revision:       rev,
 				StableRevision: stable,
-			})
+			}
+			if rev == t.target {
+				target.StartsBeforeRun = t.priorStarts
+			}
+			pinned = append(pinned, target)
 		}
 	}
 	if isvc.Status.Rollout == nil {
@@ -471,6 +518,7 @@ func openRun(isvc *v1beta1.InferenceService, plan composedPlan, targets map[v1be
 		TargetRevisions: pinned,
 		Plan:            v1beta1.RolloutRunPlan{Groups: plan.groups},
 	}
+	return adopted
 }
 
 // closeRun drops the pinned plan and keeps the bounded record. Engine state
@@ -498,20 +546,8 @@ func closeRun(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, outcom
 	isvc.Status.Rollout.ActiveRun = nil
 }
 
-// componentStableRevision resolves the revision a Component falls back to in
-// the run: the InferenceReplica answers wherever it can, the status records
-// only where it cannot. A current revision off the pin is the stable. A
-// Component settled on the pin, its current revision the pinned one with no
-// Instance trailing, is where it stands: the run pins it at that revision as
-// both target and stable, so it sits the run out, and a record naming an
-// earlier revision (one no Instance may run any more) is never promoted to
-// its rollback target. The records answer for the Components of the unit
-// whose ladder the run adopts (adopting), mid-roll by definition, and for a
-// Component whose agreeing pair still trails Instances (a mid-roll revert): the unit's
-// canary record names the stable its ladder shifts traffic from, and
-// LatestRolledoutRevision names the revision that last owned the traffic,
-// kept by coordination for its Components and by the canary executor for
-// its members, so a secondary with no record of its own still resolves.
+// A replica on an earlier version, or fully on the target at the start of a rollout, supplies its own fallback.
+// For a rollout already in progress, the canary's stable version or the component's saved rollout version can answer.
 func componentStableRevision(isvc *v1beta1.InferenceService, comp v1beta1.ComponentType, pinnedRevision string, target targetPair, adopting bool) string {
 	if target.current != "" && target.current != pinnedRevision {
 		return target.current
@@ -555,6 +591,43 @@ func retargeted(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, targ
 		}
 	}
 	return false
+}
+
+// A push changes the revision the updated count describes. Each replica's current revision
+// tells us whether it finished the version this run asked for.
+func finishedCanaryRoll(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, targets map[v1beta1.ComponentType]targetPair) bool {
+	for _, target := range active.TargetRevisions {
+		obs := targets[target.Component]
+		if target.Revision != "" && (obs.current != target.Revision || (obs.target == target.Revision && obs.straggling())) {
+			return false
+		}
+	}
+	hasCanary := false
+	for i := range active.Plan.Groups {
+		g := &active.Plan.Groups[i].Group
+		if g.Canary == nil {
+			continue
+		}
+		primary := primaryOfGroup(g)
+		// A group that stayed on its recorded revision has no steps to finish.
+		if !v1beta1.RolloutRunRetargets(isvc, g.Components) {
+			continue
+		}
+		cs := rollout.CanaryStatusFor(&isvc.Status, primary)
+		if cs == nil || cs.RolledBackRevisionHash != "" || cs.Failed != nil || stepShortOfEnd(isvc, primary, cs, g.Canary.Steps) {
+			return false
+		}
+		if cs.TargetID != "" {
+			id := rollout.CanaryTargetID(g.Components, func(c v1beta1.ComponentType) string { return pinnedRevision(active.TargetRevisions, c) })
+			if cs.TargetID != id {
+				return false
+			}
+		} else if cs.CanaryRevisionHash == "" || cs.CanaryRevisionHash != pinnedRevision(active.TargetRevisions, primary) {
+			return false
+		}
+		hasCanary = true
+	}
+	return hasCanary
 }
 
 // closedOutcome decides whether the run reached a terminal state: RolledBack
@@ -648,6 +721,44 @@ func closedOutcome(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, t
 		}
 	}
 	return v1beta1.RolloutRunCompleted, true
+}
+
+// A Completed close leaves resting members with two versions serving on purpose, so no later
+// pass would record either one. The close saves the version most of each resting member's Instances run.
+func recordRestingRevisions(in Inputs, active *v1beta1.RolloutRun, targets map[v1beta1.ComponentType]targetPair, left map[v1beta1.ComponentType]bool) error {
+	var resting []v1beta1.ComponentType
+	for i := range active.Plan.Groups {
+		g := &active.Plan.Groups[i].Group
+		if g.Canary != nil {
+			continue
+		}
+		for _, comp := range g.Components {
+			target := pinnedRevision(active.TargetRevisions, comp)
+			if target == "" || left[comp] || targets[comp].converged(target) {
+				continue
+			}
+			resting = append(resting, comp)
+		}
+	}
+	revisions := make([]string, len(resting))
+	for i, comp := range resting {
+		hash, err := targets[comp].restingRevision(irstatus.DecoderOf(in.Reader))
+		if err != nil {
+			return fmt.Errorf("read running revisions for %s: %w", comp, err)
+		}
+		revisions[i] = hash
+	}
+	isvc := in.ISVC
+	for i, comp := range resting {
+		status := isvc.Status.Components[comp]
+		if coordination.RecordRolledOutRevision(&status, irprojector.RoleReplicaPrefix(isvc, comp), comp, revisions[i], "") {
+			if isvc.Status.Components == nil {
+				isvc.Status.Components = make(map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec)
+			}
+			isvc.Status.Components[comp] = status
+		}
+	}
+	return nil
 }
 
 // rejectedUnitDecision is what a canary unit holding a rejection says about

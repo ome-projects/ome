@@ -61,6 +61,20 @@ func TestEncodeShippedStoresARepeatedSubSchemaOnce(t *testing.T) {
 	}
 }
 
+// A file with two broken kinds names the same kind on every read: the first
+// in sorted order. The manager refuses the file at startup, so two starts
+// over the same file must report the same fault.
+func TestDecodeShippedNamesTheFirstBrokenKindInSortedOrder(t *testing.T) {
+	file := `{"kinds":{"Beta":8,"Alpha":7},"nodes":[{}]}`
+	const want = "shipped schema kind Alpha names node 7 of 1"
+	for i := 0; i < 50; i++ {
+		_, err := DecodeShipped([]byte(file))
+		if err == nil || err.Error() != want {
+			t.Fatalf("read %d: DecodeShipped() error = %v, want %q", i, err, want)
+		}
+	}
+}
+
 // A node's children come before it in the list and a kind's root is in the
 // list; an index that breaks either rule is refused with a text that names
 // the node or kind and the index, the nodes read before the kinds, and a file
@@ -76,6 +90,7 @@ func TestDecodeShippedRefusesAnIndexOutsideTheNodesBefore(t *testing.T) {
 		"a kind out of range":                {file: `{"kinds":{"A":3},"nodes":[{}]}`, wantErr: "shipped schema kind A names node 3 of 1"},
 		"a kind just past the end":           {file: `{"kinds":{"A":2},"nodes":[{},{}]}`, wantErr: "shipped schema kind A names node 2 of 2"},
 		"a kind counted by the end":          {file: `{"kinds":{"A":4,"B":0,"C":1},"nodes":[{},{},{}]}`, wantErr: "shipped schema kind A names node 4 of 3"},
+		"a later kind has a smaller index":   {file: `{"kinds":{"Beta":6,"Aardvark":0,"Alpha":7},"nodes":[{}]}`, wantErr: "shipped schema kind Alpha names node 7 of 1"},
 		"a broken node before a broken kind": {file: `{"kinds":{"A":7},"nodes":[{},{"items":1}]}`, wantErr: "shipped schema node 1 names child 1, which does not come before it"},
 		"not json":                           {file: `nope`, wantErr: "parse the shipped schema: "},
 	} {

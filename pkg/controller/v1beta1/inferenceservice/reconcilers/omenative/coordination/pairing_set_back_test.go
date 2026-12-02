@@ -33,6 +33,7 @@ func setBackStart(t *testing.T, isvc *v1beta1.InferenceService, defaults GroupDe
 // After the set-back the old pod of the surge may leave, so the patch must
 // not count it as a partner. The patch waits until the surging side is back.
 func TestPairingGates_ProtocolSetBackOnOneByOne_ThePatchDoesNotCountAnOldPodThatLeaves(t *testing.T) {
+	t.Parallel()
 	t.Run("prefill patched in place beside a decoder that surges", func(t *testing.T) {
 		setBackWalk(t, v1beta1.EngineComponent, v1beta1.DecoderComponent)
 	})
@@ -128,6 +129,7 @@ func servingRowNotYetCounted(component v1beta1.ComponentType, index int, hash st
 // set-back lands while the prefill pod serves pair-v2 and its status row
 // does not count it yet. The patch back must wait for the decoder all the same.
 func TestPairingGates_ProtocolSetBackOnOneByOne_ThePatchWaitsBeforeItsRowCountsItsPod(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	setBack := pairingISVC("pair-v1")
 	oldPod, replacement := "llama-decoder-0-default-0", "llama-decoder-0-default-1"
@@ -186,6 +188,7 @@ func (r podListsFail) List(ctx context.Context, list client.ObjectList, opts ...
 // two decode pods that surge. One prefill pod is back from its patch and its
 // status row does not count it yet. Both gates must count that pod.
 func TestPairingGates_ProtocolSetBack_BothGatesCountAPodItsRowDoesNotCountYet(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	setBack := pairingISVC("pair-v1")
 	prefill := rolledPairingIR(eng, v1beta1.UpdateStrategyInPlaceIfPossible, 6, 1, "target", "v2", "v1", "v1", "v1", "v1")
@@ -217,6 +220,7 @@ func TestPairingGates_ProtocolSetBack_BothGatesCountAPodItsRowDoesNotCountYet(t 
 // one decoder that surges. The surge may remove its replacement, so its old
 // pair-v1 pod stays, still counts, and the patch back runs at once.
 func TestPairingGates_ProtocolSetBack_ASurgeThatRemovesItsReplacementKeepsItsOldPodInTheCount(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	setBack := pairingISVC("pair-v1")
 	oldPod, replacement := "llama-decoder-0-default-0", "llama-decoder-0-default-1"
@@ -245,6 +249,7 @@ func TestPairingGates_ProtocolSetBack_ASurgeThatRemovesItsReplacementKeepsItsOld
 // twice. The roll drops the first replacement, so the rebuild of the last
 // pair-v1 pod must not count it. The rebuild of the pair-v2 pod may open.
 func TestPairingGates_ProtocolChangedTwice_ARebuildDoesNotCountAReplacementTheRollLeavesBehind(t *testing.T) {
+	t.Parallel()
 	t.Run("prefill surges beside a decoder that is rebuilt", func(t *testing.T) {
 		changedTwiceWalk(t, v1beta1.EngineComponent, v1beta1.DecoderComponent)
 	})

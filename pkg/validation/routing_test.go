@@ -102,6 +102,8 @@ func TestValidateRouting_ProbeFields_RejectsEachMalformedField(t *testing.T) {
 		{name: "overlapping statuses", mutate: func(p *v1beta1.RoutingProbeSpec) { p.GateStatuses = append(p.GateStatuses, 200) }, wantContain: "both acceptStatuses and gateStatuses"},
 		{name: "zero period", mutate: func(p *v1beta1.RoutingProbeSpec) { p.Period.Duration = 0 }, wantContain: "period must be positive"},
 		{name: "zero timeout", mutate: func(p *v1beta1.RoutingProbeSpec) { p.Timeout.Duration = 0 }, wantContain: "timeout must be positive"},
+		{name: "unset period", mutate: func(p *v1beta1.RoutingProbeSpec) { p.Period = nil }, wantContain: "period must be positive"},
+		{name: "unset timeout", mutate: func(p *v1beta1.RoutingProbeSpec) { p.Timeout = nil }, wantContain: "timeout must be positive"},
 		{name: "timeout equals period", mutate: func(p *v1beta1.RoutingProbeSpec) { p.Timeout = p.Period }, wantContain: "must be shorter"},
 		{name: "zero failure threshold", mutate: func(p *v1beta1.RoutingProbeSpec) { p.FailureThreshold = 0 }, wantContain: "failureThreshold must be positive"},
 		{name: "zero success threshold", mutate: func(p *v1beta1.RoutingProbeSpec) { p.SuccessThreshold = 0 }, wantContain: "successThreshold must be positive"},
@@ -134,6 +136,27 @@ func TestValidateRouting_CapacityFields_RejectsEachMalformedField(t *testing.T) 
 		assert.Contains(t, err.Error(), "disabled")
 	})
 
+	t.Run("StaticWeights alone is valid", func(t *testing.T) {
+		require.NoError(t, ValidateRouting(routingSpec(&v1beta1.RoutingSpec{
+			Capacity: &v1beta1.RoutingCapacitySpec{Mode: v1beta1.RoutingCapacityModeStaticWeights},
+		})))
+	})
+
+	t.Run("StaticWeights polls nothing", func(t *testing.T) {
+		capacity := validRoutingCapacity()
+		capacity.Mode = v1beta1.RoutingCapacityModeStaticWeights
+		err := ValidateRouting(routingSpec(&v1beta1.RoutingSpec{Capacity: capacity}))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "StaticWeights polls no endpoint")
+	})
+
+	t.Run("StaticWeights is not disabled", func(t *testing.T) {
+		capacity := &v1beta1.RoutingCapacitySpec{Disabled: true, Mode: v1beta1.RoutingCapacityModeStaticWeights}
+		err := ValidateRouting(routingSpec(&v1beta1.RoutingSpec{Capacity: capacity}))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disabled")
+	})
+
 	t.Run("safe methods are valid", func(t *testing.T) {
 		for _, method := range []string{"GET", "HEAD", "POST"} {
 			capacity := validRoutingCapacity()
@@ -158,11 +181,14 @@ func TestValidateRouting_CapacityFields_RejectsEachMalformedField(t *testing.T) 
 		{name: "missing format", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Format = "" }, wantContain: "format is required"},
 		{name: "zero period", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Period.Duration = 0 }, wantContain: "period must be positive"},
 		{name: "zero timeout", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Timeout.Duration = 0 }, wantContain: "timeout must be positive"},
+		{name: "unset period", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Period = nil }, wantContain: "period must be positive"},
+		{name: "unset timeout", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Timeout = nil }, wantContain: "timeout must be positive"},
 		{name: "timeout equals period", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Timeout = c.Period }, wantContain: "must be shorter"},
 		{name: "zero samples", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Samples = 0 }, wantContain: "samples must be positive"},
 		{name: "zero quorum", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Quorum = 0 }, wantContain: "quorum must be positive"},
 		{name: "quorum above samples", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.Quorum = c.Samples + 1 }, wantContain: "must not exceed"},
 		{name: "zero max age", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.MaxAge.Duration = 0 }, wantContain: "maxAge must be positive"},
+		{name: "unset max age", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.MaxAge = nil }, wantContain: "maxAge must be positive"},
 		{name: "max age below period", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.MaxAge.Duration = c.Period.Duration - time.Second }, wantContain: "must be at least"},
 		{name: "max age shorter than quorum window", mutate: func(c *v1beta1.RoutingCapacitySpec) { c.MaxAge.Duration = c.Period.Duration }, wantContain: "must span at least"},
 	}
@@ -274,6 +300,27 @@ func TestValidateRoutingPublisherOptionAnnotations_SameLimitsAsSpecOptions(t *te
 	require.NoError(t, ValidateRoutingPublisherOptionAnnotations(map[string]string{annotation("routingClass"): "premium"}, nil))
 }
 
+func TestValidateRouting_ExplicitZeroDurations_CountAsSet(t *testing.T) {
+	// A duration written as 0s is present, as the CRD's rules read it, so a
+	// block that must set no durations refuses it.
+	zero := func() *metav1.Duration { return &metav1.Duration{} }
+	for _, tc := range []struct {
+		name        string
+		routing     *v1beta1.RoutingSpec
+		wantContain string
+	}{
+		{name: "disabled probe", routing: &v1beta1.RoutingSpec{Probe: &v1beta1.RoutingProbeSpec{Disabled: true, Timeout: zero()}}, wantContain: "disabled must not be combined with probe configuration fields"},
+		{name: "disabled capacity", routing: &v1beta1.RoutingSpec{Capacity: &v1beta1.RoutingCapacitySpec{Disabled: true, Period: zero()}}, wantContain: "disabled must not be combined with capacity configuration fields"},
+		{name: "StaticWeights capacity", routing: &v1beta1.RoutingSpec{Capacity: &v1beta1.RoutingCapacitySpec{Mode: v1beta1.RoutingCapacityModeStaticWeights, MaxAge: zero()}}, wantContain: "StaticWeights polls no endpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateRouting(routingSpec(tc.routing))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantContain)
+		})
+	}
+}
+
 func routingSpec(routing *v1beta1.RoutingSpec) *v1beta1.InferenceServiceSpec {
 	return &v1beta1.InferenceServiceSpec{Routing: routing}
 }
@@ -284,8 +331,8 @@ func validRoutingProbe() *v1beta1.RoutingProbeSpec {
 		Method:           "GET",
 		AcceptStatuses:   []int32{200},
 		GateStatuses:     []int32{404, 500, 502, 503, 504},
-		Period:           metav1.Duration{Duration: 10 * time.Second},
-		Timeout:          metav1.Duration{Duration: 3 * time.Second},
+		Period:           &metav1.Duration{Duration: 10 * time.Second},
+		Timeout:          &metav1.Duration{Duration: 3 * time.Second},
 		FailureThreshold: 3,
 		SuccessThreshold: 2,
 		AllFailedPolicy:  v1beta1.RoutingAllFailedPolicyPreserveTraffic,
@@ -297,11 +344,11 @@ func validRoutingCapacity() *v1beta1.RoutingCapacitySpec {
 		Path:    "/capacity",
 		Method:  "GET",
 		Format:  "Report",
-		Period:  metav1.Duration{Duration: 30 * time.Second},
-		Timeout: metav1.Duration{Duration: 3 * time.Second},
+		Period:  &metav1.Duration{Duration: 30 * time.Second},
+		Timeout: &metav1.Duration{Duration: 3 * time.Second},
 		Samples: 10,
 		Quorum:  2,
-		MaxAge:  metav1.Duration{Duration: time.Minute},
+		MaxAge:  &metav1.Duration{Duration: time.Minute},
 	}
 }
 

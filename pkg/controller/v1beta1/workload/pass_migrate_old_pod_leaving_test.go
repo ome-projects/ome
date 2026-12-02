@@ -72,31 +72,26 @@ const (
 	// oldPodPictures is the size of the table: five ages of the pod, each
 	// in eight places.
 	oldPodPictures = 40
-	// oldPodUntruePictures is how many pictures get a Warning that says
-	// something untrue.
-	oldPodUntruePictures = 4
+	// oldPodHeldPictures is how many pictures show a pod a finalizer
+	// holds: every picture with a finalizer a requeue or more past its
+	// deletion time, on either kind of node, with or without a policy.
+	oldPodHeldPictures = 8
 )
 
 // What OME writes about a move that waits on its old pod. The record's
 // text opens with one word of the engine's own for a move it has set
-// aside, and goes on as oldPodPastItsTime says. With no force-delete
-// policy it ends as oldPodOnlyAPerson says. The Warning repeats the
-// record's text and ends as oldPodLaterMovesPass says. Until then the
-// record reads oldPodDraining.
+// aside, and goes on as oldPodPastItsTime says. A pod a finalizer holds
+// goes on as oldPodHeldByFinalizers says instead, with or without a
+// force-delete policy. With no policy and no finalizer it ends as
+// oldPodOnlyAPerson says. The Warning repeats the record's text and ends
+// as oldPodLaterMovesPass says. Until then the record reads oldPodDraining.
 const (
-	oldPodDraining       = "source draining"
-	oldPodWaitOpens      = "on source teardown: "
-	oldPodPastItsTime    = oldPodWaitOpens + "pod %s is Terminating past its own deletion deadline"
-	oldPodOnlyAPerson    = "; no forceDelete policy is configured, so only its kubelet or an operator can remove it"
-	oldPodLaterMovesPass = "; later migration requests for component=%s instance=%d dispatch ahead of it"
-)
-
-// What a Warning gets wrong, in the words the table prints.
-const (
-	// aFinalizerHoldsThePod: the Warning says only the pod's kubelet or an
-	// operator can remove it. The kubelet cannot: the pod stays until the
-	// finalizer's owner releases it.
-	aFinalizerHoldsThePod = "a finalizer holds the pod: its kubelet cannot remove it, and the Warning names neither the finalizer nor its owner"
+	oldPodDraining         = "source draining"
+	oldPodWaitOpens        = "on source teardown: "
+	oldPodPastItsTime      = oldPodWaitOpens + "pod %s is Terminating past its own deletion deadline"
+	oldPodHeldByFinalizers = "pod %s is past its deletion deadline. Its finalizers are " + oldPodFinalizer + ". Each controller must remove the finalizer it owns"
+	oldPodOnlyAPerson      = "; no forceDelete policy is configured, so only its kubelet or an operator can remove it"
+	oldPodLaterMovesPass   = "; later migration requests for component=%s instance=%d dispatch ahead of it"
 )
 
 // oldPodAge is how far the clock stands from the old pod's deletion time.
@@ -178,9 +173,14 @@ const (
 	// past its deletion time, and no more. The plan sets the move aside
 	// and the later move starts in the same pass.
 	warnsPastItsTime
-	// warnsAndNamesTheFinalizer: as warnsPastItsTime, and a second Warning,
-	// PodDeleteBlockedByFinalizer, names the finalizer and says its owner
-	// must release it.
+	// warnsHeldByFinalizers: one Warning MigrationParked that names the
+	// finalizers on the pod and says their owner must release it. The
+	// plan sets the move aside and the later move starts in the same
+	// pass.
+	warnsHeldByFinalizers
+	// warnsAndNamesTheFinalizer: as warnsHeldByFinalizers, and a second
+	// Warning, PodDeleteBlockedByFinalizer, names the finalizer again at
+	// the force-delete policy's own threshold.
 	warnsAndNamesTheFinalizer
 	// policyRemovesThePod: the force-delete policy removes the pod with the
 	// Warning PodForceDeleted, and the move completes in the same pass. No
@@ -193,7 +193,8 @@ var oldPodOutcomes = [...]string{
 	"no Warning; the record reads \"source draining\"; the later move starts",
 	"Warning: past its deletion time, no policy, only its kubelet or an operator can remove it; the later move starts",
 	"Warning: past its deletion time; the later move starts",
-	"Warning: past its deletion time; a second Warning names the finalizer; the later move starts",
+	"Warning: past its deletion time, held by finalizers; the later move starts",
+	"Warning: past its deletion time, held by finalizers; a second Warning names the finalizer; the later move starts",
 	"no Warning of the move: the policy removes the pod and the move completes",
 }
 
@@ -206,9 +207,6 @@ type oldPodCell struct {
 	policy  oldPodPolicy
 	hold    oldPodHold
 	outcome oldPodOutcome
-	// untrue says what the Warning of this picture gets wrong. Empty: the
-	// picture gets no Warning, or a true one.
-	untrue string
 }
 
 func (c oldPodCell) String() string {
@@ -234,63 +232,63 @@ func (c oldPodCell) place() string {
 var oldPodTable = []oldPodCell{
 	// The pod has 30 of its 60 seconds left. Nothing is said, wherever it
 	// stands.
-	{insideItsGrace, nodeReports, noPolicy, noFinalizer, waitsUnsaid, ""},
-	{insideItsGrace, nodeReports, noPolicy, finalizerHolds, waitsUnsaid, ""},
-	{insideItsGrace, nodeReports, policySet, noFinalizer, waitsUnsaid, ""},
-	{insideItsGrace, nodeReports, policySet, finalizerHolds, waitsUnsaid, ""},
-	{insideItsGrace, nodeStopped, noPolicy, noFinalizer, waitsUnsaid, ""},
-	{insideItsGrace, nodeStopped, noPolicy, finalizerHolds, waitsUnsaid, ""},
-	{insideItsGrace, nodeStopped, policySet, noFinalizer, waitsUnsaid, ""},
-	{insideItsGrace, nodeStopped, policySet, finalizerHolds, waitsUnsaid, ""},
+	{insideItsGrace, nodeReports, noPolicy, noFinalizer, waitsUnsaid},
+	{insideItsGrace, nodeReports, noPolicy, finalizerHolds, waitsUnsaid},
+	{insideItsGrace, nodeReports, policySet, noFinalizer, waitsUnsaid},
+	{insideItsGrace, nodeReports, policySet, finalizerHolds, waitsUnsaid},
+	{insideItsGrace, nodeStopped, noPolicy, noFinalizer, waitsUnsaid},
+	{insideItsGrace, nodeStopped, noPolicy, finalizerHolds, waitsUnsaid},
+	{insideItsGrace, nodeStopped, policySet, noFinalizer, waitsUnsaid},
+	{insideItsGrace, nodeStopped, policySet, finalizerHolds, waitsUnsaid},
 
 	// The deletion time is the present second. On a node that reports
 	// this is the kubelet's last delete at work: the pod is gone within
 	// the second unless a finalizer holds it. Nothing is said yet,
 	// wherever the pod stands, and the later move starts at once.
-	{atThePresentSecond, nodeReports, noPolicy, noFinalizer, waitsWhileTheLaterMoveStarts, ""},
-	{atThePresentSecond, nodeReports, noPolicy, finalizerHolds, waitsWhileTheLaterMoveStarts, ""},
-	{atThePresentSecond, nodeReports, policySet, noFinalizer, waitsWhileTheLaterMoveStarts, ""},
-	{atThePresentSecond, nodeReports, policySet, finalizerHolds, waitsWhileTheLaterMoveStarts, ""},
-	{atThePresentSecond, nodeStopped, noPolicy, noFinalizer, waitsWhileTheLaterMoveStarts, ""},
-	{atThePresentSecond, nodeStopped, noPolicy, finalizerHolds, waitsWhileTheLaterMoveStarts, ""},
-	{atThePresentSecond, nodeStopped, policySet, noFinalizer, waitsWhileTheLaterMoveStarts, ""},
-	{atThePresentSecond, nodeStopped, policySet, finalizerHolds, waitsWhileTheLaterMoveStarts, ""},
+	{atThePresentSecond, nodeReports, noPolicy, noFinalizer, waitsWhileTheLaterMoveStarts},
+	{atThePresentSecond, nodeReports, noPolicy, finalizerHolds, waitsWhileTheLaterMoveStarts},
+	{atThePresentSecond, nodeReports, policySet, noFinalizer, waitsWhileTheLaterMoveStarts},
+	{atThePresentSecond, nodeReports, policySet, finalizerHolds, waitsWhileTheLaterMoveStarts},
+	{atThePresentSecond, nodeStopped, noPolicy, noFinalizer, waitsWhileTheLaterMoveStarts},
+	{atThePresentSecond, nodeStopped, noPolicy, finalizerHolds, waitsWhileTheLaterMoveStarts},
+	{atThePresentSecond, nodeStopped, policySet, noFinalizer, waitsWhileTheLaterMoveStarts},
+	{atThePresentSecond, nodeStopped, policySet, finalizerHolds, waitsWhileTheLaterMoveStarts},
 
 	// One second past. A pass that reads the pod right after the last
 	// delete still sees this: the stored time is up to a second behind
 	// the write. Nothing is said yet here either.
-	{oneSecondPast, nodeReports, noPolicy, noFinalizer, waitsWhileTheLaterMoveStarts, ""},
-	{oneSecondPast, nodeReports, noPolicy, finalizerHolds, waitsWhileTheLaterMoveStarts, ""},
-	{oneSecondPast, nodeReports, policySet, noFinalizer, waitsWhileTheLaterMoveStarts, ""},
-	{oneSecondPast, nodeReports, policySet, finalizerHolds, waitsWhileTheLaterMoveStarts, ""},
-	{oneSecondPast, nodeStopped, noPolicy, noFinalizer, waitsWhileTheLaterMoveStarts, ""},
-	{oneSecondPast, nodeStopped, noPolicy, finalizerHolds, waitsWhileTheLaterMoveStarts, ""},
-	{oneSecondPast, nodeStopped, policySet, noFinalizer, waitsWhileTheLaterMoveStarts, ""},
-	{oneSecondPast, nodeStopped, policySet, finalizerHolds, waitsWhileTheLaterMoveStarts, ""},
+	{oneSecondPast, nodeReports, noPolicy, noFinalizer, waitsWhileTheLaterMoveStarts},
+	{oneSecondPast, nodeReports, noPolicy, finalizerHolds, waitsWhileTheLaterMoveStarts},
+	{oneSecondPast, nodeReports, policySet, noFinalizer, waitsWhileTheLaterMoveStarts},
+	{oneSecondPast, nodeReports, policySet, finalizerHolds, waitsWhileTheLaterMoveStarts},
+	{oneSecondPast, nodeStopped, noPolicy, noFinalizer, waitsWhileTheLaterMoveStarts},
+	{oneSecondPast, nodeStopped, noPolicy, finalizerHolds, waitsWhileTheLaterMoveStarts},
+	{oneSecondPast, nodeStopped, policySet, noFinalizer, waitsWhileTheLaterMoveStarts},
+	{oneSecondPast, nodeStopped, policySet, finalizerHolds, waitsWhileTheLaterMoveStarts},
 
 	// One operation requeue past: the pod outlived a whole pass interval
 	// behind its deletion time, so OME says it stays. A kubelet that
 	// reports is late with it.
-	{oneRequeuePast, nodeReports, noPolicy, noFinalizer, warnsOnlyAPerson, ""},
-	{oneRequeuePast, nodeReports, noPolicy, finalizerHolds, warnsOnlyAPerson, aFinalizerHoldsThePod},
-	{oneRequeuePast, nodeReports, policySet, noFinalizer, warnsPastItsTime, ""},
-	{oneRequeuePast, nodeReports, policySet, finalizerHolds, warnsPastItsTime, ""},
-	{oneRequeuePast, nodeStopped, noPolicy, noFinalizer, warnsOnlyAPerson, ""},
-	{oneRequeuePast, nodeStopped, noPolicy, finalizerHolds, warnsOnlyAPerson, aFinalizerHoldsThePod},
-	{oneRequeuePast, nodeStopped, policySet, noFinalizer, warnsPastItsTime, ""},
-	{oneRequeuePast, nodeStopped, policySet, finalizerHolds, warnsPastItsTime, ""},
+	{oneRequeuePast, nodeReports, noPolicy, noFinalizer, warnsOnlyAPerson},
+	{oneRequeuePast, nodeReports, noPolicy, finalizerHolds, warnsHeldByFinalizers},
+	{oneRequeuePast, nodeReports, policySet, noFinalizer, warnsPastItsTime},
+	{oneRequeuePast, nodeReports, policySet, finalizerHolds, warnsHeldByFinalizers},
+	{oneRequeuePast, nodeStopped, noPolicy, noFinalizer, warnsOnlyAPerson},
+	{oneRequeuePast, nodeStopped, noPolicy, finalizerHolds, warnsHeldByFinalizers},
+	{oneRequeuePast, nodeStopped, policySet, noFinalizer, warnsPastItsTime},
+	{oneRequeuePast, nodeStopped, policySet, finalizerHolds, warnsHeldByFinalizers},
 
 	// Ten minutes past, beyond both thresholds of the policy. The policy
 	// removes a pod on a node that stopped reporting, and names the
 	// finalizer of a pod it may not remove.
-	{minutesPast, nodeReports, noPolicy, noFinalizer, warnsOnlyAPerson, ""},
-	{minutesPast, nodeReports, noPolicy, finalizerHolds, warnsOnlyAPerson, aFinalizerHoldsThePod},
-	{minutesPast, nodeReports, policySet, noFinalizer, warnsPastItsTime, ""},
-	{minutesPast, nodeReports, policySet, finalizerHolds, warnsAndNamesTheFinalizer, ""},
-	{minutesPast, nodeStopped, noPolicy, noFinalizer, warnsOnlyAPerson, ""},
-	{minutesPast, nodeStopped, noPolicy, finalizerHolds, warnsOnlyAPerson, aFinalizerHoldsThePod},
-	{minutesPast, nodeStopped, policySet, noFinalizer, policyRemovesThePod, ""},
-	{minutesPast, nodeStopped, policySet, finalizerHolds, warnsAndNamesTheFinalizer, ""},
+	{minutesPast, nodeReports, noPolicy, noFinalizer, warnsOnlyAPerson},
+	{minutesPast, nodeReports, noPolicy, finalizerHolds, warnsHeldByFinalizers},
+	{minutesPast, nodeReports, policySet, noFinalizer, warnsPastItsTime},
+	{minutesPast, nodeReports, policySet, finalizerHolds, warnsAndNamesTheFinalizer},
+	{minutesPast, nodeStopped, noPolicy, noFinalizer, warnsOnlyAPerson},
+	{minutesPast, nodeStopped, noPolicy, finalizerHolds, warnsHeldByFinalizers},
+	{minutesPast, nodeStopped, policySet, noFinalizer, policyRemovesThePod},
+	{minutesPast, nodeStopped, policySet, finalizerHolds, warnsAndNamesTheFinalizer},
 }
 
 // oldPodReading is what the plan and one pass made of a picture.
@@ -314,6 +312,7 @@ type oldPodReading struct {
 // reading is what the outcome says the plan and the pass do.
 func (o oldPodOutcome) reading(st *oldPodStage) oldPodReading {
 	past := fmt.Sprintf(oldPodPastItsTime, st.pod)
+	held := fmt.Sprintf(oldPodHeldByFinalizers, st.pod)
 	later := fmt.Sprintf(oldPodLaterMovesPass, st.side.comp, oldPodMoved)
 	switch o {
 	case waitsWhileTheLaterMoveStarts:
@@ -322,8 +321,10 @@ func (o oldPodOutcome) reading(st *oldPodStage) oldPodReading {
 		return oldPodReading{laterMovePasses: true, laterMoveStarts: true, warning: past + oldPodOnlyAPerson + later, record: "Draining: " + past + oldPodOnlyAPerson}
 	case warnsPastItsTime:
 		return oldPodReading{laterMovePasses: true, laterMoveStarts: true, warning: past + later, record: "Draining: " + past}
+	case warnsHeldByFinalizers:
+		return oldPodReading{laterMovePasses: true, laterMoveStarts: true, warning: held + later, record: "Draining: " + held}
 	case warnsAndNamesTheFinalizer:
-		return oldPodReading{laterMovePasses: true, laterMoveStarts: true, warning: past + later, record: "Draining: " + past,
+		return oldPodReading{laterMovePasses: true, laterMoveStarts: true, warning: held + later, record: "Draining: " + held,
 			also: string(workloadtypes.EventReasonPodDeleteBlockedByFinalizer)}
 	case policyRemovesThePod:
 		return oldPodReading{laterMovePasses: true, record: fmt.Sprintf("Completed: migrated to instance=%d", st.replacement),
@@ -602,15 +603,15 @@ func afterTheFirstWord(text string) string {
 
 // TestReconcile_WhatAMoveSaysAboutItsOldPod holds the plan and one pass
 // to oldPodTable, picture by picture, and prints the table. No picture
-// of a pod that is leaving by itself gets a Warning. Four of the 40
-// pictures get a Warning that says something untrue: a pod a finalizer
-// holds, with no force-delete policy, a requeue or more past its
-// deletion time.
+// of a pod that is leaving by itself gets a Warning. Eight of the 40
+// pictures name the finalizer that holds the pod: a pod a finalizer
+// holds, a requeue or more past its deletion time, on either kind of
+// node, with or without a force-delete policy.
 func TestReconcile_WhatAMoveSaysAboutItsOldPod(t *testing.T) {
 	w, snap := newOldPodWorld(t)
 	seen := map[string]bool{}
-	untrue := 0
-	printed := []string{"| the old pod | where it stands | what OME does | what the Warning gets wrong |", "|---|---|---|---|"}
+	held := 0
+	printed := []string{"| the old pod | where it stands | what OME does |", "|---|---|---|"}
 	for _, cell := range oldPodTable {
 		seen[cell.String()] = true
 		t.Run(cell.String(), func(t *testing.T) {
@@ -619,20 +620,17 @@ func TestReconcile_WhatAMoveSaysAboutItsOldPod(t *testing.T) {
 			if got != want {
 				t.Errorf("the plan and the pass read the picture another way:\n got  %+v\n want %+v", got, want)
 			}
-			if cell.untrue != "" && got.warning == "" {
-				t.Errorf("the picture is listed as one whose Warning is untrue, and it records no Warning")
-			}
 		})
-		if cell.untrue != "" {
-			untrue++
+		if cell.hold == finalizerHolds && (cell.outcome == warnsHeldByFinalizers || cell.outcome == warnsAndNamesTheFinalizer) {
+			held++
 		}
-		printed = append(printed, fmt.Sprintf("| %s | %s | %s | %s |", cell.age, cell.place(), cell.outcome, cell.untrue))
+		printed = append(printed, fmt.Sprintf("| %s | %s | %s |", cell.age, cell.place(), cell.outcome))
 	}
 	if len(seen) != oldPodPictures || len(oldPodTable) != oldPodPictures {
 		t.Errorf("the table holds %d pictures, %d of them distinct, want %d", len(oldPodTable), len(seen), oldPodPictures)
 	}
-	if untrue != oldPodUntruePictures {
-		t.Errorf("%d pictures get a Warning that says something untrue, want %d", untrue, oldPodUntruePictures)
+	if held != oldPodHeldPictures {
+		t.Errorf("%d pictures name the finalizer that holds the pod, want %d", held, oldPodHeldPictures)
 	}
 	t.Log("\n" + strings.Join(printed, "\n"))
 }
@@ -816,12 +814,11 @@ func TestReconcile_MoveWhoseOldPodSitsOnANodeThatStoppedReporting(t *testing.T) 
 //
 // The pass that reads that write lets the later move start and says
 // nothing. The Warning comes one operation requeue later, when the pod
-// has stood 5.5 seconds past its deletion time. With no force-delete
-// policy the words say only the kubelet or an operator can remove the
-// pod, which names the wrong party: the kubelet is done with it. With a
-// policy set the words stop at the deletion time, and two minutes on, at
-// the policy's own threshold, a second Warning names the finalizer. The
-// move completes when the finalizer's owner releases the pod.
+// has stood 5.5 seconds past its deletion time. Its words name the
+// finalizer and say its owner must release it, with or without a
+// force-delete policy. With a policy set, two minutes on, at the
+// policy's own threshold, a second Warning names the finalizer again.
+// The move completes when the finalizer's owner releases the pod.
 func TestReconcile_MoveWhoseOldPodAFinalizerHolds(t *testing.T) {
 	w, snap := newOldPodWorld(t)
 	t.Run("no force-delete policy", func(t *testing.T) {
@@ -837,7 +834,7 @@ func TestReconcile_MoveWhoseOldPodAFinalizerHolds(t *testing.T) {
 			"+2.5s the later move starts",
 			"+7.5s Warning MigrationParked",
 		)
-		requireOldPodRecord(t, st, "Draining: "+fmt.Sprintf(oldPodPastItsTime, st.pod)+oldPodOnlyAPerson)
+		requireOldPodRecord(t, st, "Draining: "+fmt.Sprintf(oldPodHeldByFinalizers, st.pod))
 
 		st.removeThePod(t)
 		st.passNow(t)
@@ -858,7 +855,7 @@ func TestReconcile_MoveWhoseOldPodAFinalizerHolds(t *testing.T) {
 			"+7.5s Warning MigrationParked",
 			"+2m2.5s Warning PodDeleteBlockedByFinalizer",
 		)
-		requireOldPodRecord(t, st, "Draining: "+fmt.Sprintf(oldPodPastItsTime, st.pod))
+		requireOldPodRecord(t, st, "Draining: "+fmt.Sprintf(oldPodHeldByFinalizers, st.pod))
 	})
 }
 

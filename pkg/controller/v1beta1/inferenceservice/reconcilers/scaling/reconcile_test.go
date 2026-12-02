@@ -14,6 +14,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 	"sigs.k8s.io/ome/pkg/placement/protocol"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
@@ -180,7 +181,7 @@ func TestReconcileFollowerScaleTransitions(t *testing.T) {
 		if step.arrange != nil {
 			step.arrange()
 		}
-		targets, err := ResolveTargets(ctx, store, parent, policy, "isvc", components, modes)
+		targets, err := ResolveTargets(ctx, store, parent, policy, "isvc", components, modes, autoscaler.Defaults{MinReplicas: ptr.To(1)})
 		if err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
@@ -241,7 +242,7 @@ func TestReconcileReportsAFollowerWhoseProjectionDidNotLand(t *testing.T) {
 	modes := map[v1beta1.ComponentType]constants.DeploymentModeType{
 		v1beta1.EngineComponent: constants.OMENative, v1beta1.DecoderComponent: constants.OMENative,
 	}
-	targets, err := ResolveTargets(ctx, store, parent, policy, "isvc", components, modes)
+	targets, err := ResolveTargets(ctx, store, parent, policy, "isvc", components, modes, autoscaler.Defaults{MinReplicas: ptr.To(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +310,7 @@ func TestReconcileSkipsInvalidFollowerButScalesValidFollower(t *testing.T) {
 	}
 	check := func(want int32, reason, detail string, wantWrites int) {
 		t.Helper()
-		targets, err := ResolveTargets(ctx, store, parent, policy, "runtime", components, modes)
+		targets, err := ResolveTargets(ctx, store, parent, policy, "runtime", components, modes, autoscaler.Defaults{MinReplicas: ptr.To(1)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -382,7 +383,7 @@ func TestReconcileFollowerAutoscalerConflictNamesSourceAndWarnsOnce(t *testing.T
 	modes := map[v1beta1.ComponentType]constants.DeploymentModeType{v1beta1.EngineComponent: constants.OMENative, v1beta1.DecoderComponent: constants.OMENative}
 	recorder := record.NewFakeRecorder(2)
 	for i := 0; i < 2; i++ {
-		targets, err := ResolveTargets(ctx, store, parent, policy, "isvc", components, modes)
+		targets, err := ResolveTargets(ctx, store, parent, policy, "isvc", components, modes, autoscaler.Defaults{MinReplicas: ptr.To(1)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -555,7 +556,7 @@ func pass(t *testing.T, store client.Client, projector *projection, recorder rec
 	components map[v1beta1.ComponentType]*v1beta1.ComponentExtensionSpec,
 	modes map[v1beta1.ComponentType]constants.DeploymentModeType, follower *v1beta1.InferenceReplica) {
 	t.Helper()
-	targets, err := ResolveTargets(context.Background(), store, parent, policy, "isvc", components, modes)
+	targets, err := ResolveTargets(context.Background(), store, parent, policy, "isvc", components, modes, autoscaler.Defaults{MinReplicas: ptr.To(1)})
 	if err != nil {
 		t.Fatal(err)
 	}

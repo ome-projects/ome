@@ -15,6 +15,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workloadcluster"
+	"sigs.k8s.io/ome/pkg/placement/affinity"
 	"sigs.k8s.io/ome/pkg/placement/plan"
 	"sigs.k8s.io/ome/pkg/placement/protocol"
 	"sigs.k8s.io/ome/pkg/placement/resolution"
@@ -65,51 +66,111 @@ func (r *Reconciler) preflightBackends(ctx context.Context, source *v1beta1.Infe
 	return context.WithValue(ctx, backendContextKey{}, state), err
 }
 
+// resolveBackendTargets checks members before placement uses their connections.
+// A duplicate name ends the first pass and leaves earlier records in place.
 func (r *Reconciler) resolveBackendTargets(ctx context.Context, source, desired *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, candidates []string, state *backendPreflight) error {
-	selector, err := placementSelector(source)
+	filter, err := backendTargetFilterFor(source, candidates)
 	if err != nil {
 		return err
 	}
-	split := placementMode(source) == v1beta1.PlacementModeSplit || placementMode(source) == v1beta1.PlacementModeSplitByCapacity
+	verified, failures, aborted := r.collectClusterBackends(ctx, source, desired, clusters, filter, state)
+	if aborted != nil {
+		return aborted
+	}
+	failures = append(failures, r.recheckClusterBackends(ctx, verified, state)...)
+	return errors.Join(failures...)
+}
+
+// backendTargetFilter holds the selector and candidate rules shared by all members.
+type backendTargetFilter struct {
+	selector   *affinity.Selector
+	split      bool
+	candidates []string
+}
+
+// backendTargetFilterFor compiles the placement selector and reads whether
+// the source splits traffic, which decides if candidates restrict the set.
+func backendTargetFilterFor(source *v1beta1.InferenceService, candidates []string) (backendTargetFilter, error) {
+	selector, err := placementSelector(source)
+	if err != nil {
+		return backendTargetFilter{}, err
+	}
+	mode := placementMode(source)
+	return backendTargetFilter{
+		selector:   selector,
+		split:      mode == v1beta1.PlacementModeSplit || mode == v1beta1.PlacementModeSplitByCapacity,
+		candidates: candidates,
+	}, nil
+}
+
+// excludes checks the candidate list only outside the two split modes.
+// Every mode skips deleting members and selector mismatches.
+func (f backendTargetFilter) excludes(cluster *v1beta1.WorkloadCluster) bool {
+	_, matched := f.selector.Match(cluster)
+	return !cluster.DeletionTimestamp.IsZero() || !matched || (!f.split && !slices.Contains(f.candidates, cluster.Name))
+}
+
+// collectClusterBackends resolves one backend per eligible member and records
+// each success. A repeated member name aborts the pass with that refusal.
+func (r *Reconciler) collectClusterBackends(ctx context.Context, source, desired *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, filter backendTargetFilter, state *backendPreflight) (map[string]*resolution.Runtime, []error, error) {
 	verified := map[string]*resolution.Runtime{}
 	seen := map[string]bool{}
 	var failures []error
 	for _, cluster := range clusters {
-		_, matched := selector.Match(&cluster)
-		if !cluster.DeletionTimestamp.IsZero() || !matched || (!split && !slices.Contains(candidates, cluster.Name)) {
+		if filter.excludes(&cluster) {
 			continue
 		}
 		if seen[cluster.Name] {
-			return fmt.Errorf("duplicate backend target %q", cluster.Name)
+			return verified, failures, fmt.Errorf("duplicate backend target %q", cluster.Name)
 		}
 		seen[cluster.Name] = true
-		cctx, cancel := context.WithTimeout(ctx, r.placeTimeout())
-		cl, err := r.plannedClient(cctx, cluster.Name, cluster.UID)
-		var backend *resolution.Runtime
-		if err == nil {
-			backend, err = r.resolveMemberBackend(cctx, cl, source, desired)
-		}
-		cancel()
+		backend, err := r.resolveOneBackend(ctx, source, desired, cluster)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("cluster %q backend: %w", cluster.Name, err))
 			continue
 		}
-		state.clusters[cluster.Name], verified[cluster.Name] = cluster.UID, backend
+		state.clusters[cluster.Name] = cluster.UID
+		verified[cluster.Name] = backend
 	}
+	return verified, failures, nil
+}
+
+// resolveOneBackend opens the member connection and resolves its runtime
+// backend for the desired service.
+func (r *Reconciler) resolveOneBackend(ctx context.Context, source, desired *v1beta1.InferenceService, cluster v1beta1.WorkloadCluster) (*resolution.Runtime, error) {
+	memberContext, cancel := context.WithTimeout(ctx, r.placeTimeout())
+	member, err := r.plannedClient(memberContext, cluster.Name, cluster.UID)
+	var backend *resolution.Runtime
+	if err == nil {
+		backend, err = r.resolveMemberBackend(memberContext, member, source, desired)
+	}
+	cancel()
+	return backend, err
+}
+
+// recheckClusterBackends verifies that resolved inputs did not change after
+// resolution, in member name order. A changed member loses its record.
+func (r *Reconciler) recheckClusterBackends(ctx context.Context, verified map[string]*resolution.Runtime, state *backendPreflight) []error {
+	var failures []error
 	for _, name := range slices.Sorted(maps.Keys(verified)) {
-		backend := verified[name]
-		cctx, cancel := context.WithTimeout(ctx, r.placeTimeout())
-		err := backend.Check(cctx)
-		if err == nil {
-			_, err = r.plannedClient(cctx, name, state.clusters[name])
-		}
-		cancel()
-		if err != nil {
+		if err := r.recheckOneBackend(ctx, name, verified[name], state.clusters[name]); err != nil {
 			delete(state.clusters, name)
 			failures = append(failures, fmt.Errorf("cluster %q backend inputs changed: %w", name, err))
 		}
 	}
-	return errors.Join(failures...)
+	return failures
+}
+
+// recheckOneBackend revalidates one resolved backend and its member
+// connection against the registration identity recorded at resolution.
+func (r *Reconciler) recheckOneBackend(ctx context.Context, name string, backend *resolution.Runtime, registrationIdentity types.UID) error {
+	memberContext, cancel := context.WithTimeout(ctx, r.placeTimeout())
+	err := backend.Check(memberContext)
+	if err == nil {
+		_, err = r.plannedClient(memberContext, name, registrationIdentity)
+	}
+	cancel()
+	return err
 }
 
 func (r *Reconciler) resolveMemberBackend(ctx context.Context, cl client.Client, source, desired *v1beta1.InferenceService) (*resolution.Runtime, error) {

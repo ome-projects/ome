@@ -19,39 +19,82 @@ import (
 // Reports must be the member root's complete local observations, not fleet rows.
 // This checks mapping provenance; Reader checks hardware quantities and freshness.
 func AttributeUnit(unit UnitDemand, flavors []quotacapacity.Flavor, reports []v1beta1.AcceleratorCapacityStatus) (Demand, error) {
-	if unit.Fingerprint == "" || len(unit.Pods) == 0 || unit.PrimaryUnits < 0 {
-		return Demand{}, fmt.Errorf("flavor attribution requires measured replica demand")
+	if err := validateUnitDemand(unit); err != nil {
+		return Demand{}, err
 	}
 	catalog, err := verifiedMapping(flavors, reports)
 	if err != nil {
 		return Demand{}, err
 	}
+	pools, err := catalog.attributePodSets(unit.Pods)
+	if err != nil {
+		return Demand{}, err
+	}
+	if err := requirePools(pools); err != nil {
+		return Demand{}, err
+	}
+	return demandFromPools(unit, catalog, pools)
+}
+
+// validateUnitDemand requires measured demand: a fingerprint, pod sets and
+// a nonnegative primary count.
+func validateUnitDemand(unit UnitDemand) error {
+	if unit.Fingerprint == "" || len(unit.Pods) == 0 || unit.PrimaryUnits < 0 {
+		return fmt.Errorf("flavor attribution requires measured replica demand")
+	}
+	return nil
+}
+
+// attributePodSets maps every pod set with accelerator demand to its pool.
+// Pod sets without demand need no pool.
+func (c hardwareCatalog) attributePodSets(pods []PodDemand) (map[pair]Pool, error) {
 	pools := map[pair]Pool{}
 	seen := map[string]bool{}
-	for _, pod := range unit.Pods {
-		id := string(pod.Component) + "/" + pod.Name
-		if !validMeasuredPodSet(pod) || seen[id] {
-			return Demand{}, fmt.Errorf("invalid measured pod set %q", id)
+	for _, pod := range pods {
+		identity, err := validatePodSetAndRecordIdentity(pod, seen)
+		if err != nil {
+			return nil, err
 		}
-		seen[id] = true
 		if len(pod.Requests) == 0 {
 			continue
 		}
-		if err := catalog.attributePodSet(pools, id, pod); err != nil {
-			return Demand{}, err
+		if err := c.attributePodSet(pools, identity, pod); err != nil {
+			return nil, err
 		}
 	}
-	if len(pools) == 0 {
-		return Demand{}, fmt.Errorf("replica unit has no accelerator pools")
+	return pools, nil
+}
+
+// Every measured pod set needs a valid template, count, component and name.
+// A later set cannot reuse the component and name even when this set requests no accelerators.
+func validatePodSetAndRecordIdentity(pod PodDemand, seen map[string]bool) (string, error) {
+	identity := string(pod.Component) + "/" + pod.Name
+	if !validMeasuredPodSet(pod) || seen[identity] {
+		return "", fmt.Errorf("invalid measured pod set %q", identity)
 	}
+	seen[identity] = true
+	return identity, nil
+}
+
+// A member needs demand in at least one hardware pool to estimate replica capacity.
+func requirePools(pools map[pair]Pool) error {
+	if len(pools) == 0 {
+		return fmt.Errorf("replica unit has no accelerator pools")
+	}
+	return nil
+}
+
+// The fingerprint identifies the measured unit and the mapping that assigns its demand to hardware pools.
+func demandFromPools(unit UnitDemand, catalog hardwareCatalog, pools map[pair]Pool) (Demand, error) {
 	out := Demand{Pools: sortedPools(pools), PrimaryUnits: max(unit.PrimaryUnits, 1)}
-	out.Fingerprint, err = fingerprint(struct {
+	hash, err := fingerprint(struct {
 		Unit, Mapping string
 		Pools         []Pool
 	}{unit.Fingerprint, catalog.mapping, out.Pools})
 	if err != nil {
 		return Demand{}, err
 	}
+	out.Fingerprint = hash
 	return out, nil
 }
 

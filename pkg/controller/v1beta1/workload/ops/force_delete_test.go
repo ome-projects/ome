@@ -231,11 +231,11 @@ func fdCountEvents(events []string, reason workload.EventReason) int {
 
 func fdAuditEntries(t *testing.T, c client.Client, isvc *v1beta1.InferenceService) []audit.Entry {
 	t.Helper()
-	ledger, err := audit.LoadLedgerForOwner(context.Background(), c, isvc)
+	auditRecord, err := audit.LoadLedgerForOwner(context.Background(), c, isvc)
 	if err != nil {
-		t.Fatalf("load ledger: %v", err)
+		t.Fatalf("load the audit record: %v", err)
 	}
-	return ledger.Entries
+	return auditRecord.Entries
 }
 
 // overdueTS is a DeletionTimestamp far enough in the past to be
@@ -765,7 +765,7 @@ func TestForceDelete_Overdue_NodeGone_Deleted(t *testing.T) {
 
 // Invariant 7: a foreign finalizer blocks the delete — one Warning,
 // no delete, and no repeat spam on subsequent passes (dedup on pod UID
-// via the persisted ledger marker).
+// via the persisted record row).
 func TestForceDelete_ForeignFinalizer_ReportOnceNoSpam(t *testing.T) {
 	var deletes []recordedDeleteOpts
 	funcs := fdDeleteRecorder(&deletes)
@@ -791,7 +791,7 @@ func TestForceDelete_ForeignFinalizer_ReportOnceNoSpam(t *testing.T) {
 	}
 	entries := fdAuditEntries(t, c, isvc)
 	if len(entries) != 1 {
-		t.Fatalf("ledger entries: got %d want 1", len(entries))
+		t.Fatalf("record entries: got %d want 1", len(entries))
 	}
 	e := entries[0]
 	if e.RequestUUID != string(pod.UID) || e.Reason != audit.ReasonForceDelete ||
@@ -823,7 +823,7 @@ func TestForceDelete_PreconditionConflictAndNotFound_Success(t *testing.T) {
 		t.Errorf("conflict path events: %v", events)
 	}
 	if entries := fdAuditEntries(t, cConflict, isvc); len(entries) != 0 {
-		t.Errorf("conflict path ledger entries: %d", len(entries))
+		t.Errorf("conflict path record entries: %d", len(entries))
 	}
 
 	// (b) pod already gone → NotFound.
@@ -836,13 +836,13 @@ func TestForceDelete_PreconditionConflictAndNotFound_Success(t *testing.T) {
 		t.Errorf("NotFound path events: %v", events)
 	}
 	if entries := fdAuditEntries(t, cGone, isvc); len(entries) != 0 {
-		t.Errorf("NotFound path ledger entries: %d", len(entries))
+		t.Errorf("NotFound path record entries: %d", len(entries))
 	}
 }
 
 // Invariant 9: an action records exactly one event and one terminal
-// ledger entry; the crash-replay pass (pod gone) never double-ledgers.
-func TestForceDelete_ActionRecordsOnce_NoDoubleLedgerOnReplay(t *testing.T) {
+// record entry; the crash-replay pass (pod gone) never double-records.
+func TestForceDelete_ActionRecordsOnce_NoDoubleEntryOnReplay(t *testing.T) {
 	var deletes []recordedDeleteOpts
 	funcs := fdDeleteRecorder(&deletes)
 	pod := fdTerminatingPod("wedge-0", "gone-node", overdueTS)
@@ -867,7 +867,7 @@ func TestForceDelete_ActionRecordsOnce_NoDoubleLedgerOnReplay(t *testing.T) {
 	}
 	entries := fdAuditEntries(t, c, isvc)
 	if len(entries) != 1 {
-		t.Fatalf("ledger entries: got %d want 1: %+v", len(entries), entries)
+		t.Fatalf("record entries: got %d want 1: %+v", len(entries), entries)
 	}
 	e := entries[0]
 	if e.RequestUUID != string(pod.UID) {
@@ -1334,22 +1334,22 @@ func TestSweepStuckTerminatingPods_OneUnreadableNodeDoesNotShieldTheRest(t *test
 	}
 }
 
-// The audit ledger is written after the force-delete lands, so an
-// apiserver refusal of the ledger ConfigMap create - the name taken by a
+// The audit record is written after the force-delete lands, so an
+// apiserver refusal of the record ConfigMap create - the name taken by a
 // concurrent writer, a quota, a terminating namespace - costs the audit
 // row and nothing else: the pod is gone and its Warning fired, the
 // refusal returns as the escalation's error, and the next evaluation
 // finds no pod to act on, so the row is never recorded and nothing is
 // deleted twice.
-func TestForceDelete_LedgerCreateRefused_PodGoneAndRowLost(t *testing.T) {
-	ledger := corev1.Resource("configmaps")
-	terminating := apierrors.NewForbidden(ledger, "audit", errors.New("unable to create new content in namespace because it is being terminated"))
+func TestForceDelete_RecordCreateRefused_PodGoneAndRowLost(t *testing.T) {
+	auditRecord := corev1.Resource("configmaps")
+	terminating := apierrors.NewForbidden(auditRecord, "audit", errors.New("unable to create new content in namespace because it is being terminated"))
 	terminating.ErrStatus.Details.Causes = append(terminating.ErrStatus.Details.Causes, metav1.StatusCause{
 		Type: corev1.NamespaceTerminatingCause, Message: "namespace is being terminated", Field: "metadata.namespace",
 	})
 	for name, refusal := range map[string]error{
-		"already exists":        apierrors.NewAlreadyExists(ledger, "audit"),
-		"quota denied":          apierrors.NewForbidden(ledger, "audit", errors.New("exceeded quota: object-counts, requested: configmaps=1, used: configmaps=10, limited: configmaps=10")),
+		"already exists":        apierrors.NewAlreadyExists(auditRecord, "audit"),
+		"quota denied":          apierrors.NewForbidden(auditRecord, "audit", errors.New("exceeded quota: object-counts, requested: configmaps=1, used: configmaps=10, limited: configmaps=10")),
 		"namespace terminating": terminating,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1369,10 +1369,10 @@ func TestForceDelete_LedgerCreateRefused_PodGoneAndRowLost(t *testing.T) {
 			input := fdInput(isvc, fdPolicy())
 
 			if err := escalateStuckTerminating(context.Background(), deps, input, pod, 3); err == nil {
-				t.Fatalf("escalate: nil error, want the refused ledger write returned")
+				t.Fatalf("escalate: nil error, want the refused record write returned")
 			}
 			if len(deletes) != 1 || deletes[0].grace == nil || *deletes[0].grace != 0 || deletes[0].uid == nil {
-				t.Fatalf("deletes = %+v, want one grace-zero UID-preconditioned delete ahead of the ledger write", deletes)
+				t.Fatalf("deletes = %+v, want one grace-zero UID-preconditioned delete ahead of the record write", deletes)
 			}
 			// A later evaluation of the same observation meets NotFound on
 			// the name, which the escalation reads as success.
@@ -1383,7 +1383,7 @@ func TestForceDelete_LedgerCreateRefused_PodGoneAndRowLost(t *testing.T) {
 				t.Errorf("PodForceDeleted events: got %d want 1", n)
 			}
 			if entries := fdAuditEntries(t, c, isvc); len(entries) != 0 {
-				t.Errorf("ledger entries = %+v, want none: the refused row is not written again", entries)
+				t.Errorf("record entries = %+v, want none: the refused row is not written again", entries)
 			}
 		})
 	}

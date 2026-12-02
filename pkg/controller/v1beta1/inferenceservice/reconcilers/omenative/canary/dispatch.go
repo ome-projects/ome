@@ -3,12 +3,15 @@ package canary
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -19,6 +22,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
@@ -32,10 +36,12 @@ import (
 // when a canary group is set (spec.rollout.groups[].canary); coordination runs in
 // the same pass on the non-canary Components.
 type DispatchDeps struct {
-	Client   client.Client
-	Reader   client.Reader
-	Recorder record.EventRecorder
-	ISVC     *v1beta1.InferenceService
+	// RollbackAtNextOpen keeps an operator's request for the revision pushed after this cutover.
+	RollbackAtNextOpen bool
+	Client             client.Client
+	Reader             client.Reader
+	Recorder           record.EventRecorder
+	ISVC               *v1beta1.InferenceService
 	// Policies is the set of RolloutPolicy objects the run layer observed
 	// for this pass; the effective view resolves the spec's references
 	// through it outside a pinned run.
@@ -97,6 +103,8 @@ type DispatchDeps struct {
 	// it writes a replica's revert target and writes none when the pass's
 	// copy is stale. nil guards nothing.
 	Base *Base
+	// Adopted asks this group to keep its step while OME restores a missing run.
+	Adopted bool
 }
 
 // Outcome is what one canary dispatch hands the controller.
@@ -153,21 +161,22 @@ func Dispatch(ctx context.Context, d DispatchDeps) (Outcome, error) {
 	}
 	pods := perRev[primary]
 
-	revisions, err := observeCanaryRevisions(ctx, d.Reader, d.ISVC, primary)
-	if err != nil {
-		return Outcome{}, err
-	}
-	canaryHash := revisions.targetHash
-
 	now := d.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
 
+	revisions, err := d.observeMemberCapacity(ctx, primary, observedPods[primary], now)
+	if err != nil {
+		return Outcome{}, err
+	}
+	canaryHash := revisions.targetHash
+	revisions.targetPods = pods[canaryHash]
+
 	// The secondaries are observed before the Services are kept, so the
 	// sweep below and the rollback signal both work from the replica each
 	// member's observation read: a pass reads a member's replica once.
-	secondaryReady, secondaryFresh, secondaryObserved, secondaryWait, err := secondaryCapacityReady(ctx, d.Reader, d.ISVC, perRev, observedPods, primary, d.Group, now)
+	secondaryReady, secondaryFresh, secondaryObserved, secondaryWait, err := d.secondaryCapacityReady(ctx, perRev, observedPods, primary, now)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -214,8 +223,7 @@ func Dispatch(ctx context.Context, d DispatchDeps) (Outcome, error) {
 		}
 	}
 
-	// Revision names and counters from an older IR generation describe a
-	// different desired workload. Wait for one internally consistent snapshot.
+	// Wait for the replica to report the revisions of its current pod templates.
 	if !revisions.statusFresh {
 		return d.wait(), nil
 	}
@@ -234,6 +242,11 @@ func Dispatch(ctx context.Context, d DispatchDeps) (Outcome, error) {
 
 	if !secondaryFresh {
 		return d.wait(), nil
+	}
+	// Count the revisions this canary finished even when a new push has changed the replica targets.
+	finishing := finishingRevisions(d.ISVC, d.Group, primary)
+	if target := finishing[primary]; target != "" {
+		canaryHash = target
 	}
 	// The IR revision pair authoritatively assigns current=stable and
 	// update=canary while the two revisions are distinct.
@@ -274,7 +287,7 @@ func Dispatch(ctx context.Context, d DispatchDeps) (Outcome, error) {
 		return Outcome{}, err
 	}
 	groupPods, groupStable := groupRollbackInputs(d.ISVC, d.Group, primary, perRev)
-	secondaries, err := secondaryRevisions(ctx, d.Client, d.ISVC, primary, d.Group, secondaryObserved, groupStable, readyRev)
+	secondaries, err := secondaryRevisions(ctx, d.Client, d.ISVC, primary, d.Group, secondaryObserved, groupStable, readyRev, finishing)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -284,6 +297,7 @@ func Dispatch(ctx context.Context, d DispatchDeps) (Outcome, error) {
 		return instancesOffTarget(d.ISVC, d.Group, primary, revisions, secondaryObserved, observedPods)
 	}
 	in := ReconcileInputs{
+		RollbackAtNextOpen:        d.RollbackAtNextOpen,
 		Client:                    d.Client,
 		Reader:                    d.Reader,
 		Recorder:                  d.Recorder,
@@ -295,7 +309,7 @@ func Dispatch(ctx context.Context, d DispatchDeps) (Outcome, error) {
 		StableRevisionHash:        stableHash,
 		CanaryPairingProtocol:     canaryProtocol,
 		StablePairingProtocol:     stableProtocol,
-		ReadyCanaryInstances:      revisions.servingTargetInstances(),
+		ReadyCanaryInstances:      revisions.servingInstances(canaryHash),
 		ReadyStableInstances:      revisions.servingInstances(stableHash),
 		StableInstancesKept:       revisions.instancesHeadedFor(stableHash),
 		CapacityWindowWait:        soonestWait(revisions.windowWait(observedPods[primary], now), secondaryWait),
@@ -304,22 +318,53 @@ func Dispatch(ctx context.Context, d DispatchDeps) (Outcome, error) {
 		GroupTotalPerRevisionPods: groupPods,
 		GroupStableRevisionHashes: groupStable,
 		GroupReadyPerRevisionPods: readyRev,
-		Crash:                     canaryCrash(d.ISVC, d.Group, primary, revisions, secondaryObserved, observedPods, now),
+		Crash:                     canaryCrash(d.ISVC, d.Group, primary, revisions, secondaryObserved, observedPods, nil, now),
 		CanaryRestartedAt:         canaryRestartedAt(d.ISVC, d.Group, primary, revisions, secondaryObserved, observedPods),
-		InstancesOffTarget:        offTarget,
-		SecondaryCapacityReady:    secondaryReady,
-		Secondaries:               secondaries,
-		Now:                       now,
-		Sampler:                   d.sampler(),
-		Prometheus:                resolveCanarySource(d.Group, d.MetricProviders, d.DefaultProvider),
-		BundledPrometheusAddress:  d.BundledPrometheusAddress,
-		QueryTimeout:              d.QueryTimeout,
-		RunActive:                 v1beta1.RolloutRunActive(d.ISVC),
-		TargetID:                  activeCanaryTargetID(d.ISVC, d.Group),
-		DefaultReadyTimeout:       d.DefaultReadyTimeout,
-		Requeue:                   d.Requeue,
-		ParkedRequeue:             d.ParkedRequeue,
-		ForceMaxDuration:          d.ForceMaxDuration,
+		recordCapacityProgress: func(cs *v1beta1.CanaryStatus) {
+			for _, comp := range d.Group.Components {
+				observed := memberObservation(comp, primary, revisions, secondaryObserved)
+				if observed.tracksCapacityTarget(d.ISVC, cs, comp, primary) {
+					observed.recordServingInstances(cs, comp)
+				}
+			}
+		},
+		InstancesOffTarget:       offTarget,
+		SecondaryCapacityReady:   secondaryReady,
+		Secondaries:              secondaries,
+		StartHold:                revisions.startHold(canaryHash),
+		Now:                      now,
+		Sampler:                  d.sampler(),
+		Prometheus:               resolveCanarySource(d.Group, d.MetricProviders, d.DefaultProvider),
+		BundledPrometheusAddress: d.BundledPrometheusAddress,
+		QueryTimeout:             d.QueryTimeout,
+		RunActive:                v1beta1.RolloutRunActive(d.ISVC),
+		AdoptedRun:               d.Adopted,
+		TargetID:                 activeCanaryTargetID(d.ISVC, d.Group),
+		DefaultReadyTimeout:      d.DefaultReadyTimeout,
+		Requeue:                  d.Requeue,
+		ParkedRequeue:            d.ParkedRequeue,
+		ForceMaxDuration:         d.ForceMaxDuration,
+	}
+	if d.Reader != nil {
+		in.LiveCanaryState = func(ctx context.Context, inputs *ReconcileInputs) error {
+			_, ready, _, pods, err := coordination.ObservePerRevisionPods(ctx, d.Reader, d.ISVC, configuredComponents(d.Group), false)
+			if err != nil {
+				return err
+			}
+			inputs.PerRevisionPods = ready[primary]
+			inputs.GroupReadyPerRevisionPods = ready
+			inputs.Crash = canaryCrash(d.ISVC, d.Group, primary, revisions, secondaryObserved, pods, observedPods, now)
+			inputs.CanaryRestartedAt = canaryRestartedAt(d.ISVC, d.Group, primary, revisions, secondaryObserved, pods)
+			confirmed := revisions.confirmedTargetInstances(pods[primary], now)
+			inputs.ReadyCanaryInstances = &confirmed
+			for component, member := range inputs.Secondaries {
+				if member.retargeted() {
+					member.ReadyCanaryCapacity = secondaryObserved[component].confirmedTargetInstances(pods[component], now)
+					inputs.Secondaries[component] = member
+				}
+			}
+			return nil
+		}
 	}
 	res, err := Reconcile(ctx, in)
 	if err != nil {
@@ -645,6 +690,53 @@ func restsRolledBack(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, pr
 	return rollout.StateOf(cs, isvc.Status.Components[primary].RolloutPhase, len(g.Canary.Steps)) == rollout.CanaryStateRolledBack
 }
 
+// finishingRevisions finds each member's revision in the run that owns the final canary step.
+// The run can close one pass before the service records those revisions.
+func finishingRevisions(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, primary v1beta1.ComponentType) map[v1beta1.ComponentType]string {
+	cs := rollout.CanaryStatusFor(&isvc.Status, primary)
+	if cs == nil || cs.StableRevisionHash == "" ||
+		cs.RolledBackRevisionHash != "" || cs.Failed != nil || int(rollout.StepOf(cs, isvc.Status.Components[primary].RolloutPhase, g.Canary.Steps)) < len(g.Canary.Steps) {
+		return nil
+	}
+	status := isvc.Status.Rollout
+	if status == nil {
+		return nil
+	}
+	targets := cutoverRunTargets(status, g, primary, cs)
+	if targets == nil {
+		return nil
+	}
+	out := make(map[v1beta1.ComponentType]string, len(targets))
+	for _, target := range targets {
+		if target.Revision != "" {
+			out[target.Component] = target.Revision
+		}
+	}
+	return out
+}
+
+func cutoverRunTargets(status *v1beta1.RolloutStatus, g *v1beta1.RolloutGroup, primary v1beta1.ComponentType, cs *v1beta1.CanaryStatus) []v1beta1.RolloutRunTarget {
+	if run := status.ActiveRun; run != nil && cs.TargetID != "" && canaryTargetIDOf(g, run.TargetRevisions) == cs.TargetID {
+		return run.TargetRevisions
+	}
+	last := status.LastRun
+	if last == nil || last.Outcome != v1beta1.RolloutRunCompleted {
+		return nil
+	}
+	if cs.TargetID != "" {
+		if canaryTargetIDOf(g, last.TargetRevisions) == cs.TargetID {
+			return last.TargetRevisions
+		}
+		return nil
+	}
+	// Older canary records identify the rollout by the primary member's revision.
+	target, _ := runTarget(last.TargetRevisions, primary)
+	if cs.CanaryRevisionHash != "" && target.Revision == cs.CanaryRevisionHash {
+		return last.TargetRevisions
+	}
+	return nil
+}
+
 func componentStableRevisionHash(isvc *v1beta1.InferenceService, comp, primary v1beta1.ComponentType) string {
 	if stable := activeRunStableRevisionHash(isvc, comp); stable != "" {
 		return stable
@@ -699,20 +791,24 @@ func groupRollbackInputs(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup
 // is what that capacity must reach for the cutover to be complete. The
 // protocols come from the two ControllerRevisions through the cached client,
 // as the primary's do.
-func secondaryRevisions(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, primary v1beta1.ComponentType, g *v1beta1.RolloutGroup, observed map[v1beta1.ComponentType]observedCanaryRevisions, stable map[v1beta1.ComponentType]string, readyPerRev map[v1beta1.ComponentType]map[string]int32) (map[v1beta1.ComponentType]MemberRevisions, error) {
+func secondaryRevisions(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, primary v1beta1.ComponentType, g *v1beta1.RolloutGroup, observed map[v1beta1.ComponentType]observedCanaryRevisions, stable map[v1beta1.ComponentType]string, readyPerRev map[v1beta1.ComponentType]map[string]int32, finishing map[v1beta1.ComponentType]string) (map[v1beta1.ComponentType]MemberRevisions, error) {
 	out := map[v1beta1.ComponentType]MemberRevisions{}
 	for _, comp := range configuredComponents(g) {
 		if comp == primary {
 			continue
 		}
 		target := observed[comp].targetHash
+		if hash := finishing[comp]; hash != "" {
+			target = hash
+		}
 		m := MemberRevisions{
 			CanaryRevisionHash:   target,
 			StableRevisionHash:   stable[comp],
-			ReadyCanaryCapacity:  canaryCapacity(observed[comp].servingTargetInstances(), readyPerRev[comp][target]),
+			ReadyCanaryCapacity:  canaryCapacity(observed[comp].servingInstances(target), readyPerRev[comp][target]),
 			DesiredReplicas:      DesiredReplicas(observed[comp].replicas, componentExtension(isvc, comp)),
 			ReadyStableInstances: observed[comp].servingInstances(stable[comp]),
 			StableInstancesKept:  observed[comp].instancesHeadedFor(stable[comp]),
+			StartHold:            observed[comp].startHold(target),
 		}
 		prefix := irprojector.RoleReplicaPrefix(isvc, comp)
 		var err error
@@ -835,7 +931,8 @@ func configuredComponents(g *v1beta1.RolloutGroup) []v1beta1.ComponentType {
 // against. The pair is complete only when the gate reports a fresh view. The
 // wait is how long until the soonest pod of a short member clears its
 // window, zero when no short member is waiting on one.
-func secondaryCapacityReady(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, perRev map[v1beta1.ComponentType]map[string]int32, observedPods map[v1beta1.ComponentType][]*corev1.Pod, primary v1beta1.ComponentType, g *v1beta1.RolloutGroup, now time.Time) (ready, fresh bool, observed map[v1beta1.ComponentType]observedCanaryRevisions, wait time.Duration, err error) {
+func (d DispatchDeps) secondaryCapacityReady(ctx context.Context, perRev map[v1beta1.ComponentType]map[string]int32, observedPods map[v1beta1.ComponentType][]*corev1.Pod, primary v1beta1.ComponentType, now time.Time) (ready, fresh bool, observed map[v1beta1.ComponentType]observedCanaryRevisions, wait time.Duration, err error) {
+	g, isvc := d.Group, d.ISVC
 	observed = map[v1beta1.ComponentType]observedCanaryRevisions{}
 	if g == nil || g.Canary == nil || len(g.Canary.Steps) == 0 {
 		return true, true, observed, 0, nil
@@ -854,15 +951,16 @@ func secondaryCapacityReady(ctx context.Context, reads client.Reader, isvc *v1be
 		if c == primary {
 			continue
 		}
-		revisions, err := observeCanaryRevisions(ctx, reads, isvc, c)
+		revisions, err := d.observeMemberCapacity(ctx, c, observedPods[c], now)
 		if err != nil {
 			return false, false, observed, 0, err
 		}
 		if !revisions.statusFresh {
 			return false, false, observed, 0, nil
 		}
-		observed[c] = revisions
 		secHash := revisions.targetHash
+		revisions.targetPods = perRev[c][secHash]
+		observed[c] = revisions
 		if secHash == "" {
 			continue
 		}
@@ -909,10 +1007,16 @@ type observedCanaryRevisions struct {
 	// Instance counts toward a step's capacity only once the replica reports
 	// its pods available, Ready for at least that long.
 	minReadySeconds int32
+	// targetPods counts pods with the target revision in this pass's pod list.
+	targetPods int32
 	// rows are the IR's per-Instance rows in the dense shape, the capacity
 	// gate's count and the crash reading's anchors; empty when the
 	// observation is not an IR's.
 	rows []v1beta1.OMENativeInstanceStatus
+	hold *v1beta1.RolloutHold
+	// A live read can date a replacement's deaths from an earlier read of its serving gang.
+	servingTimes func() map[types.UID]time.Time
+	earlierPods  func() map[types.UID]*corev1.Pod
 	// stored is the replica as the live reader handed it, the form a write
 	// of it carries and the object the Services sweep reads; nil when the
 	// observation is not an IR's.
@@ -955,6 +1059,105 @@ func (r observedCanaryRevisions) servingInstances(hash string) *int32 {
 	return &serving
 }
 
+// The replica supplies the serving count. At the end of a timed wait, a row
+// can count only while its pods still serve the same revision.
+func (r observedCanaryRevisions) confirmedTargetInstances(pods []*corev1.Pod, now time.Time) int32 {
+	target, shape := query.RevisionFromHash(r.targetHash), instanceShape(r.runners)
+	byIndex := query.BucketPodsByInstanceIdx(pods)
+	var count int32
+	for i := range r.rows {
+		row := &r.rows[i]
+		if r.rowServesTarget(row, target, shape) && r.membersStillServe(row, byIndex[row.Index], now, nil) {
+			count++
+		}
+	}
+	return count
+}
+
+type runnerSlot struct {
+	runner  string
+	ordinal int32
+}
+
+func (r observedCanaryRevisions) membersStillServe(row *v1beta1.OMENativeInstanceStatus, pods []*corev1.Pod, now time.Time, accept func(runnerSlot, *corev1.Pod) bool) bool {
+	seen := make(map[runnerSlot]bool)
+	counts := make(map[string]int32, len(r.runners))
+	routed := false
+	for _, pod := range pods {
+		if !r.podStillServes(row, pod, now) {
+			continue
+		}
+		member, ok := r.servingPodSlot(row, pod)
+		if !ok {
+			continue
+		}
+		if accept != nil && !accept(member, pod) {
+			continue
+		}
+		routed = routed || query.RoutedRunner(pod)
+		if !seen[member] {
+			seen[member] = true
+			counts[member.runner]++
+		}
+	}
+	for _, runner := range r.runners {
+		if counts[string(runner.Name)] < runner.Size {
+			return false
+		}
+	}
+	return routed && workloadstatus.InstanceMeetsThreshold(row.PodCount, int32(len(seen)), instanceShape(r.runners))
+}
+
+func (r observedCanaryRevisions) servingPodSlot(row *v1beta1.OMENativeInstanceStatus, pod *corev1.Pod) (runnerSlot, bool) {
+	runner := pod.Labels[query.LabelRunner]
+	if runner == "" && len(r.runners) == 1 {
+		runner = string(r.runners[0].Name)
+	}
+	ordinal, ok := r.servingPodOrdinal(pod, row, runner)
+	return runnerSlot{runner, ordinal}, ok && ordinal >= 0
+}
+
+// Each runner in a gang has numbered positions. A runner with one pod uses the
+// position recorded for the instance. Older pods carry their number in their name.
+func (r observedCanaryRevisions) servingPodOrdinal(pod *corev1.Pod, row *v1beta1.OMENativeInstanceStatus, name string) (int32, bool) {
+	var ordinal int32
+	var known bool
+	if _, labeled := pod.Labels[query.LabelPodOrdinal]; labeled {
+		ordinal, known = query.PodOrdinalFromLabels(pod)
+		if !known {
+			return 0, false
+		}
+	} else {
+		component := v1beta1convert.ComponentTypeToWorkload(v1beta1.ComponentType(pod.Labels[constants.OMEComponentLabel]))
+		rest, _ := query.CutPodNamePrefix(pod.Name, pod.Labels[constants.InferenceServicePodLabelKey], component, row.Index)
+		ordinal, known = query.PodNameOrdinal(rest, name)
+	}
+	for _, runner := range r.runners {
+		if string(runner.Name) != name {
+			continue
+		}
+		if runner.Size > 1 {
+			return ordinal, known && ordinal < runner.Size
+		}
+		if runner.Size == 1 && len(r.runners) > 1 {
+			return ordinal, known && ordinal == row.ActiveOrdinal
+		}
+		return ordinal, true
+	}
+	return ordinal, len(r.runners) == 0
+}
+
+func (r observedCanaryRevisions) podStillServes(row *v1beta1.OMENativeInstanceStatus, pod *corev1.Pod, now time.Time) bool {
+	if pod.Labels[query.LabelRevisionHash] != r.targetHash || !coordination.PodReadyAndServing(pod) {
+		return false
+	}
+	if attempt, ok := query.InstanceIncarnationFromLabels(pod); ok && row.Operation == nil && row.Incarnation > 0 && attempt != row.Incarnation {
+		return false
+	}
+	available, _ := podreadiness.IsPodAvailable(pod, r.minReadySeconds, now)
+	return available
+}
+
 // instancesHeadedFor counts the Instances whose pods run, or are converging
 // toward, revision hash: the stable Instances a canary step keeps, serving or
 // being rebuilt. An Instance a roll is moving off the revision does not
@@ -982,13 +1185,7 @@ func (r observedCanaryRevisions) instancesHeadedFor(hash string) *int32 {
 // rotation and, under the Component's minReadySeconds, reported available.
 // target and shape are the observation's own, resolved once for every row.
 func (r observedCanaryRevisions) rowServesTarget(row *v1beta1.OMENativeInstanceStatus, target query.RevisionID, shape int32) bool {
-	if !query.RevisionFromName(row.RunningRevision).Same(target) {
-		return false
-	}
-	if !workloadstatus.InstanceMeetsThreshold(row.PodCount, row.ServingPodCount, shape) {
-		return false
-	}
-	return r.minReadySeconds <= 0 || workloadstatus.InstanceMeetsThreshold(row.PodCount, row.AvailablePodCount, shape)
+	return coordination.RowServesRevision(row, target, shape, r.minReadySeconds)
 }
 
 // instancesOffTarget names the Instances the replica does not count as
@@ -1023,18 +1220,53 @@ func instancesOffTarget(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup,
 	return out
 }
 
+// A replica can explain a wait only for the revision and generation it observed.
+func (r observedCanaryRevisions) startHold(canaryHash string) *StartHold {
+	hold := r.hold
+	if !r.statusFresh || hold == nil || hold.Gate != v1beta1.RolloutHoldGateBudget || canaryHash == "" {
+		return nil
+	}
+	target := query.RevisionFromHash(canaryHash)
+	if !query.RevisionFromName(hold.Target).Same(target) {
+		return nil
+	}
+	out := &StartHold{Target: hold.Target, Reason: hold.Reason}
+	if ir := r.stored; ir != nil {
+		out.awaitingReport = ir.Status.ObservedGeneration != ir.Generation
+	}
+	for i := range r.rows {
+		row := &r.rows[i]
+		if row.RunningRevision == "" || row.ServingPodCount > 0 || query.RevisionFromName(row.RunningRevision).Same(target) {
+			continue
+		}
+		if row.TargetRevision != "" && query.RevisionFromName(row.TargetRevision).Same(target) {
+			continue
+		}
+		if op := row.Operation; op != nil && op.Type == v1beta1.InstanceOperationUpdate {
+			continue
+		}
+		out.Down = append(out.Down, InstanceDown{Index: row.Index, Detail: instanceDownDetail(row)})
+	}
+	return out
+}
+
+// Include the kubelet's failure so the operator can identify what to repair.
+func instanceDownDetail(row *v1beta1.OMENativeInstanceStatus) string {
+	detail := string(row.Phase)
+	if f := row.LastFailure; f != nil && f.Reason != "" {
+		detail += ": " + f.Reason
+		if f.Message != "" {
+			detail += ": " + f.Message
+		}
+	}
+	return detail
+}
+
 // instanceShape is the pod count one Instance of the declared runner set
 // materializes; zero when the set is undeclared, which makes the serving
 // threshold every live pod of the Instance.
 func instanceShape(runners []v1beta1.Runner) int32 {
-	var pods int32
-	for _, runner := range runners {
-		if runner.Size < 1 {
-			return 0
-		}
-		pods += runner.Size
-	}
-	return pods
+	return coordination.CanaryInstanceShape(runners)
 }
 
 // windowWait is how long until the soonest target pod that serves but has not
@@ -1056,6 +1288,32 @@ func (r observedCanaryRevisions) windowWait(pods []*corev1.Pod, now time.Time) t
 		}
 	}
 	return wait
+}
+
+// A replica can report the current templates before it has seen a longer readiness window.
+// Count only pods on that revision that still serve and meet the current window.
+func (d DispatchDeps) observeMemberCapacity(ctx context.Context, component v1beta1.ComponentType, pods []*corev1.Pod, now time.Time) (observedCanaryRevisions, error) {
+	member, err := observeCanaryRevisions(ctx, d.Reader, d.ISVC, component)
+	if err != nil || !member.statusFresh || member.minReadySeconds <= 0 || member.stored.Status.ObservedGeneration == member.stored.Generation {
+		return member, err
+	}
+	name := query.HeadlessServiceName(member.stored.NamePrefix(), v1beta1convert.ComponentTypeToWorkload(component))
+	endpoints, err := workloadstatus.AvailablePodSet(ctx, d.Client, member.stored.Namespace, name)
+	if err != nil {
+		return observedCanaryRevisions{}, err
+	}
+	window := workloadstatus.AvailabilityWindow{MinReadySeconds: member.minReadySeconds, Now: now}
+	byInstance := query.BucketPodsByInstanceIdx(pods)
+	for i := range member.rows {
+		row := &member.rows[i]
+		hash := query.RevisionFromName(row.RunningRevision).Hash()
+		podsOnRevision := slices.DeleteFunc(byInstance[row.Index], func(pod *corev1.Pod) bool {
+			return pod.Labels[query.LabelRevisionHash] != hash || !coordination.PodReadyAndServing(pod)
+		})
+		available, _ := workloadstatus.CountAvailablePods(podsOnRevision, endpoints, window)
+		row.AvailablePodCount = min(row.AvailablePodCount, available)
+	}
+	return member, nil
 }
 
 // observeCanaryRevisions reads one replica's rollout account: the current and
@@ -1089,9 +1347,13 @@ func observeCanaryRevisions(ctx context.Context, reads client.Reader, isvc *v1be
 				runners:         decoded.Spec.Runners,
 				minReadySeconds: decoded.Spec.MinReadySeconds,
 				rows:            decoded.Status.InstanceStatuses,
+				hold:            decoded.Status.RolloutHold,
 				stored:          ir,
 				fromIR:          true,
-				statusFresh:     decoded.Status.ObservedGeneration == decoded.Generation,
+				statusFresh:     coordination.StatusObservedTemplates(decoded),
+			}
+			if observed.hold != nil && observed.hold.Target != decoded.Status.UpdateRevision {
+				observed.hold = nil
 			}
 			if !observed.statusFresh || targetHash != "" {
 				return observed, nil
@@ -1124,10 +1386,18 @@ func canaryMembers(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, prim
 // canaryCrash reads the unit for a canary pod in a crash loop after it
 // served, against the open of the run the canary is bound to. The first one
 // found is the unit's verdict.
-func canaryCrash(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, primary v1beta1.ComponentType, primaryObserved observedCanaryRevisions, secondaryObserved map[v1beta1.ComponentType]observedCanaryRevisions, pods map[v1beta1.ComponentType][]*corev1.Pod, now time.Time) *CanaryCrash {
+func canaryCrash(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, primary v1beta1.ComponentType, primaryObserved observedCanaryRevisions, secondaryObserved map[v1beta1.ComponentType]observedCanaryRevisions, pods, earlier map[v1beta1.ComponentType][]*corev1.Pod, now time.Time) *CanaryCrash {
 	since := crashAnchor(isvc, rollout.CanaryStatusFor(&isvc.Status, primary), now)
 	var crash *CanaryCrash
 	canaryMembers(isvc, g, primary, primaryObserved, secondaryObserved, pods, func(comp v1beta1.ComponentType, observed observedCanaryRevisions, pods []*corev1.Pod) bool {
+		if len(earlier[comp]) > 0 {
+			observed.earlierPods = sync.OnceValue(func() map[types.UID]*corev1.Pod {
+				return podsByUID(earlier[comp])
+			})
+			observed.servingTimes = sync.OnceValue(func() map[types.UID]time.Time {
+				return observed.servingPodTimes(earlier[comp], now)
+			})
+		}
 		crash = crashedCanaryPod(comp, observed, pods, since)
 		return crash == nil
 	})

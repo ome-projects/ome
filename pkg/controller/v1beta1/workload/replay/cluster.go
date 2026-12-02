@@ -24,6 +24,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/drain"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/replay/runner"
 )
 
 // podLifecycleFinalizer keeps a deleted pod as a Terminating object until
@@ -302,11 +303,8 @@ func (d *driver) reapStuckPod(ctx context.Context, name string) error {
 	return d.staging(func() error { return d.removePodNow(ctx, name) })
 }
 
-// showTeardown presents a pod's deletion the way the apiserver would. A
-// pod whose kubelet has stopped acknowledging it carries no finalizer,
-// because it is the driver and not a finalizer that keeps the object from
-// leaving — and a finalizer is exactly the evidence that would make the
-// escalation decline it.
+// When deletion waits for the kubelet, OME sees the pod's Kubernetes
+// finalizers. The fake client also needs its own finalizer to keep the pod visible.
 func (d *driver) showTeardown(pod *corev1.Pod) {
 	hold := d.terminating[pod.Name]
 	if hold == nil {
@@ -316,7 +314,7 @@ func (d *driver) showTeardown(pod *corev1.Pod) {
 	pod.DeletionTimestamp = &at
 	grace := hold.grace
 	pod.DeletionGracePeriodSeconds = &grace
-	if hold.kubeletStuck {
+	if hold.kubeletStuck || d.kubeletRemovals[pod.UID] {
 		pod.Finalizers = withoutLifecycleFinalizer(pod.Finalizers)
 	}
 }
@@ -425,9 +423,13 @@ func (d *driver) interceptors() interceptor.Funcs {
 				rev.CreationTimestamp = metav1.NewTime(d.clock.Now())
 			}
 			if pod, ok := obj.(*corev1.Pod); ok {
+				if err := runner.AdmitReadinessProbes(pod); err != nil {
+					return err
+				}
 				// Pod names are stable and reused, so a successor starts
 				// from no teardown of its own.
 				delete(d.terminating, pod.Name)
+				pod.Generation = 1
 				pod.Finalizers = append(pod.Finalizers, podLifecycleFinalizer)
 				// The apiserver stamps creationTimestamp on admission and
 				// the fake client does not. Every age the engine measures
@@ -456,6 +458,10 @@ func (d *driver) interceptors() interceptor.Funcs {
 				d.trace.object(kindOf(obj), "create-rejected", obj.GetName(), "rejection=quota")
 				return err
 			}
+			marked, err := d.markUnschedulable(ctx, obj)
+			if err != nil {
+				return err
+			}
 			if err := c.Create(ctx, obj, opts...); err != nil {
 				if d.traced(obj) {
 					d.trace.object(kindOf(obj), "create-failed", obj.GetName(), "err="+err.Error())
@@ -464,6 +470,9 @@ func (d *driver) interceptors() interceptor.Funcs {
 			}
 			if d.traced(obj) {
 				d.trace.object(kindOf(obj), "create", obj.GetName(), d.createDetail(obj))
+				if marked != "" {
+					d.trace.object(kindOf(obj), "marked-unschedulable", obj.GetName(), marked)
+				}
 				if pod, ok := obj.(*corev1.Pod); ok {
 					d.tickPodWrites = append(d.tickPodWrites, PodWrite{Verb: "create", Pod: pod.DeepCopy()})
 				}
@@ -553,7 +562,11 @@ func (d *driver) recordWrite(ctx context.Context, obj client.Object, verb, baseV
 	after := d.snapshotPod(ctx, obj)
 	d.trace.object(kindOf(obj), verb, obj.GetName(), d.podWriteDiff(before, after))
 	if after != nil {
-		d.tickPodWrites = append(d.tickPodWrites, PodWrite{Verb: verb, Pod: after})
+		record := PodWrite{Verb: verb, Pod: after}
+		if before != nil && before.UID != "" && before.UID == after.UID {
+			record.PreviousRevision = before.Labels[query.LabelRevisionHash]
+		}
+		d.tickPodWrites = append(d.tickPodWrites, record)
 	}
 	return nil
 }
@@ -879,6 +892,30 @@ func (d *driver) pruneEndpointsOutsideViews(ctx context.Context, podName string,
 	return nil
 }
 
+// A revision's Service can publish its first empty list before any pod becomes Ready.
+func (d *driver) publishFirstEmptySlice(ctx context.Context, podName string) error {
+	pod, err := d.getPod(ctx, podName)
+	if err != nil {
+		return err
+	}
+	name := d.routedServiceForPod(pod)
+	if err := d.cli.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: name}, &corev1.Service{}); err != nil {
+		return fmt.Errorf("read routing Service for pod %s: %w", podName, err)
+	}
+	return d.staging(func() error { return d.cli.Create(ctx, d.emptySlice(name)) })
+}
+
+func (d *driver) emptySlice(serviceName string) *discoveryv1.EndpointSlice {
+	return &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: d.opts.Namespace,
+			Name:      sliceNameFor(serviceName),
+			Labels:    map[string]string{discoveryv1.LabelServiceName: serviceName},
+		},
+		AddressType: discoveryv1.AddressTypeIPv4,
+	}
+}
+
 func (d *driver) setEndpointNow(ctx context.Context, serviceName, podName string, ready bool) error {
 	slice := &discoveryv1.EndpointSlice{}
 	key := client.ObjectKey{Namespace: d.opts.Namespace, Name: sliceNameFor(serviceName)}
@@ -889,16 +926,7 @@ func (d *driver) setEndpointNow(ctx context.Context, serviceName, podName string
 			return fmt.Errorf("replay: get endpointslice: %w", err)
 		}
 		create = true
-		slice = &discoveryv1.EndpointSlice{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: d.opts.Namespace,
-				Name:      sliceNameFor(serviceName),
-				Labels: map[string]string{
-					discoveryv1.LabelServiceName: serviceName,
-				},
-			},
-			AddressType: discoveryv1.AddressTypeIPv4,
-		}
+		slice = d.emptySlice(serviceName)
 	}
 	position := -1
 	for i := range slice.Endpoints {
@@ -990,7 +1018,7 @@ func setPodCondition(pod *corev1.Pod, condType corev1.PodConditionType, status c
 
 // setContainerStatusesReady mirrors the kubelet's running-container
 // report for the pod's declared containers.
-func setContainerStatusesReady(pod *corev1.Pod) {
+func setContainerStatusesReady(pod *corev1.Pod, now time.Time) {
 	// The kubelet keeps a container's restart count, its last termination
 	// and the start of its current run across readiness changes, so a
 	// status already reported carries them into the Ready one.
@@ -1004,13 +1032,15 @@ func setContainerStatusesReady(pod *corev1.Pod) {
 			Name:  c.Name,
 			Image: c.Image,
 			Ready: true,
-			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now)}},
 		}
 		if prev, ok := previous[c.Name]; ok {
 			cs.RestartCount = prev.RestartCount
 			cs.LastTerminationState = prev.LastTerminationState
 			if prev.State.Running != nil {
 				cs.State = prev.State
+			} else if prev.State.Waiting != nil && prev.LastTerminationState.Terminated != nil {
+				cs.RestartCount++
 			}
 		}
 		statuses = append(statuses, cs)

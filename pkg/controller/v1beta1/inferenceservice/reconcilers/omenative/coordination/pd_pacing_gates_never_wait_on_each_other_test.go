@@ -1939,7 +1939,7 @@ func (w *huntWorld) pass(st *huntState, i int) (admitted int, hold *huntHold) {
 				c = w.client(st)
 			}
 			w.gateCalls++
-			allowed, gate, reason := EvaluateUpdateGate(w.ctx, c, w.service(st), m.comp, w.fromRevisionFor(*side, i, idx), w.rollTargetFor(st, i), w.recorder, w.cfg.defaults, mechanism, inFlightSurge, gateUnavail)
+			allowed, gate, reason := EvaluateInstanceUpdateGate(w.ctx, c, w.service(st), m.comp, ptr.To(int32(idx)), w.fromRevisionFor(*side, i, idx), w.rollTargetFor(st, i), w.recorder, w.cfg.defaults, mechanism, inFlightSurge, gateUnavail, nil)
 			w.drainEvents(st)
 			if !allowed {
 				h = &huntHold{gate: gate, reason: reason}
@@ -3283,6 +3283,7 @@ func (w *huntWorld) canaryStepStands(st *huntState) bool {
 
 // huntReport is what one configuration's exploration found.
 type huntReport struct {
+	gateCalls                   int
 	states, depth, runs, probes int
 	findings                    map[string]huntFinding
 	counts                      map[string]int
@@ -3787,28 +3788,81 @@ func huntConfigs(full bool) []huntConfig {
 	return out
 }
 
-// huntExplore explores every configuration keep admits and reports each
-// broken invariant with the shortest path to it. A finding of class
-// no-way-out, budget, classifier, batch-promise, ratio-promise or
-// runs-ahead-of-a-peer-coming-up (a side more than one batch ahead of a
-// peer whose promoted Instance is not yet counted as serving: that peer
-// waits on its own pod, not on the other side) fails the test.
-// waits-on-held-peer records where a spent ladder leaves the other side
-// when the Held side is not the named first side (a side whose hold names
-// a Held named side is held with it, in the held class), which is not
-// decided yet; the after-scale, under-partition
-// and in-protocol-change classes record where a scale re-plans the
-// batches, where a partition ends one side early and where the pairing
-// waiver lets a side run ahead by design (starts-before-the-named-side
-// among them: outside a protocol change a start of the other side admitted
-// before the named side's batch settled fails the test); the after-edit
-// classes record where an edit of the rollout block re-plans the batches
-// under a picture the old plan left outside the new one, or lowers the
-// group's budget under attempts already open, which finish; partition-paced
-// records a hold the operator's partition explains; all are reported only.
-// waits-on-held-instances fails the test: the batch step counts a
-// partition's held Instances apart from the batches, so no side waits on
-// them.
+// huntExploreExample is the first picture of one class in one configuration.
+type huntExploreExample struct {
+	cfg     huntConfig
+	finding huntFinding
+}
+
+// huntExploreSummary keeps the counts and first examples in configuration order.
+type huntExploreSummary struct {
+	configs, states, probes, allRuns, gate int
+	totals                                 map[string]int // states per class
+	examples                               map[string][]huntExploreExample
+}
+
+func (s *huntExploreSummary) add(cfg huntConfig, rep huntReport) {
+	s.configs++
+	s.states += rep.states
+	s.probes += rep.probes
+	s.allRuns += rep.runs
+	s.gate += rep.gateCalls
+	for class, n := range rep.counts {
+		s.totals[class] += n
+	}
+	for class, f := range rep.findings {
+		if len(s.examples[class]) < 12 {
+			s.examples[class] = append(s.examples[class], huntExploreExample{cfg: cfg, finding: f})
+		}
+	}
+}
+
+// log prints the counts and, per class, its first pictures.
+func (s *huntExploreSummary) log(t *testing.T) {
+	t.Logf("%d configurations, %d states, %d probes, %d random runs, %d gate questions", s.configs, s.states, s.probes, s.allRuns, s.gate)
+	classes := make([]string, 0, len(s.totals))
+	for class := range s.totals {
+		classes = append(classes, class)
+	}
+	sort.Strings(classes)
+	for _, class := range classes {
+		t.Logf("%s: %d states across %d configurations", class, s.totals[class], len(s.examples[class]))
+		for _, ex := range s.examples[class] {
+			t.Logf("  [%s]\n    %s\n    path: %s\n    state: %s", ex.cfg.name, ex.finding.message, huntPath(ex.finding.state), ex.finding.state)
+		}
+	}
+}
+
+// huntFailsClass tells whether a finding of the class fails the test.
+func huntFailsClass(class string) bool {
+	switch class {
+	case "no-way-out", "budget", "classifier", "batch-promise", "ratio-promise", "runs-ahead-of-a-peer-coming-up", "read", "depth", "starts-before-the-named-side", "stranded-replacement", "waits-on-held-instances", "ratio-rule-waits-on-the-pairing-gate":
+		return true
+	}
+	return false
+}
+
+func checkHuntResult(t *testing.T, rep huntReport) {
+	t.Helper()
+	classes := make([]string, 0, len(rep.counts))
+	for class := range rep.counts {
+		classes = append(classes, class)
+	}
+	sort.Strings(classes)
+	for _, class := range classes {
+		if !huntFailsClass(class) {
+			continue
+		}
+		f, ok := rep.findings[class]
+		if !ok {
+			t.Errorf("%s: %d states, no picture kept", class, rep.counts[class])
+			continue
+		}
+		t.Errorf("%s: %d states\n    %s\n    path: %s\n    state: %s", class, rep.counts[class], f.message, huntPath(f.state), f.state)
+	}
+}
+
+// huntExplore checks the selected configurations and reports their totals in input order.
 func huntExplore(t *testing.T, keep func(huntConfig) bool) {
 	t.Helper()
 	full := os.Getenv("OME_PD_PACING_HUNT") == "full"
@@ -3822,21 +3876,11 @@ func huntExplore(t *testing.T, keep func(huntConfig) bool) {
 			configs = append(configs, cfg)
 		}
 	}
-	totals := map[string]int{}
-	var states, gateCalls, allRuns, probes int
-	type example struct {
-		cfg     huntConfig
-		finding huntFinding
-	}
-	examples := map[string][]example{}
-	for n, cfg := range configs {
+	summary := &huntExploreSummary{totals: map[string]int{}, examples: map[string][]huntExploreExample{}}
+	RunConfigurations(t, configs, full, func(c huntConfig) string { return c.name }, func(t *testing.T, n int, cfg huntConfig) huntReport {
 		w := newHuntWorld(t, cfg)
 		rep := w.explore(maxStates, maxDepth)
 		w.randomRuns(&rep, 1, runs, 4*maxDepth)
-		states += rep.states
-		gateCalls += w.gateCalls
-		allRuns += rep.runs
-		probes += rep.probes
 		if full {
 			// Each configuration's own line, so a run cut short still reports.
 			var parts []string
@@ -3846,35 +3890,11 @@ func huntExplore(t *testing.T, keep func(huntConfig) bool) {
 			sort.Strings(parts)
 			t.Logf("config %d/%d [%s]: %d states, depth %d, %d probes: %s", n+1, len(configs), cfg.name, rep.states, rep.depth, rep.probes, strings.Join(parts, " "))
 		}
-		for class, n := range rep.counts {
-			totals[class] += n
-		}
-		for class, f := range rep.findings {
-			if len(examples[class]) < 12 {
-				examples[class] = append(examples[class], example{cfg: cfg, finding: f})
-			}
-		}
-	}
-	classes := make([]string, 0, len(totals))
-	for class := range totals {
-		classes = append(classes, class)
-	}
-	sort.Strings(classes)
-	t.Logf("%d configurations, %d states, %d probes, %d random runs, %d gate questions", len(configs), states, probes, allRuns, gateCalls)
-	for _, class := range classes {
-		t.Logf("%s: %d states across %d configurations", class, totals[class], len(examples[class]))
-		for _, ex := range examples[class] {
-			t.Logf("  [%s]\n    %s\n    path: %s\n    state: %s", ex.cfg.name, ex.finding.message, huntPath(ex.finding.state), ex.finding.state)
-		}
-		fails := false
-		switch class {
-		case "no-way-out", "budget", "classifier", "batch-promise", "ratio-promise", "runs-ahead-of-a-peer-coming-up", "read", "depth", "starts-before-the-named-side", "stranded-replacement", "waits-on-held-instances", "ratio-rule-waits-on-the-pairing-gate":
-			fails = true
-		}
-		if fails {
-			t.Errorf("%s: %d states (first: %s: %s)", class, totals[class], examples[class][0].cfg.name, examples[class][0].finding.message)
-		}
-	}
+		checkHuntResult(t, rep)
+		rep.gateCalls = w.gateCalls
+		return rep
+	}, summary.add)
+	summary.log(t)
 }
 
 // TestPDPacing_PlainRollsNeverWedge explores every configuration without a
@@ -3883,12 +3903,14 @@ func huntExplore(t *testing.T, keep func(huntConfig) bool) {
 // in, the two sides never wait on each other, the budgets hold, and the
 // started counts stay within one planned batch of each other.
 func TestPDPacing_PlainRollsNeverWedge(t *testing.T) {
+	t.Parallel()
 	huntExplore(t, func(c huntConfig) bool { return !c.protocolChange })
 }
 
 // TestPDPacing_ProtocolChangesNeverWedge explores the same space during a
 // pairing-protocol change, where the pairing gates join the batch step.
 func TestPDPacing_ProtocolChangesNeverWedge(t *testing.T) {
+	t.Parallel()
 	huntExplore(t, func(c huntConfig) bool { return c.protocolChange })
 }
 
@@ -3972,6 +3994,7 @@ func pair(shape [2]int32, es, ds v1beta1.UpdateStrategyType, budget string, defa
 // pairing gate holds the one side and the batch step holds the other, and
 // nothing in the world can move either.
 func TestPDPacing_AHandOverKeptForTheOtherCohortMustNotHoldTheOtherSidesStart(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge, recreate := v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyRecreatePod
 	five := ptr.To(int32(5))
@@ -4149,26 +4172,21 @@ func TestPDPacing_AHandOverKeptForTheOtherCohortMustNotHoldTheOtherSidesStart(t 
 	}
 }
 
-// TestPDPacing_ASpentScheduleLeavesThePeerWaitingAtItsBatch holds what the
-// batch step does today when one side's retry ladder is spent with
-// Instances left on the old revision. With 12 prefill beside 8 decode at
-// 10 percent, three prefill promoted and a fourth failed when the ladder
-// is spent, the failed Instance counts as settled, so the decoder still
-// takes the batch that waits on the prefill's batch 2 (four Instances)
-// and stops at the next one, under a Ratio hold that names the Held
-// side's batch and its failed count. Where a spent ladder leaves the other
-// side (whether it should finish its own roll) is left open; this
-// test records the current behaviour.
+// Three prefills serve and a fourth has spent its retries. With no first
+// side, the waiting decoder tells the operator how to release the prefill.
 func TestPDPacing_ASpentScheduleLeavesThePeerWaitingAtItsBatch(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	for _, tc := range []struct {
 		name     string
 		defaults GroupDefaults
+		gate     v1beta1.RolloutHoldGate
 		want     string
 	}{
-		{name: "no setting", want: "decoder batch 4 waits for engine batch 3 to serve (3 of 6 serving, 1 failed)"},
-		{name: "the chart's setting", defaults: huntRules(true, ptr.To(int32(5)), dec), want: "decoder batch 4 waits for engine batch 3 to serve (3 of 5 serving, 1 failed)"},
+		{name: "no first side", gate: v1beta1.RolloutHoldGateHeld,
+			want: "decoder batch 4 waits for engine batch 3 to serve (3 of 6 serving, 1 failed). The engine is held (update to svc-engine-target held after 1 failed attempt(s): the attempt never served). Deploy a corrected revision. To retry this revision, fix the cause and set ome.io/release-held-revision=svc-engine-target on the engine InferenceReplica."},
+		{name: "decoder first", defaults: huntRules(true, ptr.To(int32(5)), dec), gate: v1beta1.RolloutHoldGateRatio, want: "decoder batch 4 waits for engine batch 3 to serve (3 of 5 serving, 1 failed)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newHuntWorld(t, pair([2]int32{12, 8}, recreate, recreate, "10%", tc.defaults, false))
@@ -4179,8 +4197,8 @@ func TestPDPacing_ASpentScheduleLeavesThePeerWaitingAtItsBatch(t *testing.T) {
 			if st.sides[1].inFlight() {
 				t.Fatalf("the decoder opened a start beyond the batch the Held engine never settles: %s", st)
 			}
-			if h := st.holds[1]; h == nil || h.gate != v1beta1.RolloutHoldGateRatio || h.reason != tc.want {
-				t.Fatalf("the decoder's hold = %s, want Ratio %q", h, tc.want)
+			if h := st.holds[1]; h == nil || h.gate != tc.gate || h.reason != tc.want {
+				t.Fatalf("the decoder's hold = %s, want %s %q", h, tc.gate, tc.want)
 			}
 			t.Logf("with the engine Held at %s, the decoder stops: %s", st.sides[0], st.holds[1])
 		})
@@ -4201,6 +4219,7 @@ func TestPDPacing_ASpentScheduleLeavesThePeerWaitingAtItsBatch(t *testing.T) {
 // batch under the Ratio gate, as
 // TestPDPacing_ASpentScheduleLeavesThePeerWaitingAtItsBatch holds.
 func TestPDPacing_AHeldNamedSideHoldsTheRollAsAWhole(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	for _, tc := range []struct {
@@ -4246,6 +4265,7 @@ func TestPDPacing_AHeldNamedSideHoldsTheRollAsAWhole(t *testing.T) {
 // end on its own steps without waiting on an engine batch that never
 // opens.
 func TestPDPacing_AnInPlaceMemberWithNoUnavailabilityBudgetHoldsOnlyItself(t *testing.T) {
+	t.Parallel()
 	cfg := pair([2]int32{12, 8}, v1beta1.UpdateStrategyInPlaceIfPossible, v1beta1.UpdateStrategyRecreatePod, "10%", huntRules(true, ptr.To(int32(5)), ""), false)
 	cfg.members[0].budget = "0"
 	w := newHuntWorld(t, cfg)
@@ -4289,6 +4309,7 @@ func TestPDPacing_AnInPlaceMemberWithNoUnavailabilityBudgetHoldsOnlyItself(t *te
 // the ratio rule is what paces it. Recorded here so a change in how the
 // rule paces the router is noticed.
 func TestPDPacing_ARouterLeftOutOfTheBatchesIsPacedByTheBand(t *testing.T) {
+	t.Parallel()
 	surge, recreate := v1beta1.UpdateStrategySurgeThenDrain, v1beta1.UpdateStrategyRecreatePod
 	cfg := pair([2]int32{12, 4}, surge, surge, "10%", huntRules(true, ptr.To(int32(20)), ""), false)
 	cfg.members = append(cfg.members, huntMember{comp: v1beta1.RouterComponent, desired: 2, strategy: recreate, budget: "100%"})
@@ -4348,6 +4369,7 @@ func TestPDPacing_ARouterLeftOutOfTheBatchesIsPacedByTheBand(t *testing.T) {
 // 8 on "decoder batch 8 waits for engine batch 7 to serve (6 of 7
 // serving)", the exploration's waits-on-held-instances class.
 func TestPDPacing_APartitionedSideIsDoneOnceItsMovableInstancesServe(t *testing.T) {
+	t.Parallel()
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	for _, tc := range []struct {
 		name string
@@ -4390,6 +4412,7 @@ func TestPDPacing_APartitionedSideIsDoneOnceItsMovableInstancesServe(t *testing.
 // prefill beside 4 decode) read 2 over 18 and 1 over 4. Every roll then
 // plays to its end with no side waiting on the other.
 func TestPDPacing_AScaleMidRollReplansTheBatchesFromTheNewCounts(t *testing.T) {
+	t.Parallel()
 	surge := v1beta1.UpdateStrategySurgeThenDrain
 	for _, tc := range []struct {
 		name         string
@@ -4459,6 +4482,7 @@ func TestPDPacing_AScaleMidRollReplansTheBatchesFromTheNewCounts(t *testing.T) {
 // belongs to the batch after the prefill's next rebuild, waits for that
 // rebuild to serve. The mirror holds the engine's surge the same way.
 func TestPDPacing_ASideWhosePromotedPodIsNotYetCountedIsWaitedOn(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	chart := huntRules(true, ptr.To(int32(5)), dec)
@@ -4537,6 +4561,7 @@ func TestPDPacing_ASideWhosePromotedPodIsNotYetCountedIsWaitedOn(t *testing.T) {
 // the gates keep the members the run recorded. Every roll then plays to
 // its end.
 func TestPDPacing_ARuleEditMidRollPlansTheNextBatchFromTheSpec(t *testing.T) {
+	t.Parallel()
 	recreate := v1beta1.UpdateStrategyRecreatePod
 	budgetMarks, _ := pairedBatchPlan(12, 8, 1, 1, 5)
 	recordedMarks, _ := pairedBatchPlan(12, 8, 2, 1, 5)
@@ -4643,6 +4668,7 @@ func assertBatchStepAfterEdit(t *testing.T, tc ruleEditCase, st *huntState, batc
 // the named side whole on the old one; the partition cleared rolls the
 // named side as the next batches.
 func TestPDPacing_ANamedSideHeldWholeBehindThePushHoldsTheOtherSideForOnePassOnly(t *testing.T) {
+	t.Parallel()
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
 	for _, tc := range []struct {
 		name  string

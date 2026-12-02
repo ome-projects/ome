@@ -3,6 +3,7 @@ package holds
 import (
 	"context"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
@@ -60,10 +61,10 @@ type reading struct {
 	nodeLost map[string]struct{}
 }
 
-// table is the nine holds in the order they are consulted within one
+// table is the ten holds in the order they are consulted within one
 // pass. Order decides only who reaches an unheld row first when two
 // facts arrive on it in the same pass — an incumbent token is never taken
-// except by the one ordered pair in takesRowFrom. The order follows where
+// except by the ordered statements in takesRowFrom. The order follows where
 // each fact arises: the quota refusal and the unreachable admission
 // webhook, the silent node and the unready capacity where a create is
 // attempted, the source out of rotation where
@@ -99,6 +100,8 @@ var table = []authority{
 	// only a row the update pass owns can carry it; the pass releases it
 	// under a pause once no member stands.
 	retiredReplacementHold,
+	// The replacement must stay Ready before the old pods can drain.
+	readinessWindowHold,
 	// Scheduler: the cluster has nowhere to put a pod. A teardown's pods
 	// need no placement and DeleteBatch paces its own removal past any
 	// grace, so a Delete row is refused; a row with no owner has no
@@ -109,36 +112,28 @@ var table = []authority{
 	// take a row from — DeleteBatch's teardown and the migration record,
 	// which is the timeout authority for both pair rows.
 	gangHold,
-	// Pause: the weakest, and the only token that reports a decision
-	// rather than a fact. Its owner rule is which attempts a pause
-	// actually stands in front of — see pauseHeldOperation.
+	// A pause takes priority over waiting for readiness.
 	pauseHold,
 }
 
-// takesRowFrom reports whether token may take a row already reporting
-// current. Exactly one pair is ordered, and it is ordered because the
-// two are not the same kind of statement: an operator pause reports a
-// decision to stop rolling forward, while every other token reports
-// something about the Instance — its quota was refused, it has no
-// placement, it is serving nothing. The fact is what an operator needs
-// to see, so it takes the row; the pause goes on holding the rollout
-// either way. Everything else is first-writer-wins: the authority that
-// got there first owns the wait being reported, and replacing its token
-// would tell an operator the row is queued behind something it is not.
+// The first hold keeps the row. A cluster problem takes priority over an
+// operator pause, which takes priority over the readiness window. Any hold
+// takes precedence over a replacement's scheduling gate.
 func takesRowFrom(token, current string) bool {
-	if current == "" || current == token {
+	if current == "" || current == token || current == corev1.PodReasonSchedulingGated {
+		return true
+	}
+	if token == types.WaitingReasonReadinessWindow {
+		return false
+	}
+	if current == types.WaitingReasonReadinessWindow {
 		return true
 	}
 	return current == types.WaitingReasonPaused && token != types.WaitingReasonPaused
 }
 
-// Enters reports whether recording token on a row that currently
-// reports current would be the transition INTO that wait: the row is
-// unheld, or held only by the pause. It is the precedence rule read from
-// outside the pass, by the one site that learns of a wait before this
-// pass can report it — the create site announcing a quota refusal — so
-// an operator hears of a wait exactly when it becomes the row's report,
-// and not for a row already queued behind another authority's fact.
+// Enters reports whether the row will start reporting this hold. The
+// create pass announces a quota refusal when it becomes the row's wait.
 func Enters(token, current string) bool {
 	return current != token && takesRowFrom(token, current)
 }
@@ -160,9 +155,13 @@ func Enters(token, current string) bool {
 // placementSince, when set, records the attempt's placement wait in the
 // same write (status.RecordWaiting).
 func mark(ctx context.Context, input types.ReconcileInput, plan types.ComponentPlan, idx int32, a authority, evidence *types.InstanceTermination, placementSince *metav1.Time) (entered, held bool, err error) {
-	return status.RecordWaiting(ctx, input, idx, a.token,
+	return markWithPodWrite(ctx, input, plan, idx, a, evidence, placementSince, nil)
+}
+
+func markWithPodWrite(ctx context.Context, input types.ReconcileInput, plan types.ComponentPlan, idx int32, a authority, evidence *types.InstanceTermination, placementSince *metav1.Time, podWrite *metav1.Condition) (entered, held bool, err error) {
+	return status.RecordWaitingWithPodWrite(ctx, input, idx, a.token,
 		func(owner types.RowOwner) bool { return a.mayOwn(owner, plan) },
-		takesRowFrom, evidence, placementSince)
+		takesRowFrom, evidence, placementSince, podWrite)
 }
 
 // release retires token once its authority reports the wait over.
@@ -176,6 +175,9 @@ func mark(ctx context.Context, input types.ReconcileInput, plan types.ComponentP
 func release(ctx context.Context, input types.ReconcileInput, idx int32, token string, clearPlacement bool) error {
 	if !observedHoldingToken(input, idx, token) {
 		return nil
+	}
+	if token == types.WaitingReasonReadinessWindow {
+		return ReleaseReadinessWindow(ctx, input, idx)
 	}
 	return status.ReleaseWaiting(ctx, input, idx, token, clearPlacement)
 }

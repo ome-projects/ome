@@ -2,6 +2,7 @@ package inferencereplica
 
 import (
 	"context"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,11 +30,14 @@ func (r *Reconciler) peerReplicasOf(ctx context.Context, obj client.Object) []re
 	if !ok {
 		return nil
 	}
-	parent := r.resolveParentFrom(ctx, r.Client, ir)
+	return servingPeerRequests(r.resolveParentFrom(ctx, r.Client, ir), ir.Spec.Component)
+}
+
+func servingPeerRequests(parent *v1beta1.InferenceService, component v1beta1.ComponentType) []reconcile.Request {
 	if !coordination.PeerEnvDeclared(parent) {
 		return nil
 	}
-	peers := coordination.ServingPeers(parent, ir.Spec.Component)
+	peers := coordination.ServingPeers(parent, component)
 	reqs := make([]reconcile.Request, 0, len(peers))
 	for _, peer := range peers {
 		reqs = append(reqs, reconcile.Request{NamespacedName: irprojector.RoleReplicaKey(parent, peer)})
@@ -41,11 +45,8 @@ func (r *Reconciler) peerReplicasOf(ctx context.Context, obj client.Object) []re
 	return reqs
 }
 
-// peerRevisionPredicate admits the InferenceReplica transitions a sibling's
-// peer-revision resolution reads; counter churn on a busy peer is left to
-// peerCounterPredicate, which reaches only a sibling held on it. Creates
-// and deletes pass: a peer appearing or vanishing changes what its
-// siblings pair with.
+// Peers recheck their target when a replica appears, disappears or changes revision.
+// The counter watch handles starts and readiness separately.
 func peerRevisionPredicate() predicate.Predicate {
 	return predicate.Funcs{UpdateFunc: replicaUpdate(peerRevisionInputsChanged)}
 }
@@ -87,18 +88,22 @@ func peerRevisionInputsChanged(oldIR, newIR *v1beta1.InferenceReplica) bool {
 		oldIR.Status.CurrentRevision != newIR.Status.CurrentRevision
 }
 
-// heldPeerReplicasOf maps an InferenceReplica event to those of its serving
-// peers (peerReplicasOf) whose recorded RolloutHold waits on this replica's
-// serving counters or retry records (coordination.GateWaitsOnPeerCounters).
-// Nothing but this transition lifts such a denial before the denied
-// replica's own requeue, which rides the rate-limited backoff unless a gate
-// cadence is configured. Reading each peer's hold from the cache bounds the
-// wake-ups: a peer's counter churn enqueues nothing while no sibling is held
-// on it. A peer that cannot be read is enqueued rather than skipped; a
-// spurious pass costs less than a missed release.
+// A paused sibling can finish its batch after this peer starts or serves, even without a recorded hold.
+// The watch also queues siblings whose hold depends on this peer's progress.
 func (r *Reconciler) heldPeerReplicasOf(ctx context.Context, obj client.Object) []reconcile.Request {
+	ir, ok := obj.(*v1beta1.InferenceReplica)
+	if !ok {
+		return nil
+	}
+	parent := r.resolveParentFrom(ctx, r.Client, ir)
+	var pausedMembers []v1beta1.ComponentType
+	if v1beta1.RolloutRunActive(parent) {
+		if paused, _ := constants.RolloutPauseState(parent.Annotations); paused {
+			pausedMembers = coordination.ResolveGateContext(ctx, nil, parent, ir.Spec.Component).BatchGroupMembers()
+		}
+	}
 	var held []reconcile.Request
-	for _, req := range r.peerReplicasOf(ctx, obj) {
+	for _, req := range servingPeerRequests(parent, ir.Spec.Component) {
 		sibling := &v1beta1.InferenceReplica{}
 		if err := r.Client.Get(ctx, req.NamespacedName, sibling); err != nil {
 			if apierrors.IsNotFound(err) {
@@ -107,7 +112,9 @@ func (r *Reconciler) heldPeerReplicasOf(ctx context.Context, obj client.Object) 
 			held = append(held, req)
 			continue
 		}
-		if hold := sibling.Status.RolloutHold; hold != nil && coordination.GateWaitsOnPeerCounters(hold.Gate) {
+		hold := sibling.Status.RolloutHold
+		if (hold == nil && slices.Contains(pausedMembers, sibling.Spec.Component)) ||
+			(hold != nil && coordination.GateWaitsOnPeerCounters(hold.Gate)) {
 			held = append(held, req)
 		}
 	}

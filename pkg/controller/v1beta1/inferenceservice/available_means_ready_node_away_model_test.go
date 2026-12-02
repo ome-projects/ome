@@ -176,6 +176,25 @@ func (r *nodeAwayReading) String() string {
 		r.pod, r.instance, r.fewest, r.waited, r.waitedFrom, r.waitedLast, r.holds, r.readies, r.doneAt, r.removedAt, r.servedAgainAt, r.leftOff, r.servingAtEnd, r.pastBudget, r.events)
 }
 
+// unbroken reports whether the hold counted the Instance on every tick in the interval.
+func (r *nodeAwayReading) unbroken(from, to int) bool {
+	return r.waitedFrom == from && r.waitedLast == to && r.waited == to-from+1
+}
+
+// onlyHold returns the hold and Ready condition when every tick saw the same pair.
+func (r *nodeAwayReading) onlyHold() (hold, ready string) {
+	if len(r.holds) != 1 || len(r.readies) != 1 {
+		return "", ""
+	}
+	for text := range r.holds {
+		hold = text
+	}
+	for text := range r.readies {
+		ready = text
+	}
+	return hold, ready
+}
+
 // readNodeAwayTick reads the decode side as one tick left it.
 func (a *availableWorld) readNodeAwayTick(r *nodeAwayReading, uid string, tick int) {
 	a.t.Helper()
@@ -293,74 +312,95 @@ func pastTheAttemptDeadline(a *availableWorld) int {
 // enough for the roll to end after the node is back or the pod is replaced.
 func threeOutages(*availableWorld) int { return 3 * ticksOf(availableOutage) }
 
-// TestAvailableMeansReady_ANodeUnderAMovedPodStaysAway: 12 prefill and 8
-// decode pods, one decode pod allowed down. The roll has moved one decode
-// pod onto version 2 when the node under it stops reporting, and the node
-// stays away. Ready is False on the pod from then on. The roll's budget
-// reads the pod's Instance by its containers' readiness and its serving
-// gate, which the stopped kubelet left true, so the Instance holds no slot
-// and the roll does not wait for it. This is the known picture of
-// TestAvailableMeansReady_ANodeStopsUnderAPodTheRollAlreadyMoved, two pods
-// down against one allowed, read here for as long as the node stays away.
-//
-// Under RecreatePod the roll takes the next serving pod out beside it: 6
-// of 8 decode pods serve against a budget of one, and the roll has moved
-// every other pod before five minutes have passed. With the node away for
-// good the side then stays at 7 of 8 for the rest of 35 minutes. Under the
-// force-delete policy the engine removes the pod once the node has been
-// unreachable for five minutes and the rebuilt pod serves. After an outage
-// of five minutes the pod is Ready again. Under SurgeThenDrain the roll
-// takes no serving pod out and goes on all the same: 7 of 8 serve
-// throughout.
+// nodeAwayWaiting is the decoder replica's Ready condition while the roll
+// waits beside the stopped pod.
+const nodeAwayWaiting = "Unknown/RolloutInProgress"
+
+// countedHold is the hold that counts the stopped pod's Instance against
+// the named budget.
+func (r *nodeAwayReading) countedHold(budget string) string {
+	return fmt.Sprintf("Budget: per-Component %s budget 1 exhausted (would become 2); Instance %d on revision %s not serving", budget, r.instance, r.revision)
+}
+
+// namedHold is countedHold while Ready alone is False on the pod: it names
+// the pod, what the pod's status shows, and what ends the wait.
+func (r *nodeAwayReading) namedHold(budget string) string {
+	return r.countedHold(budget) + fmt.Sprintf(". Pod %s reports Ready=False. If a node stopped reporting, OME waits until it reports again, the pod is removed, or the force-delete policy frees it.", r.pod)
+}
+
+// Seven of eight pods must keep serving, with a continuous hold until recovery.
+func requireWaited(t *testing.T, s nodeAwayStaging, until int) {
+	t.Helper()
+	r := s.read
+	if r.fewest != 7 || r.pastBudget != 0 {
+		t.Fatalf("fewer than 7 of 8 decode pods served beside the pod: %s", r)
+	}
+	if r.waitedFrom == 0 || r.waitedFrom > 3 || !r.unbroken(r.waitedFrom, until) {
+		t.Fatalf("the roll did not wait beside the pod on every tick to tick %d: %s", until, r)
+	}
+}
+
+// requireNamedHold fails the staging unless every tick of the wait read
+// the hold that names the pod, beside Ready Unknown, RolloutInProgress.
+func requireNamedHold(t *testing.T, r *nodeAwayReading, budget string) {
+	t.Helper()
+	if hold, ready := r.onlyHold(); hold != r.namedHold(budget) || ready != nodeAwayWaiting {
+		t.Fatalf("the hold, or the Ready condition beside it, reads otherwise than %q beside %s: %s", r.namedHold(budget), nodeAwayWaiting, r)
+	}
+}
+
+// One of eight decode pods loses Ready after moving to the new version. Recreate and in-place
+// updates preserve the other seven. A surge can replace each remaining pod before draining it.
 func TestAvailableMeansReady_ANodeUnderAMovedPodStaysAway(t *testing.T) {
 	recreate, surge := v1beta1.UpdateStrategyRecreatePod, v1beta1.UpdateStrategySurgeThenDrain
-	// wentOn fails the staging unless the roll went on beside the pod: no
-	// hold ever counted the pod's Instance, every other pod moved, and the
-	// fewest decode Instances that served are the number given.
-	wentOn := func(t *testing.T, s nodeAwayStaging, fewest int) {
-		t.Helper()
-		r := s.read
-		if r.fewest != fewest || r.waited != 0 || r.doneAt == 0 {
-			t.Fatalf("the picture moved: the roll did not go on beside the pod with %d of 8 serving at the fewest: %s", fewest, r)
-		}
-		if past := fewest < 7; (r.pastBudget > 0) != past {
-			t.Fatalf("the picture moved: %d passes took a serving pod out past the budget of one: %s", r.pastBudget, r)
-		}
+	for _, tc := range []struct {
+		name     string
+		strategy v1beta1.UpdateStrategyType
+		budget   string
+	}{{"for_good", recreate, "unavailability"}, {"for_good_in_place", v1beta1.UpdateStrategyInPlaceIfPossible, "unavailability"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := stageNodeAway(t, tc.strategy, false, 0, pastTheAttemptDeadline)
+			requireWaited(t, s, s.ticks)
+			requireNamedHold(t, s.read, tc.budget)
+			if r := s.read; r.leftOff != 7 || r.removedAt != 0 || r.servingAtEnd != 7 {
+				t.Fatalf("want seven decoders still on the old image and serving beside the stopped pod: %s", r)
+			}
+		})
 	}
-	t.Run("for_good", func(t *testing.T) {
+	t.Run("for_good_under_a_surge", func(t *testing.T) {
 		t.Parallel()
-		s := stageNodeAway(t, recreate, false, 0, pastTheAttemptDeadline)
-		wentOn(t, s, 6)
-		if r := s.read; r.doneAt > ticksOf(availableOutage) || r.removedAt != 0 || r.servingAtEnd != 7 {
-			t.Fatalf("the picture moved: the roll did not end inside five minutes with the pod still there and 7 of 8 serving at the end: %s", r)
+		s := stageNodeAway(t, surge, false, 0, pastTheAttemptDeadline)
+		r := s.read
+		if r.waited != 0 || r.doneAt == 0 || r.fewest != 7 || r.servingAtEnd != 7 || r.removedAt != 0 || r.pastBudget != 0 {
+			t.Fatalf("want every other pod updated with seven serving while the stopped pod remains: %s", r)
 		}
 	})
 	t.Run("for_good_under_the_force_delete_policy", func(t *testing.T) {
 		t.Parallel()
 		s := stageNodeAway(t, recreate, true, 0, threeOutages)
-		wentOn(t, s, 6)
 		r := s.read
-		if r.removedAt <= ticksOf(availableOutage) || r.doneAt >= r.removedAt || len(r.events) != 1 || !strings.Contains(r.events[0], "PodForceDeleted") {
-			t.Fatalf("the picture moved: the policy did not remove the pod once its node had been unreachable for five minutes, after the roll had ended: %s", r)
+		requireWaited(t, s, r.servedAgainAt)
+		if r.removedAt <= ticksOf(availableOutage) || len(r.events) != 1 || !strings.Contains(r.events[0], "PodForceDeleted") {
+			t.Fatalf("the policy did not remove the pod once its node had been unreachable for five minutes: %s", r)
 		}
-		if r.servedAgainAt == 0 || r.servingAtEnd != 8 {
-			t.Fatalf("the rebuilt pod never served: %s", r)
+		// The hold names the pod for as long as the pod stands. While the
+		// rebuilt pod starts it reads the same, or names the Instance alone.
+		beside, rebuilding := r.holds[r.namedHold("unavailability")], r.holds[r.countedHold("unavailability")]
+		if beside < r.removedAt-r.waitedFrom || beside+rebuilding != r.waited || r.readies[nodeAwayWaiting] != r.waited {
+			t.Fatalf("the hold reads otherwise than %q while the pod stands: %s", r.namedHold("unavailability"), r)
+		}
+		if r.doneAt <= r.servedAgainAt || r.leftOff != 0 || r.servingAtEnd != 8 {
+			t.Fatalf("the roll did not go on and end once the rebuilt pod served: %s", r)
 		}
 	})
 	t.Run("for_five_minutes", func(t *testing.T) {
 		t.Parallel()
 		s := stageNodeAway(t, recreate, false, availableOutage, threeOutages)
-		wentOn(t, s, 6)
-		if r := s.read; r.doneAt > s.away || r.servedAgainAt != s.away+1 || r.servingAtEnd != 8 {
-			t.Fatalf("the picture moved: the roll did not end before the node was back, or the pod did not serve again on the node's first tick back: %s", r)
-		}
-	})
-	t.Run("for_good_under_a_surge", func(t *testing.T) {
-		t.Parallel()
-		s := stageNodeAway(t, surge, false, 0, pastTheAttemptDeadline)
-		wentOn(t, s, 7)
-		if r := s.read; r.removedAt != 0 || r.servingAtEnd != 7 {
-			t.Fatalf("the picture moved: the surge roll did not end with the pod still there and 7 of 8 serving: %s", r)
+		requireWaited(t, s, s.away+1)
+		requireNamedHold(t, s.read, "unavailability")
+		if r := s.read; r.servedAgainAt != s.away+1 || r.doneAt <= s.away+1 || r.leftOff != 0 || r.servingAtEnd != 8 {
+			t.Fatalf("the roll did not go on and end once the node was back: %s", r)
 		}
 	})
 }

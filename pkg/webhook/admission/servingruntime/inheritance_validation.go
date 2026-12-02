@@ -22,26 +22,25 @@ func validateProfileMarker(annotations map[string]string, disabled *bool) error 
 	return nil
 }
 
-// validateClusterRuntimeInheritance refuses a ClusterServingRuntime whose
-// inherit-from chain does not resolve: a missing parent, a cycle or a chain
-// deeper than the limit. A runtime with no parent passes.
-func validateClusterRuntimeInheritance(ctx context.Context, c client.Reader, csr *v1beta1.ClusterServingRuntime) error {
+// validateClusterRuntimeInheritance checks parent references, cycles and the configured depth.
+// A runtime with no parent passes.
+func validateClusterRuntimeInheritance(ctx context.Context, c client.Reader, csr *v1beta1.ClusterServingRuntime, maxDepth int) error {
 	start := runtimeinheritance.ClusterRuntimeRef(csr)
 	if start.ParentName == "" {
 		return nil
 	}
-	_, _, err := runtimeinheritance.Resolve(ctx, start, runtimeinheritance.ClusterRuntimeFetcher(c), constants.RuntimeInheritMaxDepth)
+	_, _, err := runtimeinheritance.Resolve(ctx, start, runtimeinheritance.ClusterRuntimeFetcher(c), maxDepth)
 	return err
 }
 
 // validateNamespacedRuntimeInheritance is validateClusterRuntimeInheritance
 // for a ServingRuntime, whose parents are read from its own namespace first
 // and from cluster scope second.
-func validateNamespacedRuntimeInheritance(ctx context.Context, c client.Reader, sr *v1beta1.ServingRuntime) error {
+func validateNamespacedRuntimeInheritance(ctx context.Context, c client.Reader, sr *v1beta1.ServingRuntime, maxDepth int) error {
 	start := runtimeinheritance.NamespacedRuntimeRef(sr)
 	if start.ParentName == "" {
 		return nil
 	}
-	_, _, err := runtimeinheritance.Resolve(ctx, start, runtimeinheritance.NamespacedRuntimeFetcher(c, sr.Namespace), constants.RuntimeInheritMaxDepth)
+	_, _, err := runtimeinheritance.Resolve(ctx, start, runtimeinheritance.NamespacedRuntimeFetcher(c, sr.Namespace), maxDepth)
 	return err
 }

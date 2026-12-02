@@ -49,11 +49,17 @@ func (p *GatewayAPIPublisher) resolveBackendAddresses(ctx context.Context, isvc 
 	return addresses, nil
 }
 
+// sortServingClusters orders serving clusters by cluster name, in place, for
+// a deterministic route.
+func sortServingClusters(clusters []ServingCluster) {
+	sort.Slice(clusters, func(i, j int) bool { return clusters[i].Cluster < clusters[j].Cluster })
+}
+
 // sortedClusters returns the target's clusters in name order; the target's
 // own list is left as it is.
 func sortedClusters(target Target) []ServingCluster {
 	clusters := append([]ServingCluster(nil), target.Clusters...)
-	sort.Slice(clusters, func(i, j int) bool { return clusters[i].Cluster < clusters[j].Cluster })
+	sortServingClusters(clusters)
 	return clusters
 }
 

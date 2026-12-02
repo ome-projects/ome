@@ -543,7 +543,7 @@ func TestReconcile_PerComponentMaxSurge_NilDefersToGroupGate(t *testing.T) {
 	}
 	// Per-Component RollingUpdate left nil (BudgetNoLimit). The group
 	// gate should be the only constraint.
-	in.UpdateGate = func(_ string, _ types.UpdateStrategyType, _, _ int32) (bool, types.RolloutHoldGate, string) {
+	in.UpdateGate = func(_ int32, _ string, _ types.UpdateStrategyType, _ types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 		return false, types.RolloutHoldGateBudget, "group gate denies"
 	}
 	mutatedIndices := map[int32]int{}
@@ -708,10 +708,10 @@ func TestReconcile_FailedRestart_RecreateBypassesCoordGate(t *testing.T) {
 	// 1 + delta + 1 = 2 > 1 and is denied — the double count under
 	// test.
 	var gateDeltas []int32
-	in.UpdateGate = func(_ string, _ types.UpdateStrategyType, _, inFlightUnavail int32) (bool, types.RolloutHoldGate, string) {
-		gateDeltas = append(gateDeltas, inFlightUnavail)
+	in.UpdateGate = func(_ int32, _ string, _ types.UpdateStrategyType, inFlight types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
+		gateDeltas = append(gateDeltas, inFlight.Unavailable)
 		const desired, serving, budget = 2, 1, 1
-		if desired-serving+inFlightUnavail+1 > budget {
+		if desired-serving+inFlight.Unavailable+1 > budget {
 			return false, types.RolloutHoldGateBudget, "unavailable budget exhausted"
 		}
 		return true, "", "within unavailable budget"
@@ -796,7 +796,7 @@ func TestReconcile_FailedRestart_RecreateAnswersThePlanGate(t *testing.T) {
 		return nil
 	}
 	gateConsults, planConsults := 0, 0
-	in.UpdateGate = func(string, types.UpdateStrategyType, int32, int32) (bool, types.RolloutHoldGate, string) {
+	in.UpdateGate = func(int32, string, types.UpdateStrategyType, types.InFlightStarts) (bool, types.RolloutHoldGate, string) {
 		gateConsults++
 		return true, "", ""
 	}

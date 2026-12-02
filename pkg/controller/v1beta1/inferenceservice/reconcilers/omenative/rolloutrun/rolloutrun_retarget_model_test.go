@@ -736,7 +736,7 @@ func (w *retargetWorld) servicePass(st *retargetState) {
 	w.recordRunEvents(st)
 	if out.Opened {
 		for _, g := range rollout.CanaryGroups(svc, rollout.Policies{}) {
-			if err := canary.BindRun(w.ctx, nil, svc, g, canary.RunOpen{Adopted: out.Adopted, Closed: out.Closed}); err != nil {
+			if err := canary.BindRun(w.ctx, nil, svc, g, canary.RunOpen{Adopted: out.AdoptedGroup(g), Closed: out.Closed}); err != nil {
 				w.t.Fatalf("canary bind: %v (%s)", err, st)
 			}
 		}

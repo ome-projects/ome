@@ -4,6 +4,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
+	"sigs.k8s.io/ome/pkg/rollout"
 )
 
 // The rolled-out revision fields of a canary-owned Component are the
@@ -41,6 +42,25 @@ func recordPromotedRevisions(in ReconcileInputs, stableHash string) {
 	}
 }
 
+// RecordFinishedCutover saves each member's promoted revision in the status write that closes its run.
+func RecordFinishedCutover(isvc *v1beta1.InferenceService, run *v1beta1.RolloutRun) {
+	if run == nil {
+		return
+	}
+	for i := range run.Plan.Groups {
+		group := &run.Plan.Groups[i].Group
+		if group.Canary == nil || rollout.CanaryStatusFor(&isvc.Status, primaryComponentOf(group)) == nil {
+			continue
+		}
+		for _, component := range group.Components {
+			target, ok := runTarget(run.TargetRevisions, component)
+			if ok {
+				recordRolledOut(isvc, component, target.Revision, target.StableRevision)
+			}
+		}
+	}
+}
+
 // recordRolledBackRevisions publishes a completed revert on every member
 // with a stable revision: that revision owns the member's traffic again. A
 // member already recorded on it changes nothing, so the rejected revision,
@@ -71,11 +91,8 @@ func recordSettledRevisions(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGr
 	}
 }
 
-// settledRevision is the one revision a member stands on: the IR's current
-// and target revision agree on it, read at the IR's generation, every pod of
-// the member runs it and at least one is Ready, so the revision owns the
-// member's traffic. Anything less, a pod of another revision or no Ready pod
-// yet, is not settled and returns "".
+// A member settles when its replica reports matching current and target revisions
+// for its requested templates. Every pod must run that revision and at least one must be Ready.
 func settledRevision(o observedCanaryRevisions, total, ready map[string]int32) string {
 	if !o.fromIR || !o.statusFresh || o.currentHash == "" || o.currentHash != o.targetHash {
 		return ""

@@ -99,8 +99,6 @@ var seqGateEnds = map[string]seqGateClass{
 		words: "the chain reached its end with a member resting at its partition (between one and the partition of its Instances on another version), the group reads Idle, and the run stays open for good: the run layer closes a run on an unconverged member only through a Staged group phase, which a Sequential chain never computes, and the staged member diverges no more, so no new run opens either (a gap)"},
 	"rests-at-a-partition-on-the-rejected-version-after-a-push-back": {bounded: true, full: true,
 		words: "after the push back to version 1 a member rests at its partition with the held Instances on version 2, the version the operator pushed back from: the partition holds the lowest-indexed Instances off the target, and after a push back those are Instances on the rejected version, while the Instances it held before already run version 1; the run toward version 1 stays open as above"},
-	"known-held-record-outlives-the-retired-instance": {bounded: true, full: true,
-		words: "an Instance whose retries are spent is retired by a scale-down and its Held retry record stays: every Instance runs the new version, the member's current revision never moves, and the run never closes until a new revision or a release of the held revision (a gap)"},
 	"known-retries-spent": {bounded: true, full: true,
 		words: "the only unfinished member's retries are spent and nothing waits on it; a new revision or a release of the held revision ends it"},
 	"known-spent-retries-hold-the-chain": {bounded: true, full: true,
@@ -125,6 +123,8 @@ var seqGateAnswers = map[string]seqGateClass{
 		words: "the member's turn has come and the wait after the previous member's recorded finish has not passed"},
 	"held: the earlier member is not Ready under the wait": {bounded: true, full: true,
 		words: "the member's turn has come and the previous member's Ready condition reads False (a pod lost under its serving minimum, a scale-up Instance still building), so the start waits for its readiness; the wait's clock stands"},
+	"held: the earlier member's finish is not on record yet": {bounded: false, full: false,
+		words: "the member waits for the group to record the finish when its predecessor has no Ready transition to measure from. The model publishes instance readiness and the revision together, so a separate test covers the time between those writes."},
 	"held: the group's unavailability budget": {bounded: true, full: true,
 		words: "the group's own unavailability budget (the operator default of 25 percent of the member) is spent by the member's drains and rebuilds in flight: a lost pod being rebuilt counts against it"},
 }
@@ -631,6 +631,8 @@ func (w *seqWorld) seqGateSequentialHoldClass(member int, reason string) string 
 		}
 	case strings.Contains(reason, "held while"):
 		return "held: the earlier member is not Ready under the wait"
+	case strings.Contains(reason, "waits for the group to record"):
+		return "held: the earlier member's finish is not on record yet"
 	case strings.Contains(reason, "waiting out"):
 		return "held: the wait after the earlier member runs"
 	}
@@ -888,6 +890,7 @@ func seqGateCheckTables(t *testing.T, summary *seqGateSummary, full bool) {
 // and fault at every moment of it, plays the roll out, and holds the ends
 // and the gate's answers to their tables.
 func TestSequentialGate_ReferenceChainsUnderEveryMoveAtEveryMoment(t *testing.T) {
+	t.Parallel()
 	full := os.Getenv("OME_SEQUENTIAL_HUNT") == "full"
 	only := os.Getenv("OME_SEQUENTIAL_HUNT_ONLY")
 	workers := 4
@@ -972,6 +975,7 @@ func seqGateOnOrToward(m *seqMember, rev int8) int {
 // same way. The operator who asked for 2 Instances kept on version 1 has 2
 // kept on version 2.
 func TestSequentialGate_APushBackUnderAPartitionKeepsInstancesOnTheRejectedVersion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   func(w *seqWorld) *seqState
@@ -1070,6 +1074,7 @@ func (tc seqGateScaleUpUnderTheWait) scaledUpUnderTheWait(t *testing.T, w *seqWo
 // leaves the engine Ready, one Instance short being inside its own
 // unavailability budget, and the decoders keep waiting out the clock.
 func TestSequentialGate_AScaleUpOfTheFinishedMemberUnderTheWaitHoldsTheNextMemberUntilItServes(t *testing.T) {
+	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	for _, tc := range []seqGateScaleUpUnderTheWait{
 		{name: "a surging engine reads not Ready one Instance short", strategy: v1beta1.UpdateStrategySurgeThenDrain, notReady: true},
@@ -1103,6 +1108,7 @@ func TestSequentialGate_AScaleUpOfTheFinishedMemberUnderTheWaitHoldsTheNextMembe
 // version 2. The next push rolls 6 engines and keeps 6 on version 2, as
 // the partition asks.
 func TestSequentialGate_APartitionSetAfterTheChainEndedChangesNothing(t *testing.T) {
+	t.Parallel()
 	w := seqGateChain(t, 0, 0)
 	st := seqGateRest(w)
 	if class := w.seqGateEndClass(st, true); class != "ended-run-closed" {
@@ -1143,6 +1149,7 @@ func TestSequentialGate_APartitionSetAfterTheChainEndedChangesNothing(t *testing
 // the Sequential gate, the decoder follows the engine, and the chain ends
 // with the run closed.
 func TestSequentialGate_AChainThatStartsWithTheRouterWaitsForTheRoutersSpec(t *testing.T) {
+	t.Parallel()
 	w := newSeqWorld(t, seqGateConfig(seqGateShapes[0], seqGateOrders()[3], seqGateStrategyPairs()[0], 0, nil, 3))
 	st := w.initial()
 	w.settle(st, w.order(0))
@@ -1266,6 +1273,7 @@ func seqGateEngineRestsExcept(m *seqMember, rev int8, idx int) bool {
 // attempt is open on any Instance, the rebuild of that Instance included,
 // so the engine reads in flight until the rebuilt Instance serves.
 func TestSequentialGate_ARebuiltInstanceHoldsTheNextMemberOnAFirstPushAndUnderARestoredRevision(t *testing.T) {
+	t.Parallel()
 	t.Run("first push: the decoder waits for the rebuilt Instance", func(t *testing.T) {
 		w := seqGateChain(t, 0, 0)
 		st := w.initial()
@@ -1327,6 +1335,7 @@ func TestSequentialGate_ARebuiltInstanceHoldsTheNextMemberOnAFirstPushAndUnderAR
 // after the last move, the way the chain model's replay does. Skipped
 // without both variables.
 func TestSequentialGate_ReplayAPath(t *testing.T) {
+	t.Parallel()
 	name, path := os.Getenv("OME_SEQUENTIAL_HUNT_ONLY"), os.Getenv("OME_SEQUENTIAL_HUNT_PATH")
 	if name == "" || path == "" {
 		t.Skip("set OME_SEQUENTIAL_HUNT_ONLY to a configuration name and OME_SEQUENTIAL_HUNT_PATH to a path")

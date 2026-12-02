@@ -57,6 +57,8 @@ func (d *driver) runPass(ctx context.Context) error {
 	var pending ctrl.Result
 	var policies rollout.Policies
 	var consume []string
+	var rollbackAtNextOpen bool
+	var runOutcome rolloutrun.Outcome
 	modes := d.modes()
 	d.tickRun = RunView{}
 	d.tickPolicies = rollout.Policies{}
@@ -64,7 +66,7 @@ func (d *driver) runPass(ctx context.Context) error {
 		d.stage = "run"
 		out, err := rolloutrun.Reconcile(ctx, rolloutrun.Inputs{
 			Client:                   cached,
-			Reader:                   live,
+			Reader:                   irstatus.NewReader(live, irstatus.Decoder{}),
 			Recorder:                 d.recorder,
 			ISVC:                     isvc,
 			Now:                      d.clock.Now(),
@@ -78,12 +80,15 @@ func (d *driver) runPass(ctx context.Context) error {
 			return d.endPass(ctrl.Result{}, err)
 		}
 		pending = inferenceservice.SoonestRequeue(pending, ctrl.Result{RequeueAfter: out.RequeueAfter})
+		runOutcome = out
 		policies = out.Policies
 		d.tickPolicies = policies
+		canary.RecordFinishedCutover(isvc, out.FinishedCanary)
+		rollbackAtNextOpen = out.FinishedCanary != nil
 		if out.Opened {
 			d.stage = "bind"
 			for _, g := range rollout.CanaryGroups(isvc, policies) {
-				if err := canary.BindRun(ctx, cached, isvc, g, canary.RunOpen{Adopted: out.Adopted, Closed: out.Closed}); err != nil {
+				if err := canary.BindRun(ctx, cached, isvc, g, canary.RunOpen{Adopted: out.AdoptedGroup(g), Closed: out.Closed}); err != nil {
 					return d.endPass(ctrl.Result{}, err)
 				}
 				d.traceBind(isvc, g)
@@ -128,6 +133,8 @@ func (d *driver) runPass(ctx context.Context) error {
 		}
 		for _, g := range canaryGroups {
 			deps := canary.DispatchDeps{
+				RollbackAtNextOpen:   rollbackAtNextOpen,
+				Adopted:              runOutcome.RecoveredGroup(g),
 				ISVC:                 isvc,
 				Client:               cached,
 				Reader:               irstatus.NewReader(live, irstatus.Decoder{}),
@@ -233,6 +240,10 @@ func (d *driver) modes() map[v1beta1.ComponentType]constants.DeploymentModeType 
 	for _, c := range d.declaredComponents() {
 		if d.departed[c] {
 			out[c] = constants.RawDeployment
+			continue
+		}
+		if mode := d.service.DeploymentMode; mode != nil {
+			out[c] = *mode
 			continue
 		}
 		out[c] = constants.OMENative
@@ -363,10 +374,8 @@ func runClock(rs *v1beta1.RolloutStatus) time.Time {
 	return t
 }
 
-// runPreserve reports what the flush did with the run pair: nothing when
-// the pass's and the live pair agree, the ordinary write when the pass's
-// copy was current, and under a lagging copy either the live pair kept by
-// its newer clock or the pass's pair written over the live one.
+// runPreserve compares the requested and stored runs after a write. The
+// pass can supply the active run while the live object supplies its last close.
 func (d *driver) runPreserve(desired, cached, liveBefore, liveAfter *v1beta1.InferenceServiceStatus) string {
 	if equality.Semantic.DeepEqual(runPair(desired.Rollout), runPair(liveBefore.Rollout)) {
 		return "same"
@@ -378,6 +387,8 @@ func (d *driver) runPreserve(desired, cached, liveBefore, liveAfter *v1beta1.Inf
 		return "live-kept(newer-clock)"
 	case keptLive:
 		return "live-kept"
+	case !equality.Semantic.DeepEqual(runPair(liveAfter.Rollout), runPair(desired.Rollout)):
+		return "desired-active+live-close"
 	case lagging:
 		return "desired(overwrote-live)"
 	default:
@@ -650,6 +661,9 @@ func (d *driver) canaryRecord(cs *v1beta1.CanaryStatus) string {
 	}
 	if cs.Failed != nil {
 		parts = append(parts, fmt.Sprintf("failed=%s@%s", cs.Failed.Reason, d.norm.atMeta(cs.Failed.Time)))
+	}
+	if cs.StepHold != nil {
+		parts = append(parts, fmt.Sprintf("stepHold={gate=%s since=%s reason=%q}", cs.StepHold.Gate, d.norm.atMeta(&cs.StepHold.Since), cs.StepHold.Reason))
 	}
 	return "{" + joinFields(parts) + "}"
 }

@@ -214,7 +214,8 @@ func (r *gangSurgeRoll) resumeFromRows(ctx context.Context, deps workload.Deps, 
 		if r.revision != r.target.Name {
 			return false, endWithdrawnGangSurge(ctx, deps, input, r.plan, r.source, r.surgeIdx)
 		}
-		_, err := holdLostGangSurge(ctx, deps, input, r.plan, r.source, r.surgeIdx, r.revision)
+		block := workload.FindRetryBlock(input.ObservedState.RetryBlocks, r.revision)
+		_, err := holdLostGangSurge(ctx, deps, input, r.plan, r.source, r.surgeIdx, r.revision, r.source.LastFailure, block)
 		return false, err
 	}
 	if r.promoted {
@@ -339,7 +340,7 @@ func (r *gangSurgeRoll) endFailedPair(ctx context.Context, deps workload.Deps, i
 	revision, reason, cause := "", "", workload.CauseUnattributed
 	if r.source.Phase == workload.InstancePhaseFailed {
 		revision = r.source.Operation.TargetRevision
-		reason = instanceFailureReason(r.source, "gang surge abandoned before the target became Ready")
+		reason = instanceFailureReason(r.source, string(workload.EventReasonInstanceFailed))
 		cause = instanceFailureCause(r.source)
 	}
 	return r.endPair(ctx, deps, input, revision, reason, cause, gangSurgeEnd{})
@@ -349,6 +350,9 @@ func (r *gangSurgeRoll) endFailedPair(ctx context.Context, deps workload.Deps, i
 // pods go, the source goes back to its running revision, and the revision
 // named is charged with the failure given. The pass stops.
 func (r *gangSurgeRoll) endPair(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, chargedRevision, reason string, cause workload.FailureCause, end gangSurgeEnd) (bool, error) {
+	if err := r.releaseReadinessWindow(ctx, input); err != nil {
+		return false, err
+	}
 	_, err := abandonFailedGangSurge(ctx, deps, input, r.plan, r.sourceIdx, r.surgeIdx, r.source.RunningRevision, chargedRevision, reason, cause, end)
 	return false, err
 }
@@ -372,6 +376,9 @@ func (r *gangSurgeRoll) buildReplacement(ctx context.Context, deps workload.Deps
 	}
 	r.replacementPods = pods
 	targets := expectedPodNamesForInstance(input, r.plan, r.replacementPlan)
+	if err := r.clearWindowForUnreadyMembers(ctx, input, targets); err != nil {
+		return false, err
+	}
 	// A member in a terminal phase still holds its name, so the gang can
 	// never complete; free it now. The bookkeeping belongs to the SOURCE,
 	// which owns the operation; the pods and expectations bucket on the surge.
@@ -411,6 +418,24 @@ func (r *gangSurgeRoll) buildReplacement(ctx context.Context, deps workload.Deps
 		return true, nil
 	}
 	return r.createMissingMembers(ctx, deps, input, missing, len(targets))
+}
+
+// A missing or unready member interrupts the window before OME can check its duration.
+func (r *gangSurgeRoll) clearWindowForUnreadyMembers(ctx context.Context, input workload.ReconcileInput, targets []podTarget) error {
+	if !workload.OperationReadinessWindow(r.source.Operation) && !workload.OperationReadinessWindow(r.replacement.Operation) {
+		return nil
+	}
+	byName := query.IndexPodsByName(r.replacementPods)
+	for _, target := range targets {
+		pod := byName[target.Name]
+		if pod == nil || !podreadiness.IsPodReady(pod) {
+			return r.releaseReadinessWindow(ctx, input)
+		}
+	}
+	if !query.AllPodsRuntimeReady(r.replacementPods) {
+		return r.releaseReadinessWindow(ctx, input)
+	}
+	return nil
 }
 
 // createMissingMembers creates the replacement's missing members once the
@@ -458,6 +483,10 @@ func (r *gangSurgeRoll) createMissingMembers(ctx context.Context, deps workload.
 // callback belongs to the gang package; a nil callback, a single-pod surge
 // or an absent CRD does nothing inside it.
 func (r *gangSurgeRoll) createReplacementPods(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, missing []podTarget) (bool, error) {
+	// A failed attempt keeps its placement wait until the replacement can start.
+	if input.RetryHolds[r.revision] > 0 {
+		return false, nil
+	}
 	renderPlan := r.plan
 	if deps.EnsureGangPodGroup != nil {
 		effectiveTopology, pgErr := deps.EnsureGangPodGroup(ctx, input, r.plan, r.replacementPlan)
@@ -508,20 +537,21 @@ func (r *gangSurgeRoll) markReplacementServing(ctx context.Context, deps workloa
 	return true, nil
 }
 
-// waitForPromoteBar lists the source gang's pods and, while any stands,
-// holds the pass until the whole replacement gang has passed the promote
-// bar: kubelet has folded the serving gate into PodReady and the gang has
-// held Ready for the availability window. The source keeps serving and its
-// budget slot meanwhile. Past the Surge step the source is already draining
-// and the window no longer applies.
+// waitForPromoteBar keeps the old gang serving until the replacement has stayed Ready for minReadySeconds.
+// Once the old gang starts draining, the replacement only needs to be Ready.
 func (r *gangSurgeRoll) waitForPromoteBar(ctx context.Context, deps workload.Deps, input workload.ReconcileInput) (bool, error) {
+	if check := input.SurgeReplacementRouted; check != nil && surgeWindowApplies(r.source) {
+		if ready, err := check(ctx, r.replacementPods); err != nil || !ready {
+			return false, err
+		}
+	}
 	pods, err := query.LiveListPodsForInstance(ctx, deps.Reader(), input.Key.Namespace, input.Key.OwnerName, r.plan.Component, r.sourceIdx)
 	if err != nil {
 		return false, fmt.Errorf("list source gang pods (instance=%d): %w", r.sourceIdx, err)
 	}
 	r.sourcePods = pods
 	if len(pods) == 0 {
-		return true, nil
+		return true, r.releaseReadinessWindow(ctx, input)
 	}
 	window := r.plan.MinReadySeconds
 	if !surgeWindowApplies(r.source) {
@@ -529,9 +559,22 @@ func (r *gangSurgeRoll) waitForPromoteBar(ctx context.Context, deps workload.Dep
 	}
 	if promotable, wait := query.PodSetPromotable(r.replacementPods, window, input.Now()); !promotable {
 		input.PromoteWindow.Observe(wait)
-		return false, nil
+		if wait <= 0 {
+			return false, r.releaseReadinessWindow(ctx, input)
+		}
+		return false, r.recordReadinessWindow(ctx, input)
 	}
-	return true, nil
+	return true, r.releaseReadinessWindow(ctx, input)
+}
+
+// recordReadinessWindow updates both gang records when the wait begins.
+func (r *gangSurgeRoll) recordReadinessWindow(ctx context.Context, input workload.ReconcileInput) error {
+	return status.SetReadinessWindow(ctx, input, true, r.sourceIdx, r.surgeIdx)
+}
+
+// releaseReadinessWindow updates both gang records when the wait ends.
+func (r *gangSurgeRoll) releaseReadinessWindow(ctx context.Context, input workload.ReconcileInput) error {
+	return status.SetReadinessWindow(ctx, input, false, r.sourceIdx, r.surgeIdx)
 }
 
 // askDrainGate holds a source still at the Surge step until the drain gate
@@ -1145,11 +1188,6 @@ func rebuildLostReplacement(ctx context.Context, deps workload.Deps, input workl
 	if placementGraceEndedAttempt(src) {
 		return true, true, nil
 	}
-	// A rebuild the cluster is holding back is not a loss: its create waits
-	// on the hold, as every attempt's does.
-	if workload.OperationExternallyHeld(src.Operation) || (marker != nil && workload.OperationExternallyHeld(marker.Operation)) {
-		return true, false, nil
-	}
 	switch src.Phase {
 	case workload.InstancePhaseUpdating, workload.InstancePhaseFailed:
 	default:
@@ -1161,16 +1199,21 @@ func rebuildLostReplacement(ctx context.Context, deps workload.Deps, input workl
 	if standing := workload.FindRetryBlock(input.ObservedState.RetryBlocks, pin); standing != nil {
 		block = *standing
 	}
+	waiting := workload.OperationExternallyHeld(src.Operation) || (marker != nil && workload.OperationExternallyHeld(marker.Operation))
 	switch {
+	case waiting && (src.Phase != workload.InstancePhaseFailed || block.State != workload.RetryBlockHeld):
+		// Capacity can let an accepted rebuild finish. A failed gang still needs its version to allow a retry.
+		return true, false, nil
 	case lost > 0:
-		block, err = closeLostGangSurgeAttempt(ctx, input, src, surgeIdx, pin, lost, size)
+		loss := replacementLostTermination(surgeIdx, lost, size, metav1.NewTime(input.Now()))
+		block, loss, err = closeLostGangSurgeAttempt(ctx, input, src, pin, loss)
 		if err != nil {
 			return false, false, err
 		}
 		if block.State == workload.RetryBlockHeld {
 			// The hold's fences read the row as this pass closed it.
 			src.Phase = workload.InstancePhaseFailed
-			_, err = holdLostGangSurge(ctx, deps, input, plan, src, surgeIdx, pin)
+			_, err = holdLostGangSurge(ctx, deps, input, plan, src, surgeIdx, pin, loss, &block)
 			return false, false, err
 		}
 		if src.Phase == workload.InstancePhaseUpdating {
@@ -1179,7 +1222,7 @@ func rebuildLostReplacement(ctx context.Context, deps workload.Deps, input workl
 	case src.Phase == workload.InstancePhaseUpdating:
 		return true, false, nil
 	case block.State == workload.RetryBlockHeld:
-		_, err = holdLostGangSurge(ctx, deps, input, plan, src, surgeIdx, pin)
+		_, err = holdLostGangSurge(ctx, deps, input, plan, src, surgeIdx, pin, src.LastFailure, &block)
 		return false, false, err
 	}
 	return true, true, nil
@@ -1270,33 +1313,31 @@ func rearmGangSurgeRebuild(ctx context.Context, deps workload.Deps, input worklo
 	return nil
 }
 
-// closeLostGangSurgeAttempt ends the attempt whose replacement died after it
-// took over serving: the loss counts once on the revision's retry record, by
-// the record's own reading (a revision with no record or an attempt in
-// progress counts the failure, a Backoff or Held record is already counting
-// it), and is recorded on the source, Failed with its surge kept. Returns the
-// record as it stands afterwards.
-func closeLostGangSurgeAttempt(ctx context.Context, input workload.ReconcileInput, src *workload.InstanceStatus, surgeIdx int32, pin string, lost, size int) (workload.RetryBlock, error) {
-	termination := replacementLostTermination(surgeIdx, lost, size, metav1.NewTime(input.Now()))
+// closeLostGangSurgeAttempt counts the loss once for this attempt. Cleanup
+// uses the saved failure even if another member has disappeared since then.
+func closeLostGangSurgeAttempt(ctx context.Context, input workload.ReconcileInput, src *workload.InstanceStatus, pin string, termination *workload.InstanceTermination) (workload.RetryBlock, *workload.InstanceTermination, error) {
 	block := workload.RetryBlock{TargetRevision: pin}
 	if observed := workload.FindRetryBlock(input.ObservedState.RetryBlocks, pin); observed != nil {
 		block = *observed
 	}
 	if block.State == "" || block.State == workload.RetryBlockRetryInProgress {
-		after, err := recordLostAttemptWave(ctx, input, pin, termination.Message)
+		after, err := recordLostAttemptWave(ctx, input, pin, termination.Reason)
 		if err != nil {
-			return block, fmt.Errorf("count lost replacement gang on the ladder (rev=%s): %w", pin, err)
+			return block, nil, fmt.Errorf("count lost replacement gang on the ladder (rev=%s): %w", pin, err)
 		}
 		block = after
 	}
-	committed, err := status.ApplyStamp(ctx, input, src.Index, status.StampReplacementLost(termination))
+	saved, committed, err := status.RecordReplacementLost(ctx, input, src.Index, termination)
 	if err != nil {
-		return block, fmt.Errorf("record lost replacement gang (instance=%d): %w", src.Index, err)
+		return block, nil, fmt.Errorf("record lost replacement gang (instance=%d): %w", src.Index, err)
 	}
 	if committed && input.WarnInstanceFailed != nil {
 		input.WarnInstanceFailed(src.Index, "", termination.Message)
 	}
-	return block, nil
+	if lossFromCurrentAttempt(saved, src.Operation) {
+		termination = saved
+	}
+	return block, termination, nil
 }
 
 // recordLostAttemptWave applies one lost attempt to the revision's retry
@@ -1317,9 +1358,7 @@ func recordLostAttemptWave(ctx context.Context, input workload.ReconcileInput, p
 	if err != nil {
 		return after, err
 	}
-	if held > 0 && input.WarnRetryHeld != nil {
-		input.WarnRetryHeld(pin, held, reason)
-	}
+	input.RetryHoldCommitted(pin, held, reason)
 	return after, nil
 }
 
@@ -1333,22 +1372,31 @@ func replacementLostTermination(surgeIdx int32, lost, size int, now metav1.Time)
 	}
 }
 
+func lossFromCurrentAttempt(loss *workload.InstanceTermination, operation *workload.InstanceOperation) bool {
+	return operation != nil && loss != nil && loss.Reason == ReplacementLostReason &&
+		loss.Message != "" && !loss.Time.Before(&operation.StartedAt)
+}
+
 // holdLostGangSurge ends a gang surge whose revision admits no further
 // attempt after its replacement lost members once it had taken over serving:
 // the replacement's leftovers go, its row is removed and the source is left
 // Failed with no attempt, so the Instance holds until a corrected revision
 // or a reset. Multi-pass, through the ending's own phases.
-func holdLostGangSurge(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, src *workload.InstanceStatus, surgeIdx int32, pin string) (bool, error) {
+func holdLostGangSurge(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, src *workload.InstanceStatus, surgeIdx int32, pin string, loss *workload.InstanceTermination, block *workload.RetryBlock) (bool, error) {
 	attempts := int32(0)
-	if b := workload.FindRetryBlock(input.ObservedState.RetryBlocks, pin); b != nil {
-		attempts = b.AttemptsStarted
+	if block != nil {
+		attempts = block.AttemptsStarted
 	}
-	held := &workload.InstanceTermination{
+	held := workload.InstanceTermination{
 		Reason:  ReplacementLostReason,
-		Message: fmt.Sprintf("replacement gang (surge-index=%d) lost members after it took over serving; revision %s holds after %d attempt(s)", surgeIdx, pin, attempts),
+		Message: fmt.Sprintf("replacement gang (surge-index=%d) lost members after it took over serving", surgeIdx),
 		Time:    metav1.NewTime(input.Now()),
 	}
-	return abandonFailedGangSurge(ctx, deps, input, plan, src.Index, surgeIdx, src.RunningRevision, "", "", workload.CauseUnattributed, gangSurgeEnd{held: held})
+	if lossFromCurrentAttempt(loss, src.Operation) {
+		held = *loss
+	}
+	held.Message = fmt.Sprintf("%s; revision %s holds after %d attempt(s)", held.Message, pin, attempts)
+	return abandonFailedGangSurge(ctx, deps, input, plan, src.Index, surgeIdx, src.RunningRevision, "", "", workload.CauseUnattributed, gangSurgeEnd{held: &held})
 }
 
 // endWithdrawnGangSurge ends a gang surge whose replacement, after it took

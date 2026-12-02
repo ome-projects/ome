@@ -20,6 +20,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
@@ -82,10 +83,8 @@ import (
 // probes; OME_RESTART_IN_PLACE_HUNT_ONLY=<text> keeps the shapes whose
 // name carries the text.
 //
-// The last two tests hand the older picture to a RecreatePod roll and to a
-// SurgeThenDrain roll. Those two entries open a new attempt without
-// comparing the live row with the pass's copy, and the tests hold what
-// the engine does with that picture.
+// The model also measures open updates and live pods when a manager
+// reads an older copy during a recreate or a surge.
 
 const (
 	restartRollFullEnv = "OME_RESTART_IN_PLACE_HUNT"
@@ -213,10 +212,11 @@ type restartRollReading struct {
 }
 
 type restartRollWorld struct {
-	t       *testing.T
-	shape   restartRollShape
-	h       *recoveryHarness
-	rebuild *repairWorld
+	instanceWriter bool
+	t              *testing.T
+	shape          restartRollShape
+	h              *recoveryHarness
+	rebuild        *repairWorld
 	// born is the pod each Instance had when the roll began.
 	born map[int32]types.UID
 	// finished lists the Instances a step has shown settled on version 2.
@@ -328,6 +328,12 @@ func (w *restartRollWorld) pass(cut *passCut, sent *func() error) bool {
 		deps.Recorder = h.eventSink()
 	}
 	in := h.buildInput()
+	in.ApplyInstanceMutationsWithRetryBlock = h.applyInstanceMutations
+	if w.instanceWriter {
+		in.ApplyInstanceMutations = func(ctx context.Context, mutations []workloadtypes.InstanceMutation) error {
+			return h.applyInstanceMutations(ctx, mutations, "", nil)
+		}
+	}
 	// No coordination gate is wired, and an adapter that wires none hands
 	// the pass no collector for the holds its operations observe.
 	in.DrainHolds = nil
@@ -1458,6 +1464,14 @@ func (w *restartRollWorld) waitsOnAnOldCopy(idx int32) workloadtypes.RolloutHold
 	}
 }
 
+func (w *restartRollWorld) waitsForTwoStops(idx int32) workloadtypes.RolloutHold {
+	return workloadtypes.RolloutHold{
+		Gate:   workloadtypes.RolloutHoldGateBudget,
+		Reason: fmt.Sprintf("Instance %d waits to update. Starting it would exceed maxUnavailable (2 in use, limit 2).", idx),
+		Target: w.h.target.Name,
+	}
+}
+
 // requireHold requires the hold the last pass reported to be the one
 // named.
 func requireHold(t *testing.T, w *restartRollWorld, want workloadtypes.RolloutHold, when string) {
@@ -1467,18 +1481,8 @@ func requireHold(t *testing.T, w *restartRollWorld, want workloadtypes.RolloutHo
 	}
 }
 
-// TestRestartMidInPlaceRoll_AFirstPassOnRowsAndPodsFromThePush is the
-// restart whose new manager reads an older picture. Six pods roll two at a
-// time. Pods 0 and 1 have finished on version 2 and pods 2 and 3 are out.
-// The manager restarts, and the new manager's cache is filled from an
-// apiserver that lags: three passes in a row read the rows and the pods as
-// they were at the push, when all six served version 1. On that picture
-// the budget is free, so each pass admits Instances 0 and 1. Both rows
-// have moved since the picture was taken, so the pass opens neither. It
-// writes nothing, starts no other Instance in their place, and reports why
-// as the roll's hold. Pods 2 and 3 stay the only two out while the cache is
-// behind, and the roll then ends with each Instance started and completed
-// once.
+// Six pods roll two at a time. Three passes read all six on version 1
+// after pods 0 and 1 have finished. Each waits for the updates on 2 and 3.
 func TestRestartMidInPlaceRoll_AFirstPassOnRowsAndPodsFromThePush(t *testing.T) {
 	for _, shape := range []restartRollShape{restartRollStory, {instances: 6, budget: 2, strategy: workloadtypes.UpdateStrategyInPlaceOnly, policy: workloadtypes.RestartPolicyNone}} {
 		t.Run(shape.String(), func(t *testing.T) {
@@ -1492,7 +1496,7 @@ func TestRestartMidInPlaceRoll_AFirstPassOnRowsAndPodsFromThePush(t *testing.T) 
 				writes += w.countedPass()
 				when := fmt.Sprintf("after pass %d on the picture from the push", pass)
 				requireOut(t, w, w.check(), []int32{2, 3}, when)
-				requireHold(t, w, w.waitsOnAnOldCopy(0), when)
+				requireHold(t, w, w.waitsForTwoStops(0), when)
 			}
 			requireFindings(t, w, nil, "over the passes on the picture from the push")
 			requireWrites(t, writes, 0, "every start those passes admitted is refused and keeps its slot")
@@ -1582,6 +1586,89 @@ func TestRestartMidInPlaceRoll_APassOneWriteBehindAStart(t *testing.T) {
 	requireRollEvents(t, w, 6, 6, "one of each per Instance")
 }
 
+func TestRestartRoll_APartitionEditCountsTheStopsAlreadyOpen(t *testing.T) {
+	for _, strategy := range []workloadtypes.UpdateStrategyType{workloadtypes.UpdateStrategyInPlaceIfPossible, workloadtypes.UpdateStrategyRecreatePod} {
+		check := func(t *testing.T, instanceWriter bool) {
+			t.Helper()
+			w := newRestartRollWorld(t, restartRollShape{instances: 6, budget: 2, strategy: strategy, policy: workloadtypes.RestartPolicyRecreateInstance})
+			w.instanceWriter = instanceWriter
+			before := w.observe()
+			w.pass(nil, nil)
+			want := []int32{0, 1}
+			requireOut(t, w, w.read(), want, "after the first two starts")
+
+			// The new partition lets the pass pick Instances 2 and 3. Its cached
+			// rows and pods still show all six serving version 1.
+			partition := int32(2)
+			w.h.desired.Pacing = &workloadtypes.WorkloadPacing{Partition: &partition}
+			w.behind = &before
+			writes := w.countedPass()
+			requireOut(t, w, w.read(), want, "after the partition edit with two stops already open")
+			requireWrites(t, writes, 0, "the two open updates use both slots")
+			requireHold(t, w, w.waitsForTwoStops(2), "while Instances 0 and 1 are updating")
+			if w.passErr != nil {
+				t.Fatal(w.passErr)
+			}
+			w.h.desired.Pacing = nil
+			w.playUntil(w.complete, "when all six Instances serve version 2")
+		}
+		t.Run(string(strategy), func(t *testing.T) { check(t, false) })
+		t.Run(string(strategy)+"-with-instance-writer", func(t *testing.T) { check(t, true) })
+	}
+}
+
+func TestRestartRoll_AnOpenUpdateAndItsUnreadyPodUseOnePlace(t *testing.T) {
+	shape := restartRollStory
+	shape.budget = 1
+	w := newRestartRollWorld(t, shape)
+	before := w.observe()
+	w.pass(nil, nil)
+	requireOut(t, w, w.read(), []int32{0}, "before raising the limit")
+
+	// The pod list shows Instance 0 out. Its cached row still shows version 1.
+	limit := intstr.FromInt32(2)
+	w.h.desired.Lifecycle.UpdateStrategy.RollingUpdate.MaxUnavailable = &limit
+	w.shape.budget = limit.IntVal
+	partition := int32(2)
+	w.h.desired.Pacing = &workloadtypes.WorkloadPacing{Partition: &partition}
+	w.behind = &restartRollObservation{rows: before.rows}
+	w.pass(nil, nil)
+	if w.passErr != nil {
+		t.Fatal(w.passErr)
+	}
+	requireOut(t, w, w.read(), []int32{0, 2}, "Instance 2 can use the second place")
+	w.h.desired.Pacing = nil
+	w.playUntil(w.complete, "when all six Instances serve version 2")
+}
+
+func TestRestartRoll_AnUnreadyPeerAndAnOpenUpdateUseBothPlaces(t *testing.T) {
+	w := newRestartRollWorld(t, restartRollStory)
+	partition := int32(2)
+	w.h.desired.Pacing = &workloadtypes.WorkloadPacing{Partition: &partition}
+	w.h.nodeControllerMarksNotReady(w.h.podsOf(1)[0])
+	before := w.observe()
+	w.pass(nil, nil)
+	requireOut(t, w, w.read(), []int32{2}, "with Instance 1 unready before the first start")
+
+	// The cache shows the unready pod of Instance 1. It predates the
+	// update on Instance 2, and the new partition puts Instance 3 next.
+	partition = 3
+	w.behind = &before
+	writes := w.countedPass()
+	if w.passErr != nil {
+		t.Fatal(w.passErr)
+	}
+	got := w.read()
+	requireOut(t, w, got, []int32{2}, "the open update keeps its place")
+	if !slices.Equal(got.out, []int32{1, 2}) {
+		t.Fatalf("Instances %v are out of service, want [1 2]", got.out)
+	}
+	requireWrites(t, writes, 0, "the unready peer uses the other place")
+	requireHold(t, w, w.waitsForTwoStops(3), "while Instances 1 and 2 are out")
+	w.h.desired.Pacing = nil
+	w.playUntil(w.complete, "when all six Instances serve version 2")
+}
+
 // TestRestartMidInPlaceRoll_AFirstPassOnAnOlderPodList is the restart with
 // the rows read as they are and only the pod list behind. Pods 0 and 1
 // have finished on version 2 and pods 2 and 3 are out. The new manager's
@@ -1618,44 +1705,31 @@ func TestRestartMidInPlaceRoll_AFirstPassOnAnOlderPodList(t *testing.T) {
 	}
 }
 
-// TestRestartMidRecreateRoll_AFirstPassOnRowsAndPodsFromThePush hands the
-// older picture to a RecreatePod roll, which deletes each pod and makes it
-// again on version 2. Six pods roll two at a time. Pods 0 and 1 have
-// finished and pods 2 and 3 are out when the new manager's first pass
-// reads the rows and the pods from the push.
-//
-// The readings below hold what the engine does with that picture, past
-// the budget: the recreate entry opens a new attempt on the live row
-// without comparing it with the pass's copy. The pass opens a roll on
-// Instance 0, whose row had finished. Three rows carry an open roll at a
-// budget of 2, and the passes after it delete the pod Instance 0 finished
-// with, while Instances 2 and 3 are out.
+// Instances 2 and 3 use both places in the rollout. A manager whose cache
+// shows all six on version 1 must leave both finished pods in service.
 func TestRestartMidRecreateRoll_AFirstPassOnRowsAndPodsFromThePush(t *testing.T) {
 	w := newRestartRollWorld(t, restartRollShape{instances: 6, budget: 2, strategy: workloadtypes.UpdateStrategyRecreatePod, policy: workloadtypes.RestartPolicyRecreateInstance})
 	atThePush := w.observe()
 	w.playUntil(w.nextTwoOpen, "at which Instances 0 and 1 have finished and 2 and 3 are open")
 	finished := w.podsOf(0, 1)
 	w.behind = &atThePush
-	w.pass(nil, nil)
-	failed := fmt.Sprint(w.passErr)
+	writes := w.countedPass()
+	if w.passErr != nil {
+		t.Fatal(w.passErr)
+	}
+	requireWrites(t, writes, 0, "the live updates use both slots")
+	requireHold(t, w, w.waitsForTwoStops(0), "after the pass on the picture from the push")
 	spread := &restartRollSpread{}
 	spread.see(w)
 	w.playRounds(restartRollRoundsAfter, spread)
-	// The pass on the older picture fails on the pod of
-	// Instance 0 after it has opened the roll on the finished row.
-	if want := "pod identity changed"; !strings.Contains(failed, want) {
-		t.Errorf("the pass on the picture from the push returned %q, want an error that carries %q", failed, want)
-	}
-	// Three rows carry an open roll at a budget of 2.
-	if want := []int32{0, 2, 3}; !slices.Equal(spread.updating, want) {
+	if want := []int32{2, 3}; !slices.Equal(spread.updating, want) {
 		t.Errorf("the most open rolls at once are on Instances %v, want %v", spread.updating, want)
 	}
-	// Three Instances are out of rotation at a budget of 2.
-	if want := []int32{0, 2, 3}; !slices.Equal(spread.out, want) {
+	if want := []int32{2, 3}; !slices.Equal(spread.out, want) {
 		t.Errorf("the most Instances out of rotation at once are %v, want %v", spread.out, want)
 	}
-	// The pod Instance 0 finished the roll with is deleted.
-	requireGone(t, w, finished, []int32{0}, "the passes after the older picture delete the pod of the finished Instance 0")
+	w.playUntil(w.complete, "when all six Instances serve version 2")
+	requireGone(t, w, finished, nil, "the pods that finished the update keep serving")
 	if spread.pods != 6 {
 		t.Errorf("the most live pods at once are %d, want 6: a recreate adds no pod", spread.pods)
 	}
@@ -1696,5 +1770,240 @@ func TestRestartMidSurgeRoll_AFirstPassOnRowsAndPodsFromThePush(t *testing.T) {
 	requireGone(t, w, finished, []int32{0, 1}, "the second surge replaces the pods of the finished Instances 0 and 1")
 	if len(spread.out) != 0 {
 		t.Errorf("Instances %v left rotation, want none: a surge keeps the old pod serving until the new one does", spread.out)
+	}
+}
+
+func TestRestartRoll_PodReadinessAfterItsUpdateFinishes(t *testing.T) {
+	for _, strategy := range []workloadtypes.UpdateStrategyType{workloadtypes.UpdateStrategyInPlaceIfPossible, workloadtypes.UpdateStrategyRecreatePod} {
+		t.Run(string(strategy)+"/unready", func(t *testing.T) { checkFinishedPod(t, strategy, true) })
+		t.Run(string(strategy)+"/serving", func(t *testing.T) { checkFinishedPod(t, strategy, false) })
+	}
+}
+
+func checkFinishedPod(t *testing.T, strategy workloadtypes.UpdateStrategyType, loseReadiness bool) {
+	t.Helper()
+	shape := restartRollStory
+	shape.strategy = strategy
+	w := newRestartRollWorld(t, shape)
+	partition := int32(5)
+	w.h.desired.Pacing = &workloadtypes.WorkloadPacing{Partition: &partition}
+	w.pass(nil, nil)
+	requireOut(t, w, w.read(), []int32{5}, "while Instance 5 updates")
+	whileUpdating := w.observe()
+	w.playUntil(func() bool { return w.settled(w.h.irStatuses()[5]) }, "when Instance 5 serves version 2")
+
+	if loseReadiness {
+		w.h.failReadiness(5, "")
+	}
+	w.kubelet()
+	w.endpoints()
+	beforeNextStart := w.observe()
+	partition = 4
+	w.pass(nil, nil)
+	wantOut := []int32{4}
+	if loseReadiness {
+		wantOut = append(wantOut, 5)
+	}
+	if got := w.read().out; !slices.Equal(got, wantOut) {
+		t.Fatalf("Instances %v are out of service after the first start, want %v", got, wantOut)
+	}
+
+	// The pods reflect the readiness of 5. The older rows still show
+	// 5 updating and miss the start on 4.
+	partition = 3
+	w.behind = &restartRollObservation{rows: whileUpdating.rows, pods: beforeNextStart.pods}
+	w.pass(nil, nil)
+	if w.passErr != nil {
+		t.Fatal(w.passErr)
+	}
+	got := w.read()
+	wantUpdates := []int32{4}
+	if !loseReadiness {
+		wantUpdates = []int32{3, 4}
+		wantOut = wantUpdates
+	}
+	if !slices.Equal(got.out, wantOut) || !slices.Equal(got.updating, wantUpdates) {
+		t.Fatalf("Instances %v are out with updates on %v, want %v out with updates on %v", got.out, got.updating, wantOut, wantUpdates)
+	}
+	w.h.restoreReadiness(5, "")
+	w.h.desired.Pacing = nil
+	w.playUntil(w.complete, "when all six Instances serve version 2")
+}
+
+// A failed update can join the partition before the next manager sees the failure.
+// Its instance still uses one place when the live replica records another start.
+func TestRestartRoll_APartitionCountsAFailedUpdateAfterARestart(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		rowsDuringUpdate bool
+		podsBeforeUpdate bool
+	}{
+		{name: "before the first start"},
+		{name: "during the first update", rowsDuringUpdate: true},
+		{name: "rows and pods before the first start", podsBeforeUpdate: true},
+		{name: "rows during the update and pods before the start", rowsDuringUpdate: true, podsBeforeUpdate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkHeldFailureAtRestart(t, tc.rowsDuringUpdate, tc.podsBeforeUpdate)
+		})
+	}
+}
+
+func checkHeldFailureAtRestart(t *testing.T, rowsDuringUpdate, podsBeforeUpdate bool) {
+	t.Helper()
+	w := newRestartRollWorld(t, restartRollShape{
+		instances: 4, budget: 1, strategy: workloadtypes.UpdateStrategyRecreatePod, policy: workloadtypes.RestartPolicyNone,
+	})
+	w.h.setTarget(w.h.revBad, badImage)
+	atStart := w.observe()
+	rowsSeen := atStart.rows
+	w.pass(nil, nil)
+	requireOut(t, w, w.read(), []int32{0}, "while the first replacement is starting")
+	if rowsDuringUpdate {
+		rowsSeen = w.observe().rows
+	}
+	w.h.driveToHeld()
+	w.h.badImageHeals = true
+	removeRetryBlock(w.h, w.h.target.Name)
+	partition := int32(1)
+	w.h.desired.Pacing = &workloadtypes.WorkloadPacing{Partition: &partition}
+	limit := intstr.FromInt32(2)
+	w.h.desired.Lifecycle.UpdateStrategy.RollingUpdate.MaxUnavailable = &limit
+	w.shape.budget = 2
+	podsSeen := w.observe().pods
+	if podsBeforeUpdate {
+		podsSeen = atStart.pods
+	}
+	w.pass(nil, nil)
+	rows := w.h.irStatuses()
+	if rows[0].Phase != workloadtypes.InstancePhaseFailed || rows[1].Phase != workloadtypes.InstancePhaseUpdating {
+		t.Fatalf("instance 0 must have failed and instance 1 must be updating: %s", w.picture())
+	}
+	want := []int32{0, 1}
+	if got := w.read().out; !slices.Equal(got, want) {
+		t.Fatalf("before the restart, instances %v are out of service, want %v", got, want)
+	}
+
+	partition = 2
+	w.behind = &restartRollObservation{rows: rowsSeen, pods: podsSeen}
+	w.pass(nil, nil)
+	if w.passErr != nil {
+		t.Fatal(w.passErr)
+	}
+	if got := w.read().out; !slices.Equal(got, want) {
+		t.Fatalf("after the restart, instances %v are out of service, want %v at a limit of 2", got, want)
+	}
+}
+
+func TestRestartRoll_ARecoveredPeerWaitsForAHeldRebuild(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		oldPods          bool
+		leavePeerUnready bool
+		waitForReady     bool
+	}{
+		{name: "the cache saw both pods unready"},
+		{name: "the cache saw the original serving pod", oldPods: true},
+		{name: "the peer still needs an update", leavePeerUnready: true},
+		{name: "the rebuilt pod just became ready", oldPods: true, waitForReady: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRestartRollWorld(t, restartRollShape{
+				instances: 2, budget: 1, strategy: workloadtypes.UpdateStrategyRecreatePod, policy: workloadtypes.RestartPolicyNone,
+			})
+			seen := observeUnreadyPeer(t, w)
+			w.h.restoreReadiness(1, "")
+			w.kubelet()
+			w.endpoints()
+			startHeldRebuild(t, w)
+			if !tc.oldPods {
+				seen = observeUnreadyPeer(t, w)
+				if !tc.leavePeerUnready {
+					w.h.restoreReadiness(1, "")
+				}
+			}
+			if tc.waitForReady {
+				waitForRebuiltPod(t, w)
+			}
+			w.kubelet()
+			w.endpoints()
+			want := []int32{0}
+			if tc.leavePeerUnready {
+				want = []int32{0, 1}
+			} else if tc.waitForReady {
+				want = nil
+			}
+			if out := w.read().out; !slices.Equal(out, want) {
+				t.Fatalf("before the restart, instances %v are unavailable, want %v", out, want)
+			}
+			restartWithPeerObservation(t, w, &seen, tc.leavePeerUnready)
+			if !tc.leavePeerUnready {
+				if out := w.read().out; !slices.Equal(out, want) {
+					t.Fatalf("while the held pod recovers, instances %v are unavailable, want %v", out, want)
+				}
+			}
+			if tc.waitForReady {
+				w.h.clk.Step(w.h.stuckGrace)
+				restartWithPeerObservation(t, w, &seen, true)
+			}
+		})
+	}
+}
+
+func observeUnreadyPeer(t *testing.T, w *restartRollWorld) restartRollObservation {
+	t.Helper()
+	w.h.failReadiness(1, "")
+	w.kubelet()
+	w.endpoints()
+	if !slices.Contains(w.read().out, 1) {
+		t.Fatal("instance 1 must be unready when the manager reads its pods")
+	}
+	return w.observe()
+}
+
+func startHeldRebuild(t *testing.T, w *restartRollWorld) {
+	t.Helper()
+	h := w.h
+	h.stepCap = time.Second
+	h.setTarget(h.revBad, badImage)
+	if !h.run(120, func() bool { return h.irStatuses()[0].Phase == workloadtypes.InstancePhaseFailed }) {
+		t.Fatalf("instance 0 did not fail its update: %s", w.picture())
+	}
+	h.setTarget(h.revFixed, fixedImage)
+	partition := int32(1)
+	h.desired.Pacing = &workloadtypes.WorkloadPacing{Partition: &partition}
+	if !h.run(20, func() bool {
+		row := h.irStatuses()[0]
+		pods := h.podsOf(0)
+		return row.Operation != nil && row.Operation.Type == workloadtypes.InstanceOperationCreate &&
+			row.Operation.TargetRevision == h.revV1.Name && row.RunningRevision == h.revV1.Name &&
+			len(pods) == 1 && pods[0].Spec.Containers[0].Image == goodImage
+	}) {
+		t.Fatalf("instance 0 did not start rebuilding version 1: %s", w.picture())
+	}
+	h.failReadiness(0, "")
+}
+
+func waitForRebuiltPod(t *testing.T, w *restartRollWorld) {
+	t.Helper()
+	w.h.restoreReadiness(0, "")
+	if !w.h.run(20, func() bool {
+		row := w.h.irStatuses()[0]
+		return row.Phase == workloadtypes.InstancePhaseReady && row.Operation == nil && row.RunningRevision == w.h.revV1.Name
+	}) {
+		t.Fatalf("instance 0 did not finish rebuilding version 1: %s", w.picture())
+	}
+}
+
+func restartWithPeerObservation(t *testing.T, w *restartRollWorld, seen *restartRollObservation, wantStart bool) {
+	t.Helper()
+	w.behind = seen
+	w.pass(nil, nil)
+	if w.passErr != nil {
+		t.Fatal(w.passErr)
+	}
+	row := w.h.irStatuses()[1]
+	if started := row.Operation != nil && row.Operation.Type == workloadtypes.InstanceOperationUpdate; started != wantStart {
+		t.Fatalf("instance 1 started its update = %t, want %t: %s", started, wantStart, w.picture())
 	}
 }

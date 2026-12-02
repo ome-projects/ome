@@ -6,6 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
@@ -147,4 +152,60 @@ func TestReconcileGangsSkipsARetiringMarkersGroup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEmptyGangPodsUseTheRequestedTopology(t *testing.T) {
+	const row = "topology.example.com/row"
+	t.Run("with PodGroups", func(t *testing.T) { requireEmptyGangTopology(t, true, row) })
+	t.Run("without PodGroups", func(t *testing.T) { requireEmptyGangTopology(t, false, row) })
+	t.Run("cleared with PodGroups", func(t *testing.T) { requireEmptyGangTopology(t, true, "") })
+	t.Run("cleared without PodGroups", func(t *testing.T) { requireEmptyGangTopology(t, false, "") })
+}
+
+func requireEmptyGangTopology(t *testing.T, groupsAvailable bool, key string) {
+	t.Helper()
+	d := mustDriver(t, gangWithWindows)
+	ctx := t.Context()
+	stable, err := d.ensureRevision(ctx, d.spec.Image)
+	require.NoError(t, err)
+	d.currentRevision = stable.Name
+	d.spec.CanaryPartition = ptr.To(int32(1))
+	d.spec.GangScheduling = groupsAvailable
+	d.spec.TopologyKey = key
+
+	for tick := 1; tick <= 2; tick++ {
+		require.NoError(t, d.runTick(ctx, Tick{Tick: tick}))
+		if groupsAvailable {
+			group := &schedulingv1alpha1.PodGroup{}
+			require.NoError(t, d.cli.Get(ctx, client.ObjectKey{Namespace: d.opts.Namespace, Name: d.podGroupName(0)}, group))
+			require.Equal(t, key, group.Annotations[query.AnnotationTopologyKey], "tick %d", tick)
+		}
+		require.Equal(t, key, d.plan.TopologyKeyForInstance(0), "tick %d", tick)
+		requireGangMembersOnKey(t, readProtocolObjects(t, d).pods.Items, query.RevisionOf(stable).Hash(), key)
+	}
+}
+
+func requireGangMembersOnKey(t *testing.T, pods []corev1.Pod, hash, key string) {
+	t.Helper()
+	require.Len(t, pods, 3)
+	workers := 0
+	for _, pod := range pods {
+		require.Equal(t, hash, pod.Labels[query.LabelRevisionHash])
+		if pod.Labels[query.LabelRunner] != RunnerWorker {
+			require.Equal(t, RunnerLeader, pod.Labels[query.LabelRunner])
+			continue
+		}
+		workers++
+		var terms []corev1.PodAffinityTerm
+		if affinity := pod.Spec.Affinity; affinity != nil && affinity.PodAffinity != nil {
+			terms = affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+		}
+		if key == "" {
+			require.Empty(t, terms, pod.Name)
+			continue
+		}
+		require.Len(t, terms, 1, pod.Name)
+		require.Equal(t, key, terms[0].TopologyKey, pod.Name)
+	}
+	require.Equal(t, 2, workers)
 }

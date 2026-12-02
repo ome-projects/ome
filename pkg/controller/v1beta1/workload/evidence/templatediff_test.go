@@ -333,6 +333,17 @@ func TestAnnotationsDiffReservesInPlaceImageTransition(t *testing.T) {
 	}
 }
 
+func TestTemplateEditsKeepTheGangPlacementKey(t *testing.T) {
+	field := query.AnnotationGangPlacementKey
+	stored := map[string]string{field: ""}
+	template := map[string]string{field: "topology.example.com/rack"}
+	for _, target := range []map[string]string{nil, template} {
+		if change, found := AnnotationsDiff(stored, template, target)[field]; found {
+			t.Fatalf("the template would change the gang placement to %v", change)
+		}
+	}
+}
+
 // TestLabelsDiff_Cases pins the label diff to the annotation rule: add,
 // update, delete and leave-alone decide the same way, and the labels the
 // workload stamps on every pod are neither written nor removed from a

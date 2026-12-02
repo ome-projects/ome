@@ -23,17 +23,13 @@ type Templates struct {
 	// MultiPod is true when the component declares both a leader and a worker;
 	// the runners are then leader and worker instead of default.
 	MultiPod bool
+	// PodOnlyAnnotationPrefixes selects inherited annotations for the pod templates.
+	PodOnlyAnnotationPrefixes []string
 }
 
-// AnnotationReachesPods reports whether an annotation of a component's object
-// metadata belongs on its pod template. Three kinds do: a key the Component
-// declares, a key of OME's own (the ome.io group and its subdomains), and a
-// key under a prefix OME lists as pod-level configuration
-// (constants.PodOnlyAnnotationPrefixes). Every other annotation the component
-// metadata inherits from the service stays on the service and on the objects
-// built from that metadata; a pod does not carry it, so a tool rewriting it
-// changes no pod template.
-func AnnotationReachesPods(key string, declared map[string]string) bool {
+// AnnotationReachesPods selects keys declared by the component, keys in OME's domain and subdomains,
+// and keys that start with a configured prefix.
+func AnnotationReachesPods(key string, declared map[string]string, podOnlyPrefixes []string) bool {
 	if _, ok := declared[key]; ok {
 		return true
 	}
@@ -41,18 +37,14 @@ func AnnotationReachesPods(key string, declared map[string]string) bool {
 	if ok && (domain == constants.OMEAPIGroupName || strings.HasSuffix(domain, "."+constants.OMEAPIGroupName)) {
 		return true
 	}
-	return utils.IsPrefixSupported(key, constants.PodOnlyAnnotationPrefixes)
+	return utils.IsPrefixSupported(key, podOnlyPrefixes)
 }
 
-// PodTemplateAnnotations is the part of a component's object-metadata
-// annotations that belongs on its pod template: the keys AnnotationReachesPods
-// admits, in a new map. Every backend builds its pod templates through it, so
-// a service annotation no Component declares reaches no pod, whichever object
-// runs the pods. A nil map stays nil.
-func PodTemplateAnnotations(annotations, declared map[string]string) map[string]string {
+// PodTemplateAnnotations copies the annotations that belong on pods into a separate map.
+func PodTemplateAnnotations(annotations, declared map[string]string, podOnlyPrefixes []string) map[string]string {
 	out := maps.Clone(annotations)
 	for key := range out {
-		if !AnnotationReachesPods(key, declared) {
+		if !AnnotationReachesPods(key, declared, podOnlyPrefixes) {
 			delete(out, key)
 		}
 	}
@@ -65,7 +57,7 @@ func PodTemplateAnnotations(annotations, declared map[string]string) map[string]
 // layered on top (last write wins, so an annotation edit on the component
 // reaches the template and the revision hash). Name, namespace and the other
 // identity fields are dropped so the owner's identity never reaches the pods.
-func TemplateObjectMeta(meta metav1.ObjectMeta, ext *v1beta1.ComponentExtensionSpec) metav1.ObjectMeta {
+func TemplateObjectMeta(meta metav1.ObjectMeta, ext *v1beta1.ComponentExtensionSpec, podOnlyPrefixes []string) metav1.ObjectMeta {
 	var declaredLabels, declaredAnnotations map[string]string
 	if ext != nil {
 		declaredLabels, declaredAnnotations = ext.Labels, ext.Annotations
@@ -73,7 +65,7 @@ func TemplateObjectMeta(meta metav1.ObjectMeta, ext *v1beta1.ComponentExtensionS
 	return metav1.ObjectMeta{
 		// A nil map stays nil, so absent and empty labels stay distinct.
 		Labels:      overlaid(maps.Clone(meta.Labels), declaredLabels),
-		Annotations: overlaid(PodTemplateAnnotations(meta.Annotations, declaredAnnotations), declaredAnnotations),
+		Annotations: overlaid(PodTemplateAnnotations(meta.Annotations, declaredAnnotations, podOnlyPrefixes), declaredAnnotations),
 	}
 }
 
@@ -95,7 +87,7 @@ func overlaid(base, declared map[string]string) map[string]string {
 // stores: one default runner of size 1, or a leader runner of size 1 and a
 // worker runner sized WorkerSize when the component is multi-pod.
 func Runners(t Templates, ext *v1beta1.ComponentExtensionSpec) []v1beta1.Runner {
-	tmplMeta := TemplateObjectMeta(t.ObjectMeta, ext)
+	tmplMeta := TemplateObjectMeta(t.ObjectMeta, ext, t.PodOnlyAnnotationPrefixes)
 	if !t.MultiPod {
 		return []v1beta1.Runner{{
 			Name:     v1beta1.RunnerNameDefault,

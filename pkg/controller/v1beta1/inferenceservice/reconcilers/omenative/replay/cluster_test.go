@@ -22,6 +22,47 @@ func newTestCluster(t *testing.T) *cluster {
 	return c
 }
 
+func TestPairingWatchReceivesStoredReplicaWrites(t *testing.T) {
+	ctx := context.Background()
+	c := newTestCluster(t)
+	var writes []PairingPublication
+	c.observePairing = func(event PairingPublication) { writes = append(writes, event) }
+	ir := &v1beta1.InferenceReplica{
+		ObjectMeta: metav1.ObjectMeta{Name: "decode", Namespace: "ns-a", Finalizers: []string{"example.com/drain"}},
+		Spec:       v1beta1.InferenceReplicaSpec{Component: v1beta1.DecoderComponent},
+	}
+	if err := c.cli.Create(ctx, ir); err != nil {
+		t.Fatal(err)
+	}
+	before := client.MergeFrom(ir.DeepCopy())
+	ir.Status.RolloutHold = &v1beta1.RolloutHold{Gate: v1beta1.RolloutHoldGatePairing}
+	if err := c.cli.Status().Patch(ctx, ir, before); err != nil {
+		t.Fatal(err)
+	}
+	stale := ir.DeepCopy()
+	ir.Status.RolloutHold = nil
+	if err := c.cli.Status().Update(ctx, ir); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.cli.Status().Update(ctx, stale); !apierrors.IsConflict(err) {
+		t.Fatalf("the stale write returned %v", err)
+	}
+	key := client.ObjectKeyFromObject(ir)
+	if err := c.cli.Delete(ctx, &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.cli.Get(ctx, key, ir); err != nil {
+		t.Fatal(err)
+	}
+	ir.Finalizers = nil
+	if err := c.cli.Update(ctx, ir); err != nil {
+		t.Fatal(err)
+	}
+	if len(writes) != 5 || writes[1].Gate != v1beta1.RolloutHoldGatePairing || writes[2].Gate != "" || writes[3].Deleted || !writes[4].Deleted {
+		t.Fatalf("create, hold, release, deletion request, final deletion: %+v", writes)
+	}
+}
+
 // A created replica gets a UID and a generation, and a spec write bumps the
 // generation while a status write does not, as the apiserver does.
 func TestClusterStampsIdentityAndGeneration(t *testing.T) {
@@ -83,6 +124,16 @@ func TestClusterLaggedViewReadsTheSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.stalePass = true
+	t.Run("snapshot reuses the listed service", func(t *testing.T) {
+		c.reads.CompareWithStore(t)
+		defer c.reads.BeginPass()()
+		if err := c.cachedClient().List(ctx, &v1beta1.InferenceServiceList{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.cachedClient().Get(ctx, client.ObjectKeyFromObject(isvc), &v1beta1.InferenceService{}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	cached := &v1beta1.InferenceService{}
 	if err := c.cachedClient().Get(ctx, client.ObjectKeyFromObject(isvc), cached); err != nil {
 		t.Fatal(err)

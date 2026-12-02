@@ -20,11 +20,6 @@ import (
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
-// defaultWorkerSize is the worker count of a declared Leader+Worker pair
-// whose size neither the InferenceService nor the runtime set: the smallest
-// gang.
-const defaultWorkerSize = 1
-
 // values is the deploy block read once per call; every field is nil when
 // unconfigured, and nil fills nothing.
 type values struct {
@@ -90,7 +85,7 @@ func Router(router *v1beta1.RouterSpec, mode constants.DeploymentModeType, cfg *
 
 // fill writes the configured defaults into one component: the replica
 // bounds, the termination grace period of every pod spec the component
-// declares, one worker for a Leader+Worker pair without a size, and, for
+// declares, the worker count for a Leader+Worker pair without a size, and, for
 // OMENative only, the lifecycle fields.
 func fill(r role, mode constants.DeploymentModeType, cfg *controllerconfig.DeployConfig) {
 	v := fromConfig(cfg)
@@ -102,7 +97,7 @@ func fill(r role, mode constants.DeploymentModeType, cfg *controllerconfig.Deplo
 	if r.worker != nil {
 		terminationGracePeriod(&r.worker.PodSpec, v.gracePeriod)
 	}
-	workerSize(r.leader, r.worker)
+	workerSize(r.leader, r.worker, v.replicas.WorkerSize())
 	if mode == constants.OMENative {
 		lifecycle(r.extension, v.minReadySeconds, v.updateStrategy.ForComponent(r.kind))
 	}
@@ -143,13 +138,12 @@ func terminationGracePeriod(podSpec *v1beta1.PodSpec, defaultSeconds *int64) {
 	podSpec.TerminationGracePeriodSeconds = &seconds
 }
 
-// workerSize gives a declared Leader+Worker pair one worker when no size was
-// set. One-sided shapes are left for validation to report.
-func workerSize(leader *v1beta1.LeaderSpec, worker *v1beta1.WorkerSpec) {
-	if leader == nil || worker == nil || worker.Size != nil {
+// workerSize fills an omitted count on a leader-and-worker group when the operator configured one.
+func workerSize(leader *v1beta1.LeaderSpec, worker *v1beta1.WorkerSpec, defaultSize *int) {
+	if leader == nil || worker == nil || worker.Size != nil || defaultSize == nil {
 		return
 	}
-	size := defaultWorkerSize
+	size := *defaultSize
 	worker.Size = &size
 }
 
