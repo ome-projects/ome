@@ -67,7 +67,7 @@ func (e *EarlyTicker) observe(oldObj, newObj interface{}) {
 		return
 	}
 	cfg := e.Store.Get()
-	changed := earlyTickEnabled(cfg, config.EarlyTickNodeConditionChange) && nodeConditionsChanged(oldNode, newNode)
+	changed := earlyTickEnabled(cfg, config.EarlyTickNodeConditionChange) && nodeConditionsChanged(oldNode, newNode, readConditionTypes(cfg))
 	if !changed && earlyTickEnabled(cfg, config.EarlyTickNodeMaintenanceChange) {
 		// Both versions are read at one instant, so only a Node edit can change
 		// the result. A start time that passes without an edit is picked up by
@@ -97,20 +97,43 @@ func earlyTickEnabled(cfg *config.Config, event string) bool {
 	return false
 }
 
-// nodeConditionsChanged compares statuses and recovery transition times by
-// type. Heartbeat, reason, and message updates do not trigger fresh passes.
-func nodeConditionsChanged(oldNode, newNode *corev1.Node) bool {
-	if len(oldNode.Status.Conditions) != len(newNode.Status.Conditions) {
-		return true
+// readConditionTypes are the node condition types a decision pass reads: the
+// node-health trigger conditions and the conditions of maintenance triggers.
+// Other conditions, such as ones an add-on flips as workloads come and go,
+// cannot change a decision.
+func readConditionTypes(cfg *config.Config) map[corev1.NodeConditionType]bool {
+	nodeHealth := &cfg.Policies.NodeHealth
+	types := make(map[corev1.NodeConditionType]bool, len(nodeHealth.TriggerConditions))
+	for _, conditionType := range nodeHealth.TriggerConditions {
+		types[corev1.NodeConditionType(conditionType)] = true
 	}
-	previous := make(map[corev1.NodeConditionType]corev1.NodeCondition, len(oldNode.Status.Conditions))
+	for _, trigger := range nodeHealth.Maintenance.Triggers {
+		if trigger.Condition != nil {
+			types[trigger.Condition.Type] = true
+		}
+	}
+	return types
+}
+
+// nodeConditionsChanged compares statuses and recovery transition times of the
+// read condition types. A read condition that appears or disappears counts as
+// a change. Heartbeat, reason, and message updates do not trigger fresh passes.
+func nodeConditionsChanged(oldNode, newNode *corev1.Node, read map[corev1.NodeConditionType]bool) bool {
+	previous := make(map[corev1.NodeConditionType]corev1.NodeCondition, len(read))
 	for _, cond := range oldNode.Status.Conditions {
-		previous[cond.Type] = cond
+		if read[cond.Type] {
+			previous[cond.Type] = cond
+		}
 	}
+	current := 0
 	for _, cond := range newNode.Status.Conditions {
+		if !read[cond.Type] {
+			continue
+		}
+		current++
 		if old, ok := previous[cond.Type]; !ok || old.Status != cond.Status || !old.LastTransitionTime.Equal(&cond.LastTransitionTime) {
 			return true
 		}
 	}
-	return false
+	return current != len(previous)
 }

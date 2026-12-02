@@ -33,6 +33,8 @@ const (
 )
 
 // Early tick triggers request a supplemental fresh decision pass.
+// NodeConditionChange covers only the condition types a decision reads: the
+// node-health trigger conditions and maintenance trigger conditions.
 const (
 	EarlyTickNodeConditionChange   = "NodeConditionChange"
 	EarlyTickNodeMaintenanceChange = "NodeMaintenanceChange"

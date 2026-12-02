@@ -176,3 +176,66 @@ func TestEarlyTickHealthTransitionTimeChanges(t *testing.T) {
 		t.Fatal("recovery boundary change did not wake decision loop")
 	}
 }
+
+func TestEarlyTickConditionChangeIgnoresUnreadConditions(t *testing.T) {
+	store := config.NewStore()
+	if _, err := store.Update([]byte(`
+schemaVersion: 1
+earlyTickOn: [NodeConditionChange]
+policies:
+  nodeHealth:
+    triggerConditions: [AcceleratorUnhealthy]
+    maintenance:
+      triggers:
+      - name: patching
+        condition: {type: Patching, status: "True"}
+`)); err != nil {
+		t.Fatal(err)
+	}
+	ticker := &EarlyTicker{Store: store, Log: logr.Discard(), C: make(chan struct{}, 1)}
+	at := func(sec int64) metav1.Time { return metav1.NewTime(time.Unix(sec, 0)) }
+	node := func(conditions ...corev1.NodeCondition) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}, Status: corev1.NodeStatus{Conditions: conditions}}
+	}
+	cond := func(conditionType string, status corev1.ConditionStatus, sec int64) corev1.NodeCondition {
+		return corev1.NodeCondition{Type: corev1.NodeConditionType(conditionType), Status: status, LastTransitionTime: at(sec)}
+	}
+	healthy := cond("AcceleratorUnhealthy", corev1.ConditionFalse, 1)
+	busy := cond("WorkloadRunning", corev1.ConditionTrue, 1)
+	idle := cond("WorkloadRunning", corev1.ConditionFalse, 2)
+	tests := []struct {
+		name      string
+		old, next *corev1.Node
+		want      bool
+	}{
+		{"unread condition flips", node(healthy, busy), node(healthy, idle), false},
+		{"unread condition appears", node(healthy), node(healthy, busy), false},
+		{"unread condition disappears", node(healthy, busy), node(healthy), false},
+		{"unread condition flips to unknown", node(healthy, busy), node(healthy, cond("WorkloadRunning", corev1.ConditionUnknown, 3)), false},
+		{"trigger condition turns true", node(healthy, busy), node(cond("AcceleratorUnhealthy", corev1.ConditionTrue, 2), busy), true},
+		{"trigger condition transition time moves", node(healthy), node(cond("AcceleratorUnhealthy", corev1.ConditionFalse, 2)), true},
+		{"trigger condition appears", node(busy), node(busy, healthy), true},
+		{"trigger condition disappears", node(healthy, busy), node(busy), true},
+		{"maintenance condition turns true", node(healthy), node(healthy, cond("Patching", corev1.ConditionTrue, 2)), true},
+		{"heartbeat only", node(healthy), func() *corev1.Node {
+			n := node(healthy)
+			n.Status.Conditions[0].LastHeartbeatTime = at(9)
+			n.Status.Conditions[0].Reason = "Rechecked"
+			return n
+		}(), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ticker.observe(tt.old, tt.next)
+			got := false
+			select {
+			case <-ticker.C:
+				got = true
+			default:
+			}
+			if got != tt.want {
+				t.Fatalf("early tick=%t, want=%t", got, tt.want)
+			}
+		})
+	}
+}

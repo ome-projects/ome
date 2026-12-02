@@ -702,12 +702,22 @@ func TestEarlyTickerObserve(t *testing.T) {
 		C:     make(chan struct{}, 1),
 	}
 
-	// A status flip signals.
-	ticker.observe(node(corev1.ConditionTrue), node(corev1.ConditionFalse))
+	// A trigger condition flip signals.
+	healthy := corev1.NodeCondition{Type: "GpuUnhealthy", Status: corev1.ConditionFalse}
+	bad := corev1.NodeCondition{Type: "GpuUnhealthy", Status: corev1.ConditionTrue}
+	ticker.observe(node(corev1.ConditionTrue, healthy), node(corev1.ConditionTrue, bad))
 	select {
 	case <-ticker.C:
 	default:
-		t.Fatal("a condition flip must request a supplemental pass")
+		t.Fatal("a trigger condition flip must request a supplemental pass")
+	}
+
+	// A Ready flip does not: no decision reads it.
+	ticker.observe(node(corev1.ConditionTrue), node(corev1.ConditionFalse))
+	select {
+	case <-ticker.C:
+		t.Fatal("a condition no decision reads must not request a supplemental pass")
+	default:
 	}
 
 	// A heartbeat-only update does not.
@@ -718,8 +728,7 @@ func TestEarlyTickerObserve(t *testing.T) {
 	default:
 	}
 
-	// A new condition appearing signals; a full channel never blocks.
-	bad := corev1.NodeCondition{Type: "GpuUnhealthy", Status: corev1.ConditionTrue}
+	// A new trigger condition appearing signals; a full channel never blocks.
 	ticker.observe(node(corev1.ConditionTrue), node(corev1.ConditionTrue, bad))
 	ticker.observe(node(corev1.ConditionTrue), node(corev1.ConditionTrue, bad, corev1.NodeCondition{Type: "X", Status: corev1.ConditionTrue}))
 	if len(ticker.C) != 1 {
@@ -731,7 +740,7 @@ func TestEarlyTickerObserve(t *testing.T) {
 	if _, err := ticker.Store.Update([]byte("schemaVersion: 1\nearlyTickOn: []")); err != nil {
 		t.Fatal(err)
 	}
-	ticker.observe(node(corev1.ConditionTrue), node(corev1.ConditionFalse))
+	ticker.observe(node(corev1.ConditionTrue, healthy), node(corev1.ConditionTrue, bad))
 	select {
 	case <-ticker.C:
 		t.Fatal("a disabled trigger must not signal")
