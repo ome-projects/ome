@@ -81,8 +81,9 @@ type Config struct {
 	EmergencyPendingAgeMinutes int `json:"emergencyPendingAgeMinutes"`
 
 	// MaintenanceWindows gate defragmentation dispatch (node-health
-	// evacuation deliberately overrides them). Empty means no windows —
-	// defrag may dispatch at any time.
+	// evacuation deliberately overrides them). Empty means no windows: GPU
+	// defragmentation may dispatch at any time, but TPU defragmentation
+	// opens no drain (see TPUDrainWindowOpen).
 	MaintenanceWindows []MaintenanceWindow `json:"maintenanceWindows"`
 
 	SpotPolicy SpotPolicy `json:"spotPolicy"`
