@@ -162,6 +162,41 @@ func TestRawAdvisoryUsesDedicatedEventReason(t *testing.T) {
 	}
 }
 
+// TestAdvisoryEventFootprintOnlyForGPUs: a TPU instance holds no GPUs, so
+// its advisory Event names the source node without a GPU footprint, while a
+// GPU advisory keeps it.
+func TestAdvisoryEventFootprintOnlyForGPUs(t *testing.T) {
+	r, _, recorder, _ := newTestReporter(t)
+	cfg := config.Default()
+	*cfg.RecommendationsConfigMapEnabled = false
+
+	gpu := cand("prod/gpu", "gpu-node")
+	gpu.Executable = false
+	gpu.AdvisoryReason = policy.AdvisoryNoSurgeHeadroom
+	gpu.FootprintGPUs = 4
+	tpu := cand("prod/tpu", "tpu-host")
+	tpu.Policy = "tpudefragmentation"
+	tpu.Reason = policy.ReasonTPUFragmentation
+	tpu.Executable = false
+	tpu.AdvisoryReason = policy.AdvisoryTPUDrainPlanned
+	tpu.HintTargetNodes = nil
+	tpu.FootprintGPUs = 0
+	r.ReportCycle(context.Background(), []policy.Candidate{gpu, tpu}, nil, cfg, testNow)
+
+	events := drainEvents(recorder)
+	if !hasEvent(events, policy.AdvisoryNoSurgeHeadroom+" (from gpu-node, footprint 4 GPUs)") {
+		t.Fatalf("GPU advisory must keep its footprint: %v", events)
+	}
+	if !hasEvent(events, policy.AdvisoryTPUDrainPlanned+" (from tpu-host)") {
+		t.Fatalf("TPU advisory must name only its source node: %v", events)
+	}
+	for _, e := range events {
+		if strings.Contains(e, "prod/tpu") && strings.Contains(e, "GPUs") {
+			t.Fatalf("TPU advisory must not report a GPU footprint: %q", e)
+		}
+	}
+}
+
 // TestCrossPolicyDecisionsKeyedSeparately: node-health and defrag can both
 // target the same instance in one pass; each candidate must be reported with
 // its own decision, not the other policy's.
