@@ -381,7 +381,7 @@ func (c *Config) validate() error {
 	if err := n.validateTriggers(); err != nil {
 		return err
 	}
-	if err := c.Policies.TPUDefragmentation.validate(c); err != nil {
+	if err := c.Policies.TPUDefragmentation.validate(); err != nil {
 		return err
 	}
 

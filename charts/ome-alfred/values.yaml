@@ -204,7 +204,8 @@ alfredConfig:
   emergencyPendingAgeMinutes: 10
 
   # Weekly UTC windows gating defrag dispatch; empty means no window
-  # applies. Node-health evacuation deliberately overrides them.
+  # applies, except that TPU defragmentation opens drains only inside a
+  # window. Node-health evacuation deliberately overrides them.
   # maintenanceWindows:
   #   - days: [Sat, Sun]
   #     start: "02:00"

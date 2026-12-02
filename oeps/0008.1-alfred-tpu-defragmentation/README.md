@@ -198,7 +198,7 @@ which cubes are worth draining. See [Alternatives](#alternatives).
    candidates win any contest for the next dispatch.
 6. **Quiescent by default.** The policy acts only when the gap to the packing
    bound reaches a threshold, and only inside a configured maintenance window.
-   Enabling `execute` with no window configured is a configuration error.
+   With no window configured it plans and reports drains but never opens one.
 
 ### The unit of work is a drain, not a move
 
@@ -455,7 +455,7 @@ A drain ends when any of these happens:
 
 - every cube in it is empty (success);
 - its deadline passes (`drainDeadlineMinutes`, default 240), or the maintenance
-  window that opened it closes, whichever comes first;
+  window that opened it closes or is removed, whichever comes first;
 - a replacement lands inside the fence, or someone uncordons a fenced host
   (both end it as `fence_not_honored` and start the backoff);
 - a cordon fails during fencing;
@@ -565,9 +565,12 @@ tpuSlicePartitions:
 ```
 
 `maintenanceWindows`, the caps, the cooldowns and the opt-out annotation are the
-existing OEP-0008 settings and apply unchanged. Validation rejects
-`enabled: true` with mode `execute` and no `maintenanceWindows`. Windows cannot
-wrap midnight today, so an overnight window is written as two windows.
+existing OEP-0008 settings and apply unchanged, with one difference: an empty
+`maintenanceWindows` lets GPU defragmentation run at any time, but opens no TPU
+drain. The policy then only reports its planned drains, even in mode
+`execute`, and the rest of the config, such as node-health evacuation, still
+takes effect. Windows cannot wrap midnight today, so an overnight window is
+written as two windows.
 
 ### Observability
 
