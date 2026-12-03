@@ -229,11 +229,13 @@ Reporter keep publishing Recommendations; only the Dispatcher is off.)
 Observability is not coupled to actuation.
 
 **Supplemental early pass, not interruption.** The decision loop is
-time-driven, but a node-condition change may request an additional immediate
-pass. If no pass is running, the early pass starts immediately; if a pass is
-running, it starts as soon as that pass completes. A pass is never interrupted,
-resumed, or run concurrently with another, and the regular periodic deadline is
-left unchanged.
+time-driven, but a change to a node condition a decision reads (a node-health
+trigger condition, or the condition of a maintenance trigger) may request an
+additional immediate pass. Other node conditions never do, since they cannot
+change a decision. If no pass is running, the early pass starts immediately;
+if a pass is running, it starts as soon as that pass completes. A pass is never
+interrupted, resumed, or run concurrently with another, and the regular
+periodic deadline is left unchanged.
 *Rationale:* without this, a `GpuUnhealthy` condition a watch delivers in
 milliseconds can sit unnoticed for up to a full `decisionLoopInterval` while
 the loop sleeps; with it, health-reaction latency drops from minutes to
