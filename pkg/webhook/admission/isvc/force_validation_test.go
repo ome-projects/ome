@@ -72,6 +72,19 @@ func canaryUnchanged(isvc *v1beta1.InferenceService) *v1beta1.InferenceService {
 	return isvc
 }
 
+// referencedFronts makes the service front its engine through a standalone
+// replica it references and does not own.
+func referencedFronts(isvc *v1beta1.InferenceService) *v1beta1.InferenceService {
+	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}
+	return isvc
+}
+
+// ownedEngine gives the service an inline engine, a replica it owns.
+func ownedEngine(isvc *v1beta1.InferenceService) *v1beta1.InferenceService {
+	isvc.Spec.Engine = &v1beta1.EngineSpec{}
+	return isvc
+}
+
 func forceAnnotations(run string) map[string]string {
 	return map[string]string{
 		constants.RolloutForceModeAnnotation:   constants.RolloutForceModeDisruptive,
@@ -138,6 +151,15 @@ func admittedForceRequests() []forceRequestCase {
 			name:       "a force for the open run is admitted with the outage warning",
 			configured: true,
 			old:        forceService(nil, forceOpenRun), new: forceService(forceAnnotations(forceOpenRun), forceOpenRun),
+			wantWarning: true,
+		},
+		{
+			// The service owns this replica, so the force runs with the
+			// outage warning; the referenced pair below is refused.
+			name:        "a force on a canary of a replica the service owns is admitted",
+			configured:  true,
+			old:         ownedEngine(forceService(nil, forceOpenRun)),
+			new:         ownedEngine(forceService(forceAnnotations(forceOpenRun), forceOpenRun)),
 			wantWarning: true,
 		},
 	}
@@ -243,6 +265,15 @@ func refusedForceRequests() []forceRequestCase {
 			old:        nil, new: forceService(forceAnnotations(forceOpenRun), forceOpenRun),
 			wantContains: "RolloutForceNoOpenRun",
 		},
+		{
+			// A disruptive force replaces every old Instance at once, but
+			// the service cannot raise the referenced replica's budget.
+			name:         "a force on a canary of a referenced replica is refused",
+			configured:   true,
+			old:          referencedFronts(forceService(nil, forceOpenRun)),
+			new:          referencedFronts(forceService(forceAnnotations(forceOpenRun), forceOpenRun)),
+			wantContains: "RolloutForceReferencedReplica",
+		},
 	}
 }
 
@@ -262,5 +293,22 @@ func TestValidateForceRequest(t *testing.T) {
 				t.Fatalf("outage warning: got %v (%v), want %v", got, warnings, tc.wantWarning)
 			}
 		})
+	}
+}
+
+// The referenced refusal names the replica, the owner's availability budget
+// the service cannot raise, and what the operator can do instead.
+func TestValidateForceRequest_ReferencedReplicaMessage(t *testing.T) {
+	v := &InferenceServiceValidator{ForceCompleteConfigured: true}
+	_, err := v.validateForceRequest(
+		referencedFronts(forceService(nil, forceOpenRun)),
+		referencedFronts(forceService(forceAnnotations(forceOpenRun), forceOpenRun)))
+	if err == nil {
+		t.Fatal("expected a refusal, got admitted")
+	}
+	for _, want := range []string{"pool-a", "availability budget", "maxUnavailable", "Ordinary canary steps", "a pause", "a rollback", "raise the budget"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal must contain %q, got: %v", want, err)
+		}
 	}
 }

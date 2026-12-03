@@ -127,3 +127,75 @@ func TestFreePodsOnMissingNodes_APodAlreadyGoneOrReplacedIsDone(t *testing.T) {
 		t.Fatalf("a pod that was not deleted here must not read as swept")
 	}
 }
+
+// A gap in the reading is skipped: the pods around it are still freed.
+func TestFreePodsOnMissingNodes_Lock_SkipsNilPods(t *testing.T) {
+	isvc := fdISVC("svc")
+	pod := mnPod("svc-engine-0-main-0", "node-gone", "0", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001")
+	c := fdFakeClient(t, nil, isvc, pod)
+	input := fdInput(isvc, nil)
+	input.Swept = &workload.SweptPods{}
+	if err := FreePodsOnMissingNodes(context.Background(), workload.Deps{Client: c, Recorder: record.NewFakeRecorder(4)}, input, []*corev1.Pod{nil, pod, nil}); err != nil {
+		t.Fatalf("free: %v", err)
+	}
+	got := &corev1.Pod{}
+	if c.Get(context.Background(), client.ObjectKeyFromObject(pod), got) == nil {
+		t.Fatalf("the pod beside the gaps must be gone")
+	}
+}
+
+// A refused audit write fails the call after the deletes land: every pod
+// is gone and warned, and every lost row is reported.
+func TestFreePodsOnMissingNodes_Lock_RefusedRecordFailsAfterTheDeletes(t *testing.T) {
+	isvc := fdISVC("svc")
+	first := mnPod("svc-engine-0-main-0", "node-gone", "0", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001")
+	second := mnPod("svc-engine-1-main-0", "node-gone", "1", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0002")
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	funcs.Create = func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			return apierrors.NewAlreadyExists(corev1.Resource("configmaps"), "audit")
+		}
+		return cl.Create(ctx, obj, opts...)
+	}
+	c := fdFakeClient(t, &funcs, isvc, first, second)
+	rec := record.NewFakeRecorder(8)
+	input := fdInput(isvc, nil)
+	input.Swept = &workload.SweptPods{}
+	err := FreePodsOnMissingNodes(context.Background(), workload.Deps{Client: c, Recorder: rec}, input, []*corev1.Pod{first, second})
+	if err == nil || !strings.Contains(err.Error(), "svc-engine-0-main-0") || !strings.Contains(err.Error(), "svc-engine-1-main-0") {
+		t.Fatalf("error: got %v want naming both pods' lost rows", err)
+	}
+	if len(deletes) != 2 {
+		t.Fatalf("deletes = %+v, want both deletes ahead of the refused writes", deletes)
+	}
+	if n := fdCountEvents(fdDrainEvents(rec), workload.EventReasonPodForceDeleted); n != 2 {
+		t.Errorf("warnings: got %d want 2", n)
+	}
+	if entries := fdAuditEntries(t, c, isvc); len(entries) != 0 {
+		t.Errorf("entries = %+v, want none when the writes are refused", entries)
+	}
+}
+
+// A pod without an instance label is recorded at instance 0, the value
+// the label lookup reports when the label is absent.
+func TestFreePodsOnMissingNodes_Lock_PodWithoutInstanceLabelIsRecordedAtZero(t *testing.T) {
+	isvc := fdISVC("svc")
+	pod := mnPod("svc-engine-0-main-0", "node-gone", "0", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001")
+	pod.Labels = map[string]string{}
+	c := fdFakeClient(t, nil, isvc, pod)
+	rec := record.NewFakeRecorder(4)
+	input := fdInput(isvc, nil)
+	input.Swept = &workload.SweptPods{}
+	if err := FreePodsOnMissingNodes(context.Background(), workload.Deps{Client: c, Recorder: rec}, input, []*corev1.Pod{pod}); err != nil {
+		t.Fatalf("free: %v", err)
+	}
+	events := fdDrainEvents(rec)
+	if len(events) != 1 || !strings.Contains(events[0], "instance=0") {
+		t.Errorf("events = %v, want one warning at instance 0", events)
+	}
+	entries := fdAuditEntries(t, c, isvc)
+	if len(entries) != 1 || entries[0].SourceInstance != 0 {
+		t.Errorf("entries = %+v, want one row at instance 0", entries)
+	}
+}

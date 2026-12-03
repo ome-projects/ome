@@ -320,6 +320,32 @@ func TestForce_RefusedRequestsAreRemoved(t *testing.T) {
 	}
 }
 
+// A disruptive force cannot run on a canary the service fronts through a
+// referenced replica: the service writes the replica's partition but never
+// its owner's availability budget, so the executor refuses the request and
+// the step's hold stays where it stood.
+func TestForce_AReferencedReplicaRefusesTheForce(t *testing.T) {
+	isvc, in, rec := forcedFixture(t)
+	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}
+	requestForce(isvc, "test")
+	res := mustReconcile(t, isvc, in)
+	if forcedOf(isvc) != nil {
+		t.Fatalf("a refused request records no force, got %+v", forcedOf(isvc))
+	}
+	expectForceKeysConsumed(t, res)
+	expectForceEvent(t, drain(rec), EventReasonRolloutForceRefused, "availability budget")
+	if phaseOf(isvc) != v1beta1.RolloutPhasePaused {
+		t.Fatalf("the canary continues where it stood, got phase %q", phaseOf(isvc))
+	}
+	p, ok := EffectivePartition(isvc, rollout.Policies{}, v1beta1.EngineComponent, 4)
+	if !ok || p == nil || *p == 0 {
+		t.Fatalf("the step's hold must stay while the force is refused, got partition %v %v", p, ok)
+	}
+	if s := UpdateStrategyOverride(isvc, rollout.Policies{}, v1beta1.EngineComponent); s != nil {
+		t.Fatalf("a refused force leaves the owner's update strategy, got %+v", s)
+	}
+}
+
 // A force that ends before the last step hands the unit back to that step.
 // The force deleted the old pods and the new ones are still booting when the
 // operator removes it, so step 0 is short of capacity: the unit reads as a
@@ -645,6 +671,17 @@ func unclaimedForceCases() []unclaimedForceCase {
 				return isvc
 			},
 			refuse: "starts no canary",
+		},
+		{
+			// The run moves a canary, but on a replica the service
+			// references, so no group can ever claim the request.
+			name: "a run that moves only referenced canaries",
+			build: func() *v1beta1.InferenceService {
+				isvc := pinActiveRun(canaryISVC(twoStepTimed(time.Hour), nil))
+				isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}
+				return isvc
+			},
+			refuse: "references and does not own",
 		},
 	}
 }

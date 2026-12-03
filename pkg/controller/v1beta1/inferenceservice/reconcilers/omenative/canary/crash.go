@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
 // CanaryCrash is a canary-revision pod in a crash loop after its Instance
@@ -152,12 +153,16 @@ func latestCanaryRestart(observed observedCanaryRevisions, pods []*corev1.Pod) t
 		if member.row == nil || member.row.LastFailure == nil {
 			continue
 		}
-		failed := member.row.LastFailure.Time.Time
-		latest = laterOf(latest, failed)
+		failure := member.row.LastFailure
+		if exit := recordedRunnerExit(member.row); !exit.IsZero() {
+			latest = laterOf(latest, exit)
+		} else if failure.ExitCode == nil && failure.Reason != workloadtypes.PodFailedReason {
+			continue
+		}
 		// A pod created after the failure is the rebuild that answers it: its
 		// first readiness is the Instance serving again. A pod that predates
 		// the failure keeps its first readiness out, as any first run does.
-		if member.pod.CreationTimestamp.Time.After(failed) {
+		if !failure.Time.IsZero() && member.pod.CreationTimestamp.After(failure.Time.Time) {
 			latest = laterOf(latest, readinessMovedAt(member.pod))
 		}
 	}
@@ -355,14 +360,14 @@ func runnerCrashLooping(live, cached runnerReading, row *v1beta1.OMENativeInstan
 	if died == nil || !died.FinishedAt.Time.After(anchor) {
 		return "", false
 	}
-	if live.run > 0 && previousExitAfter(live, cached, anchor) {
+	if previousExitAfter(live, cached, anchor) {
 		reason := died.Reason
 		if waiting := status.State.Waiting; waiting != nil && waiting.Reason == constants.StateReasonCrashLoopBackOff {
 			reason = waiting.Reason
 		}
 		return crashDetail(status.Name, reason, died), true
 	}
-	if rebuiltForDeathAfter(row, since) && died.FinishedAt.Time.After(row.LastFailure.Time.Time) {
+	if first := recordedRunnerExit(row); !since.IsZero() && first.After(since) && died.FinishedAt.Time.After(first) {
 		return crashDetail(status.Name, died.Reason, died), true
 	}
 	return "", false
@@ -395,27 +400,46 @@ func mainContainerStatus(pod *corev1.Pod) *corev1.ContainerStatus {
 // A node that cannot find its containers can retain an exit and restart count
 // while omitting the current ID. The other reading can still identify that run.
 func waitingForNextContainer(status, other *corev1.ContainerStatus, died *corev1.ContainerStateTerminated, earlier bool) bool {
-	if status.State.Waiting == nil || died == nil || died.ContainerID == "" {
+	if status.State.Waiting == nil || died == nil {
 		return false
 	}
-	if status.ContainerID != "" {
-		return status.ContainerID != died.ContainerID
+	if died.ContainerID != "" {
+		if status.ContainerID != "" {
+			return status.ContainerID != died.ContainerID
+		}
+		if current := containerIDForRun(other, status.RestartCount); current != "" {
+			return current != died.ContainerID
+		}
+		if previous := containerIDForRun(other, status.RestartCount-1); previous != "" {
+			return previous == died.ContainerID
+		}
 	}
-	if current := containerIDForRun(other, status.RestartCount); current != "" {
-		return current != died.ContainerID
-	}
-	if previous := containerIDForRun(other, status.RestartCount-1); previous != "" {
-		return previous == died.ContainerID
+	if !earlier && other != nil && other.RestartCount == status.RestartCount-1 {
+		if same, known := compareRunnerExits(currentRunExit(other), died); known {
+			return same
+		}
 	}
 	if other != nil && other.RestartCount == status.RestartCount {
-		last := other.LastTerminationState.Terminated
-		if last != nil && last.ContainerID != "" && last.ContainerID != died.ContainerID {
+		if same, known := compareRunnerExits(other.LastTerminationState.Terminated, died); known && !same {
 			// At one restart count the earlier read saw the preceding exit, even within the same second.
 			return earlier
 		}
 	}
 	// Without a current ID, this can still be the exit before the latest restart.
-	return status.RestartCount > 0
+	return died.ContainerID != "" && status.RestartCount > 0
+}
+
+// A waiting container on its first run can only report that run's exit.
+// After a restart the node can identify the current run by its container ID.
+func currentRunExit(status *corev1.ContainerStatus) *corev1.ContainerStateTerminated {
+	if status.State.Terminated != nil {
+		return status.State.Terminated
+	}
+	exit := status.LastTerminationState.Terminated
+	if status.State.Waiting != nil && exit != nil && (status.RestartCount == 0 || (status.ContainerID != "" && status.ContainerID == exit.ContainerID)) {
+		return exit
+	}
+	return nil
 }
 
 func containerIDForRun(status *corev1.ContainerStatus, run int32) string {
@@ -470,6 +494,16 @@ func (r runnerReading) exitForRun(run int32) *corev1.ContainerStateTerminated {
 // The previous run can die before the gang serves and restart after it.
 // Either reading of this pod can carry the time that run ended.
 func previousExitAfter(live, cached runnerReading, since time.Time) bool {
+	// Two different exits of this pod can both fall inside the serving window
+	// even when the node omits the later container's start time.
+	if exit := cached.exit; exit != nil && exit.FinishedAt.After(since) && !exit.FinishedAt.After(live.exit.FinishedAt.Time) {
+		if same, known := compareRunnerExits(exit, live.exit); known && !same {
+			return true
+		}
+	}
+	if live.run <= 0 {
+		return false
+	}
 	run := live.run - 1
 	previous := live.exitForRun(run)
 	if previous == nil || previous.FinishedAt.IsZero() {
@@ -478,7 +512,10 @@ func previousExitAfter(live, cached runnerReading, since time.Time) bool {
 		}
 	}
 	if previous != nil {
-		if previous.ContainerID != "" && previous.ContainerID == live.exit.ContainerID {
+		// A waiting pod can retain the exit the cache saw before the restart.
+		identified := previous.ContainerID != "" && live.exit.ContainerID != ""
+		uncertainRun := live.status.State.Waiting != nil && currentRunExit(live.status) == nil
+		if same, _ := compareRunnerExits(previous, live.exit); same && (identified || uncertainRun) {
 			return false
 		}
 		if !previous.FinishedAt.IsZero() {
@@ -488,15 +525,36 @@ func previousExitAfter(live, cached runnerReading, since time.Time) bool {
 	return live.exit.StartedAt.Time.After(since)
 }
 
-// rebuiltForDeathAfter reports whether the workload rebuilt row's Instance
-// for a pod failure dated after since: the row keeps the termination that
-// opened its last failure-driven rebuild, and a rebuild for a pod that
-// merely vanished records none. Without an anchor nothing is dated.
-func rebuiltForDeathAfter(row *v1beta1.OMENativeInstanceStatus, since time.Time) bool {
-	if row == nil || row.LastFailure == nil || since.IsZero() {
-		return false
+// The cache can omit container IDs. The exit code and the times both readers
+// know can still distinguish the two runs.
+func compareRunnerExits(a, b *corev1.ContainerStateTerminated) (same, known bool) {
+	if a == nil || b == nil {
+		return false, false
 	}
-	return row.LastFailure.Time.Time.After(since)
+	if a.ContainerID != "" && b.ContainerID != "" {
+		return a.ContainerID == b.ContainerID, true
+	}
+	if a.ExitCode != b.ExitCode {
+		return false, true
+	}
+	if a.FinishedAt.IsZero() || b.FinishedAt.IsZero() {
+		return false, false
+	}
+	sameStart := a.StartedAt.IsZero() || b.StartedAt.IsZero() || a.StartedAt.Equal(&b.StartedAt)
+	return a.FinishedAt.Equal(&b.FinishedAt) && sameStart, true
+}
+
+// The replica also records waits for a node or image. A runner exit has an
+// exit code or a restart the kubelet reported after the exit details were lost.
+func recordedRunnerExit(row *v1beta1.OMENativeInstanceStatus) time.Time {
+	if row == nil || row.LastFailure == nil {
+		return time.Time{}
+	}
+	failure := row.LastFailure
+	if failure.ContainerName == constants.MainContainerName && (failure.ExitCode != nil || failure.Reason == workloadtypes.RunnerExitUnobservedReason) {
+		return failure.Time.Time
+	}
+	return time.Time{}
 }
 
 // A pod can serve only after the node accepts it and its first main container starts.

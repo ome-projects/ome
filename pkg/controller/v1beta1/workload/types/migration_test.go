@@ -17,6 +17,7 @@ func TestMigrationPhaseTerminal(t *testing.T) {
 	for _, p := range []MigrationPhase{
 		MigrationPhaseAccepted, MigrationPhaseSurgePending,
 		MigrationPhaseSurgeReady, MigrationPhaseDraining, "",
+		MigrationPhase("Unknown"),
 	} {
 		if p.Terminal() {
 			t.Errorf("%s is still in flight", p)
@@ -41,6 +42,37 @@ func TestMigrationPhaseAtOrPastOrdersTheChain(t *testing.T) {
 	}
 	if !MigrationPhaseAtOrPast(MigrationPhaseFailed, MigrationPhaseCompleted) {
 		t.Error("every terminal phase ranks with the others")
+	}
+}
+
+// An empty or unrecognized phase ranks with the completion states,
+// past every transient phase, so a stale comparison against one can
+// never move a record backward.
+func TestMigrationPhaseAtOrPastEmptyAndUnknownRankWithCompletion(t *testing.T) {
+	wantRank := map[MigrationPhase]int{
+		MigrationPhaseAccepted:     0,
+		MigrationPhaseSurgePending: 1,
+		MigrationPhaseSurgeReady:   2,
+		MigrationPhaseDraining:     3,
+		MigrationPhaseCompleted:    4,
+		MigrationPhaseFailed:       4,
+		MigrationPhaseRelocated:    4,
+		"":                         4,
+		MigrationPhase("Unknown"):  4,
+	}
+	phases := []MigrationPhase{
+		MigrationPhaseAccepted, MigrationPhaseSurgePending,
+		MigrationPhaseSurgeReady, MigrationPhaseDraining,
+		MigrationPhaseCompleted, MigrationPhaseFailed, MigrationPhaseRelocated,
+		"", MigrationPhase("Unknown"),
+	}
+	for _, p := range phases {
+		for _, q := range phases {
+			want := wantRank[p] >= wantRank[q]
+			if got := MigrationPhaseAtOrPast(p, q); got != want {
+				t.Errorf("phase %q at-or-past %q: got %v want %v", p, q, got, want)
+			}
+		}
 	}
 }
 

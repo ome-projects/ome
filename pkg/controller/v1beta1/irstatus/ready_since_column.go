@@ -54,40 +54,49 @@ type readySinceAt struct {
 // decides whether the three columns carry them.
 type readySinceCollector struct {
 	times []readySinceAt
-	exact bool
-	form  ReadySinceForm
+	base  int64
 }
 
 // collectReadySince reads every row's readySince for an encode that stores
 // the times in form.
 func collectReadySince(rows []v1beta1.OMENativeInstanceStatus, form ReadySinceForm) readySinceCollector {
-	collected := readySinceCollector{exact: true, form: form}
+	if form != ReadySinceInColumns {
+		return readySinceCollector{}
+	}
+	count := 0
 	for i := range rows {
-		row := &rows[i]
-		if row.ReadySince == nil {
+		if rows[i].ReadySince != nil {
+			count++
+		}
+	}
+	if count == 0 {
+		return readySinceCollector{}
+	}
+
+	// Sparse replicas need space only for the rows with a ready time.
+	times := make([]readySinceAt, 0, count)
+	earliest, latest := int64(math.MaxInt64), int64(math.MinInt64)
+	for i := range rows {
+		readySince := rows[i].ReadySince
+		if readySince == nil {
 			continue
 		}
-		if row.ReadySince.Nanosecond() != 0 {
-			collected.exact = false
+		if readySince.Nanosecond() != 0 {
+			return readySinceCollector{}
 		}
-		collected.times = append(collected.times, readySinceAt{index: row.Index, seconds: row.ReadySince.Unix()})
+		seconds := readySince.Unix()
+		times = append(times, readySinceAt{index: rows[i].Index, seconds: seconds})
+		earliest, latest = min(earliest, seconds), max(latest, seconds)
 	}
-	return collected
+	if latest-earliest > math.MaxInt32 {
+		return readySinceCollector{}
+	}
+	return readySinceCollector{times: times, base: earliest}
 }
 
-// inColumns reports whether the columns carry the times: the encode stores
-// them in the columns, there is at least one, every one is a whole second,
-// and the span fits an int32 of seconds.
+// A nonempty collection contains only times the columns can represent exactly.
 func (c *readySinceCollector) inColumns() bool {
-	if c.form != ReadySinceInColumns || len(c.times) == 0 || !c.exact {
-		return false
-	}
-	earliest, latest := c.times[0].seconds, c.times[0].seconds
-	for _, at := range c.times[1:] {
-		earliest = min(earliest, at.seconds)
-		latest = max(latest, at.seconds)
-	}
-	return latest-earliest <= math.MaxInt32
+	return len(c.times) != 0
 }
 
 // store writes the three columns when the columns carry the times; the
@@ -97,21 +106,17 @@ func (c *readySinceCollector) store(columns *v1beta1.InstanceStatusColumns, n ui
 		return nil
 	}
 	slices.SortFunc(c.times, func(a, b readySinceAt) int { return cmp.Compare(a.index, b.index) })
-	base := c.times[0].seconds
 	indices := make([]int32, len(c.times))
 	offsets := make([]int32, len(c.times))
 	for i, at := range c.times {
-		base = min(base, at.seconds)
 		indices[i] = at.index
-	}
-	for i, at := range c.times {
-		offsets[i] = int32(at.seconds - base)
+		offsets[i] = int32(at.seconds - c.base)
 	}
 	indexes, err := encodeIndexSet(indices, n)
 	if err != nil {
 		return err
 	}
-	baseTime := metav1.NewTime(time.Unix(base, 0).UTC())
+	baseTime := metav1.NewTime(time.Unix(c.base, 0).UTC())
 	columns.ReadySinceBase = &baseTime
 	columns.ReadySinceIndexes = &indexes
 	columns.ReadySinceOffsets = offsets

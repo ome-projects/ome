@@ -643,13 +643,20 @@ func projectWorkload(ir *v1beta1.InferenceReplica, p Params) {
 // the parent's annotation, and removing the annotation clears the pause on
 // every projected replica.
 func projectRolloutSettings(ir *v1beta1.InferenceReplica, p Params) {
-	paused, fullStop := constants.RolloutPauseState(p.ISVC.Annotations)
+	projectPause(ir, p.ISVC)
+	ir.Spec.RevisionHistoryLimit = revisionHistoryLimitFromISVC(p.ISVC)
+}
+
+// projectPause writes the pause the service's operator-facing annotation
+// asks for: paused with the repair kept, or paused with the repair stopped
+// too. The projector and the composer both write it from here.
+func projectPause(ir *v1beta1.InferenceReplica, isvc *v1beta1.InferenceService) {
+	paused, fullStop := constants.RolloutPauseState(isvc.Annotations)
 	ir.Spec.Paused = paused
 	ir.Spec.PauseMode = ""
 	if fullStop {
 		ir.Spec.PauseMode = v1beta1.PauseModeFreeze
 	}
-	ir.Spec.RevisionHistoryLimit = revisionHistoryLimitFromISVC(p.ISVC)
 }
 
 // projectTopology writes the resolved gang co-location key and the spread
@@ -669,12 +676,15 @@ func projectTopology(ir *v1beta1.InferenceReplica, p Params) {
 // pair and must not re-roll on a protocol change.
 func projectPacingAndPairing(ir *v1beta1.InferenceReplica, p Params) {
 	ir.Spec.Pacing = projectedPacing(ir.Spec.Pacing, p.PacingPartition, ir.Spec.Replicas)
-	ir.Spec.PairingProtocol = nil
-	if role, _ := v1beta1.RoleOf(p.Component); role.Pairs {
-		if proto := p.ISVC.Spec.RolloutPairingProtocol(); proto != "" {
-			ir.Spec.PairingProtocol = &proto
-		}
+	ir.Spec.PairingProtocol = pairingProtocolForRole(p.ISVC, p.Component)
+}
+
+func pairingProtocolForRole(isvc *v1beta1.InferenceService, component v1beta1.ComponentType) *string {
+	role, _ := v1beta1.RoleOf(component)
+	if proto := isvc.Spec.RolloutPairingProtocol(); role.Pairs && proto != "" {
+		return &proto
 	}
+	return nil
 }
 
 // projectAutoscaler replaces the autoscaler block whole with a copy of the

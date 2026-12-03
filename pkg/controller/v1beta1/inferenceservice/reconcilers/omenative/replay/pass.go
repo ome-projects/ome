@@ -74,7 +74,9 @@ func (d *driver) runPass(ctx context.Context) error {
 			BoundProviders:           d.boundProviders(),
 			ComponentDeploymentModes: modes,
 		})
-		d.traceRun(isvc, out, err)
+		if err != nil || !tracesCompletionAtWrite(out, isvc.Status.Rollout) {
+			d.traceRun(isvc, out, err)
+		}
 		d.tickRun = runViewOf(isvc, out)
 		if err != nil {
 			return d.endPass(ctrl.Result{}, err)
@@ -95,7 +97,7 @@ func (d *driver) runPass(ctx context.Context) error {
 			}
 		}
 		if out.StateChanged {
-			if err := d.flush(ctx, reconciler, isvc, "boundary", nil, base); err != nil {
+			if err := d.flush(ctx, reconciler, isvc, &out, nil, base); err != nil {
 				return d.endPass(ctrl.Result{}, err)
 			}
 			if base.Stale() {
@@ -187,7 +189,7 @@ func (d *driver) runPass(ctx context.Context) error {
 		return d.endPass(ctrl.Result{}, err)
 	}
 
-	if err := d.flush(ctx, reconciler, isvc, "final", consume, base); err != nil {
+	if err := d.flush(ctx, reconciler, isvc, nil, consume, base); err != nil {
 		if apierrors.IsConflict(err) {
 			return d.endPass(ctrl.Result{Requeue: true}, nil)
 		}
@@ -296,7 +298,7 @@ func (d *driver) partitionFor(isvc *v1beta1.InferenceService, policies rollout.P
 // short-circuit against the cached copy, the write, a rebase, a pin the
 // live object kept, the group fields it copied over the live entry, and
 // the canary record it kept live. consume names the verbs the pass applied.
-func (d *driver) flush(ctx context.Context, r *inferenceservice.InferenceServiceReconciler, isvc *v1beta1.InferenceService, which string, consume []string, base *canary.Base) error {
+func (d *driver) flush(ctx context.Context, r *inferenceservice.InferenceServiceReconciler, isvc *v1beta1.InferenceService, boundary *rolloutrun.Outcome, consume []string, base *canary.Base) error {
 	liveBefore, err := d.liveService(ctx)
 	if err != nil {
 		return err
@@ -308,10 +310,17 @@ func (d *driver) flush(ctx context.Context, r *inferenceservice.InferenceService
 	desired := isvc.Status.DeepCopy()
 	shortCircuit := equality.Semantic.DeepEqual(cachedCopy.Status, *desired)
 	writesBefore := d.cluster.statusWrites
+	which := "final"
+	if boundary != nil {
+		which = "boundary"
+	}
 	d.stage = "flush:" + which
 	var ferr error
-	if which == "boundary" {
+	if boundary != nil {
 		ferr = r.FlushRunBoundary(isvc, constants.OMENative, base)
+		if tracesCompletionAtWrite(*boundary, desired.Rollout) {
+			d.traceRun(&v1beta1.InferenceService{Status: *desired}, *boundary, nil)
+		}
 	} else {
 		ferr = r.FlushStatusThenConsume(ctx, isvc, constants.OMENative, consume, base)
 	}
@@ -518,6 +527,11 @@ func componentCounts(m map[v1beta1.ComponentType]int32) string {
 		parts = append(parts, fmt.Sprintf("%s:%d", k, m[v1beta1.ComponentType(k)]))
 	}
 	return "{" + strings.Join(parts, " ") + "}"
+}
+
+// The completion event and the decision it describes share a trace entry with the status write.
+func tracesCompletionAtWrite(out rolloutrun.Outcome, roll *v1beta1.RolloutStatus) bool {
+	return out.StateChanged && roll != nil && roll.ActiveRun == nil && roll.LastRun != nil && roll.LastRun.Outcome == v1beta1.RolloutRunCompleted
 }
 
 // traceRun records the run layer's outcome, the persisted run pair and the

@@ -745,8 +745,13 @@ func memberServesCutover(ctx context.Context, in Inputs, member v1beta1.Componen
 		return cutoverIncomplete, apierrors.NewConflict(v1beta1.Resource("inferencereplicas"), key.Name,
 			errors.New("the replica changed while checking its serving capacity"))
 	}
-	view := v1beta1.SpecOf(&in.ISVC.Spec, member)
-	if view == nil || projectionTrails(in.ISVC, ir) || query.RevisionFromName(ir.Status.CurrentRevision).Hash() != hash {
+	var extension *v1beta1.ComponentExtensionSpec
+	if view := v1beta1.SpecOf(&in.ISVC.Spec, member); view != nil {
+		extension = view.Extension
+	} else if irprojector.RoleReplicaRef(in.ISVC, member) == "" {
+		return cutoverIncomplete, nil
+	}
+	if projectionTrails(in.ISVC, ir) || query.RevisionFromName(ir.Status.CurrentRevision).Hash() != hash {
 		return cutoverIncomplete, nil
 	}
 	// A replica can report the requested templates before it counts serving instances under the new settings.
@@ -761,7 +766,8 @@ func memberServesCutover(ctx context.Context, in Inputs, member v1beta1.Componen
 			serving++
 		}
 	}
-	desired := coordination.DesiredCanaryReplicas(ir.Spec.Replicas, view.Extension)
+	count := irprojector.RolloutReplicaCount(in.ISVC, member, ir)
+	desired := coordination.DesiredCanaryReplicas(count, extension)
 	if coordination.AllServeRevision(serving, desired, ready, hash) {
 		return cutoverComplete, nil
 	}

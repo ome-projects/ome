@@ -19,6 +19,16 @@ import (
 	workload "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
 
+// podDeletionRequest carries one pod through deletion and reporting: the
+// pod, its instance index, and the pass state every step shares. Each path
+// builds one where it selects its pod; the context travels beside it.
+type podDeletionRequest struct {
+	deps  workload.Deps
+	input workload.ReconcileInput
+	pod   *corev1.Pod
+	index int32
+}
+
 // escalateStuckTerminating evaluates one Terminating pod against the
 // force-delete predicate and, when the node reading is actionable,
 // force-deletes it (grace 0, UID-preconditioned), then events and
@@ -110,6 +120,7 @@ func SweepStuckTerminatingPods(ctx context.Context, deps workload.Deps, input wo
 // boundary. Callers without a periodic poll use it to preserve time-driven
 // force-delete progress without inventing a default cadence.
 func escalateStuckTerminatingWithDeadline(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32) (time.Time, error) {
+	request := podDeletionRequest{deps: deps, input: input, pod: pod, index: idx}
 	if input.ForceDelete == nil || input.Swept.Swept(pod.UID) {
 		return time.Time{}, nil
 	}
@@ -122,14 +133,14 @@ func escalateStuckTerminatingWithDeadline(ctx context.Context, deps workload.Dep
 			"pod", pod.Name, "node", res.NodeName, "error", res.NodeReadErr.Error())
 	}
 	if res.Kind == evidence.ForeignFinalizers {
-		return time.Time{}, reportFinalizerBlockedPod(ctx, deps, input, pod, idx, res)
+		return time.Time{}, reportFinalizerBlockedPod(ctx, request, res)
 	}
 	if !res.Kind.Actionable() {
 		return res.RequeueAt, nil
 	}
 
 	text := fmt.Sprintf("force-deleted %s (evidence=%s, %s)", forceDeletedPodText(pod, res.GraceSkipped), res.Kind, deletionDeadlineOffset(res.Overdue))
-	_, err := forceDeletePod(ctx, deps, input, pod, idx, text)
+	_, err := forceDeletePod(ctx, request, text)
 	return time.Time{}, err
 }
 
@@ -140,16 +151,16 @@ func escalateStuckTerminatingWithDeadline(ctx context.Context, deps workload.Dep
 // nothing, and removed is false. A crash between the delete and the record
 // loses only the record, never repeats the action, since the object is
 // gone and the next pass no longer sees the pod.
-func forceDeletePod(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32, text string) (removed bool, err error) {
-	uid := pod.UID
-	removed, err = removePodNow(ctx, deps, pod)
+func forceDeletePod(ctx context.Context, request podDeletionRequest, text string) (removed bool, err error) {
+	uid := request.pod.UID
+	removed, err = removePodNow(ctx, request.deps, request.pod)
 	if err != nil || !removed {
 		return false, err
 	}
-	input.Swept.Record(uid)
-	workload.RecordWarning(deps.Recorder, workload.EventTarget(input), workload.EventReasonPodForceDeleted,
-		"OMENative %s: %s", workload.InstanceKey(input.Key.Component, idx), text)
-	if err := recordForceDelete(ctx, deps, input, pod, idx); err != nil {
+	request.input.Swept.Record(uid)
+	workload.RecordWarning(request.deps.Recorder, workload.EventTarget(request.input), workload.EventReasonPodForceDeleted,
+		"OMENative %s: %s", workload.InstanceKey(request.input.Key.Component, request.index), text)
+	if err := recordForceDelete(ctx, request); err != nil {
 		return true, err
 	}
 	return true, nil
@@ -201,7 +212,8 @@ func deletionDeadlineOffset(overdue time.Duration) string {
 // wake anyone on, so a caller without a poll must carry the boundary
 // into its requeue.
 func forceDeleteOnNodeDeath(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32) (evidence.TerminatingClass, time.Time, error) {
-	res, err := readNodeDeath(ctx, deps, input, pod)
+	request := podDeletionRequest{deps: deps, input: input, pod: pod, index: idx}
+	res, err := readNodeDeath(ctx, request)
 	if err != nil || !res.Kind.Actionable() {
 		return res.Kind, res.RequeueAt, err
 	}
@@ -212,7 +224,7 @@ func forceDeleteOnNodeDeath(ctx context.Context, deps workload.Deps, input workl
 	workload.RecordWarning(deps.Recorder, workload.EventTarget(input), workload.EventReasonPodForceDeleted,
 		"OMENative %s: force-deleted pod %s on node %s, which its kubelet stopped reporting (evidence=%s)",
 		workload.InstanceKey(input.Key.Component, idx), pod.Name, pod.Spec.NodeName, res.Kind)
-	return res.Kind, time.Time{}, recordForceDelete(ctx, deps, input, pod, idx)
+	return res.Kind, time.Time{}, recordForceDelete(ctx, request)
 }
 
 // forceDeleteNeverRanPodsOnNodeDeath removes every pod in pods that never
@@ -258,10 +270,11 @@ func forceDeleteNeverRanPodsOnNodeDeath(ctx context.Context, deps workload.Deps,
 			continue
 		}
 		removed = true
+		request := podDeletionRequest{deps: deps, input: input, pod: pod, index: idx}
 		workload.RecordWarning(deps.Recorder, workload.EventTarget(input), workload.EventReasonPodForceDeleted,
 			"OMENative %s: force-deleted pod %s, which never ran a container, because %s (reading=%s); the repair rebuilds it on another node",
 			workload.InstanceKey(input.Key.Component, idx), pod.Name, nodeDeathWords(res, input.ForceDelete.NodeUnreachableThreshold), res.Kind)
-		if err := recordForceDelete(ctx, deps, input, pod, idx); err != nil {
+		if err := recordForceDelete(ctx, request); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -282,13 +295,13 @@ func nodeDeathWords(res evidence.TerminatingResult, threshold time.Duration) str
 // run the pod's containers. With no policy, no pod, or a pod already on
 // its way out it reads NotConfigured, and a failed Node read is an error,
 // not a reading.
-func readNodeDeath(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod) (evidence.TerminatingResult, error) {
-	if input.ForceDelete == nil || pod == nil || pod.DeletionTimestamp != nil {
+func readNodeDeath(ctx context.Context, request podDeletionRequest) (evidence.TerminatingResult, error) {
+	if request.input.ForceDelete == nil || request.pod == nil || request.pod.DeletionTimestamp != nil {
 		return evidence.TerminatingResult{Kind: evidence.NotConfigured}, nil
 	}
-	res := evidence.NodeDeath(ctx, deps.Reader(), pod, input.ForceDelete, input.Now(), 0)
+	res := evidence.NodeDeath(ctx, request.deps.Reader(), request.pod, request.input.ForceDelete, request.input.Now(), 0)
 	if res.Kind == evidence.NodeReadError {
-		return res, nodeReadFailure(pod, res.NodeName, res.NodeReadErr)
+		return res, nodeReadFailure(request.pod, res.NodeName, res.NodeReadErr)
 	}
 	return res, nil
 }
@@ -320,9 +333,9 @@ func removePodNow(ctx context.Context, deps workload.Deps, pod *corev1.Pod) (boo
 
 // recordForceDelete writes the audit row every force-delete ends with: a
 // pod removed because its node stopped reporting it.
-func recordForceDelete(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32) error {
-	if err := recordForceDeleteEntry(ctx, deps, input, pod, idx, audit.OutcomeForceDeleteUnreachable); err != nil {
-		return fmt.Errorf("record force-delete ledger entry (pod=%s): %w", pod.Name, err)
+func recordForceDelete(ctx context.Context, request podDeletionRequest) error {
+	if err := recordForceDeleteEntry(ctx, request, audit.OutcomeForceDeleteUnreachable); err != nil {
+		return fmt.Errorf("record force-delete ledger entry (pod=%s): %w", request.pod.Name, err)
 	}
 	return nil
 }
@@ -340,26 +353,26 @@ func recordForceDelete(ctx context.Context, deps workload.Deps, input workload.R
 // bounded to one attempt per reconciliation pass) or after ring-buffer
 // eviction of the row (requires 200 newer terminal entries while
 // the same pod stays held).
-func reportFinalizerBlockedPod(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32, res evidence.TerminatingResult) error {
-	owner, _ := input.AuditOwner()
-	auditRecord, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
+func reportFinalizerBlockedPod(ctx context.Context, request podDeletionRequest, res evidence.TerminatingResult) error {
+	owner, _ := request.input.AuditOwner()
+	auditRecord, err := audit.LoadLedgerForOwner(ctx, request.deps.Reader(), owner)
 	if err != nil {
-		return fmt.Errorf("load audit ledger (pod=%s): %w", pod.Name, err)
+		return fmt.Errorf("load audit ledger (pod=%s): %w", request.pod.Name, err)
 	}
 	// Match on the report outcome specifically: an unreachable-action row
 	// for the same UID means the force-delete already fired and the pod
 	// somehow persisted (e.g. a finalizer added between evidence read and
 	// delete) — a genuinely new condition that must still warn.
 	for _, e := range auditRecord.Entries {
-		if e.RequestUUID == string(pod.UID) && e.Reason == audit.ReasonForceDelete &&
+		if e.RequestUUID == string(request.pod.UID) && e.Reason == audit.ReasonForceDelete &&
 			e.Outcome == audit.OutcomeForceDeleteFinalizerReport {
 			return nil
 		}
 	}
-	workload.RecordWarning(deps.Recorder, workload.EventTarget(input), workload.EventReasonPodDeleteBlockedByFinalizer,
+	workload.RecordWarning(request.deps.Recorder, workload.EventTarget(request.input), workload.EventReasonPodDeleteBlockedByFinalizer,
 		"OMENative %s: pod %s is %s past its own deletion deadline but pinned by finalizers %v; OME never strips another controller's finalizer — the finalizer owner must resolve it",
-		workload.InstanceKey(input.Key.Component, idx), pod.Name, res.Overdue.Round(time.Second), pod.Finalizers)
-	return recordForceDeleteEntry(ctx, deps, input, pod, idx, audit.OutcomeForceDeleteFinalizerReport)
+		workload.InstanceKey(request.input.Key.Component, request.index), request.pod.Name, res.Overdue.Round(time.Second), request.pod.Finalizers)
+	return recordForceDeleteEntry(ctx, request, audit.OutcomeForceDeleteFinalizerReport)
 }
 
 // recordForceDeleteEntry persists the terminal ForceDelete audit
@@ -369,26 +382,26 @@ func reportFinalizerBlockedPod(ctx context.Context, deps workload.Deps, input wo
 // The record is one object per owner, written by every Component's pass,
 // so a write that loses the race is reloaded and retried rather than
 // failing the pass that already removed the pod.
-func recordForceDeleteEntry(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, pod *corev1.Pod, idx int32, outcome string) error {
-	owner, ownerGVK := input.AuditOwner()
-	now := input.Now().UTC().Format(time.RFC3339)
+func recordForceDeleteEntry(ctx context.Context, request podDeletionRequest, outcome string) error {
+	owner, ownerGVK := request.input.AuditOwner()
+	now := request.input.Now().UTC().Format(time.RFC3339)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		auditRecord, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
+		auditRecord, err := audit.LoadLedgerForOwner(ctx, request.deps.Reader(), owner)
 		if err != nil {
 			return fmt.Errorf("load audit ledger: %w", err)
 		}
 		auditRecord.UpsertEntry(audit.Entry{
-			RequestUUID:    string(pod.UID),
-			Component:      string(input.Key.Component),
-			SourceInstance: idx,
+			RequestUUID:    string(request.pod.UID),
+			Component:      string(request.input.Key.Component),
+			SourceInstance: request.index,
 			Phase:          audit.PhaseCompleted,
 			Reason:         audit.ReasonForceDelete,
 			Outcome:        outcome,
-			FromNode:       pod.Spec.NodeName,
+			FromNode:       request.pod.Spec.NodeName,
 			StartedAt:      now,
 			CompletedAt:    now,
 		})
-		if err := audit.PersistLedgerForOwner(ctx, deps.Client, owner, ownerGVK, auditRecord); err != nil {
+		if err := audit.PersistLedgerForOwner(ctx, request.deps.Client, owner, ownerGVK, auditRecord); err != nil {
 			return fmt.Errorf("persist audit ledger: %w", err)
 		}
 		return nil

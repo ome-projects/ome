@@ -1373,3 +1373,62 @@ func TestValidatePairingProtocolUpdate(t *testing.T) {
 		})
 	}
 }
+
+// referencedPairSpec is a service over a referenced engine and decoder, with
+// the given rollout groups.
+func referencedPairSpec(groups ...v1beta1.RolloutGroup) *v1beta1.InferenceServiceSpec {
+	return &v1beta1.InferenceServiceSpec{
+		ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}},
+		Rollout:     &v1beta1.RolloutSpec{Groups: groups},
+	}
+}
+
+// The rollout rules read a referenced role as declared: a group over the
+// referenced engine and decoder is admitted, a group that names a role the
+// service does not reference is refused as it is for an inline service, and
+// a referenced role counts as OMENative.
+func TestValidateCoordination_GroupsReadReferencedRolesAsDeclared(t *testing.T) {
+	if err := ValidateCoordination(referencedPairSpec(v1beta1.RolloutGroup{
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+		BlueGreen:  &v1beta1.GroupBlueGreen{},
+	})); err != nil {
+		t.Fatalf("a blueGreen group over the referenced engine and decoder must be admitted: %v", err)
+	}
+	if err := ValidateCoordination(referencedPairSpec(v1beta1.RolloutGroup{
+		Components:    []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+		RollingUpdate: &v1beta1.GroupRollingUpdate{MaxUnavailable: ptr.To(intstr.FromInt32(1))},
+	})); err != nil {
+		t.Fatalf("a rollingUpdate group over the referenced engine and decoder must be admitted: %v", err)
+	}
+	err := ValidateCoordination(referencedPairSpec(v1beta1.RolloutGroup{
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.RouterComponent},
+		BlueGreen:  &v1beta1.GroupBlueGreen{},
+	}))
+	if err == nil || !strings.Contains(err.Error(), ReasonOrphanCoordinationGroup) {
+		t.Fatalf("a group naming a role the service does not reference: got %v, want %s", err, ReasonOrphanCoordinationGroup)
+	}
+}
+
+// A pairing-protocol change between two values on a service over a
+// referenced engine and decoder needs the group that rolls them together,
+// as it does on an inline service.
+func TestValidatePairingProtocolUpdate_ReadsReferencedPair(t *testing.T) {
+	pair := []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent}
+	oldSpec := referencedPairSpec(v1beta1.RolloutGroup{Components: pair, BlueGreen: &v1beta1.GroupBlueGreen{}})
+	oldSpec.Rollout.PairingProtocol = ptr.To("v1")
+
+	apart := referencedPairSpec(
+		v1beta1.RolloutGroup{Components: []v1beta1.ComponentType{v1beta1.DecoderComponent}, BlueGreen: &v1beta1.GroupBlueGreen{}},
+		v1beta1.RolloutGroup{Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, BlueGreen: &v1beta1.GroupBlueGreen{}},
+	)
+	apart.Rollout.PairingProtocol = ptr.To("v2")
+	if err := ValidatePairingProtocolUpdate(oldSpec, apart); err == nil || !strings.Contains(err.Error(), ReasonPairingProtocolChangeUncoordinated) {
+		t.Fatalf("a protocol change with the referenced sides in separate groups: got %v, want %s", err, ReasonPairingProtocolChangeUncoordinated)
+	}
+
+	together := referencedPairSpec(v1beta1.RolloutGroup{Components: pair, BlueGreen: &v1beta1.GroupBlueGreen{}})
+	together.Rollout.PairingProtocol = ptr.To("v2")
+	if err := ValidatePairingProtocolUpdate(oldSpec, together); err != nil {
+		t.Fatalf("a protocol change with the referenced sides in one group must be admitted: %v", err)
+	}
+}

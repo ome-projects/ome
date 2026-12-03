@@ -52,6 +52,12 @@ func declaredRoles(spec *v1beta1.InferenceServiceSpec) roleList {
 	return rolesOf(v1beta1.ServiceRoles(spec), func(r v1beta1.Role) string { return r.ServiceField })
 }
 
+// declaresRole reports whether a service serves role c, through its own
+// block or through a referenced replica.
+func declaresRole(spec *v1beta1.InferenceServiceSpec, c v1beta1.ComponentType) bool {
+	return v1beta1.SpecOf(spec, c) != nil || ReferencedReplica(spec, c) != ""
+}
+
 // runtimeRoles lists the roles a ServingRuntime spec declares defaults for.
 func runtimeRoles(spec *v1beta1.ServingRuntimeSpec) roleList {
 	return rolesOf(v1beta1.RuntimeRoles(spec), func(r v1beta1.Role) string { return r.RuntimeField })

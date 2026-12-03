@@ -46,6 +46,7 @@ func TestReplicaFloorValidation(t *testing.T) {
 		{name: "zero router with positive units", floors: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent, Replicas: 3}, {Component: v1beta1.RouterComponent}}, want: 3},
 		{name: "zero engine with a positive decoder", floors: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent}, {Component: v1beta1.DecoderComponent, Replicas: 1}}},
 		{name: "positive engine with a zero decoder", floors: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent, Replicas: 1}, {Component: v1beta1.DecoderComponent}}, want: 1},
+		{name: "router first leaves the engine count", floors: []v1beta1.PlacementComponentFloor{{Component: v1beta1.RouterComponent, Replicas: 2}, {Component: v1beta1.EngineComponent, Replicas: 3}}, want: 3},
 		{name: "negative", floors: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent, Replicas: -1}}, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,11 +63,12 @@ func TestReplicaFloorValidation(t *testing.T) {
 
 func TestResolveAndCheckReplicaFloors(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		change     func(*v1beta1.InferenceServiceSpec, *[]v1beta1.PlacementComponentFloor)
-		resolveErr bool
-		checkErr   bool
-		want       []v1beta1.PlacementComponentFloor
+		name         string
+		change       func(*v1beta1.InferenceServiceSpec, *[]v1beta1.PlacementComponentFloor)
+		resolveErr   bool
+		checkErr     bool
+		checkErrText string
+		want         []v1beta1.PlacementComponentFloor
 	}{
 		{name: "exact policy"},
 		{name: "zero whole-unit floors", want: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent}, {Component: v1beta1.DecoderComponent}, {Component: v1beta1.RouterComponent, Replicas: 1}}, change: func(spec *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) {
@@ -97,7 +99,7 @@ func TestResolveAndCheckReplicaFloors(t *testing.T) {
 			spec.Engine.MinReplicas, spec.Decoder.MinReplicas = ptr.To(30), ptr.To(0)
 			(*floors)[0].Replicas, (*floors)[1].Replicas = 30, 0
 		}},
-		{name: "ratio floors without the declared decoder", checkErr: true, change: func(spec *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) {
+		{name: "ratio floors without the declared decoder", checkErr: true, checkErrText: "differ from the resolved component inventory", change: func(spec *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) {
 			spec.Engine.MinReplicas, spec.Decoder = ptr.To(30), nil
 			(*floors)[0].Replicas, (*floors)[1].Replicas = 30, 20
 		}},
@@ -120,8 +122,8 @@ func TestResolveAndCheckReplicaFloors(t *testing.T) {
 		{name: "changed router floor", checkErr: true, change: func(spec *v1beta1.InferenceServiceSpec, _ *[]v1beta1.PlacementComponentFloor) {
 			spec.Router.MinReplicas = ptr.To(2)
 		}},
-		{name: "missing actual component", checkErr: true, change: func(spec *v1beta1.InferenceServiceSpec, _ *[]v1beta1.PlacementComponentFloor) { spec.Router = nil }},
-		{name: "missing contract component", checkErr: true, change: func(_ *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) {
+		{name: "missing actual component", checkErr: true, checkErrText: "differ from the resolved component inventory", change: func(spec *v1beta1.InferenceServiceSpec, _ *[]v1beta1.PlacementComponentFloor) { spec.Router = nil }},
+		{name: "missing contract component", checkErr: true, checkErrText: "differ from the resolved component inventory", change: func(_ *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) {
 			*floors = (*floors)[:2]
 		}},
 		{name: "different inventory of same length", checkErr: true, change: func(spec *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) {
@@ -132,6 +134,14 @@ func TestResolveAndCheckReplicaFloors(t *testing.T) {
 			*spec = v1beta1.InferenceServiceSpec{}
 		}},
 		{name: "invalid contract", checkErr: true, change: func(_ *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) { *floors = nil }},
+		{name: "missing decoder on both sides resolves to two entries", want: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent, Replicas: 4}, {Component: v1beta1.RouterComponent, Replicas: 1}}, change: func(spec *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) {
+			spec.Decoder = nil
+			*floors = []v1beta1.PlacementComponentFloor{(*floors)[0], (*floors)[2]}
+		}},
+		{name: "largest engine count resolves", want: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent, Replicas: math.MaxInt32}, {Component: v1beta1.DecoderComponent, Replicas: 4}, {Component: v1beta1.RouterComponent, Replicas: 1}}, change: func(spec *v1beta1.InferenceServiceSpec, floors *[]v1beta1.PlacementComponentFloor) {
+			spec.Engine.MinReplicas = ptr.To(int(math.MaxInt32))
+			(*floors)[0].Replicas = math.MaxInt32
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := v1beta1.InferenceServiceSpec{
@@ -163,6 +173,9 @@ func TestResolveAndCheckReplicaFloors(t *testing.T) {
 			err = CheckReplicaFloors(floors, spec.Engine, spec.Decoder, spec.Router)
 			if diff := cmp.Diff(tt.checkErr, err != nil); diff != "" {
 				t.Fatalf("verification: %s: %v", diff, err)
+			}
+			if tt.checkErrText != "" && !strings.Contains(err.Error(), tt.checkErrText) {
+				t.Fatalf("verification error = %v, want it to contain %q", err, tt.checkErrText)
 			}
 			if diff := cmp.Diff(before, &spec); diff != "" {
 				t.Fatalf("mutated resolved policy: %s", diff)
@@ -246,10 +259,10 @@ func TestReplicaFloorTransport(t *testing.T) {
 
 func TestCheckComponentReplicaFloor(t *testing.T) {
 	for _, tt := range []struct {
-		name                    string
-		component               v1beta1.ComponentType
-		spec                    *v1beta1.ComponentExtensionSpec
-		ratio, invalid, wantErr bool
+		name                                string
+		component                           v1beta1.ComponentType
+		spec                                *v1beta1.ComponentExtensionSpec
+		ratio, invalid, routerOnly, wantErr bool
 	}{
 		{name: "matching engine", component: v1beta1.EngineComponent, spec: &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(4)}},
 		{name: "independent router", component: v1beta1.RouterComponent, spec: &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(1)}},
@@ -258,6 +271,7 @@ func TestCheckComponentReplicaFloor(t *testing.T) {
 		{name: "different floor", component: v1beta1.EngineComponent, spec: &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(5)}, wantErr: true},
 		{name: "unbound component", component: "unknown", spec: &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(4)}, wantErr: true},
 		{name: "invalid authority", invalid: true, wantErr: true},
+		{name: "router-only declaration fails its own matching entry", routerOnly: true, component: v1beta1.RouterComponent, spec: &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(1)}, wantErr: true},
 		{name: "decoder under ratio floors", ratio: true, component: v1beta1.DecoderComponent, spec: &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(2)}},
 		{name: "decoder cannot borrow the engine floor", ratio: true, component: v1beta1.DecoderComponent, spec: &v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(4)}, wantErr: true},
 	} {
@@ -265,6 +279,9 @@ func TestCheckComponentReplicaFloor(t *testing.T) {
 			floors := acceptedFloors()
 			if tt.ratio {
 				floors[1].Replicas = 2
+			}
+			if tt.routerOnly {
+				floors = floors[2:]
 			}
 			if tt.invalid {
 				floors = nil
@@ -362,6 +379,14 @@ func TestApportionReplicaFloors(t *testing.T) {
 		{name: "fewer routers than engine homes", primary: v1beta1.EngineComponent, primaryMinimum: 4, targets: map[string]int32{"member-a": 3, "member-b": 1}, minimums: map[v1beta1.ComponentType]int32{v1beta1.RouterComponent: 1}, wantErr: "router minimum 1 cannot give each of the 2 homes"},
 		{name: "an unknown component cannot be apportioned", primary: v1beta1.EngineComponent, primaryMinimum: 1, targets: map[string]int32{"member-a": 1}, minimums: map[v1beta1.ComponentType]int32{"predictor": 1}, wantErr: "cannot apportion"},
 		{name: "unnamed home", primary: v1beta1.EngineComponent, primaryMinimum: 1, targets: map[string]int32{"": 1}, wantErr: "name"},
+		{name: "router cannot lead the division", primary: v1beta1.RouterComponent, primaryMinimum: 1, targets: map[string]int32{"member-a": 1}, wantErr: "primary component must be"},
+		{name: "negative primary count fails", primary: v1beta1.EngineComponent, primaryMinimum: -1, targets: map[string]int32{"member-a": 1}, wantErr: "must be positive"},
+		{name: "decoder and router follow the engine shares", primary: v1beta1.EngineComponent, primaryMinimum: 4, targets: map[string]int32{"member-a": 3, "member-b": 1}, minimums: map[v1beta1.ComponentType]int32{v1beta1.DecoderComponent: 4, v1beta1.RouterComponent: 2},
+			want: map[string][]v1beta1.PlacementComponentFloor{"member-a": {{Component: v1beta1.DecoderComponent, Replicas: 3}, {Component: v1beta1.EngineComponent, Replicas: 3}, {Component: v1beta1.RouterComponent, Replicas: 1}}, "member-b": {{Component: v1beta1.DecoderComponent, Replicas: 1}, {Component: v1beta1.EngineComponent, Replicas: 1}, {Component: v1beta1.RouterComponent, Replicas: 1}}}},
+		{name: "scaled count above int32 fails", primary: v1beta1.EngineComponent, primaryMinimum: 1, targets: map[string]int32{"member-a": math.MaxInt32}, minimums: map[v1beta1.ComponentType]int32{v1beta1.DecoderComponent: math.MaxInt32}, wantErr: "exceeds int32"},
+		{name: "scaled count above int64 fails", primary: v1beta1.EngineComponent, primaryMinimum: 1, targets: map[string]int32{"member-a": math.MaxInt32, "member-b": math.MaxInt32, "member-c": math.MaxInt32, "member-d": math.MaxInt32, "member-e": math.MaxInt32}, minimums: map[v1beta1.ComponentType]int32{v1beta1.DecoderComponent: math.MaxInt32}, wantErr: "exceeds int64"},
+		{name: "zero targets place no secondary replicas", primary: v1beta1.EngineComponent, primaryMinimum: 60, targets: map[string]int32{"member-a": 0}, minimums: map[v1beta1.ComponentType]int32{v1beta1.DecoderComponent: 40},
+			want: map[string][]v1beta1.PlacementComponentFloor{"member-a": floors(0, 0)}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := ApportionReplicaFloors(tt.primary, tt.primaryMinimum, tt.targets, tt.minimums)
@@ -458,6 +483,67 @@ func TestApportionWeightedReplicaFloor(t *testing.T) {
 			}
 			if diff := cmp.Diff(tt.want, got); diff != "" {
 				t.Errorf("shares (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPositiveReplicaMinimums(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		minimums []v1beta1.PlacementComponentFloor
+		wantErr  bool
+	}{
+		{name: "positive counts pass", minimums: acceptedFloors()},
+		{name: "zero engine count fails", minimums: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent}}, wantErr: true},
+		{name: "zero router count fails", minimums: []v1beta1.PlacementComponentFloor{{Component: v1beta1.EngineComponent, Replicas: 4}, {Component: v1beta1.RouterComponent}}, wantErr: true},
+		{name: "missing declaration fails", wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidatePositiveReplicaFloors(tt.minimums)
+			if diff := cmp.Diff(tt.wantErr, err != nil); diff != "" {
+				t.Fatalf("positive minimums: %s: %v", diff, err)
+			}
+		})
+	}
+}
+
+func TestZeroReplicaMinimum(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		component v1beta1.ComponentType
+		change    func(*v1beta1.PlacementExecutionPolicy)
+		nilPolicy bool
+		want      bool
+	}{
+		{name: "nil policy reports no zero count", component: v1beta1.EngineComponent, nilPolicy: true},
+		{name: "policy without a revision reports no zero count", component: v1beta1.EngineComponent, change: func(p *v1beta1.PlacementExecutionPolicy) {
+			p.Revision = 0
+			p.PauseSurge = false
+			p.ReplicaFloors[0].Replicas = 0
+		}},
+		{name: "positive engine count reports no zero count", component: v1beta1.EngineComponent},
+		{name: "zero engine count reports a zero count", component: v1beta1.EngineComponent, change: func(p *v1beta1.PlacementExecutionPolicy) {
+			p.PauseSurge = false
+			p.ReplicaFloors[0].Replicas = 0
+		}, want: true},
+		{name: "zero engine count reports no zero for the decoder", component: v1beta1.DecoderComponent, change: func(p *v1beta1.PlacementExecutionPolicy) {
+			p.PauseSurge = false
+			p.ReplicaFloors[0].Replicas = 0
+		}},
+		{name: "undeclared component reports no zero count", component: "unknown"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var policy *v1beta1.PlacementExecutionPolicy
+			if !tt.nilPolicy {
+				policy = executionPolicy()
+				policy.ReplicaFloors = acceptedFloors()
+				if tt.change != nil {
+					tt.change(policy)
+				}
+			}
+			if diff := cmp.Diff(tt.want, HasZeroReplicaFloor(policy, tt.component)); diff != "" {
+				t.Fatal(diff)
 			}
 		})
 	}

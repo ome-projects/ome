@@ -261,6 +261,30 @@ func InferenceReplicaComposedFieldNames() []string {
 	return slices.Clone(inferenceReplicaComposedFieldNames)
 }
 
+// inferenceReplicaComposedFieldsSeparator separates the holding service's
+// name from the fields it holds in the composed-fields annotation value.
+const inferenceReplicaComposedFieldsSeparator = ":"
+
+// InferenceReplicaComposedFieldsValue is the composed-fields annotation
+// value a service writes on a replica it references: its own name, then the
+// rollout-control fields it holds, so a reader of the replica sees who holds
+// which fields.
+func InferenceReplicaComposedFieldsValue(service string) string {
+	return service + inferenceReplicaComposedFieldsSeparator + strings.Join(inferenceReplicaComposedFieldNames, ",")
+}
+
+// InferenceReplicaComposedFieldsHolder names the InferenceService the
+// composed-fields annotation among annotations records as holding the
+// replica's rollout-control fields; "" when no service holds them.
+func InferenceReplicaComposedFieldsHolder(annotations map[string]string) string {
+	value, ok := annotations[InferenceReplicaComposedFieldsAnnotationKey]
+	if !ok {
+		return ""
+	}
+	holder, _, _ := strings.Cut(value, inferenceReplicaComposedFieldsSeparator)
+	return holder
+}
+
 // Label Constants
 var (
 	VolcanoQueueName                      = "volcano.sh/queue-name"

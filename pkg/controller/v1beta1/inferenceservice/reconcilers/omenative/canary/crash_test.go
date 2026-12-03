@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/evidence"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -917,6 +918,181 @@ func rebuiltRow(index int32, failedAt, readyAt time.Time, incarnation int64) v1b
 	return row
 }
 
+func TestCanaryCountsRecordedRunnerExits(t *testing.T) {
+	open := time.Unix(100000, 0)
+	first := open.Add(time.Second)
+	ready := first.Add(time.Minute)
+	second := ready.Add(time.Second)
+	zero := int32(0)
+	for _, tc := range []struct {
+		name      string
+		container string
+		reason    string
+		code      *int32
+		exited    bool
+	}{
+		{name: "scheduler waited for a node", reason: workloadtypes.WaitingReasonUnschedulable},
+		{name: "runner waited for its image", container: constants.MainContainerName, reason: "ImagePullBackOff"},
+		{name: "sidecar exited", container: "sidecar", reason: "Completed", code: &zero},
+		{name: "runner exited successfully", container: constants.MainContainerName, reason: "Completed", code: &zero, exited: true},
+		{name: "runner restarted without a recorded exit code", container: constants.MainContainerName, reason: workloadtypes.RunnerExitUnobservedReason, exited: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := rebuiltRow(5, first, ready, 2)
+			row.LastFailure.ContainerName, row.LastFailure.Reason, row.LastFailure.ExitCode = tc.container, tc.reason, tc.code
+			observed := observedCanaryRevisions{targetHash: "new", rows: []v1beta1.OMENativeInstanceStatus{row}}
+			pod := crashPod("new", 5, 2, runnerRunningSince(ready))
+			pods := []*corev1.Pod{pod}
+			want := time.Time{}
+			if tc.exited {
+				want = first
+			}
+			if restart := latestCanaryRestart(observed, pods); !restart.Equal(want) {
+				t.Errorf("restart time before the current runner exited = %v, want %v", restart, want)
+			}
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{runnerDied(second)}
+			if crash := crashedCanaryPod(v1beta1.EngineComponent, observed, pods, open); (crash != nil) != tc.exited {
+				t.Errorf("one exit after the recorded %s gave crash %v, want crash %t", tc.reason, crash, tc.exited)
+			}
+		})
+	}
+}
+
+func TestTimedCanaryReadsOneExitWithoutContainerIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		missingStart bool
+		secondExit   bool
+		liveID       string
+	}{
+		{name: "both readers saw the first exit"},
+		{name: "only the cache has the start time", missingStart: true},
+		{name: "the live reader retains the first container ID", liveID: "containerd://first"},
+		{name: "the live reader saw a second exit", secondExit: true},
+		{name: "the live reader identifies the second container", secondExit: true, liveID: "containerd://second"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := stageTimedWait(t)
+			cached := timedWaitCanaryPod(f, false)
+			cached.UID = "serving-pod"
+			live := cached.DeepCopy()
+			runner := &live.Status.ContainerStatuses[0]
+			if tc.missingStart {
+				runner.LastTerminationState.Terminated.StartedAt = metav1.Time{}
+			}
+			if tc.secondExit {
+				runner.LastTerminationState = timedWaitCanaryPod(f, true).Status.ContainerStatuses[0].State
+			}
+			runner.LastTerminationState.Terminated.ContainerID = tc.liveID
+			cached.Status.ContainerStatuses[0].ContainerID = "containerd://second"
+			cached.Status.ContainerStatuses[0].LastTerminationState.Terminated.ContainerID = "containerd://first"
+			if _, err := query.PodCacheTransform()(cached); err != nil {
+				t.Fatal(err)
+			}
+			// The cache saw the second run serving. The live pod is waiting for a container.
+			runner.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}
+			runner.Ready = false
+			notReady(live)
+			live.Status.Conditions[0].LastTransitionTime = metav1.NewTime(f.now)
+			events := dispatchTimedWaitPods(t, f, cached, live)
+			cs := rollout.CanaryStatusFor(&f.isvc.Status, v1beta1.EngineComponent)
+			if tc.secondExit {
+				if cs.Failed == nil || cs.Failed.Reason != v1beta1.CanaryFailureCrashLoop {
+					t.Fatalf("the runner exited at seconds 60 and 130. Got step %d and events %v", cs.CurrentStep, events)
+				}
+				return
+			}
+			if cs.Failed != nil || cs.CurrentStep != 0 || phaseOf(f.isvc) != v1beta1.RolloutPhasePaused || len(events) != 0 {
+				t.Fatalf("both readings report one exit at second 60. Got step %d, failure %v, events %v", cs.CurrentStep, cs.Failed, events)
+			}
+		})
+	}
+}
+
+func TestTimedCanaryCountsDifferentExitCodesInOneSecond(t *testing.T) {
+	f := stageTimedWait(t)
+	cached := timedWaitCanaryPod(f, false)
+	cached.UID = "serving-pod"
+	first := &cached.Status.ContainerStatuses[0]
+	first.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}
+	first.RestartCount, first.Ready = 0, false
+	finished := first.LastTerminationState.Terminated.FinishedAt
+	notReady(cached)
+	cached.Status.Conditions[0].LastTransitionTime = finished
+	live := cached.DeepCopy()
+	second := &live.Status.ContainerStatuses[0]
+	second.RestartCount = 1
+	// The node dates both exits in the same second and omits the second run's start.
+	second.LastTerminationState.Terminated.StartedAt = metav1.Time{}
+	second.LastTerminationState.Terminated.ExitCode = 137
+	events := dispatchTimedWaitPods(t, f, cached, live)
+	cs := rollout.CanaryStatusFor(&f.isvc.Status, v1beta1.EngineComponent)
+	if cs.Failed == nil || cs.Failed.Reason != v1beta1.CanaryFailureCrashLoop {
+		t.Fatalf("two different exit codes at second 60 gave step %d and events %v", cs.CurrentStep, events)
+	}
+}
+
+func TestTimedCanaryCountsTheNextContainerExit(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		sameSecond   bool
+		knownStart   bool
+		currentID    string
+		bootRestarts int32
+		omitStart    bool
+		twoExits     bool
+	}{
+		{name: "the node retains the first exit"},
+		{name: "the node retains the first exit after a startup restart", bootRestarts: 1},
+		{name: "the node sees a second exit after a startup restart", bootRestarts: 1, twoExits: true, omitStart: true},
+		{name: "the node saw another exit after the restart", twoExits: true},
+		{name: "the current container exited in the same second", twoExits: true, sameSecond: true, currentID: "containerd://second"},
+		{name: "the two containers started at different times", twoExits: true, sameSecond: true, knownStart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := stageTimedWait(t)
+			cached := timedWaitCanaryPod(f, false)
+			cached.UID = "serving-pod"
+			first := &cached.Status.ContainerStatuses[0]
+			first.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}
+			first.RestartCount, first.Ready = tc.bootRestarts, false
+			first.LastTerminationState.Terminated.ContainerID = "containerd://first"
+			notReady(cached)
+			cached.Status.Conditions[0].LastTransitionTime = first.LastTerminationState.Terminated.FinishedAt
+			live := cached.DeepCopy()
+			next := &live.Status.ContainerStatuses[0]
+			next.RestartCount, next.ContainerID = first.RestartCount+1, tc.currentID
+			if tc.twoExits {
+				next.LastTerminationState = timedWaitCanaryPod(f, true).Status.ContainerStatuses[0].State
+				exit := next.LastTerminationState.Terminated
+				exit.ContainerID = "containerd://second"
+				if tc.omitStart {
+					exit.StartedAt = metav1.Time{}
+				}
+				if tc.sameSecond {
+					setSameSecondExitTimes(exit, first.LastTerminationState.Terminated.FinishedAt, tc.knownStart)
+				}
+			}
+			if _, err := query.PodCacheTransform()(cached); err != nil {
+				t.Fatal(err)
+			}
+			events := dispatchTimedWaitPods(t, f, cached, live)
+			cs := rollout.CanaryStatusFor(&f.isvc.Status, v1beta1.EngineComponent)
+			if cs.CurrentStep != 0 || (cs.Failed != nil) != tc.twoExits || (cs.Failed != nil && cs.Failed.Reason != v1beta1.CanaryFailureCrashLoop) {
+				t.Fatalf("two exits = %t, got step %d, failure %v and events %v", tc.twoExits, cs.CurrentStep, cs.Failed, events)
+			}
+		})
+	}
+}
+
+func setSameSecondExitTimes(exit *corev1.ContainerStateTerminated, finishedAt metav1.Time, knownStart bool) {
+	exit.FinishedAt = finishedAt
+	exit.StartedAt = metav1.Time{}
+	if knownStart {
+		exit.StartedAt = finishedAt
+	}
+}
+
 // escalatedRow is the row of an Instance the workload escalated to Failed
 // for its pod's crash loop at failedAt, the pod kept in place: the row still
 // carries its entry into Ready and records the escalation as its last
@@ -1382,4 +1558,26 @@ func TestLatestCanaryRestart(t *testing.T) {
 func createdAt(pod *corev1.Pod, t time.Time) *corev1.Pod {
 	pod.CreationTimestamp = metav1.NewTime(t)
 	return pod
+}
+
+func TestTimedCanaryWaitsForTheReplacementOfAFailedPod(t *testing.T) {
+	t0 := time.Unix(100000, 0)
+	w := armTimedCanaryWire(t, 20*time.Second, t0)
+	failedAt := t0.Add(10 * time.Second)
+	old := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "target-3"}, Status: corev1.PodStatus{Phase: corev1.PodFailed}}
+	diagnostic := workloadtypes.PodTermination(old, metav1.NewTime(failedAt))
+	w.rebuildInstance(t, old.Name, 3, failedAt, t0.Add(11*time.Second))
+	w.mutateRow(t, 3, func(row *v1beta1.OMENativeInstanceStatus) {
+		row.LastFailure = v1beta1convert.InstanceTerminationFromWorkload(diagnostic)
+	})
+	w.dispatchAt(t, t0.Add(12*time.Second))
+	w.rebuiltServes(t, old.Name, 3, t0.Add(30*time.Second))
+	w.dispatchAt(t, t0.Add(49*time.Second))
+	if cs, phase := w.status(); cs.CurrentStep != 0 || phase != v1beta1.RolloutPhasePaused {
+		t.Fatalf("the replacement served for 19 seconds of a 20-second pause, got step %d and phase %s", cs.CurrentStep, phase)
+	}
+	w.dispatchAt(t, t0.Add(50*time.Second))
+	if cs, phase := w.status(); cs.CurrentStep != 1 || phase != v1beta1.RolloutPhasePending {
+		t.Fatalf("the replacement served for 20 seconds, got step %d and phase %s", cs.CurrentStep, phase)
+	}
 }

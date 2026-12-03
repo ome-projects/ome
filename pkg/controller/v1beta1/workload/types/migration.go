@@ -40,32 +40,45 @@ const (
 	MigrationPhaseRelocated    MigrationPhase = "Relocated"
 )
 
+// migrationPhaseProgress records where a phase stands in the Manual
+// chain and whether the record is finished.
+type migrationPhaseProgress struct {
+	rank     int
+	terminal bool
+}
+
+// migrationPhaseTable gives every recognized phase its progress rank
+// and completion flag. The three completion states share the top rank.
+var migrationPhaseTable = map[MigrationPhase]migrationPhaseProgress{
+	MigrationPhaseAccepted:     {rank: 0},
+	MigrationPhaseSurgePending: {rank: 1},
+	MigrationPhaseSurgeReady:   {rank: 2},
+	MigrationPhaseDraining:     {rank: 3},
+	MigrationPhaseCompleted:    {rank: 4, terminal: true},
+	MigrationPhaseFailed:       {rank: 4, terminal: true},
+	MigrationPhaseRelocated:    {rank: 4, terminal: true},
+}
+
+// migrationPhaseProgressOf returns the table row for p. An empty or
+// unrecognized phase ranks with completion but is not completion.
+func migrationPhaseProgressOf(p MigrationPhase) migrationPhaseProgress {
+	if progress, ok := migrationPhaseTable[p]; ok {
+		return progress
+	}
+	return migrationPhaseProgress{rank: 4}
+}
+
 // Terminal reports whether p is a terminal phase. Executors and the
 // dispatcher select work on non-terminal phase only — terminal records
 // are records, never work.
 func (p MigrationPhase) Terminal() bool {
-	switch p {
-	case MigrationPhaseCompleted, MigrationPhaseFailed, MigrationPhaseRelocated:
-		return true
-	}
-	return false
+	return migrationPhaseProgressOf(p).terminal
 }
 
 // migrationPhaseRank orders the Manual phase chain for forward-only
 // advancement. Terminal phases rank above every transient phase.
 func migrationPhaseRank(p MigrationPhase) int {
-	switch p {
-	case MigrationPhaseAccepted:
-		return 0
-	case MigrationPhaseSurgePending:
-		return 1
-	case MigrationPhaseSurgeReady:
-		return 2
-	case MigrationPhaseDraining:
-		return 3
-	default: // Completed / Failed / Relocated
-		return 4
-	}
+	return migrationPhaseProgressOf(p).rank
 }
 
 // MigrationPhaseAtOrPast reports whether p has already reached (or

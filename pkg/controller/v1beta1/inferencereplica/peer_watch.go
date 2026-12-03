@@ -18,29 +18,30 @@ import (
 )
 
 // peerReplicasOf maps an InferenceReplica event to the serving peers of the
-// same parent InferenceService. A Component's pass holds while a peer's
-// projection or status lags its own (resolvePeerRevisions) and pairs the
-// pods it renders on the peer's roll target, so the peer's catch-up and
-// retargets must wake it: no other watch reaches it from the peer, and its
-// own rate-limited requeue can be far off after a burst of spec churn. A
-// replica with no parent, or whose parent declares no rollout groups, has
-// no peers to wake.
+// InferenceService whose rollout steers it: the parent of a projected
+// replica, the composer of a standalone one. A Component's pass holds while
+// a peer's projection or status lags its own (resolvePeerRevisions) and
+// pairs the pods it renders on the peer's roll target, so the peer's
+// catch-up and retargets must wake it: no other watch reaches it from the
+// peer, and its own rate-limited requeue can be far off after a burst of
+// spec churn. A replica with no such service, or whose service declares no
+// rollout groups, has no peers to wake.
 func (r *Reconciler) peerReplicasOf(ctx context.Context, obj client.Object) []reconcile.Request {
 	ir, ok := obj.(*v1beta1.InferenceReplica)
 	if !ok {
 		return nil
 	}
-	return servingPeerRequests(r.resolveParentFrom(ctx, r.Client, ir), ir.Spec.Component)
+	return servingPeerRequests(r.rolloutServiceOf(ctx, ir), ir.Spec.Component)
 }
 
-func servingPeerRequests(parent *v1beta1.InferenceService, component v1beta1.ComponentType) []reconcile.Request {
-	if !coordination.PeerEnvDeclared(parent) {
+func servingPeerRequests(service *v1beta1.InferenceService, component v1beta1.ComponentType) []reconcile.Request {
+	if !coordination.PeerEnvDeclared(service) {
 		return nil
 	}
-	peers := coordination.ServingPeers(parent, component)
+	peers := coordination.ServingPeers(service, component)
 	reqs := make([]reconcile.Request, 0, len(peers))
 	for _, peer := range peers {
-		reqs = append(reqs, reconcile.Request{NamespacedName: irprojector.RoleReplicaKey(parent, peer)})
+		reqs = append(reqs, reconcile.Request{NamespacedName: irprojector.RoleReplicaKey(service, peer)})
 	}
 	return reqs
 }
@@ -95,15 +96,15 @@ func (r *Reconciler) heldPeerReplicasOf(ctx context.Context, obj client.Object) 
 	if !ok {
 		return nil
 	}
-	parent := r.resolveParentFrom(ctx, r.Client, ir)
+	service := r.rolloutServiceOf(ctx, ir)
 	var pausedMembers []v1beta1.ComponentType
-	if v1beta1.RolloutRunActive(parent) {
-		if paused, _ := constants.RolloutPauseState(parent.Annotations); paused {
-			pausedMembers = coordination.ResolveGateContext(ctx, nil, parent, ir.Spec.Component).BatchGroupMembers()
+	if v1beta1.RolloutRunActive(service) {
+		if paused, _ := constants.RolloutPauseState(service.Annotations); paused {
+			pausedMembers = coordination.ResolveGateContext(ctx, nil, service, ir.Spec.Component).BatchGroupMembers()
 		}
 	}
 	var held []reconcile.Request
-	for _, req := range servingPeerRequests(parent, ir.Spec.Component) {
+	for _, req := range servingPeerRequests(service, ir.Spec.Component) {
 		sibling := &v1beta1.InferenceReplica{}
 		if err := r.Client.Get(ctx, req.NamespacedName, sibling); err != nil {
 			if apierrors.IsNotFound(err) {

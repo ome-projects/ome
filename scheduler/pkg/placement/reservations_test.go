@@ -1,10 +1,174 @@
 package placement
 
 import (
+	"fmt"
+	"maps"
 	"testing"
 
 	"sigs.k8s.io/ome/scheduler/pkg/topology"
 )
+
+const requestingGang uint64 = 1
+
+type candidateOwners struct {
+	domain, unnamed, eviction, node uint64
+}
+
+// TestOtherClaimsOwnerOrder checks each source when it is absent, owned by the requester, or owned by another gang.
+func TestOtherClaimsOwnerOrder(t *testing.T) {
+	for _, domain := range []uint64{0, requestingGang, 2} {
+		for _, unnamed := range []uint64{0, requestingGang, 3} {
+			checkCandidateOwners(t, domain, unnamed)
+		}
+	}
+}
+
+// checkCandidateOwners lists the sources in priority order for a requester with and without an eviction.
+func checkCandidateOwners(t *testing.T, domain, unnamed uint64) {
+	t.Helper()
+	for _, eviction := range []uint64{0, requestingGang, 4} {
+		for _, node := range []uint64{0, requestingGang, 5} {
+			owners := candidateOwners{domain, unnamed, eviction, node}
+			if eviction != requestingGang {
+				owners.check(t, false, unnamed, eviction, domain, node)
+			}
+			owners.check(t, true, unnamed, domain, node, eviction)
+		}
+	}
+}
+
+// check expects the node to belong to the first other gang in the supplied order.
+func (owners candidateOwners) check(t *testing.T, holding bool, order ...uint64) {
+	t.Helper()
+	labels := [...]string{"none", "self", "domain", "unnamed", "eviction", "node"}
+	var want NodeClaims
+	for _, owner := range order {
+		if owner != 0 && owner != requestingGang {
+			want = NodeClaims{"candidate": owner}
+			break
+		}
+	}
+	name := fmt.Sprintf("domain=%s/unnamed=%s/eviction=%s/node=%s/holding=%t/want=%s",
+		labels[owners.domain], labels[owners.unnamed], labels[owners.eviction], labels[owners.node], holding, labels[want["candidate"]])
+	t.Run(name, func(t *testing.T) {
+		domain := Domain{TopologyKey: "rack", Name: "a"}
+		p := New()
+		p.domainOwner[domain] = owners.domain
+		p.nodeOwner["candidate"] = owners.node
+		if owners.unnamed != 0 {
+			p.unnamedOwners[domain] = []uint64{owners.unnamed}
+		}
+		if holding {
+			p.evictions[requestingGang] = evictionHold{}
+		}
+		if owners.eviction != 0 {
+			p.evictions[owners.eviction] = evictionHold{currentNodes: nodeSet([]string{"candidate"})}
+		}
+		requireOtherClaims(t, p.OtherClaims(requestingGang, domain, []string{"candidate"}), want)
+	})
+}
+
+// requireOtherClaims checks every key and requires a nil map when no candidate has an owner.
+func requireOtherClaims(t *testing.T, got, want NodeClaims) {
+	t.Helper()
+	if (got == nil) != (want == nil) || !maps.Equal(got, want) {
+		t.Fatalf("OtherClaims() = %#v, want %#v", got, want)
+	}
+}
+
+// TestOtherClaimsAcrossCandidates checks which nodes share an eviction owner when two holds reach the same domain.
+func TestOtherClaimsAcrossCandidates(t *testing.T) {
+	domain := Domain{TopologyKey: "rack", Name: "a"}
+	otherDomain := Domain{TopologyKey: "zone", Name: "a"}
+	p := New()
+	p.domainOwner[otherDomain] = 6
+	p.unnamedOwners[Domain{TopologyKey: "rack", Name: "b"}] = []uint64{7}
+	p.evictions[requestingGang] = evictionHold{currentNodes: nodeSet([]string{"private"})}
+	p.evictions[2] = evictionHold{currentNodes: nodeSet([]string{"east"})}
+	p.evictions[3] = evictionHold{currentNodes: nodeSet([]string{"west"})}
+	p.nodeOwner["original"] = 2
+	for _, row := range []struct {
+		name   string
+		gang   uint64
+		domain Domain
+		nodes  []string
+		want   NodeClaims
+	}{
+		{"first held candidate covers all candidates", 0, domain, []string{"free", "west", "east"}, NodeClaims{"free": 3, "west": 3, "east": 3}},
+		{"reversing candidates changes their owner", 0, domain, []string{"free", "east", "west"}, NodeClaims{"free": 2, "east": 2, "west": 2}},
+		{"original node still belongs to its eviction", 0, domain, []string{"free", "original"}, NodeClaims{"free": 2, "original": 2}},
+		{"holder keeps private nodes", requestingGang, domain, []string{"east", "private", "west", "east"}, NodeClaims{"east": 2, "west": 3}},
+		{"unrelated holds leave a candidate free", 0, domain, []string{"free"}, nil},
+		{"unrelated holds preserve the whole-domain owner", 0, otherDomain, []string{"free"}, NodeClaims{"free": 6}},
+		{"an unnamed rack reservation leaves the same zone name free", 0, Domain{TopologyKey: "zone", Name: "b"}, []string{"free"}, nil},
+		{"empty candidate list has no claims", 0, domain, nil, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireOtherClaims(t, p.OtherClaims(row.gang, row.domain, row.nodes), row.want)
+		})
+	}
+}
+
+// TestOtherClaimsUsesFirstUnnamedOwner checks the order of reservations that have no node names.
+func TestOtherClaimsUsesFirstUnnamedOwner(t *testing.T) {
+	domain := Domain{TopologyKey: "rack", Name: "a"}
+	p := New()
+	p.domainOwner[domain] = 2
+	p.nodeOwner["named"] = 5
+	for _, row := range []struct {
+		name   string
+		owners []uint64
+		want   NodeClaims
+	}{
+		{"skip the requester and keep the first other owner", []uint64{requestingGang, 3, 4}, NodeClaims{"free": 3, "named": 3}},
+		{"reversing unnamed reservations changes the owner", []uint64{requestingGang, 4, 3}, NodeClaims{"free": 4, "named": 4}},
+		{"own unnamed reservation leaves the domain owner", []uint64{requestingGang}, NodeClaims{"free": 2, "named": 2}},
+		{"stored zero leaves only the named claim", []uint64{requestingGang, 0, 3}, NodeClaims{"named": 5}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p.unnamedOwners[domain] = row.owners
+			requireOtherClaims(t, p.OtherClaims(requestingGang, domain, []string{"free", "named"}), row.want)
+		})
+	}
+}
+
+// TestOtherClaimsAcceptsEitherEvictionOwner checks a candidate that two other gangs both hold.
+func TestOtherClaimsAcceptsEitherEvictionOwner(t *testing.T) {
+	p := New()
+	hold := evictionHold{currentNodes: nodeSet([]string{"shared"})}
+	p.evictions[2], p.evictions[3] = hold, hold
+	domain := Domain{TopologyKey: "rack", Name: "a"}
+	claims := p.OtherClaims(requestingGang, domain, []string{"free", "shared"})
+	owner := claims["shared"]
+	if owner != 2 && owner != 3 {
+		t.Fatalf("shared node belongs to %d, want either 2 or 3", owner)
+	}
+	requireOtherClaims(t, claims, NodeClaims{"free": owner, "shared": owner})
+}
+
+// TestOtherClaimsAllocatesOnlyForClaimedNodes checks the cost when the requester can use all its candidates.
+func TestOtherClaimsAllocatesOnlyForClaimedNodes(t *testing.T) {
+	p := New()
+	domain := Domain{TopologyKey: "rack", Name: "a"}
+	names := []string{"own", "free"}
+	p.nodeOwner["own"] = requestingGang
+	p.evictions[2] = evictionHold{currentNodes: nodeSet([]string{"outside"})}
+	for _, holding := range []bool{false, true} {
+		t.Run(fmt.Sprintf("holding=%t", holding), func(t *testing.T) {
+			if holding {
+				p.evictions[requestingGang] = evictionHold{}
+			}
+			allocations := testing.AllocsPerRun(100, func() {
+				if claims := p.OtherClaims(requestingGang, domain, names); claims != nil {
+					t.Fatalf("found claims on free or own nodes: %v", claims)
+				}
+			})
+			if allocations != 0 {
+				t.Fatalf("reading free or own nodes took %g allocations, want zero", allocations)
+			}
+		})
+	}
+}
 
 func TestUnnamedReservationsLeaveNamedNodesWithTheirOwner(t *testing.T) {
 	p := New()

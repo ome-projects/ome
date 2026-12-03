@@ -235,6 +235,70 @@ func TestTrackAll(t *testing.T) {
 			band:     10,
 			want:     []Mark{mark("google.com/tpu", "tpu7x", "120", "128")},
 		},
+		{
+			// The first entry also wins when the pair is carried. Its
+			// allocatable figure is not the mark and is not carried.
+			name: "a duplicated pair that stops reporting carries its first mark once",
+			previous: []Mark{
+				mark("google.com/tpu", "tpu7x", "32", "128"),
+				mark("google.com/tpu", "tpu7x", "64", "64"),
+			},
+			band: 10,
+			want: []Mark{mark("google.com/tpu", "tpu7x", "0", "128")},
+		},
+		{
+			// A zero first entry is still that pair's entry. A later listing
+			// of the same pair does not replace it.
+			name: "a pair first listed with a zero mark starts from zero",
+			previous: []Mark{
+				mark("google.com/tpu", "tpu7x", "0", "0"),
+				mark("google.com/tpu", "tpu7x", "64", "128"),
+			},
+			observed: []Capacity{capacityOf("google.com/tpu", "tpu7x", "120")},
+			band:     10,
+			want:     []Mark{mark("google.com/tpu", "tpu7x", "120", "120")},
+		},
+		{
+			// The same resource with another flavor, and the same flavor on
+			// another resource, are different pairs. Neither supplies the
+			// observed pair's mark, and neither counts as observed. The
+			// observed 40 is inside a 25 percent band below 50.
+			name: "a pair is its resource and its flavor together",
+			previous: []Mark{
+				mark("resource-b", "flavor-x", "3", "80"),
+				mark("resource-a", "flavor-y", "2", "100"),
+				mark("resource-a", "flavor-x", "1", "50"),
+			},
+			observed: []Capacity{capacityOf("resource-a", "flavor-x", "40")},
+			band:     25,
+			want: []Mark{
+				mark("resource-a", "flavor-x", "40", "50"),
+				mark("resource-a", "flavor-y", "0", "100"),
+				mark("resource-b", "flavor-x", "0", "80"),
+			},
+		},
+		{
+			// Dropping a zero mark is for a pair that stopped reporting. An
+			// observed pair stays listed, and is not also carried at its
+			// old mark.
+			name:     "an observed pair stays listed when its mark reaches zero",
+			previous: []Mark{mark("google.com/tpu", "tpu7x", "128", "128")},
+			observed: []Capacity{capacityOf("google.com/tpu", "tpu7x", "0")},
+			band:     10,
+			want:     []Mark{mark("google.com/tpu", "tpu7x", "0", "0")},
+		},
+		{
+			// 95 is inside the band below the other pair's mark of 100, so
+			// taking that mark would report 100 for the new pair.
+			name:     "a new pair does not take another pair's mark",
+			previous: []Mark{mark("google.com/tpu", "tpu7x", "100", "100")},
+			observed: []Capacity{capacityOf("nvidia.com/gpu", "gb300", "95")},
+			band:     10,
+			want: []Mark{
+				mark("google.com/tpu", "tpu7x", "0", "100"),
+				mark("nvidia.com/gpu", "gb300", "95", "95"),
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -242,6 +306,65 @@ func TestTrackAll(t *testing.T) {
 			got := TrackAll(tc.previous, tc.observed, tc.band)
 			if diff := cmp.Diff(tc.want, got, cmp.Comparer(quantityEqual)); diff != "" {
 				t.Errorf("TrackAll() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TrackAll sorts its result, so the order carried marks keep is read here,
+// before that sort.
+func TestCarriedMarksUnobserved(t *testing.T) {
+	mark := func(res, flavor, alloc, hwm string) Mark {
+		return Mark{
+			ResourceName: res, ResourceFlavor: flavor,
+			Allocatable: qty(alloc), HighWaterMark: qty(hwm),
+		}
+	}
+
+	tests := []struct {
+		name     string
+		previous []Mark
+		seen     map[resourceFlavor]struct{}
+		want     []Mark
+	}{
+		{
+			name: "carried marks keep status order around seen, zero and repeated pairs",
+			previous: []Mark{
+				mark("resource-c", "flavor-x", "3", "30"),
+				mark("resource-a", "flavor-x", "1", "10"),
+				mark("resource-b", "flavor-y", "2", "20"),
+				mark("resource-c", "flavor-x", "9", "99"),
+				mark("resource-d", "flavor-x", "0", "0"),
+				mark("resource-e", "flavor-x", "5", "50"),
+			},
+			seen: map[resourceFlavor]struct{}{{resource: "resource-e", flavor: "flavor-x"}: {}},
+			want: []Mark{
+				mark("resource-c", "flavor-x", "0", "30"),
+				mark("resource-a", "flavor-x", "0", "10"),
+				mark("resource-b", "flavor-y", "0", "20"),
+			},
+		},
+		{
+			name: "a pair first listed with a zero mark is not carried from a later listing",
+			previous: []Mark{
+				mark("resource-a", "flavor-x", "0", "0"),
+				mark("resource-b", "flavor-x", "2", "20"),
+				mark("resource-a", "flavor-x", "9", "99"),
+			},
+			want: []Mark{mark("resource-b", "flavor-x", "0", "20")},
+		},
+		{
+			name:     "a negative mark is carried because only a zero mark is dropped",
+			previous: []Mark{mark("resource-a", "flavor-x", "1", "-5")},
+			want:     []Mark{mark("resource-a", "flavor-x", "0", "-5")},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := carriedMarks(tc.previous).unobserved(tc.seen)
+			if diff := cmp.Diff(tc.want, got, cmp.Comparer(quantityEqual)); diff != "" {
+				t.Errorf("unobserved() mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

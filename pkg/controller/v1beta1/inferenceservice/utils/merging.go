@@ -253,76 +253,122 @@ func foldComponentPodSpecIntoLeaderWorker(component *v1beta1.PodSpec, leader *v1
 	return nil
 }
 
-// MergeEngineSpec merges a runtime-provided EngineSpec with a user-provided EngineSpec from InferenceService.
-// The user-provided (isvcEngine) fields take precedence over the runtime defaults.
-func MergeEngineSpec(runtimeEngine, isvcEngine *v1beta1.EngineSpec) (*v1beta1.EngineSpec, error) {
-	switch {
-	case isvcEngine == nil:
-		// if engine is not specified in isvc, return nil
+// componentParts are the fields one component merge reads and writes:
+// the pod templates the fold combines and the runner name it restores.
+type componentParts struct {
+	component *v1beta1.PodSpec
+	leader    *v1beta1.LeaderSpec
+	worker    *v1beta1.WorkerSpec
+	runner    *v1beta1.RunnerSpec
+}
+
+// componentMerge adapts one role spec type to the shared merge: how to
+// copy it, which runtime fields it inherits, and where its parts live.
+type componentMerge[Spec any] struct {
+	deepCopy    func(*Spec) *Spec
+	runtimeBase func(*Spec) Spec
+	parts       func(*Spec) componentParts
+}
+
+var engineMerge = componentMerge[v1beta1.EngineSpec]{
+	deepCopy:    (*v1beta1.EngineSpec).DeepCopy,
+	runtimeBase: engineRuntimeBase,
+	parts:       engineParts,
+}
+
+var decoderMerge = componentMerge[v1beta1.DecoderSpec]{
+	deepCopy:    (*v1beta1.DecoderSpec).DeepCopy,
+	runtimeBase: decoderRuntimeBase,
+	parts:       decoderParts,
+}
+
+// engineRuntimeBase selects the runtime fields an engine merge inherits.
+// A field not listed here never reaches the merged spec from the runtime.
+func engineRuntimeBase(runtime *v1beta1.EngineSpec) v1beta1.EngineSpec {
+	return v1beta1.EngineSpec{
+		ComponentExtensionSpec: runtime.ComponentExtensionSpec,
+		PodSpec:                runtime.PodSpec,
+		Runner:                 runtime.Runner,
+		Leader:                 runtime.Leader,
+		Worker:                 runtime.Worker,
+		TopologyKey:            runtime.TopologyKey,
+		TopologySpread:         runtime.TopologySpread,
+		TopologySpreadKey:      runtime.TopologySpreadKey,
+	}
+}
+
+// decoderRuntimeBase selects the runtime fields a decoder merge inherits.
+// A field not listed here never reaches the merged spec from the runtime.
+func decoderRuntimeBase(runtime *v1beta1.DecoderSpec) v1beta1.DecoderSpec {
+	return v1beta1.DecoderSpec{
+		ComponentExtensionSpec: runtime.ComponentExtensionSpec,
+		PodSpec:                runtime.PodSpec,
+		Runner:                 runtime.Runner,
+		Leader:                 runtime.Leader,
+		Worker:                 runtime.Worker,
+		TopologyKey:            runtime.TopologyKey,
+		TopologySpread:         runtime.TopologySpread,
+		TopologySpreadKey:      runtime.TopologySpreadKey,
+	}
+}
+
+// engineParts reads the merge parts of one engine spec.
+func engineParts(spec *v1beta1.EngineSpec) componentParts {
+	return componentParts{
+		component: &spec.PodSpec,
+		leader:    spec.Leader,
+		worker:    spec.Worker,
+		runner:    spec.Runner,
+	}
+}
+
+// decoderParts reads the merge parts of one decoder spec.
+func decoderParts(spec *v1beta1.DecoderSpec) componentParts {
+	return componentParts{
+		component: &spec.PodSpec,
+		leader:    spec.Leader,
+		worker:    spec.Worker,
+		runner:    spec.Runner,
+	}
+}
+
+// mergeComponentSpec merges one service role block with the matching
+// runtime piece. An absent service block yields nil; a service-only block
+// yields a copy; otherwise the service wins field by field over the
+// selected runtime fields. The pod fold runs on the merged copy, and the
+// runner name fix-up runs on the patched path only.
+func mergeComponentSpec[Spec any](runtime, isvc *Spec, adapt componentMerge[Spec]) (*Spec, error) {
+	if isvc == nil {
 		return nil, nil
-	case runtimeEngine == nil:
-		// if engine is not specified in runtime, return a copy of isvcEngine
-		merged := isvcEngine.DeepCopy()
-		if err := foldComponentPodSpecIntoLeaderWorker(&merged.PodSpec, merged.Leader, merged.Worker); err != nil {
+	}
+	var merged *Spec
+	if runtime == nil {
+		merged = adapt.deepCopy(isvc)
+	} else {
+		var err error
+		merged, err = mergeSpec(adapt.runtimeBase(runtime), *isvc)
+		if err != nil {
 			return nil, err
 		}
-		return merged, nil
+		restoreRunnerName(adapt.parts(merged).runner, adapt.parts(runtime).runner)
 	}
-
-	merged, err := mergeSpec(v1beta1.EngineSpec{
-		ComponentExtensionSpec: runtimeEngine.ComponentExtensionSpec,
-		PodSpec:                runtimeEngine.PodSpec,
-		Runner:                 runtimeEngine.Runner,
-		Leader:                 runtimeEngine.Leader,
-		Worker:                 runtimeEngine.Worker,
-		TopologyKey:            runtimeEngine.TopologyKey,
-		TopologySpread:         runtimeEngine.TopologySpread,
-		TopologySpreadKey:      runtimeEngine.TopologySpreadKey,
-	}, *isvcEngine)
-	if err != nil {
-		return nil, err
-	}
-	restoreRunnerName(merged.Runner, runtimeEngine.Runner)
-	if err := foldComponentPodSpecIntoLeaderWorker(&merged.PodSpec, merged.Leader, merged.Worker); err != nil {
+	parts := adapt.parts(merged)
+	if err := foldComponentPodSpecIntoLeaderWorker(parts.component, parts.leader, parts.worker); err != nil {
 		return nil, err
 	}
 	return merged, nil
 }
 
+// MergeEngineSpec merges a runtime-provided EngineSpec with a user-provided EngineSpec from InferenceService.
+// The user-provided (isvcEngine) fields take precedence over the runtime defaults.
+func MergeEngineSpec(runtimeEngine, isvcEngine *v1beta1.EngineSpec) (*v1beta1.EngineSpec, error) {
+	return mergeComponentSpec(runtimeEngine, isvcEngine, engineMerge)
+}
+
 // MergeDecoderSpec merges a runtime-provided DecoderSpec with a user-provided DecoderSpec from InferenceService.
 // The user-provided (isvcDecoder) fields take precedence over the runtime defaults.
 func MergeDecoderSpec(runtimeDecoder, isvcDecoder *v1beta1.DecoderSpec) (*v1beta1.DecoderSpec, error) {
-	switch {
-	case isvcDecoder == nil:
-		// if decoder is not specified in isvc, return nil
-		return nil, nil
-	case runtimeDecoder == nil:
-		// if decoder is not specified in runtime, return a copy of isvcDecoder
-		merged := isvcDecoder.DeepCopy()
-		if err := foldComponentPodSpecIntoLeaderWorker(&merged.PodSpec, merged.Leader, merged.Worker); err != nil {
-			return nil, err
-		}
-		return merged, nil
-	}
-
-	merged, err := mergeSpec(v1beta1.DecoderSpec{
-		ComponentExtensionSpec: runtimeDecoder.ComponentExtensionSpec,
-		PodSpec:                runtimeDecoder.PodSpec,
-		Runner:                 runtimeDecoder.Runner,
-		Leader:                 runtimeDecoder.Leader,
-		Worker:                 runtimeDecoder.Worker,
-		TopologyKey:            runtimeDecoder.TopologyKey,
-		TopologySpread:         runtimeDecoder.TopologySpread,
-		TopologySpreadKey:      runtimeDecoder.TopologySpreadKey,
-	}, *isvcDecoder)
-	if err != nil {
-		return nil, err
-	}
-	restoreRunnerName(merged.Runner, runtimeDecoder.Runner)
-	if err := foldComponentPodSpecIntoLeaderWorker(&merged.PodSpec, merged.Leader, merged.Worker); err != nil {
-		return nil, err
-	}
-	return merged, nil
+	return mergeComponentSpec(runtimeDecoder, isvcDecoder, decoderMerge)
 }
 
 // MergeEncoderSpec merges a runtime-provided EncoderSpec with a user-provided

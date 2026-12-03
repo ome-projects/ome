@@ -2,13 +2,13 @@ package utils
 
 import (
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-
 	"github.com/google/go-cmp/cmp"
 	"github.com/onsi/gomega"
+	"github.com/stretchr/testify/assert"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -565,5 +565,69 @@ func TestGvResourcesCache_ConcurrentReadsAndWrites_SeededKeysStayReadable(t *tes
 		if assert.NotNil(t, got) {
 			assert.Equal(t, gv, got.GroupVersion)
 		}
+	}
+}
+
+// Configured prefixes select the annotations reserved for pods.
+
+func TestFilterPodOnlyAnnotationsFollowsTheConfiguredPrefixes(t *testing.T) {
+	own := map[string]string{
+		"rdma.ome.io/auto-inject":          "true",
+		"runtime.ome.io/shm-profile":       "default",
+		"ome.io/inject-model-init":         "true",
+		"ome.io/inject-fine-tuned-adapter": "adapter-a",
+		"ome.io/inject-serving-sidecar":    "true",
+	}
+	others := map[string]string{
+		"k8s.grafana.com/scrape":           "true",
+		"loki.grafana.com/scrape":          "true",
+		"prometheus.io/scrape":             "true",
+		"networking.gke.io/interfaces":     `[{"interfaceName":"eth0"}]`,
+		"editor.example.com/write-counter": "1",
+		"scrape.example.com/port":          "8080",
+		"ome.io/service-type":              "ClusterIP",
+	}
+	input := Union(own, others)
+
+	if diff := cmp.Diff(others, FilterPodOnlyAnnotations(input, nil)); diff != "" {
+		t.Errorf("annotations left for the Service with no configured prefix (-want +got):\n%s", diff)
+	}
+
+	withoutPort := maps.Clone(others)
+	delete(withoutPort, "scrape.example.com/port")
+	if diff := cmp.Diff(withoutPort, FilterPodOnlyAnnotations(input, []string{"scrape.example.com/"})); diff != "" {
+		t.Errorf("annotations left for the Service with one configured prefix (-want +got):\n%s", diff)
+	}
+}
+
+// Filtering removes every listed pod annotation.
+
+func TestFilterPodOnlyAnnotationsDropsEveryListedEntry(t *testing.T) {
+	listed := map[string]string{
+		"k8s.grafana.com/scrape":           "true",
+		"loki.grafana.com/scrape":          "true",
+		"prometheus.io/scrape":             "true",
+		"networking.gke.io/interfaces":     `[{"interfaceName":"eth0"}]`,
+		"rdma.ome.io/auto-inject":          "true",
+		"runtime.ome.io/shm-profile":       "default",
+		"ome.io/inject-model-init":         "true",
+		"ome.io/inject-fine-tuned-adapter": "adapter-a",
+		"ome.io/inject-serving-sidecar":    "true",
+	}
+	kept := map[string]string{
+		"editor.example.com/write-counter": "1",
+		"scrape.example.com/port":          "8080",
+		"ome.io/service-type":              "ClusterIP",
+	}
+	input := Union(listed, kept)
+	before := Union(input)
+
+	got := FilterPodOnlyAnnotations(input, testingutils.ShippedPodOnlyAnnotationPrefixes(t))
+
+	if diff := cmp.Diff(kept, got); diff != "" {
+		t.Errorf("annotations left for the Service (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(before, input); diff != "" {
+		t.Errorf("the input annotations changed (-before +after):\n%s", diff)
 	}
 }

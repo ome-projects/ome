@@ -4,8 +4,11 @@ import (
 	"slices"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/placement/protocol"
 	"sigs.k8s.io/ome/pkg/validation"
 )
 
@@ -14,6 +17,16 @@ import (
 // not serve it.
 func RoleReplicaRef(isvc *v1beta1.InferenceService, c v1beta1.ComponentType) string {
 	return validation.ReferencedReplica(&isvc.Spec, c)
+}
+
+// RolloutReplicaCount gives referenced roles the same instance count as their replica controller.
+// A placement policy can explicitly allow the role to scale to zero.
+func RolloutReplicaCount(isvc *v1beta1.InferenceService, c v1beta1.ComponentType, ir *v1beta1.InferenceReplica) *int32 {
+	count := ir.Spec.Replicas
+	if RoleReplicaRef(isvc, c) != "" && (count == nil || *count == 0 && !protocol.HasZeroReplicaFloor(ir.Spec.PlacementExecution, c)) {
+		return ptr.To(constants.InferenceReplicaCountWhenUnset)
+	}
+	return count
 }
 
 // ReferencesReplicas reports whether the service fronts replicas it

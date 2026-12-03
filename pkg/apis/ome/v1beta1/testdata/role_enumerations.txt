@@ -66,7 +66,7 @@
 1 pkg/controller/v1beta1/v1beta1convert/convert.go var
 1 pkg/placement/affinity/selector.go termRatio
 1 pkg/placement/capacity/pod_demand.go (ReplicaUnit).components
-1 pkg/placement/protocol/floors.go resolvedFloorComponents
+1 pkg/placement/protocol/floors.go resolvedComponentMinimums
 1 pkg/placement/protocol/policy.go ValidateDemandComponents
 1 pkg/placement/resolution/unit.go (memberRendering).leaderAndWorker
 1 pkg/render/component.go RenderComponent

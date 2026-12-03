@@ -15,22 +15,22 @@ import (
 // one placement cluster represents: the engine minimum when declared,
 // otherwise the decoder minimum. Engine and decoder minimums are independent;
 // the router has its own per-cluster minimum.
-func ValidateReplicaFloors(floors []v1beta1.PlacementComponentFloor) (int32, error) {
+func ValidateReplicaFloors(minimums []v1beta1.PlacementComponentFloor) (int32, error) {
 	seen := map[v1beta1.ComponentType]bool{}
 	var replicas int32
 	var hasReplicaComponent, hasEngine bool
-	for _, floor := range floors {
-		if !IsPlacementComponent(floor.Component) || seen[floor.Component] || floor.Replicas < 0 {
+	for _, minimum := range minimums {
+		if !IsPlacementComponent(minimum.Component) || seen[minimum.Component] || minimum.Replicas < 0 {
 			return 0, fmt.Errorf("placement replica floors require distinct components and nonnegative counts")
 		}
-		seen[floor.Component] = true
-		if floor.Component == v1beta1.RouterComponent {
+		seen[minimum.Component] = true
+		if minimum.Component == v1beta1.RouterComponent {
 			continue
 		}
-		if floor.Component == v1beta1.EngineComponent || !hasEngine {
-			replicas = floor.Replicas
+		if minimum.Component == v1beta1.EngineComponent || !hasEngine {
+			replicas = minimum.Replicas
 		}
-		hasEngine = hasEngine || floor.Component == v1beta1.EngineComponent
+		hasEngine = hasEngine || minimum.Component == v1beta1.EngineComponent
 		hasReplicaComponent = true
 	}
 	if !hasReplicaComponent {
@@ -54,13 +54,13 @@ func isPrimaryComponent(component v1beta1.ComponentType) bool {
 // ValidatePositiveReplicaFloors requires a positive minimum for every
 // component before a placement cluster can take part in bounded placement
 // movement.
-func ValidatePositiveReplicaFloors(floors []v1beta1.PlacementComponentFloor) error {
-	if _, err := ValidateReplicaFloors(floors); err != nil {
+func ValidatePositiveReplicaFloors(minimums []v1beta1.PlacementComponentFloor) error {
+	if _, err := ValidateReplicaFloors(minimums); err != nil {
 		return err
 	}
-	for _, floor := range floors {
-		if floor.Replicas == 0 {
-			return fmt.Errorf("placement movement requires a positive %s floor", floor.Component)
+	for _, minimum := range minimums {
+		if minimum.Replicas == 0 {
+			return fmt.Errorf("placement movement requires a positive %s floor", minimum.Component)
 		}
 	}
 	return nil
@@ -72,9 +72,9 @@ func HasZeroReplicaFloor(policy *v1beta1.PlacementExecutionPolicy, component v1b
 	if policy == nil || Validate(policy) != nil {
 		return false
 	}
-	for _, floor := range policy.ReplicaFloors {
-		if floor.Component == component {
-			return floor.Replicas == 0
+	for _, minimum := range policy.ReplicaFloors {
+		if minimum.Component == component {
+			return minimum.Replicas == 0
 		}
 	}
 	return false
@@ -83,41 +83,41 @@ func HasZeroReplicaFloor(policy *v1beta1.PlacementExecutionPolicy, component v1b
 // ResolveReplicaFloors reads the resolved component policy without injecting
 // defaults. Zero is an explicit minimum; an omitted count remains unresolved.
 func ResolveReplicaFloors(engine *v1beta1.EngineSpec, decoder *v1beta1.DecoderSpec, router *v1beta1.RouterSpec) ([]v1beta1.PlacementComponentFloor, error) {
-	var floors []v1beta1.PlacementComponentFloor
-	for _, component := range resolvedFloorComponents(engine, decoder, router) {
-		if component.spec == nil {
+	var minimums []v1beta1.PlacementComponentFloor
+	for _, resolved := range resolvedComponentMinimums(engine, decoder, router) {
+		if resolved.spec == nil {
 			continue
 		}
-		value := component.spec.MinReplicas
+		value := resolved.spec.MinReplicas
 		if value == nil || *value < 0 || int64(*value) > math.MaxInt32 {
-			return nil, fmt.Errorf("placement %s floor requires an explicitly resolved nonnegative replica count", component.name)
+			return nil, fmt.Errorf("placement %s floor requires an explicitly resolved nonnegative replica count", resolved.component)
 		}
-		floors = append(floors, v1beta1.PlacementComponentFloor{Component: component.name, Replicas: int32(*value)})
+		minimums = append(minimums, v1beta1.PlacementComponentFloor{Component: resolved.component, Replicas: int32(*value)})
 	}
-	if _, err := ValidateReplicaFloors(floors); err != nil {
+	if _, err := ValidateReplicaFloors(minimums); err != nil {
 		return nil, err
 	}
-	return floors, nil
+	return minimums, nil
 }
 
 // CheckReplicaFloors verifies the complete resolved component inventory before
 // any component may change its workloads or acknowledge placement authority.
-func CheckReplicaFloors(floors []v1beta1.PlacementComponentFloor, engine *v1beta1.EngineSpec, decoder *v1beta1.DecoderSpec, router *v1beta1.RouterSpec) error {
-	if _, err := ValidateReplicaFloors(floors); err != nil {
+func CheckReplicaFloors(minimums []v1beta1.PlacementComponentFloor, engine *v1beta1.EngineSpec, decoder *v1beta1.DecoderSpec, router *v1beta1.RouterSpec) error {
+	if _, err := ValidateReplicaFloors(minimums); err != nil {
 		return err
 	}
 	actual, err := ResolveReplicaFloors(engine, decoder, router)
 	if err != nil {
 		return err
 	}
-	if len(actual) != len(floors) {
+	if len(actual) != len(minimums) {
 		return fmt.Errorf("placement replica floors differ from the resolved component inventory")
 	}
-	for _, component := range resolvedFloorComponents(engine, decoder, router) {
-		if component.spec == nil {
+	for _, resolved := range resolvedComponentMinimums(engine, decoder, router) {
+		if resolved.spec == nil {
 			continue
 		}
-		if err := CheckComponentReplicaFloor(floors, component.name, component.spec); err != nil {
+		if err := CheckComponentReplicaFloor(minimums, resolved.component, resolved.spec); err != nil {
 			return err
 		}
 	}
@@ -125,13 +125,13 @@ func CheckReplicaFloors(floors []v1beta1.PlacementComponentFloor, engine *v1beta
 }
 
 // CheckComponentReplicaFloor also protects direct component projection paths.
-func CheckComponentReplicaFloor(floors []v1beta1.PlacementComponentFloor, component v1beta1.ComponentType, spec *v1beta1.ComponentExtensionSpec) error {
-	if _, err := ValidateReplicaFloors(floors); err != nil {
+func CheckComponentReplicaFloor(minimums []v1beta1.PlacementComponentFloor, component v1beta1.ComponentType, spec *v1beta1.ComponentExtensionSpec) error {
+	if _, err := ValidateReplicaFloors(minimums); err != nil {
 		return err
 	}
-	for _, floor := range floors {
-		if floor.Component == component {
-			if spec == nil || spec.MinReplicas == nil || int64(*spec.MinReplicas) != int64(floor.Replicas) {
+	for _, minimum := range minimums {
+		if minimum.Component == component {
+			if spec == nil || spec.MinReplicas == nil || int64(*spec.MinReplicas) != int64(minimum.Replicas) {
 				return fmt.Errorf("placement %s floor differs from its accepted replica count", component)
 			}
 			return nil
@@ -174,8 +174,8 @@ func ApportionReplicaFloors(primary v1beta1.ComponentType, primaryMinimum int32,
 			out[name] = append(out[name], v1beta1.PlacementComponentFloor{Component: component, Replicas: shares[name]})
 		}
 	}
-	for _, floors := range out {
-		slices.SortFunc(floors, func(a, b v1beta1.PlacementComponentFloor) int { return cmp.Compare(a.Component, b.Component) })
+	for _, clusterMinimums := range out {
+		slices.SortFunc(clusterMinimums, func(a, b v1beta1.PlacementComponentFloor) int { return cmp.Compare(a.Component, b.Component) })
 	}
 	return out, nil
 }
@@ -442,13 +442,13 @@ func gcd(a, b int64) int64 {
 	return a
 }
 
-type resolvedFloorComponent struct {
-	name v1beta1.ComponentType
-	spec *v1beta1.ComponentExtensionSpec
+type resolvedComponentMinimum struct {
+	component v1beta1.ComponentType
+	spec      *v1beta1.ComponentExtensionSpec
 }
 
-func resolvedFloorComponents(engine *v1beta1.EngineSpec, decoder *v1beta1.DecoderSpec, router *v1beta1.RouterSpec) []resolvedFloorComponent {
-	out := []resolvedFloorComponent{{name: v1beta1.EngineComponent}, {name: v1beta1.DecoderComponent}, {name: v1beta1.RouterComponent}}
+func resolvedComponentMinimums(engine *v1beta1.EngineSpec, decoder *v1beta1.DecoderSpec, router *v1beta1.RouterSpec) []resolvedComponentMinimum {
+	out := []resolvedComponentMinimum{{component: v1beta1.EngineComponent}, {component: v1beta1.DecoderComponent}, {component: v1beta1.RouterComponent}}
 	if engine != nil {
 		out[0].spec = &engine.ComponentExtensionSpec
 	}

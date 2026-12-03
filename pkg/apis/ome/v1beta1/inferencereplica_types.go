@@ -169,15 +169,14 @@ type InferenceReplicaSpec struct {
 	// +optional
 	TopologySpreadKey *string `json:"topologySpreadKey,omitempty"`
 
-	// PairingProtocol is the engine/decoder wire-compatibility token. It is
-	// folded into the revision hash (a change mints a new revision) and
-	// stamped as the ome.io/pairing-protocol label on rendered pods; nil pairs
-	// with anything. Only engine, decoder and encoder replicas pair on it; a
-	// change on any replica still mints a new revision. On a projected
-	// replica the InferenceService controller copies
-	// spec.rollout.pairingProtocol onto the engine, decoder and encoder
-	// replicas and never onto the router, which must not re-roll on a
-	// protocol change.
+	// PairingProtocol sets the ome.io/pairing-protocol pod label. An unset token pairs with any protocol.
+	// Changing the token changes the revision hash and rolls the pods.
+	//
+	// A service copies spec.rollout.pairingProtocol onto the engine, decoder and encoder replicas it creates.
+	// The router does not pair. On a referenced replica that pairs, the service writes only a named protocol.
+	//
+	// On release the service clears the partition, pause, pause mode and rollback target.
+	// The replica keeps its protocol and running pods. Its owner may then change or clear the protocol.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
@@ -275,6 +274,25 @@ func (ir *InferenceReplica) ParentName() string {
 		return ""
 	}
 	return ir.Spec.ParentRef.Name
+}
+
+// ClearRolloutControl removes all five fields a service can write so admission can compare owner fields.
+func (s *InferenceReplicaSpec) ClearRolloutControl() {
+	s.ClearRolloutPacing()
+	s.PairingProtocol = nil
+}
+
+// ClearRolloutPacing releases the partition, pause, pause mode and rollback target.
+// The replica keeps its pairing protocol and its owner's availability budget.
+func (s *InferenceReplicaSpec) ClearRolloutPacing() {
+	s.Paused, s.PauseMode = false, ""
+	if s.Pacing == nil {
+		return
+	}
+	s.Pacing.Partition, s.Pacing.RollbackToRevision = nil, nil
+	if s.Pacing.MaxUnavailable == nil {
+		s.Pacing = nil
+	}
 }
 
 // NamePrefix is the name every pod, Service and ControllerRevision of this

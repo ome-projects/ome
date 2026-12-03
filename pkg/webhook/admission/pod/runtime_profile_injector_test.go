@@ -1,6 +1,7 @@
 package pod
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 
@@ -262,4 +263,53 @@ func TestInjectProbes_BlockWithoutADefaultPortInjectsNothingForAnUnnamedPort(t *
 	require.NoError(t, injectProbes(pod, profiles))
 
 	assert.Nil(t, pod.Spec.Containers[0].ReadinessProbe)
+}
+
+func TestNewRuntimeProfilesConfig_AbsentBlockIsNil(t *testing.T) {
+	profiles, err := newRuntimeProfilesConfig(&v1.ConfigMap{})
+	require.NoError(t, err)
+	assert.Nil(t, profiles, "nil data has no runtimeProfiles block")
+
+	profiles, err = newRuntimeProfilesConfig(&v1.ConfigMap{Data: map[string]string{RDMAConfigKeyName: "{"}})
+	require.NoError(t, err)
+	assert.Nil(t, profiles, "another block, even a malformed one, is not this block")
+}
+
+func TestNewRuntimeProfilesConfig_MalformedBlockIsRefused(t *testing.T) {
+	refused := []struct{ name, raw, wantErr string }{
+		{"empty block", "", "unable to unmarshal runtimeProfiles json string: unexpected end of JSON input"},
+		{"malformed block", `{"probes": [}`, "unable to unmarshal runtimeProfiles json string: invalid character '}' looking for beginning of value"},
+		{"wrong field type", `{"defaultPort":"7000"}`, "unable to unmarshal runtimeProfiles json string: json: cannot unmarshal string into Go struct field RuntimeProfilesConfig.defaultPort of type int32"},
+		{"trailing data", "{} {", "unable to unmarshal runtimeProfiles json string: invalid character '{' after top-level value"},
+	}
+	for _, tt := range refused {
+		t.Run(tt.name, func(t *testing.T) {
+			profiles, err := newRuntimeProfilesConfig(&v1.ConfigMap{Data: map[string]string{RuntimeProfilesConfigKeyName: tt.raw}})
+			require.EqualError(t, err, tt.wantErr)
+			assert.Nil(t, profiles)
+			assert.NotNil(t, errors.Unwrap(err), "the error wraps the parsing error")
+		})
+	}
+}
+
+func TestNewRuntimeProfilesConfig_PresentBlockIsParsedAsWritten(t *testing.T) {
+	profiles, err := newRuntimeProfilesConfig(&v1.ConfigMap{Data: map[string]string{RuntimeProfilesConfigKeyName: `{
+		"defaultPort": 7000, "extra": true,
+		"probes": {
+			"readiness": {"initialDelaySeconds": 1, "periodSeconds": 2, "timeoutSeconds": 3, "failureThreshold": 4, "successThreshold": 5},
+			"liveness": {"initialDelaySeconds": 6, "periodSeconds": 7, "timeoutSeconds": 8, "failureThreshold": 9, "successThreshold": 10},
+			"startup": {"initialDelaySeconds": 11, "periodSeconds": 12, "timeoutSeconds": 13, "failureThreshold": 14, "successThreshold": 15}
+		}}`}})
+	require.NoError(t, err)
+	assert.Equal(t, &RuntimeProfilesConfig{DefaultPort: 7000, Probes: ProbeTimings{
+		Readiness: ProbeTiming{InitialDelaySeconds: 1, PeriodSeconds: 2, TimeoutSeconds: 3, FailureThreshold: 4, SuccessThreshold: 5},
+		Liveness:  ProbeTiming{InitialDelaySeconds: 6, PeriodSeconds: 7, TimeoutSeconds: 8, FailureThreshold: 9, SuccessThreshold: 10},
+		Startup:   ProbeTiming{InitialDelaySeconds: 11, PeriodSeconds: 12, TimeoutSeconds: 13, FailureThreshold: 14, SuccessThreshold: 15},
+	}}, profiles, "every field is read and an unknown field is ignored")
+
+	for _, raw := range []string{"{}", "null"} {
+		profiles, err = newRuntimeProfilesConfig(&v1.ConfigMap{Data: map[string]string{RuntimeProfilesConfigKeyName: raw}})
+		require.NoError(t, err, "block %q", raw)
+		assert.Equal(t, &RuntimeProfilesConfig{}, profiles, "block %q is a zero config, not an absent block", raw)
+	}
 }

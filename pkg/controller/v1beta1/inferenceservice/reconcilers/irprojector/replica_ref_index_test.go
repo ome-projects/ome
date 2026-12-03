@@ -150,3 +150,22 @@ func TestComposersOf(t *testing.T) {
 		t.Fatal("a reader without the index must fail the lookup, not answer with nothing")
 	}
 }
+
+func TestOnlyTheRecreatedServiceMayOwnTheBackend(t *testing.T) {
+	previous := referencingService("service", "team-a", "pool-a", "", "")
+	previous.UID = "first"
+	current := previous.DeepCopy()
+	current.UID = "second"
+	live := fakeclient.New(t, fakeclient.WithObjects(current))
+	replica := &v1beta1.InferenceReplica{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-a", Namespace: current.Namespace},
+		Spec:       v1beta1.InferenceReplicaSpec{Component: v1beta1.EngineComponent},
+	}
+	for _, service := range []*v1beta1.InferenceService{previous, current} {
+		allowed, err := CanOwnRevisionServices(t.Context(), live, service, v1beta1.EngineComponent, replica)
+		want := service.UID == current.UID
+		if err != nil || allowed != want {
+			t.Errorf("service UID %q may own the backend = %t, want %t (error %v)", service.UID, allowed, want, err)
+		}
+	}
+}

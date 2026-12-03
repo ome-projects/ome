@@ -920,6 +920,8 @@ func TestInferenceReplicaFetchInventory(t *testing.T) {
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler/dispatch.go", "controlledByVerifiedModeBridge", "Get", 1, passThroughSpecMetadata+" (ownership: UID, labels, parentRef)")
 	approve("pkg/controller/v1beta1/inferenceservice/replica_refs.go", "InferenceServiceReconciler.frontReferencedReplica", "Get", 1, passThroughTopLevelStatus+" (referenced replica: component, parentRef, runners, revision pointers)")
 	approve("pkg/controller/v1beta1/inferenceservice/watches.go", "InferenceServiceReconciler.endpointSliceToISVC", "Get", 1, passThroughSpecMetadata+" (check the Service owner's UID and whether the replica belongs to an InferenceService)")
+	approve("pkg/controller/v1beta1/inferenceservice/replica_refs.go", "servicePass.releaseReferencedReplicas", "Get", 1, passThroughSpecMetadata+" (referenced replica on the service's deletion: the composed-fields annotation names the holder to release)")
+	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector/compose.go", "composerWrite", "Get", 1, passThroughSpecMetadata+" (the live replica a composer patches: rollout-control fields and the composed-fields annotation)")
 
 	// Admission pass-through reads.
 	approve("pkg/webhook/admission/isvc/inference_service_validation.go", "InferenceServiceValidator.validateNoStandaloneReplicaCollision", "Get", 1, passThroughSpecMetadata+" (standalone-name collision: parentRef)")

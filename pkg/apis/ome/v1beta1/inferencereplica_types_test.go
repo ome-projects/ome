@@ -12,8 +12,42 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
+
+func TestReplicaReleaseKeepsItsProtocolAndBudget(t *testing.T) {
+	token := "pair-v1"
+	budget := intstr.FromString("25%")
+	for _, tc := range []struct {
+		name   string
+		pacing *InferenceReplicaPacing
+		want   *InferenceReplicaPacing
+	}{
+		{name: "no pacing"},
+		{name: "service settings only", pacing: &InferenceReplicaPacing{
+			Partition: ptr.To(int32(2)), RollbackToRevision: ptr.To("revision-a"),
+		}},
+		{name: "owner budget", pacing: &InferenceReplicaPacing{
+			Partition: ptr.To(int32(2)), RollbackToRevision: ptr.To("revision-a"), MaxUnavailable: &budget,
+		}, want: &InferenceReplicaPacing{MaxUnavailable: &budget}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := InferenceReplicaSpec{Paused: true, PauseMode: PauseModeFreeze, PairingProtocol: &token, Pacing: tc.pacing}
+			want := InferenceReplicaSpec{PairingProtocol: &token, Pacing: tc.want}
+			spec.ClearRolloutPacing()
+			if !equality.Semantic.DeepEqual(spec, want) {
+				t.Fatalf("release left %+v, want %+v", spec, want)
+			}
+			spec.ClearRolloutControl()
+			want.PairingProtocol = nil
+			if !equality.Semantic.DeepEqual(spec, want) {
+				t.Fatalf("owner field comparison includes %+v, want %+v", spec, want)
+			}
+		})
+	}
+}
 
 // TestParentReference_JSONShape pins the exact wire shape of the
 // ParentReference sub-object so a future field rename doesn't silently

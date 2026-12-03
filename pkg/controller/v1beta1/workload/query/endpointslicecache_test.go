@@ -124,3 +124,41 @@ func TestEndpointSliceCacheTransformIsIdempotentAndLeavesOtherKindsAlone(t *test
 		t.Errorf("the transform changed a pod; it trims slices alone")
 	}
 }
+
+// TestEndpointSliceCacheTransformLockRules holds one row per rule the
+// broader tests above do not hold on their own.
+func TestEndpointSliceCacheTransformLockRules(t *testing.T) {
+	t.Run("a pod endpoint without addresses keeps its empty address list", func(t *testing.T) {
+		slice := cachedEndpointSliceFixture()
+		slice.Endpoints[0].Addresses = nil
+		cached, err := EndpointSliceCacheTransform()(slice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cached.(*discoveryv1.EndpointSlice).Endpoints[0].Addresses; len(got) != 0 {
+			t.Errorf("cached pod addresses = %v, want none", got)
+		}
+	})
+	t.Run("a pod endpoint with an empty address list keeps it empty", func(t *testing.T) {
+		slice := cachedEndpointSliceFixture()
+		slice.Endpoints[0].Addresses = []string{}
+		cached, err := EndpointSliceCacheTransform()(slice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cached.(*discoveryv1.EndpointSlice).Endpoints[0].Addresses; len(got) != 0 {
+			t.Errorf("cached pod addresses = %v, want none", got)
+		}
+	})
+	t.Run("an endpoint of another kind drops its addresses to nil", func(t *testing.T) {
+		slice := cachedEndpointSliceFixture()
+		slice.Endpoints[0].TargetRef.Kind = "Node"
+		cached, err := EndpointSliceCacheTransform()(slice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cached.(*discoveryv1.EndpointSlice).Endpoints[0].Addresses; got != nil {
+			t.Errorf("cached node addresses = %#v, want nil", got)
+		}
+	})
+}

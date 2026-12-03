@@ -50,6 +50,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/obsmetrics"
@@ -66,6 +67,7 @@ import (
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
 	"sigs.k8s.io/ome/pkg/utils"
+	"sigs.k8s.io/ome/pkg/validation"
 )
 
 // +kubebuilder:rbac:groups=ome.io,resources=inferencereplicas,verbs=get;list;watch;create;update;patch;delete
@@ -388,6 +390,10 @@ type replicaPass struct {
 	// parent is the InferenceService the events go to; nil for a standalone
 	// replica and while the parent is gone.
 	parent *v1beta1.InferenceService
+	// composer is the InferenceService that names a standalone replica
+	// through spec.replicaRefs and steers its rollout; nil for a projected
+	// replica and for a standalone replica no service names.
+	composer *v1beta1.InferenceService
 	// The operator's lifecycle settings and policies for this pass. An
 	// absent or invalid value turns its window or bound off; nothing in the
 	// code supplies a default.
@@ -464,6 +470,8 @@ func (p *replicaPass) run(ctx context.Context) (result ctrl.Result, err error) {
 	}()
 	_, err = runPassSteps(ctx, []passStep{
 		p.resolveParent,
+		p.resolveComposer,
+		p.releaseStaleHold,
 		p.loadLifecycleSettings,
 		p.releaseHeldRetryRecord,
 		p.resetFailedInstances,
@@ -527,6 +535,69 @@ func (p *replicaPass) end(result ctrl.Result, err error) (bool, error) {
 func (p *replicaPass) resolveParent(ctx context.Context) (bool, error) {
 	p.parent = p.reconciler.resolveParent(ctx, p.ir)
 	return true, nil
+}
+
+// A replica needs its service's rollout rules before it can start or drain a pod.
+func (p *replicaPass) resolveComposer(ctx context.Context) (bool, error) {
+	service, err := p.reconciler.readComposer(ctx, p.ir)
+	if err != nil {
+		return false, err
+	}
+	p.composer = service
+	return true, nil
+}
+
+// releaseStaleHold gives a standalone replica back to its owner when the
+// hold of the service named on its rollout-control fields does not stand:
+// the service is gone, or it declares no rollout. The fields go back to
+// their zero values and the composed-fields annotation goes; the write ends
+// the pass, which the replica's own update restarts on the released spec. A
+// holder that cannot be read keeps the replica until it can; a release the
+// webhook refuses is reported on the replica, and the pass goes on with the
+// fields as they are.
+func (p *replicaPass) releaseStaleHold(ctx context.Context) (bool, error) {
+	if validation.ProjectedBy(p.ir) != "" {
+		return true, nil
+	}
+	holder := irprojector.ComposedFieldsHolder(p.ir)
+	if holder == "" || (p.composer != nil && p.composer.Spec.Rollout != nil) {
+		return true, nil
+	}
+	sent, err := irprojector.ReleaseHold(ctx, p.reconciler.Client, p.reconciler.APIReader, p.ir)
+	if err != nil {
+		switch {
+		case apierrors.IsConflict(err):
+			return p.end(ctrl.Result{Requeue: true}, nil)
+		case sent && apierrors.IsForbidden(err):
+			p.log.Info("The release of the rollout-control fields was refused; the replica keeps them", "service", holder, "err", err)
+			if p.reconciler.Recorder != nil {
+				p.reconciler.Recorder.Eventf(p.ir, corev1.EventTypeWarning, EventReasonRolloutControlReleaseDenied,
+					"InferenceService %s is gone or declares no rollout, and the release of its rollout-control fields was refused: %v", holder, err)
+			}
+			return true, nil
+		}
+		return false, fmt.Errorf("InferenceReplica reconciler: release the rollout-control fields InferenceService %s held: %w", holder, err)
+	}
+	if !sent {
+		return p.end(ctrl.Result{Requeue: true}, nil)
+	}
+	p.log.Info("Released the rollout-control fields of a service whose hold does not stand", "service", holder)
+	if p.reconciler.Recorder != nil {
+		p.reconciler.Recorder.Eventf(p.ir, corev1.EventTypeNormal, EventReasonRolloutControlReleased,
+			"InferenceService %s is gone or declares no rollout; its rollout-control fields on this replica are released", holder)
+	}
+	return p.end(ctrl.Result{Requeue: true}, nil)
+}
+
+// rolloutService is the InferenceService whose rollout block steers this
+// replica: the parent of a projected replica, else the composer of a
+// standalone one. Its rollout groups wire the coordination gates, the peer
+// endpoints and the per-revision Services. nil when there is neither.
+func (p *replicaPass) rolloutService() *v1beta1.InferenceService {
+	if p.parent != nil {
+		return p.parent
+	}
+	return p.composer
 }
 
 // loadLifecycleSettings reads the operator's lifecycle settings once for
@@ -775,7 +846,7 @@ func (p *replicaPass) resolveRollbackTarget(ctx context.Context) (bool, error) {
 // gates orient by the roll target, so they are wired only now that it is
 // resolved.
 func (p *replicaPass) wireCoordinationGates(ctx context.Context) (bool, error) {
-	p.reconciler.wireCoordinationGates(ctx, &p.input, p.ir, p.parent, p.coordDefaults, p.rollTarget)
+	p.reconciler.wireCoordinationGates(ctx, &p.input, p.ir, p.rolloutService(), p.coordDefaults, p.rollTarget)
 	return true, nil
 }
 
@@ -929,15 +1000,17 @@ func (p *replicaPass) recordUpdateRevision(ctx context.Context) (bool, error) {
 
 // resolvePeerRevisions resolves, for every pod rendered this pass, the roll
 // target revision of each serving peer and creates that revision's
-// per-revision Services before any pod that names them exists. While a
-// peer's projection or status lags this Component's parent generation the
-// pairing is unknowable, so the pass renders nothing, publishes its status
-// and retries.
+// per-revision Services before any pod that names them exists. The peers
+// are the other roles of the service whose rollout steers this replica.
+// While a peer's projection or status lags this Component's parent
+// generation the pairing is unknowable, so the pass renders nothing,
+// publishes its status and retries.
 func (p *replicaPass) resolvePeerRevisions(ctx context.Context) (bool, error) {
-	if !coordination.PeerEnvDeclared(p.parent) {
+	service := p.rolloutService()
+	if !coordination.PeerEnvDeclared(service) {
 		return true, nil
 	}
-	peers, hold, err := p.reconciler.resolvePeerRevisions(ctx, p.ir, p.parent, p.rollTarget)
+	peers, hold, err := p.reconciler.resolvePeerRevisions(ctx, p.ir, service, p.rollTarget)
 	if err != nil {
 		return false, fmt.Errorf("InferenceReplica reconciler: resolve peer revisions (component=%s): %w", p.ir.Spec.Component, err)
 	}
@@ -945,7 +1018,7 @@ func (p *replicaPass) resolvePeerRevisions(ctx context.Context) (bool, error) {
 		p.log.V(1).Info("Holding dispatch until peer revisions are resolvable", "reason", hold)
 		return p.end(ctrl.Result{Requeue: true}, nil)
 	}
-	if err := p.reconciler.ensurePeerRevisionServices(ctx, p.parent, peers); err != nil {
+	if err := p.reconciler.ensurePeerRevisionServices(ctx, service, peers); err != nil {
 		return false, fmt.Errorf("InferenceReplica reconciler: ensure peer per-revision services (component=%s): %w", p.ir.Spec.Component, err)
 	}
 	p.peerRevisionFor = peers.hashFor
@@ -959,8 +1032,8 @@ func (p *replicaPass) resolvePeerRevisions(ctx context.Context) (bool, error) {
 // hook overlays each peer's endpoint and per-revision endpoint onto every
 // rendered pod, so the prefill and decode sides address each other by
 // stable DNS under the configured cluster domain and by the revision they
-// pair with; it renders nothing when the parent has no rollout groups or is
-// nil.
+// pair with; it renders nothing when the service whose rollout steers the
+// replica has no rollout groups or there is no such service.
 func (p *replicaPass) buildEngineDeps(context.Context) (bool, error) {
 	clusterDomain, err := p.reconciler.clusterDomain(p.log)
 	if err != nil {
@@ -975,7 +1048,7 @@ func (p *replicaPass) buildEngineDeps(context.Context) (bool, error) {
 		Expectations: p.reconciler.Expectations,
 		Clock:        p.reconciler.Clock,
 		NodePresence: p.nodes,
-		RenderHook:   ISVCRenderHook(p.parent, clusterDomain, p.peerRevisionFor),
+		RenderHook:   ISVCRenderHook(p.rolloutService(), clusterDomain, p.peerRevisionFor),
 	}
 	return true, nil
 }
@@ -2006,6 +2079,16 @@ func newestUnsucceededAutoMigration(migrations []v1beta1.MigrationStatus, idx in
 // does not control.
 const EventReasonRollbackRevisionForeign = "RollbackRevisionForeign"
 
+// EventReasonRolloutControlReleased is the Normal event a standalone replica
+// records when its controller releases the rollout-control fields of a
+// service whose hold does not stand.
+const EventReasonRolloutControlReleased = "RolloutControlReleased"
+
+// EventReasonRolloutControlReleaseDenied is the Warning event a standalone
+// replica records when the webhook refuses that release; the fields stay
+// until an admitted writer releases them.
+const EventReasonRolloutControlReleaseDenied = "RolloutControlReleaseDenied"
+
 // rollbackRevision resolves spec.pacing.rollbackToRevision to a
 // ControllerRevision of this replica's history: one it controls, or one its
 // service owns (a revision a previous replica of the same service minted).
@@ -2125,6 +2208,52 @@ func (r *Reconciler) applyRollbackPayload(ctx context.Context, ir *v1beta1.Infer
 // reconcile.
 func (r *Reconciler) resolveParent(ctx context.Context, ir *v1beta1.InferenceReplica) *v1beta1.InferenceService {
 	return r.resolveParentFrom(ctx, r.Client, ir)
+}
+
+// A watch event with an unreadable service supplies no peer to enqueue.
+func (r *Reconciler) resolveComposer(ctx context.Context, ir *v1beta1.InferenceReplica) *v1beta1.InferenceService {
+	service, err := r.readComposer(ctx, ir)
+	if err != nil {
+		r.Log.Error(err, "Could not read the service referencing the replica", "replica", client.ObjectKeyFromObject(ir))
+	}
+	return service
+}
+
+// Read the named holder from the API server because its absence authorizes a release.
+// A replica without a holder follows the one service that names it in its own role.
+func (r *Reconciler) readComposer(ctx context.Context, ir *v1beta1.InferenceReplica) (*v1beta1.InferenceService, error) {
+	if validation.ProjectedBy(ir) != "" {
+		return nil, nil
+	}
+	if holder := irprojector.ComposedFieldsHolder(ir); holder != "" {
+		composer := &v1beta1.InferenceService{}
+		key := types.NamespacedName{Namespace: ir.Namespace, Name: holder}
+		if err := r.APIReader.Get(ctx, key, composer); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		if irprojector.RoleReplicaRef(composer, ir.Spec.Component) != ir.Name {
+			return nil, nil
+		}
+		return composer, nil
+	}
+	composers, err := irprojector.ComposersOf(ctx, r.Client, ir.Namespace, ir.Name)
+	if err != nil {
+		return nil, err
+	}
+	if len(composers) != 1 || irprojector.RoleReplicaRef(&composers[0], ir.Spec.Component) != ir.Name {
+		return nil, nil
+	}
+	return &composers[0], nil
+}
+
+// rolloutServiceOf is the InferenceService whose rollout block steers the
+// replica, read for a watch mapper: the parent of a projected replica, else
+// the composer of a standalone one; nil when there is neither.
+func (r *Reconciler) rolloutServiceOf(ctx context.Context, ir *v1beta1.InferenceReplica) *v1beta1.InferenceService {
+	if ir.ParentName() != "" {
+		return r.resolveParentFrom(ctx, r.Client, ir)
+	}
+	return r.resolveComposer(ctx, ir)
 }
 
 // resolveParentFrom is resolveParent against an explicit reader. The

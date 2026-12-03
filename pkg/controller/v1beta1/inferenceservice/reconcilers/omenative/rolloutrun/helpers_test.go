@@ -174,10 +174,12 @@ func passWith(t *testing.T, isvc *v1beta1.InferenceService, mutate func(*Inputs)
 	if mutate != nil {
 		mutate(&in)
 	}
+	active := v1beta1.ActiveRolloutRunID(isvc)
 	out, err := Reconcile(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
+	ReportCompletion(recorder, active, isvc)
 	close(recorder.Events)
 	var events []string
 	for e := range recorder.Events {

@@ -643,6 +643,27 @@ func composerToReplicas(_ context.Context, obj client.Object) []reconcile.Reques
 	return reqs
 }
 
+// A referenced replica reads the service when its spec or active rollout changes.
+func composerPredicate() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		oldISVC, ok1 := e.ObjectOld.(*v1beta1.InferenceService)
+		newISVC, ok2 := e.ObjectNew.(*v1beta1.InferenceService)
+		if !ok1 || !ok2 {
+			return true
+		}
+		return oldISVC.Generation != newISVC.Generation || activeRunID(oldISVC) != activeRunID(newISVC)
+	}}
+}
+
+// activeRunID is the id of the service's open rollout run, "" when none is
+// open.
+func activeRunID(isvc *v1beta1.InferenceService) string {
+	if isvc.Status.Rollout == nil || isvc.Status.Rollout.ActiveRun == nil {
+		return ""
+	}
+	return isvc.Status.Rollout.ActiveRun.RunID
+}
+
 // runtimeToReplicas maps a ServingRuntime or ClusterServingRuntime event
 // onto the replicas that render from it: those naming it or a runtime that
 // inherits from it (the chain is merged into what a replica renders), and

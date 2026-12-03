@@ -7851,7 +7851,7 @@ func schema_pkg_apis_ome_v1beta1_InferenceReplicaSpec(ref common.ReferenceCallba
 					},
 					"pairingProtocol": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PairingProtocol is the engine/decoder wire-compatibility token. It is folded into the revision hash (a change mints a new revision) and stamped as the ome.io/pairing-protocol label on rendered pods; nil pairs with anything. Only engine, decoder and encoder replicas pair on it; a change on any replica still mints a new revision. On a projected replica the InferenceService controller copies spec.rollout.pairingProtocol onto the engine, decoder and encoder replicas and never onto the router, which must not re-roll on a protocol change.",
+							Description: "PairingProtocol sets the ome.io/pairing-protocol pod label. An unset token pairs with any protocol. Changing the token changes the revision hash and rolls the pods.\n\nA service copies spec.rollout.pairingProtocol onto the engine, decoder and encoder replicas it creates. The router does not pair. On a referenced replica that pairs, the service writes only a named protocol.\n\nOn release the service clears the partition, pause, pause mode and rollback target. The replica keeps its protocol and running pods. Its owner may then change or clear the protocol.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

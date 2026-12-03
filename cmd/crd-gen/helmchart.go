@@ -58,8 +58,7 @@ func buildHelmChart(inputs []string, opts helmChartOptions) (map[string][]byte, 
 			repeats.count(holder["openAPIV3Schema"], true)
 		}
 	}
-	partials := repeats.partials(opts.Prefix)
-	return renderChartFiles(docs, names, partials, repeats.nodes, opts.PartialsFile)
+	return renderChartFiles(docs, names, repeats.selectPartials(opts.Prefix), opts.PartialsFile)
 }
 
 // checkChartOptions refuses a size that cannot select a partial, an unnamed
@@ -102,11 +101,11 @@ func readChartInputs(inputs []string, partialsFile string) ([]map[string]interfa
 
 // renderChartFiles replaces every partial occurrence in the schemas with an
 // include and renders one template per CRD and the partials file.
-func renderChartFiles(docs []map[string]interface{}, names []string, partials map[string]string, nodes map[string]map[string]interface{}, partialsFile string) (map[string][]byte, error) {
+func renderChartFiles(docs []map[string]interface{}, names []string, partials chartPartials, partialsFile string) (map[string][]byte, error) {
 	out := make(map[string][]byte, len(docs)+1)
 	for i, doc := range docs {
 		for _, holder := range schemaHolders(doc) {
-			holder["openAPIV3Schema"] = rewriteNode(holder["openAPIV3Schema"], true, partials)
+			holder["openAPIV3Schema"] = rewriteNode(holder["openAPIV3Schema"], true, partials.lookup)
 		}
 		data, err := renderYAML(doc)
 		if err != nil {
@@ -114,7 +113,7 @@ func renderChartFiles(docs []map[string]interface{}, names []string, partials ma
 		}
 		out[names[i]] = data
 	}
-	data, err := renderPartials(partials, nodes)
+	data, err := renderPartials(partials)
 	if err != nil {
 		return nil, err
 	}
@@ -221,18 +220,24 @@ func childEligible(key string) bool {
 	return key != "properties"
 }
 
+// repeatedEntry counts how often one canonical subtree occurs and keeps the
+// first copy met. Equal canonical forms are equal nodes.
+type repeatedEntry struct {
+	count int
+	node  map[string]interface{}
+}
+
 // repeatedNodes tallies every object node of the schemas that is large enough
 // to become a partial, by its canonical form, and keeps one copy of each. A
 // node is eligible only as the value of a mapping key, never as a list
 // element, so every include lands on a "key:" line.
 type repeatedNodes struct {
 	minBytes int
-	counts   map[string]int
-	nodes    map[string]map[string]interface{}
+	entries  map[string]*repeatedEntry
 }
 
 func newRepeatedNodes(minBytes int) *repeatedNodes {
-	return &repeatedNodes{minBytes: minBytes, counts: map[string]int{}, nodes: map[string]map[string]interface{}{}}
+	return &repeatedNodes{minBytes: minBytes, entries: map[string]*repeatedEntry{}}
 }
 
 // count walks node and tallies its eligible object nodes.
@@ -253,29 +258,48 @@ func (r *repeatedNodes) count(node interface{}, eligible bool) {
 }
 
 // countObject tallies one object node when its canonical form is at least
-// minBytes, keeping the first copy met; equal canonical forms are equal
-// nodes, so which copy is kept changes nothing.
+// minBytes, keeping the first copy met.
 func (r *repeatedNodes) countObject(n map[string]interface{}) {
 	c := canonical(n)
 	if len(c) < r.minBytes {
 		return
 	}
-	r.counts[c]++
-	if _, ok := r.nodes[c]; !ok {
-		r.nodes[c] = n
+	e, ok := r.entries[c]
+	if !ok {
+		e = &repeatedEntry{node: n}
+		r.entries[c] = e
 	}
+	e.count++
 }
 
-// partials names every node seen at least twice: the prefix and a short
-// content hash.
-func (r *repeatedNodes) partials(prefix string) map[string]string {
-	partials := map[string]string{}
-	for canon, n := range r.counts {
-		if n >= 2 {
-			partials[canon] = prefix + "." + digest.Short([]byte(canon), partialHashLength)
+// schemaPartial is one shared definition: the template name and the schema
+// subtree it renders.
+type schemaPartial struct {
+	name string
+	node map[string]interface{}
+}
+
+// chartPartials is the sharing plan for one chart: the chosen definitions in
+// name order for rendering, and the lookup from canonical text to definition
+// name that nested includes need.
+type chartPartials struct {
+	ordered []schemaPartial
+	lookup  map[string]string
+}
+
+// selectPartials names every subtree seen at least twice: the prefix and a
+// short content hash.
+func (r *repeatedNodes) selectPartials(prefix string) chartPartials {
+	out := chartPartials{lookup: map[string]string{}}
+	for canon, e := range r.entries {
+		if e.count >= 2 {
+			name := prefix + "." + digest.Short([]byte(canon), partialHashLength)
+			out.lookup[canon] = name
+			out.ordered = append(out.ordered, schemaPartial{name: name, node: e.node})
 		}
 	}
-	return partials
+	sort.Slice(out.ordered, func(i, j int) bool { return out.ordered[i].name < out.ordered[j].name })
+	return out
 }
 
 // rewriteNode returns node with every partial occurrence replaced by an
@@ -321,29 +345,21 @@ func renderYAML(node interface{}) ([]byte, error) {
 	return out, nil
 }
 
-// renderPartials emits one define block per partial, sorted by name. Bodies
+// renderPartials emits one define block per partial, in name order. Bodies
 // are themselves factored, so partials nest.
-func renderPartials(partials map[string]string, nodes map[string]map[string]interface{}) ([]byte, error) {
-	type entry struct{ name, canon string }
-	entries := make([]entry, 0, len(partials))
-	for canon, name := range partials {
-		entries = append(entries, entry{name: name, canon: canon})
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
-
+func renderPartials(partials chartPartials) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteString("{{/*\nSchema subtrees shared by the CRD templates. Generated by\n`crd-gen helmchart` from config/crd/full; the Go API types are the source.\n*/}}\n")
-	for _, e := range entries {
-		node := nodes[e.canon]
-		body := make(map[string]interface{}, len(node))
-		for k, v := range node {
-			body[k] = rewriteNode(v, childEligible(k), partials)
+	for _, p := range partials.ordered {
+		body := make(map[string]interface{}, len(p.node))
+		for k, v := range p.node {
+			body[k] = rewriteNode(v, childEligible(k), partials.lookup)
 		}
 		text, err := renderYAML(body)
 		if err != nil {
-			return nil, fmt.Errorf("partial %s: %w", e.name, err)
+			return nil, fmt.Errorf("partial %s: %w", p.name, err)
 		}
-		fmt.Fprintf(&buf, "{{- define %q -}}\n%s{{- end }}\n", e.name, text)
+		fmt.Fprintf(&buf, "{{- define %q -}}\n%s{{- end }}\n", p.name, text)
 	}
 	return buf.Bytes(), nil
 }

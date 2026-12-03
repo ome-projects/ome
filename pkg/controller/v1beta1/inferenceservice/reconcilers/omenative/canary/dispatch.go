@@ -201,7 +201,7 @@ func Dispatch(ctx context.Context, d DispatchDeps) (Outcome, error) {
 				continue
 			}
 			routing := routingRev[comp][hash]
-			if _, err := coordination.EnsurePerRevisionServices(ctx, d.Client, d.ISVC, comp, hash, routing, d.ComponentRunnerPorts[comp], d.ComponentServicePortAppProtocols[comp]); err != nil {
+			if _, err := coordination.EnsurePerRevisionServicesWithReader(ctx, d.Client, d.Reader, d.ISVC, comp, hash, routing, d.ComponentRunnerPorts[comp], d.ComponentServicePortAppProtocols[comp]); err != nil {
 				return Outcome{}, err
 			}
 		}
@@ -528,6 +528,10 @@ func writeRollbackSignal(ctx context.Context, c client.Client, reads client.Read
 			}
 			return false, err
 		}
+	}
+	if irprojector.RoleReplicaRef(isvc, comp) != "" &&
+		(isvc.Spec.Rollout == nil || irprojector.ComposedFieldsHolder(ir) != isvc.Name) {
+		return false, nil
 	}
 	var want *string
 	if rolledBack {
@@ -1343,7 +1347,7 @@ func observeCanaryRevisions(ctx context.Context, reads client.Reader, isvc *v1be
 			observed := observedCanaryRevisions{
 				currentHash:     currentHash,
 				targetHash:      targetHash,
-				replicas:        decoded.Spec.Replicas,
+				replicas:        irprojector.RolloutReplicaCount(isvc, c, decoded),
 				runners:         decoded.Spec.Runners,
 				minReadySeconds: decoded.Spec.MinReadySeconds,
 				rows:            decoded.Status.InstanceStatuses,

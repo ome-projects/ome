@@ -101,6 +101,13 @@ func (r *Reconciler) resolvePeerRevisions(ctx context.Context, ir *v1beta1.Infer
 			}
 			continue
 		}
+		allowed, err := irprojector.ManagesRevisionServices(ctx, r.Client, parent, peer, peerIR)
+		if err != nil {
+			return nil, "", err
+		}
+		if !allowed {
+			return nil, fmt.Sprintf("waiting for %s replica %s to serve this service", peer, peerIR.Name), nil
+		}
 		if peerGeneration := peerIR.Annotations[constants.InferenceReplicaParentGenerationAnnotationKey]; peerGeneration != ownGeneration {
 			return nil, fmt.Sprintf("%s IR projection reflects parent generation %q, this Component's reflects %q", peer, peerGeneration, ownGeneration), nil
 		}

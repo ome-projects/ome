@@ -4270,7 +4270,9 @@ func newReferencedReconciler(t *testing.T, objs ...client.Object) (*InferenceSer
 	if err := v1beta1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1beta1.InferenceService{}).Build()
+	c := ctrlclientfake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithStatusSubresource(&v1beta1.InferenceService{}).
+		WithIndex(&v1beta1.InferenceService{}, irprojector.ReplicaRefIndexField, irprojector.ReplicaRefIndexExtractor).Build()
 	recorder := record.NewFakeRecorder(10)
 	return &InferenceServiceReconciler{Client: c, APIReader: c, Scheme: scheme, Log: ctrl.Log.WithName("test"), Recorder: recorder}, recorder
 }

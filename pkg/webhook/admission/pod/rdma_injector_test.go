@@ -1,6 +1,7 @@
 package pod
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -964,6 +965,41 @@ func TestNewRDMAConfig_MalformedBlockIsRefused(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), RDMAConfigKeyName)
+}
+
+func TestNewRDMAConfig_BlockRules(t *testing.T) {
+	block := func(raw string) map[string]string { return map[string]string{RDMAConfigKeyName: raw} }
+	tests := []struct {
+		name    string
+		data    map[string]string
+		want    *RDMAConfig
+		wantErr string
+	}{
+		{"absent block is nil even when another block is malformed", map[string]string{RuntimeProfilesConfigKeyName: "{"}, nil, ""},
+		{"nil data is nil", nil, nil, ""},
+		{"empty object is a zero config", block("{}"), &RDMAConfig{}, ""},
+		{"null is a zero config", block("null"), &RDMAConfig{}, ""},
+		{"valid block keeps its fields", block(`{"defaultProfile":"fabric-a","profiles":{"fabric-a":{"env":{"A":"1"},"networks":[{"name":"net-a","namespace":"namespace-a"}]}}}`),
+			&RDMAConfig{DefaultProfile: "fabric-a", Profiles: map[string]RDMAProfile{"fabric-a": {EnvVars: map[string]string{"A": "1"}, Networks: []NetworkAttachment{{Name: "net-a", Namespace: "namespace-a"}}}}}, ""},
+		{"unknown fields are ignored", block(`{"defaultProfile":"fabric-a","extra":true}`), &RDMAConfig{DefaultProfile: "fabric-a"}, ""},
+		{"empty block is refused", block(""), nil, "unable to unmarshal rdma json string: unexpected end of JSON input"},
+		{"malformed block is refused", block(`{"profiles": [}`), nil, "unable to unmarshal rdma json string: invalid character '}' looking for beginning of value"},
+		{"wrong field type is refused", block(`{"defaultProfile":3}`), nil, "unable to unmarshal rdma json string: json: cannot unmarshal number into Go struct field RDMAConfig.defaultProfile of type string"},
+		{"trailing data is refused", block("{} {"), nil, "unable to unmarshal rdma json string: invalid character '{' after top-level value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newRDMAConfig(&v1.ConfigMap{Data: tt.data})
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				assert.Nil(t, got)
+				assert.NotNil(t, errors.Unwrap(err), "the error wraps the parsing error")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 // A chart install ships the rdma block with no profile and no default: every

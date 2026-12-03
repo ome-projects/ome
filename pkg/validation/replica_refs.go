@@ -64,13 +64,14 @@ func ProjectedBy(ir *v1beta1.InferenceReplica) string {
 // named (a service has an engine), one entry per role, each entry has the
 // form of a standalone replica's name (the prefix of its pods and Services),
 // no replica serves two roles, and nothing rides along that the referenced
-// form cannot honor: no inline role, no rollout, no model or runtime (the
-// replicas carry their own), no scaling policy or accelerator selection (the
-// service writes nothing on, and renders nothing for, a referenced replica),
-// no placement or routing (the replicas exist in this cluster only), no
-// deployment mode other than OMENative. The live checks (the replica exists,
-// is standalone, serves the role, is fronted by no other service) run in the
-// webhook.
+// form cannot honor: no inline role, no model or runtime (the replicas
+// carry their own), no scaling policy or accelerator selection (the service
+// renders nothing for, and scales no, referenced replica), no placement or
+// routing (the replicas exist in this cluster only), no deployment mode
+// other than OMENative. spec.rollout is accepted: its groups name the
+// referenced roles, and the rollout rules read those roles as declared. The
+// live checks (the replica exists, is standalone, serves the role, is
+// fronted by no other service) run in the webhook.
 func ValidateReplicaRefs(spec *v1beta1.InferenceServiceSpec) error {
 	if spec == nil || spec.ReplicaRefs == nil {
 		return nil
@@ -125,7 +126,7 @@ type fieldBesideReplicaRefs struct {
 func fieldsBesideReplicaRefs(spec *v1beta1.InferenceServiceSpec) []fieldBesideReplicaRefs {
 	const (
 		ownModelAndRuntime = "the referenced replicas carry their own model and runtime"
-		nothingRendered    = "the service writes nothing on, and renders nothing for, a referenced replica"
+		nothingRendered    = "the service renders nothing for, and scales no, referenced replica"
 		thisClusterOnly    = "the referenced replicas exist in this cluster only"
 	)
 	var mode constants.DeploymentModeType
@@ -133,7 +134,6 @@ func fieldsBesideReplicaRefs(spec *v1beta1.InferenceServiceSpec) []fieldBesideRe
 		mode = *spec.DeploymentMode
 	}
 	return []fieldBesideReplicaRefs{
-		{"spec.rollout", spec.Rollout != nil, "a referenced replica rolls on its own"},
 		{"spec.model", spec.Model != nil, ownModelAndRuntime},
 		{"spec.runtime", spec.Runtime != nil, ownModelAndRuntime},
 		{"spec.scalingPolicy", spec.ScalingPolicy != nil, nothingRendered},

@@ -3,8 +3,18 @@ package rolloutrun
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
+
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
+	testutil "sigs.k8s.io/ome/pkg/utils/testing"
+	v1beta1testing "sigs.k8s.io/ome/pkg/utils/testing/v1beta1"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,6 +45,30 @@ func refCanaryISVC() *v1beta1.InferenceService {
 		Components: []v1beta1.ComponentType{v1beta1.EngineComponent},
 		PolicyRef:  &v1beta1.RolloutPolicyRef{Name: "canary-std-v1", Progression: v1beta1.RolloutProgressionCanary},
 	})
+}
+
+func TestPushAfterAReferencedCanaryFinishes(t *testing.T) {
+	engine := v1beta1.EngineComponent
+	target := v1beta1.RolloutRunTarget{Component: engine, Revision: hashOf(t, newRev), StableRevision: hashOf(t, oldRev)}
+	isvc := finishedCanaryRun(t, inlineCanary(), engine, newRev, target)
+	replica := twoEnginesServingAtPush()
+	replica.Name = "pool-a"
+	isvc.Spec.Engine = nil
+	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{replica.Name}}
+	record := isvc.Status.Components[engine].Canary
+	record.StableRevisionHash = target.StableRevision
+	setEngineUnit(isvc, v1beta1.RolloutPhasePromoting, record)
+
+	if out := pass(t, isvc, replica); out.Opened || out.FinishedCanary == nil {
+		t.Fatalf("two engines serve version 2 (%s), last run=%+v next run=%+v; version 1 was %s",
+			target.Revision, isvc.Status.Rollout.LastRun, isvc.Status.Rollout.ActiveRun, target.StableRevision)
+	}
+	requireClosed(t, isvc, v1beta1.RolloutRunCompleted)
+	setEngineUnit(isvc, v1beta1.RolloutPhaseStable, record)
+	if out := pass(t, isvc, replica); !out.Opened {
+		t.Fatalf("the next pass did not open version 3: %+v", out)
+	}
+	requireTarget(t, requirePinned(t, isvc).TargetRevisions, engine, hashOf(t, thirdRev), target.Revision)
 }
 
 func fakeClient(t *testing.T, objects ...runtime.Object) client.Client {
@@ -185,6 +219,25 @@ func TestPassesThatPinNothingReadNoLivePolicy(t *testing.T) {
 	})
 }
 
+func TestReferencedCutoverWaitsForTheDefaultInstance(t *testing.T) {
+	engine := v1beta1.EngineComponent
+	isvc := isvcFixture(inlineCanary())
+	isvc.Spec.Engine = nil
+	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}
+	replica := irFixture(newRev, thirdRev)
+	replica.Name = "pool-a"
+	replica.Spec.Component = engine
+	replica.Spec.ModelRef = &v1beta1.ModelRef{Name: "example-model"}
+	in := testInputs(t, isvc, replica)
+	if err := in.Reader.Get(t.Context(), client.ObjectKeyFromObject(replica), replica); err != nil {
+		t.Fatal(err)
+	}
+	state, err := memberServesCutover(t.Context(), in, engine, hashOf(t, newRev), replica.ResourceVersion, nil)
+	if err != nil || state != cutoverIncomplete {
+		t.Fatalf("zero serving instances in a rollout that needs one: state=%v, want incomplete, err=%v", state, err)
+	}
+}
+
 // A replica's templates determine whether its observation is current.
 
 func TestNoRunReadsFreshnessOffTheTemplatesNotTheGeneration(t *testing.T) {
@@ -286,4 +339,146 @@ func TestARunIDIsMadeOnceAndTheCloseRecordsIt(t *testing.T) {
 	if stored.LastRun.RunID != id || stored.ActiveRun.RunID != opened {
 		t.Fatalf("stored run ids = %q (closed) %q (open), want %q %q", stored.LastRun.RunID, stored.ActiveRun.RunID, id, opened)
 	}
+}
+
+func TestCanaryCutoverWithAnOwnerReplica(t *testing.T) {
+	count := 0
+	for _, row := range testutil.Combinations("inline reference", "nil 0 1 2", "default allow-zero", "fresh stale", "0 1 2", "no-old-pod old-pod") {
+		count++
+		form, countField, placement, fresh, serving, oldPod := row[0], row[1], row[2], row[3], row[4], row[5]
+		t.Run(strings.Join(row, "/"), func(t *testing.T) {
+			want := "retain-v1"
+			minimum := 1
+			if countField != "nil" {
+				minimum, _ = strconv.Atoi(countField)
+			}
+			if form == "reference" && minimum == 0 && placement == "default" {
+				minimum = 1
+			}
+			served, _ := strconv.Atoi(serving)
+			if fresh == "stale" {
+				want = "wait"
+			} else if served >= minimum && oldPod == "no-old-pod" {
+				want = "close-v2"
+			}
+			if got := nextStableRevision(t, cutoverInputs(t, row)); got != want {
+				t.Errorf("next stable revision: got %s, want %s", got, want)
+			}
+		})
+	}
+	if count != 192 {
+		t.Fatalf("ran %d cases, want 192", count)
+	}
+}
+
+func cutoverInputs(t *testing.T, row []string) Inputs {
+	form, count, placement, fresh, served, oldPod := row[0], row[1], row[2], row[3], row[4], row[5]
+	e := v1beta1.EngineComponent
+	group := inlineCanary(100)
+	svc := v1beta1testing.ReferencingService("pool-a", "")
+	name := "pool-a"
+	if form == "inline" {
+		svc.Spec.ReplicaRefs = nil
+		svc.Spec.Engine = &v1beta1.EngineSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{MinReplicas: ptr.To(1)}}
+		name = svc.Name + "-engine"
+	}
+	svc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{group}}
+	v1, v2, v3 := "aaaaaaaa", "bbbbbbbb", "cccccccc"
+	rec := &v1beta1.CanaryStatus{CurrentStep: 1, ObservedTrafficWeight: 100, StableRevisionHash: v1, CanaryRevisionHash: v2}
+	svc.Status.Components[e] = v1beta1.ComponentStatusSpec{RolloutPhase: v1beta1.RolloutPhasePromoting, Canary: rec}
+	run := &v1beta1.RolloutRun{
+		RunID:           "run-2",
+		TargetRevisions: []v1beta1.RolloutRunTarget{{Component: e, Revision: v2, StableRevision: v1}},
+		Plan:            v1beta1.RolloutRunPlan{Groups: []v1beta1.RolloutRunGroup{{Group: group}}},
+	}
+	svc.Status.Rollout = &v1beta1.RolloutStatus{ActiveRun: run}
+	ir := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: svc.Namespace, UID: "engine", Generation: 2}}
+	ir.Spec.Component = e
+	if count != "nil" {
+		n, _ := strconv.Atoi(count)
+		ir.Spec.Replicas = ptr.To(int32(n))
+	}
+	if placement == "allow-zero" {
+		ir.Spec.PlacementExecution = &v1beta1.PlacementExecutionPolicy{
+			PlanID: "plan", SourceUID: "source", ClusterUID: "member", Revision: 1,
+			ReplicaFloors: []v1beta1.PlacementComponentFloor{{Component: e, Replicas: 0}},
+		}
+	}
+	ir.Status.CurrentRevision = name + "-" + v2
+	ir.Status.UpdateRevision = name + "-" + v3
+	ir.Status.ObservedGeneration = 2
+	if fresh == "stale" {
+		ir.Status.ObservedGeneration = 1
+	}
+	n, _ := strconv.Atoi(served)
+	ir.Status.Replicas = int32(n)
+	for i := 0; i < n; i++ {
+		ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, v1beta1.OMENativeInstanceStatus{
+			Index: int32(i), Phase: v1beta1.OMENativeInstanceReady, RunningRevision: ir.Status.CurrentRevision,
+			PodCount: 1, ReadyPodCount: 1, ServingPodCount: 1,
+		})
+	}
+	objects := []runtime.Object{ir}
+	if oldPod == "old-pod" {
+		prefix := name
+		if form == "inline" {
+			prefix = svc.Name
+		}
+		objects = append(objects, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "old-0", Namespace: svc.Namespace,
+				Labels: map[string]string{
+					constants.InferenceServicePodLabelKey: prefix,
+					constants.OMEComponentLabel:           string(e),
+					query.LabelManagedBy:                  query.ManagedByOMENative,
+					query.LabelRevisionHash:               v1,
+				},
+			},
+			Status: corev1.PodStatus{
+				Phase:      corev1.PodRunning,
+				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			},
+		})
+	}
+	return testInputs(t, svc, objects...)
+}
+
+func nextStableRevision(t *testing.T, in Inputs) string {
+	svc := in.ISVC
+	e := v1beta1.EngineComponent
+	result, err := Reconcile(t.Context(), in)
+	if err != nil {
+		return "error " + err.Error()
+	}
+	closed := result.FinishedCanary != nil
+	if closed {
+		cs := svc.Status.Components[e]
+		cs.RolloutPhase = v1beta1.RolloutPhaseStable
+		svc.Status.Components[e] = cs
+		_, err = Reconcile(t.Context(), in)
+		if err != nil {
+			return "next run error " + err.Error()
+		}
+	}
+	active := svc.Status.Rollout.ActiveRun
+	if active == nil {
+		return fmt.Sprintf("no active run after close=%v", closed)
+	}
+	if active.RunID == "run-2" && !closed {
+		return "wait"
+	}
+	for _, target := range active.TargetRevisions {
+		if target.Component != e || target.Revision != "cccccccc" {
+			continue
+		}
+		switch {
+		case closed && target.StableRevision == "bbbbbbbb":
+			return "close-v2"
+		case !closed && target.StableRevision == "aaaaaaaa":
+			return "retain-v1"
+		default:
+			return fmt.Sprintf("closed=%v stable=%s", closed, target.StableRevision)
+		}
+	}
+	return fmt.Sprintf("unclassified closed=%v active=%+v", closed, active)
 }

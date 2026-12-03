@@ -65,13 +65,20 @@ type RDMAProfile struct {
 // newRDMAConfig parses the rdma block. An absent block is nil: pods that
 // ask for RDMA injection then get nothing.
 func newRDMAConfig(configMap *v1.ConfigMap) (*RDMAConfig, error) {
-	raw, ok := configMap.Data[RDMAConfigKeyName]
+	return parseConfigBlock[RDMAConfig](configMap, RDMAConfigKeyName)
+}
+
+// parseConfigBlock parses the ConfigMap block stored under key into a
+// new T. An absent block is nil with no error, and a malformed block is
+// refused with an error naming the key.
+func parseConfigBlock[T any](configMap *v1.ConfigMap, key string) (*T, error) {
+	raw, ok := configMap.Data[key]
 	if !ok {
 		return nil, nil
 	}
-	config := &RDMAConfig{}
+	config := new(T)
 	if err := json.Unmarshal([]byte(raw), config); err != nil {
-		return nil, fmt.Errorf("unable to unmarshal %v json string: %w", RDMAConfigKeyName, err)
+		return nil, fmt.Errorf("unable to unmarshal %v json string: %w", key, err)
 	}
 	return config, nil
 }

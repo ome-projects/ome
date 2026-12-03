@@ -1262,3 +1262,42 @@ func TestPodTolerationsAreReadFromTemplates(t *testing.T) {
 		t.Errorf("check the source of each pod whose tolerations are read (-want +got):\n%s", diff)
 	}
 }
+
+func TestComposerPredicate(t *testing.T) {
+	base := func() *v1beta1.InferenceService {
+		return &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "team-a", Generation: 2}}
+	}
+	withRun := func(id string) *v1beta1.InferenceService {
+		isvc := base()
+		isvc.Status.Rollout = &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{RunID: id}}
+		return isvc
+	}
+	for _, tc := range []struct {
+		name     string
+		old, cur *v1beta1.InferenceService
+		want     bool
+	}{
+		{"generation moved", base(), func() *v1beta1.InferenceService { i := base(); i.Generation = 3; return i }(), true},
+		{"run opened", base(), withRun("run-1"), true},
+		{"run closed", withRun("run-1"), base(), true},
+		{"run replaced", withRun("run-1"), withRun("run-2"), true},
+		{"same run, other status", withRun("run-1"), func() *v1beta1.InferenceService {
+			i := withRun("run-1")
+			i.Status.URL = nil
+			i.Status.Address = nil
+			i.ResourceVersion = "9"
+			return i
+		}(), false},
+		{"status write without a run", base(), func() *v1beta1.InferenceService { i := base(); i.ResourceVersion = "9"; return i }(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := composerPredicate().Update(event.UpdateEvent{ObjectOld: tc.old, ObjectNew: tc.cur})
+			if got != tc.want {
+				t.Fatalf("composerPredicate = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if !composerPredicate().Update(event.UpdateEvent{ObjectOld: &corev1.Pod{}, ObjectNew: &corev1.Pod{}}) {
+		t.Fatal("objects that are not services pass")
+	}
+}

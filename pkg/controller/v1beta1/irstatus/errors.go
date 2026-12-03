@@ -37,29 +37,26 @@ func (r ErrorReason) Message() string {
 	return message
 }
 
+// codecErrorMessages holds the fixed operator-facing text for each known failure reason.
+// A reason missing here is unknown and reads as the shared fallback.
+var codecErrorMessages = map[ErrorReason]string{
+	ErrorReasonUnknownEncoding:     "instance status encoding is unknown",
+	ErrorReasonRepresentationUnion: "instance status representation is invalid",
+	ErrorReasonRangeSyntax:         "instance index set syntax is invalid",
+	ErrorReasonRangeOrder:          "instance index set order is invalid",
+	ErrorReasonRangeOverflow:       "instance index set exceeds the supported index domain",
+	ErrorReasonCardinalityLimit:    "instance status cardinality limit is invalid",
+	ErrorReasonCoverage:            "instance status column coverage is invalid",
+	ErrorReasonCanonicalOrder:      "instance status column order is not canonical",
+	ErrorReasonValueDomain:         "instance status value is outside its supported domain",
+}
+
 func (r ErrorReason) catalogMessage() (string, bool) {
-	switch r {
-	case ErrorReasonUnknownEncoding:
-		return "instance status encoding is unknown", true
-	case ErrorReasonRepresentationUnion:
-		return "instance status representation is invalid", true
-	case ErrorReasonRangeSyntax:
-		return "instance index set syntax is invalid", true
-	case ErrorReasonRangeOrder:
-		return "instance index set order is invalid", true
-	case ErrorReasonRangeOverflow:
-		return "instance index set exceeds the supported index domain", true
-	case ErrorReasonCardinalityLimit:
-		return "instance status cardinality limit is invalid", true
-	case ErrorReasonCoverage:
-		return "instance status column coverage is invalid", true
-	case ErrorReasonCanonicalOrder:
-		return "instance status column order is not canonical", true
-	case ErrorReasonValueDomain:
-		return "instance status value is outside its supported domain", true
-	default:
+	message, known := codecErrorMessages[r]
+	if !known {
 		return genericCodecErrorMessage, false
 	}
+	return message, true
 }
 
 // ErrorReasonOf extracts a codec failure classification through wrapping.

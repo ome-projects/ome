@@ -83,6 +83,34 @@ func TestPeerReplicasOf_EnqueuesTheServingPeersOfTheParent(t *testing.T) {
 	})
 }
 
+// A standalone replica a service names through spec.replicaRefs enqueues
+// the other replicas that service names, as a projected replica enqueues its
+// siblings; without a rollout block on the service nothing is enqueued.
+func TestPeerReplicasOf_EnqueuesTheReferencedPeersOfTheComposer(t *testing.T) {
+	ctx := context.Background()
+	engine := standaloneRole("pool-a", v1beta1.EngineComponent)
+	router := standaloneRole("router-a", v1beta1.RouterComponent)
+
+	t.Run("engine and router enqueue each other", func(t *testing.T) {
+		r, _ := newReconciler(t, engine, router, referencingService("svc", "pool-a", "router-a"))
+		if got, want := r.peerReplicasOf(ctx, engine), []reconcile.Request{requestFor("default", "router-a")}; !reflect.DeepEqual(got, want) {
+			t.Errorf("engine event maps to %v, want %v", got, want)
+		}
+		if got, want := r.peerReplicasOf(ctx, router), []reconcile.Request{requestFor("default", "pool-a")}; !reflect.DeepEqual(got, want) {
+			t.Errorf("router event maps to %v, want %v", got, want)
+		}
+	})
+
+	t.Run("no rollout block on the service declares no peers", func(t *testing.T) {
+		svc := referencingService("svc", "pool-a", "router-a")
+		svc.Spec.Rollout = nil
+		r, _ := newReconciler(t, engine, router, svc)
+		if got := r.peerReplicasOf(ctx, engine); got != nil {
+			t.Errorf("a service without rollout groups maps to %v, want nothing", got)
+		}
+	})
+}
+
 // TestPeerRevisionPredicate_AdmitsOnlyPeerRevisionInputs pins which peer
 // transitions wake a sibling: the ones its peer-revision resolution reads.
 // Counter churn on a busy peer must not.

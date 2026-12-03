@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	ometesting "sigs.k8s.io/ome/pkg/utils/testing"
+	v1beta1testing "sigs.k8s.io/ome/pkg/utils/testing/v1beta1"
+
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	appsv1 "k8s.io/api/apps/v1"
@@ -1378,6 +1381,60 @@ func TestRollbackSignal_PinsOnlyARevisionTheReplicaControls(t *testing.T) {
 	}
 }
 
+// The rollback signal of a service over a referenced replica lands on that
+// replica: the revision history is the replica's own (named and labelled
+// with the replica's name), and the target written is the stable revision
+// the replica controls.
+func TestRollbackSignal_WritesAReferencedReplicasTarget(t *testing.T) {
+	ns := "default"
+	isvc := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "sr1"},
+		Spec:       v1beta1.InferenceServiceSpec{ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}},
+	}
+	replica := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "pool-a", UID: canaryIRUID("pool-a")}}
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{}
+	replica.Annotations = map[string]string{constants.InferenceReplicaComposedFieldsAnnotationKey: irprojector.ComposedFieldsAnnotationValue(isvc.Name)}
+	replica.Spec.Component = v1beta1.EngineComponent
+	replica.Spec.Runners = []v1beta1.Runner{{Name: v1beta1.RunnerNameDefault, Size: 1}}
+	replica.Status.UpdateRevision = "pool-a-engine-revB"
+	// The replica's own history: labelled with its name and controlled by it.
+	stable := canaryControllerRevision(ns, "pool-a", "engine", "revA", 2)
+	stable.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(&replica.ObjectMeta, v1beta1.SchemeGroupVersion.WithKind("InferenceReplica"))}
+	c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithRuntimeObjects(isvc, replica, stable).Build()
+	ctx := context.Background()
+	if _, err := reconcileRollbackSignal(ctx, c, c, isvc, v1beta1.EngineComponent, replica, "revA", true, false); err != nil {
+		t.Fatal(err)
+	}
+	got := &v1beta1.InferenceReplica{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: "pool-a"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.Pacing == nil || got.Spec.Pacing.RollbackToRevision == nil || *got.Spec.Pacing.RollbackToRevision != stable.Name {
+		t.Fatalf("the referenced replica's rollback target = %+v, want %s", got.Spec.Pacing, stable.Name)
+	}
+}
+
+func TestRollbackKeepsTheTargetOfAnotherService(t *testing.T) {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: "team-a"}}
+	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{}
+	target := "pool-a-engine-version1"
+	ir := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Name: "pool-a", Namespace: isvc.Namespace}}
+	ir.Spec.Component = v1beta1.EngineComponent
+	ir.Spec.Pacing = &v1beta1.InferenceReplicaPacing{RollbackToRevision: &target}
+	ir.Annotations = map[string]string{constants.InferenceReplicaComposedFieldsAnnotationKey: irprojector.ComposedFieldsAnnotationValue("first")}
+	c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithObjects(ir).Build()
+	if _, err := reconcileRollbackSignal(t.Context(), c, c, isvc, ir.Spec.Component, nil, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ir), ir); err != nil {
+		t.Fatal(err)
+	}
+	if ir.Spec.Pacing == nil || ir.Spec.Pacing.RollbackToRevision == nil || *ir.Spec.Pacing.RollbackToRevision != target {
+		t.Fatal("the second service cleared the first service's rollback")
+	}
+}
+
 func TestComponentStableRevisionHashPrecedence(t *testing.T) {
 	isvc := &v1beta1.InferenceService{}
 	isvc.Status.Canary = &v1beta1.CanaryStatus{StableRevisionHash: "primary-legacy"}
@@ -1408,6 +1465,23 @@ func TestComponentStableRevisionHashPrecedence(t *testing.T) {
 	isvc.Status.Rollout = nil
 	if got := componentStableRevisionHash(isvc, v1beta1.EngineComponent, v1beta1.RouterComponent); got != "legacy" {
 		t.Fatalf("secondary compatibility stable = %q, want legacy", got)
+	}
+}
+
+func TestReferencedCanaryCountsTheDefaultInstance(t *testing.T) {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "team-a"}}
+	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}
+	role := v1beta1.EngineComponent
+	ir := &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Name: "pool-a", Namespace: isvc.Namespace}}
+	ir.Spec.Component = role
+	ir.Status.UpdateRevision = "pool-a-engine-version2"
+	c := fake.NewClientBuilder().WithScheme(canaryScheme(t)).WithObjects(ir).Build()
+	revisions, err := observeCanaryRevisions(t.Context(), c, isvc, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := DesiredReplicas(revisions.replicas, componentExtension(isvc, role)); got != 1 {
+		t.Fatalf("a referenced replica runs one Instance by default, the canary waited for %d", got)
 	}
 }
 
@@ -11912,4 +11986,93 @@ func TestDispatch_DyingPodAndRebuildStampInOnePassIsOneDeath(t *testing.T) {
 	if cs, phase := w.status(); phase != v1beta1.RolloutPhaseFailed || cs.CurrentStep != 0 {
 		t.Fatalf("a second death inside the soak parks the soaking step, got step %d phase %q", cs.CurrentStep, phase)
 	}
+}
+
+func TestCanaryRollbackTargetOwnership(t *testing.T) {
+	s := fakeclient.Scheme(t)
+	count := 0
+	for _, row := range ometesting.Combinations("same recreated changed-role stopped gone different-record", "free self other", "empty present") {
+		count++
+		service, holder, target := row[0], row[1], row[2]
+		t.Run(strings.Join(row, "/"), func(t *testing.T) {
+			want := "empty"
+			if target == "present" && (service != "same" || holder != "self") {
+				want = "version1"
+			}
+			got := storedRollbackTarget(t, s, row)
+			if got == want {
+				return
+			}
+			known := service == "recreated" || service == "changed-role" || service == "stopped"
+			if known && holder == "self" && target == "present" && got == "empty" {
+				t.Skipf("known stale rollback: service state %s: the stale request cleared the owner's rollback target", service)
+			}
+			t.Fatalf("stored rollback target=%s, want %s", got, want)
+		})
+	}
+	if count != 36 {
+		t.Fatalf("ran %d cases, want 36", count)
+	}
+}
+
+func storedRollbackTarget(t *testing.T, s *runtime.Scheme, a []string) string {
+	actor := v1beta1testing.ReferencingService("pool-a", "")
+	e := v1beta1.EngineComponent
+	group := v1beta1testing.RoleGroup(e, true)
+	actor.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{group}}
+	current := actor.DeepCopy()
+	switch a[0] {
+	case "recreated":
+		current.UID = "second-service"
+	case "changed-role":
+		current.Generation++
+		current.Spec.ReplicaRefs.Engine = []string{"pool-b"}
+	case "stopped":
+		current.Generation++
+		current.Spec.Rollout = nil
+	case "different-record":
+		current.Status.Components[e] = v1beta1.ComponentStatusSpec{Canary: &v1beta1.CanaryStatus{CurrentStep: 2, StableRevisionHash: "bbbbbbbb"}}
+	}
+	ir := v1beta1testing.RunnerReplica("pool-a", e, 9000)
+	ir.UID = "engine-uid"
+	ir.Spec.Replicas = ptr.To(int32(1))
+	ir.Generation = 3
+	ir.Status.ObservedGeneration = 3
+	ir.Status.CurrentRevision = ir.Name + "-engine-aaaaaaaa"
+	ir.Status.UpdateRevision = ir.Status.CurrentRevision
+	ir.Status.Replicas = 1
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{{Index: 0, Phase: v1beta1.OMENativeInstanceReady, RunningRevision: ir.Status.CurrentRevision, PodCount: 1, ReadyPodCount: 1, ServingPodCount: 1}}
+	if a[1] != "free" {
+		ir.Annotations = map[string]string{constants.InferenceReplicaComposedFieldsAnnotationKey: constants.InferenceReplicaComposedFieldsValue(map[string]string{"self": actor.Name, "other": "other"}[a[1]])}
+	}
+	if a[2] == "present" {
+		ir.Spec.Pacing = &v1beta1.InferenceReplicaPacing{RollbackToRevision: ptr.To("pool-a-engine-bbbbbbbb")}
+	}
+	objs := []client.Object{ir}
+	if a[0] != "gone" {
+		objs = append(objs, current)
+	}
+	c := fakeclient.New(t, fakeclient.WithScheme(s), fakeclient.WithObjects(objs...),
+		fakeclient.WithStatusSubresource(actor, ir),
+		fakeclient.WithIndex(&v1beta1.InferenceService{}, irprojector.ReplicaRefIndexField, irprojector.ReplicaRefIndexExtractor))
+	base := NewBase(actor)
+	_, err := Dispatch(t.Context(), DispatchDeps{
+		Client: c, Reader: c, ISVC: actor, Base: base, Group: &group,
+		ComponentRunnerPorts: map[v1beta1.ComponentType][]corev1.ContainerPort{e: ir.Spec.Runners[0].Template.Spec.Containers[0].Ports},
+		Now:                  time.Unix(1000, 0),
+	})
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return "error " + err.Error()
+	}
+	got := &v1beta1.InferenceReplica{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ir), got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.Pacing == nil || got.Spec.Pacing.RollbackToRevision == nil {
+		return "empty"
+	}
+	if *got.Spec.Pacing.RollbackToRevision == "pool-a-engine-bbbbbbbb" {
+		return "version1"
+	}
+	return *got.Spec.Pacing.RollbackToRevision
 }

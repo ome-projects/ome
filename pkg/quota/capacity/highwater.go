@@ -68,14 +68,14 @@ func Track(mark, observed resource.Quantity, bandPercent int32) resource.Quantit
 // was ever larger.
 func TrackAll(previous []Mark, observed []Capacity, bandPercent int32) []Mark {
 	carried := carriedMarks(previous)
-	out := make([]Mark, 0, len(carried.order)+len(observed))
+	out := make([]Mark, 0, len(carried)+len(observed))
 	seen := map[resourceFlavor]struct{}{}
 	for _, c := range observed {
 		out = append(out, Mark{
 			ResourceName:   c.ResourceName,
 			ResourceFlavor: c.ResourceFlavor,
 			Allocatable:    c.Allocatable,
-			HighWaterMark:  Track(carried.marks[c.key()], installed(c), bandPercent),
+			HighWaterMark:  Track(carried.markFor(c.key()), installed(c), bandPercent),
 		})
 		seen[c.key()] = struct{}{}
 	}
@@ -84,25 +84,47 @@ func TrackAll(previous []Mark, observed []Capacity, bandPercent int32) []Mark {
 	return out
 }
 
-// marksByPair is the marks carried in status, one per (resource, flavor)
-// pair, in the order status listed them.
-type marksByPair struct {
-	marks map[resourceFlavor]resource.Quantity
-	order []resourceFlavor
+// carriedMark is one pair's mark from status, kept with the pair it belongs
+// to so a mark and its place in status order cannot come apart.
+type carriedMark struct {
+	pair resourceFlavor
+	mark resource.Quantity
 }
+
+// marksByPair is the marks carried in status, one entry per (resource,
+// flavor) pair, in the order status listed them.
+type marksByPair []carriedMark
 
 // carriedMarks reads the marks in status; a pair listed twice keeps its
 // first mark.
 func carriedMarks(previous []Mark) marksByPair {
-	carried := marksByPair{marks: make(map[resourceFlavor]resource.Quantity, len(previous))}
+	carried := make(marksByPair, 0, len(previous))
 	for _, p := range previous {
-		if _, dup := carried.marks[p.key()]; dup {
+		pair := p.key()
+		if _, found := carried.find(pair); found {
 			continue
 		}
-		carried.marks[p.key()] = p.HighWaterMark
-		carried.order = append(carried.order, p.key())
+		carried = append(carried, carriedMark{pair: pair, mark: p.HighWaterMark})
 	}
 	return carried
+}
+
+// find returns the entry for a pair, and whether status listed that pair.
+// A pair listed with a zero mark is found, with a zero mark.
+func (m marksByPair) find(pair resourceFlavor) (carriedMark, bool) {
+	for _, entry := range m {
+		if entry.pair == pair {
+			return entry, true
+		}
+	}
+	return carriedMark{}, false
+}
+
+// markFor returns a pair's carried mark, or zero when status did not list
+// that pair.
+func (m marksByPair) markFor(pair resourceFlavor) resource.Quantity {
+	entry, _ := m.find(pair)
+	return entry.mark
 }
 
 // unobserved carries forward the marks of the pairs the observation did not
@@ -111,12 +133,15 @@ func carriedMarks(previous []Mark) marksByPair {
 // dead entry in status for the life of the cluster.
 func (m marksByPair) unobserved(seen map[resourceFlavor]struct{}) []Mark {
 	var out []Mark
-	for _, k := range m.order {
-		mark := m.marks[k]
-		if _, ok := seen[k]; ok || mark.IsZero() {
+	for _, entry := range m {
+		if _, ok := seen[entry.pair]; ok || entry.mark.IsZero() {
 			continue
 		}
-		out = append(out, Mark{ResourceName: k.resource, ResourceFlavor: k.flavor, HighWaterMark: mark})
+		out = append(out, Mark{
+			ResourceName:   entry.pair.resource,
+			ResourceFlavor: entry.pair.flavor,
+			HighWaterMark:  entry.mark,
+		})
 	}
 	return out
 }

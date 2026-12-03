@@ -37,6 +37,13 @@ type backendPreflight struct {
 	condition policyCondition
 }
 
+// resolvedBackend keeps one member's resolved backend with the registration
+// identity it was read under, so the recheck reads both from one record.
+type resolvedBackend struct {
+	backend              *resolution.Runtime
+	registrationIdentity types.UID
+}
+
 func backendCondition(status corev1.ConditionStatus, reason, message string) policyCondition {
 	return policyCondition{condType: v1beta1.PlacementBackendReady, cond: apis.Condition{Type: v1beta1.PlacementBackendReady, Status: status, Reason: reason, Message: message}}
 }
@@ -73,12 +80,23 @@ func (r *Reconciler) resolveBackendTargets(ctx context.Context, source, desired 
 	if err != nil {
 		return err
 	}
-	verified, failures, aborted := r.collectClusterBackends(ctx, source, desired, clusters, filter, state)
+	resolved, failures, aborted := r.collectClusterBackends(ctx, source, desired, clusters, filter)
+	if aborted == nil {
+		failures = append(failures, r.recheckClusterBackends(ctx, resolved)...)
+	}
+	state.recordResolvedIdentities(resolved)
 	if aborted != nil {
 		return aborted
 	}
-	failures = append(failures, r.recheckClusterBackends(ctx, verified, state)...)
 	return errors.Join(failures...)
+}
+
+// recordResolvedIdentities stores the registration identity of every member
+// that remains resolved, for the writes that follow in this pass.
+func (s *backendPreflight) recordResolvedIdentities(resolved map[string]resolvedBackend) {
+	for name, entry := range resolved {
+		s.clusters[name] = entry.registrationIdentity
+	}
 }
 
 // backendTargetFilter holds the selector and candidate rules shared by all members.
@@ -110,10 +128,10 @@ func (f backendTargetFilter) excludes(cluster *v1beta1.WorkloadCluster) bool {
 	return !cluster.DeletionTimestamp.IsZero() || !matched || (!f.split && !slices.Contains(f.candidates, cluster.Name))
 }
 
-// collectClusterBackends resolves one backend per eligible member and records
-// each success. A repeated member name aborts the pass with that refusal.
-func (r *Reconciler) collectClusterBackends(ctx context.Context, source, desired *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, filter backendTargetFilter, state *backendPreflight) (map[string]*resolution.Runtime, []error, error) {
-	verified := map[string]*resolution.Runtime{}
+// collectClusterBackends resolves one backend per eligible member and keeps
+// it with its registration identity. A repeated member name aborts the pass.
+func (r *Reconciler) collectClusterBackends(ctx context.Context, source, desired *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster, filter backendTargetFilter) (map[string]resolvedBackend, []error, error) {
+	resolved := map[string]resolvedBackend{}
 	seen := map[string]bool{}
 	var failures []error
 	for _, cluster := range clusters {
@@ -121,7 +139,7 @@ func (r *Reconciler) collectClusterBackends(ctx context.Context, source, desired
 			continue
 		}
 		if seen[cluster.Name] {
-			return verified, failures, fmt.Errorf("duplicate backend target %q", cluster.Name)
+			return resolved, failures, fmt.Errorf("duplicate backend target %q", cluster.Name)
 		}
 		seen[cluster.Name] = true
 		backend, err := r.resolveOneBackend(ctx, source, desired, cluster)
@@ -129,10 +147,9 @@ func (r *Reconciler) collectClusterBackends(ctx context.Context, source, desired
 			failures = append(failures, fmt.Errorf("cluster %q backend: %w", cluster.Name, err))
 			continue
 		}
-		state.clusters[cluster.Name] = cluster.UID
-		verified[cluster.Name] = backend
+		resolved[cluster.Name] = resolvedBackend{backend: backend, registrationIdentity: cluster.UID}
 	}
-	return verified, failures, nil
+	return resolved, failures, nil
 }
 
 // resolveOneBackend opens the member connection and resolves its runtime
@@ -149,12 +166,12 @@ func (r *Reconciler) resolveOneBackend(ctx context.Context, source, desired *v1b
 }
 
 // recheckClusterBackends verifies that resolved inputs did not change after
-// resolution, in member name order. A changed member loses its record.
-func (r *Reconciler) recheckClusterBackends(ctx context.Context, verified map[string]*resolution.Runtime, state *backendPreflight) []error {
+// resolution, in member name order. A changed member loses its entry.
+func (r *Reconciler) recheckClusterBackends(ctx context.Context, resolved map[string]resolvedBackend) []error {
 	var failures []error
-	for _, name := range slices.Sorted(maps.Keys(verified)) {
-		if err := r.recheckOneBackend(ctx, name, verified[name], state.clusters[name]); err != nil {
-			delete(state.clusters, name)
+	for _, name := range slices.Sorted(maps.Keys(resolved)) {
+		if err := r.recheckOneBackend(ctx, name, resolved[name]); err != nil {
+			delete(resolved, name)
 			failures = append(failures, fmt.Errorf("cluster %q backend inputs changed: %w", name, err))
 		}
 	}
@@ -163,11 +180,11 @@ func (r *Reconciler) recheckClusterBackends(ctx context.Context, verified map[st
 
 // recheckOneBackend revalidates one resolved backend and its member
 // connection against the registration identity recorded at resolution.
-func (r *Reconciler) recheckOneBackend(ctx context.Context, name string, backend *resolution.Runtime, registrationIdentity types.UID) error {
+func (r *Reconciler) recheckOneBackend(ctx context.Context, name string, resolved resolvedBackend) error {
 	memberContext, cancel := context.WithTimeout(ctx, r.placeTimeout())
-	err := backend.Check(memberContext)
+	err := resolved.backend.Check(memberContext)
 	if err == nil {
-		_, err = r.plannedClient(memberContext, name, registrationIdentity)
+		_, err = r.plannedClient(memberContext, name, resolved.registrationIdentity)
 	}
 	cancel()
 	return err

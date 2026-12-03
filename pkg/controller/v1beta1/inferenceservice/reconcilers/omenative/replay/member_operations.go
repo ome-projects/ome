@@ -121,27 +121,30 @@ func operationIDAt(row, prior *v1beta1.OMENativeInstanceStatus, now metav1.Time)
 	return fmt.Sprintf("%s-%d-%d", kind, row.Index, now.Unix())
 }
 
-// RolloutConsult reads the hold that the replica publishes for its whole component.
+// RolloutConsult reads the replica's reason for waiting on a rollout or on pod placement.
 const RolloutConsult = "member.rolloutConsult"
 
 func validateRolloutConsult(ev TimelineEvent) error {
 	if ev.Variant == "" && ev.Args.Index == nil && ev.Args.Component != "" {
 		return nil
 	}
-	if (ev.Variant != "start" && ev.Variant != "drain") || ev.Args.Component == "" || ev.Args.Index == nil {
-		return fmt.Errorf("replay: %s needs start or drain, a component and an Instance index", ev.Key())
+	if (ev.Variant != "start" && ev.Variant != "drain" && ev.Variant != "placement") || ev.Args.Component == "" || ev.Args.Index == nil {
+		return fmt.Errorf("replay: %s needs a component, an Instance index and a start, drain or placement reading", ev.Key())
 	}
 	return nil
 }
 
 // The replica checks its staged pods and the latest published status of its partners.
-func applyRolloutConsult(_ context.Context, d *driver, ev TimelineEvent) (string, error) {
+func applyRolloutConsult(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	m, err := requireMember(d, ev)
 	if err != nil {
 		return "", err
 	}
 	if err := validateRolloutConsult(ev); err != nil {
 		return "", err
+	}
+	if ev.Variant == "placement" {
+		return d.observeSchedulingWait(ctx, m, ev)
 	}
 	if m.consult != nil {
 		return "", fmt.Errorf("replay: the %s replica already has a rollout consult to publish this tick", m.component)

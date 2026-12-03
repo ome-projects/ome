@@ -648,3 +648,21 @@ func TestOwnershipByGroupIdentity(t *testing.T) {
 		t.Fatalf("a caller outside the controller group: allowed=%v message=%q", resp.Allowed, resp.Result.Message)
 	}
 }
+
+func TestReplicaOwnerChangesTheReleasedProtocol(t *testing.T) {
+	v := identityValidator(t)
+	for _, held := range []bool{true, false} {
+		for _, token := range []*string{ptr.To("pair-v2"), nil} {
+			original := withPairingProtocol(standaloneIR(), "pair-v1")
+			if held {
+				original = withComposedFields(original, constants.InferenceReplicaComposedFieldsValue("svc"))
+			}
+			next := original.DeepCopy()
+			next.Spec.PairingProtocol = token
+			response := v.Handle(t.Context(), updateReq(t, original, next))
+			if response.Allowed == held || response.Result.Code >= 500 {
+				t.Errorf("held=%t protocol=%q: %v", held, ptr.Deref(token, ""), response.Result)
+			}
+		}
+	}
+}

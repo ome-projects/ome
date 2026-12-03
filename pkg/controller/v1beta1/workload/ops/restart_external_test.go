@@ -6015,3 +6015,30 @@ func TestRestart_RefusedRebuildFollowingTheRollTarget_ChargesTheTarget(t *testin
 		t.Fatalf("events = %q, want one InstanceRejected holding the roll target", events)
 	}
 }
+
+func TestRestart_ReportsTheRunnerWaitAfterASetupRetry(t *testing.T) {
+	h := newRolledRunnerCrash(t, workload.RestartPolicyNone, crashLoopWindow-20*time.Second, false)
+	before := h.pod.DeepCopy()
+	runner := &h.pod.Status.ContainerStatuses[0]
+	runner.LastTerminationState.Terminated.ExitCode = 0
+	runner.LastTerminationState.Terminated.Reason = "Completed"
+	wait := runner.State.Waiting.DeepCopy()
+	h.pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+		Name: "prepare",
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			Reason: "Completed", FinishedAt: h.readySince,
+		}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode: 1, FinishedAt: metav1.NewTime(h.readySince.Add(-time.Second)),
+		}},
+	}}
+	if err := h.c.Status().Patch(t.Context(), h.pod, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
+	selected, _ := h.pass()
+	report := h.row().LastFailure
+	if !selected || report == nil || report.ContainerName != constants.MainContainerName ||
+		report.Reason != wait.Reason || report.Message != wait.Message || report.ExitCode != nil {
+		t.Fatalf("the node is delaying the runner's restart, got %+v", report)
+	}
+}

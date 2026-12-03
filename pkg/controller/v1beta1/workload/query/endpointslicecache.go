@@ -3,24 +3,13 @@ package query
 import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	toolscache "k8s.io/client-go/tools/cache"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 )
 
 // EndpointSliceCacheTransform strips managed fields from each cached object.
 // For pod endpoints it keeps the conditions, target reference and first address.
 // Readers can request the full object through the API reader.
 func EndpointSliceCacheTransform() toolscache.TransformFunc {
-	stripManagedFields := cache.TransformStripManagedFields()
-	return func(obj any) (any, error) {
-		obj, err := stripManagedFields(obj)
-		if err != nil {
-			return nil, err
-		}
-		if slice, ok := obj.(*discoveryv1.EndpointSlice); ok {
-			trimCachedEndpointSlice(slice)
-		}
-		return obj, nil
-	}
+	return cacheTransformFor(trimCachedEndpointSlice)
 }
 
 func trimCachedEndpointSlice(slice *discoveryv1.EndpointSlice) {

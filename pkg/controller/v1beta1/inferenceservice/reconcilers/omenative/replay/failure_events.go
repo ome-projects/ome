@@ -50,6 +50,7 @@ func (m *member) checkRecordedAttempt(ev TimelineEvent, row *rowState) error {
 // Every failed row keeps its reason. Only the first counted failure spends this attempt.
 func (m *member) recordFailure(row *rowState, revision *memberVersion, args EventArgs, now time.Time) string {
 	row.waiting = ""
+	row.placementFailure = nil
 	row.failureReason = args.Reason
 	if !args.Unrecorded && !types.IsEnvironmentCausedReason(args.Reason) {
 		m.countFailure(row, revision, args, now)

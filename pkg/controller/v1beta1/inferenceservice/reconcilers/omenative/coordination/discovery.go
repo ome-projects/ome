@@ -9,6 +9,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 )
 
 // PeerEndpointEnv is the set of peer-discovery env vars OMENative
@@ -144,23 +145,24 @@ func InjectPeerEnv(pod *corev1.Pod, isvc *v1beta1.InferenceService, clusterDomai
 	}
 }
 
-// ServingPeers returns the other Components declared on the ISVC (the serving
-// topology: every declared role), excluding c, deduplicated and sorted.
+// ServingPeers returns the other roles the ISVC serves (the serving
+// topology: every inline or referenced role), excluding c, deduplicated and
+// sorted.
 //
 // Peer endpoints are a SERVING concern — a PD engine needs the decoder's address
 // to serve regardless of how the rollout groups or sequences the Components — so
-// peer membership is the ISVC's declared Components, NOT rollout grouping. This
+// peer membership is the ISVC's served roles, NOT rollout grouping. This
 // keeps a PD pair wired together whether they roll in one group, in separate
-// ordered groups, or via canary. Returns nil when c has no declared peer.
+// ordered groups, or via canary. Returns nil when c has no peer.
 func ServingPeers(isvc *v1beta1.InferenceService, c v1beta1.ComponentType) []v1beta1.ComponentType {
 	if isvc == nil {
 		return nil
 	}
-	declared := v1beta1.ServiceRoles(&isvc.Spec).Declared()
-	peers := make([]v1beta1.ComponentType, 0, len(declared))
-	for _, d := range declared {
-		if d.Type != c {
-			peers = append(peers, d.Type)
+	served := irprojector.ServedRoles(isvc)
+	peers := make([]v1beta1.ComponentType, 0, len(served))
+	for _, role := range served {
+		if role != c {
+			peers = append(peers, role)
 		}
 	}
 	return sortedComponents(peers)

@@ -905,3 +905,25 @@ func TestValidateCanaryPlanRefusalsOpenWithTheCallersPath(t *testing.T) {
 		})
 	}
 }
+
+// A canary group over the referenced engine and decoder is admitted; one that
+// names a role the service does not reference is refused.
+func TestValidateCanary_ReadsReferencedRolesAsDeclared(t *testing.T) {
+	steps := []v1beta1.RolloutGroupStep{
+		{Capacity: intstr.FromString("50%"), Traffic: 50},
+		{Capacity: intstr.FromString("100%"), Traffic: 100},
+	}
+	if err := ValidateCanary(referencedPairSpec(v1beta1.RolloutGroup{
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+		Canary:     &v1beta1.GroupCanary{Steps: steps},
+	})); err != nil {
+		t.Fatalf("a canary over the referenced engine and decoder must be admitted: %v", err)
+	}
+	err := ValidateCanary(referencedPairSpec(v1beta1.RolloutGroup{
+		Components: []v1beta1.ComponentType{v1beta1.RouterComponent},
+		Canary:     &v1beta1.GroupCanary{Steps: steps},
+	}))
+	if err == nil || !strings.Contains(err.Error(), "not declared on the InferenceService") {
+		t.Fatalf("a canary over a role the service does not reference: got %v", err)
+	}
+}

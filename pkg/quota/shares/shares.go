@@ -103,7 +103,15 @@ func validateWeights(total resource.Quantity, weights []Weight) error {
 	return nil
 }
 
-// basis is the weights as whole numbers at one common scale, with their sum.
+// basisEntry is one cluster in a basis: its name and its weight as whole
+// units at the basis scale, kept together so a reader takes both from the
+// same entry.
+type basisEntry struct {
+	cluster string
+	units   *big.Int
+}
+
+// basis is one entry per cluster in input order, with the sum of their units.
 //
 // The weights set the ratio only, and a ratio is scale-free, so aligning them
 // among themselves is enough; the answer keeps the unit the budget was written
@@ -111,9 +119,8 @@ func validateWeights(total resource.Quantity, weights []Weight) error {
 // three clusters is 2/1/1, never 1.33 each. An operator who wants a finer
 // split writes a finer budget, 4000m, and gets thousandths.
 type basis struct {
-	clusters []string
-	units    []*big.Int
-	sum      *big.Int
+	entries []basisEntry
+	sum     *big.Int
 }
 
 // alignedBasis renders every weight at the largest scale any weight needs, so
@@ -125,11 +132,10 @@ func alignedBasis(weights []Weight) (basis, error) {
 			weightScale = s
 		}
 	}
-	b := basis{clusters: make([]string, len(weights)), units: make([]*big.Int, len(weights)), sum: new(big.Int)}
+	b := basis{entries: make([]basisEntry, len(weights)), sum: new(big.Int)}
 	for i, w := range weights {
-		b.clusters[i] = w.Cluster
-		b.units[i] = unitsAt(w.Capacity, weightScale)
-		b.sum.Add(b.sum, b.units[i])
+		b.entries[i] = basisEntry{cluster: w.Cluster, units: unitsAt(w.Capacity, weightScale)}
+		b.sum.Add(b.sum, b.entries[i].units)
 	}
 	if b.sum.Sign() == 0 {
 		return basis{}, fmt.Errorf("every cluster reports zero capacity, so there is nothing to be proportional to")
@@ -150,11 +156,11 @@ type portion struct {
 // the lexicographically first cluster, so the result is a function of the
 // inputs and not of slice order.
 func (b basis) apportion(units *big.Int) []*big.Int {
-	assigned := make([]*big.Int, len(b.units))
+	assigned := make([]*big.Int, len(b.entries))
 	placed := new(big.Int)
-	portions := make([]portion, len(b.units))
-	for i, weight := range b.units {
-		product := new(big.Int).Mul(units, weight)
+	portions := make([]portion, len(b.entries))
+	for i, entry := range b.entries {
+		product := new(big.Int).Mul(units, entry.units)
 		quotient, remainder := new(big.Int).QuoRem(product, b.sum, new(big.Int))
 		assigned[i] = quotient
 		placed.Add(placed, quotient)
@@ -164,7 +170,7 @@ func (b basis) apportion(units *big.Int) []*big.Int {
 		if c := portions[x].remainder.Cmp(portions[y].remainder); c != 0 {
 			return c > 0
 		}
-		return b.clusters[portions[x].index] < b.clusters[portions[y].index]
+		return b.entries[portions[x].index].cluster < b.entries[portions[y].index].cluster
 	})
 	one := big.NewInt(1)
 	for leftover := new(big.Int).Sub(units, placed); leftover.Sign() > 0; leftover.Sub(leftover, one) {

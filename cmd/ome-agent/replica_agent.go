@@ -30,42 +30,50 @@ func OCIOSDataStoreListProvider() fx.Option {
 	)
 }
 
+// storageSide describes one end of the replication job for the config
+// reader: the section key to decode, the name the result carries and the
+// word the error text uses for that end.
+type storageSide struct {
+	sectionKey string
+	name       string
+	errorLabel string
+}
+
 func provideSourceOCIOSDataSourceConfig(
 	logger logging.Interface,
 	v *viper.Viper) (OCIOSDataStoreConfigWrapper, error) {
-	sourceOCIEnabled := v.GetBool("source.oci.enabled")
-	if !sourceOCIEnabled {
-		return OCIOSDataStoreConfigWrapper{}, nil
-	}
-
-	sourceOCIOSDataStoreConfig := &ociobjectstore.Config{}
-	if err := v.UnmarshalKey("source.oci", sourceOCIOSDataStoreConfig); err != nil {
-		return OCIOSDataStoreConfigWrapper{}, fmt.Errorf("error occurred when unmarshalling key source: %+v", err)
-	}
-	sourceOCIOSDataStoreConfig.AnotherLogger = logger
-	sourceOCIOSDataStoreConfig.Name = replica.SourceStorageConfigKeyName
-
-	return OCIOSDataStoreConfigWrapper{
-		OCIOSDataStoreConfig: sourceOCIOSDataStoreConfig,
-	}, nil
+	return readOCIOSDataStoreConfig(logger, v, storageSide{
+		sectionKey: "source.oci",
+		name:       replica.SourceStorageConfigKeyName,
+		errorLabel: "source",
+	})
 }
 
 func provideTargetOCIOSDataStoreConfig(logger logging.Interface, v *viper.Viper) (OCIOSDataStoreConfigWrapper, error) {
-	targetOCIEnabled := v.GetBool("target.oci.enabled")
-	if !targetOCIEnabled {
+	return readOCIOSDataStoreConfig(logger, v, storageSide{
+		sectionKey: "target.oci",
+		name:       replica.TargetStorageConfigKeyName,
+		errorLabel: "target",
+	})
+}
+
+// readOCIOSDataStoreConfig decodes one side's object store section. A
+// disabled side returns an empty wrapper. A decode failure keeps the side's
+// error text with an empty wrapper.
+func readOCIOSDataStoreConfig(logger logging.Interface, v *viper.Viper, side storageSide) (OCIOSDataStoreConfigWrapper, error) {
+	if !v.GetBool(side.sectionKey + ".enabled") {
 		return OCIOSDataStoreConfigWrapper{}, nil
 	}
 
-	targetOCIOSDataStoreConfig := &ociobjectstore.Config{}
-	if err := v.UnmarshalKey("target.oci", targetOCIOSDataStoreConfig); err != nil {
-		return OCIOSDataStoreConfigWrapper{}, fmt.Errorf("error occurred when unmarshalling key target: %+v", err)
+	config := &ociobjectstore.Config{}
+	if err := v.UnmarshalKey(side.sectionKey, config); err != nil {
+		return OCIOSDataStoreConfigWrapper{}, fmt.Errorf("error occurred when unmarshalling key %s: %+v", side.errorLabel, err)
 	}
-
-	targetOCIOSDataStoreConfig.AnotherLogger = logger
-	targetOCIOSDataStoreConfig.Name = replica.TargetStorageConfigKeyName
+	config.AnotherLogger = logger
+	config.Name = side.name
 
 	return OCIOSDataStoreConfigWrapper{
-		OCIOSDataStoreConfig: targetOCIOSDataStoreConfig,
+		OCIOSDataStoreConfig: config,
 	}, nil
 }
 

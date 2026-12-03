@@ -234,6 +234,14 @@ func denyControllerStandaloneCreate(w write) admission.Response {
 		constants.InferenceReplicaControllerWriteAnnotationKey, constants.InferenceReplicaControllerWriteAnnotationVal))
 }
 
+// denyHeldFieldWrite refuses a user's change of a rollout-control field
+// while an InferenceService holds it, naming the service to change instead.
+func denyHeldFieldWrite(w write) admission.Response {
+	return deny(w, fmt.Sprintf(
+		"the rollout-control fields (%s) are held by InferenceService %s/%s; change that service's spec.rollout or its %s annotation instead",
+		rolloutControlFieldList, w.req.Namespace, holderOf(w.old), constants.PausedRolloutAnnotation))
+}
+
 func denyControllerOnlyFields(w write) admission.Response {
 	return deny(w, "spec.placementExecution and spec.placementReplicaLimit are written only by the InferenceService controller")
 }
@@ -335,6 +343,15 @@ var ownershipTable = []ownershipRow{
 	{form: standaloneReplica,
 		applies: func(w write) bool { return !w.who.controller && controllerOnlyChanged(w.oldSpec(), w.obj.Spec) },
 		deny:    denyControllerOnlyFields},
+	// While a service holds a standalone replica's rollout-control fields,
+	// recorded in the composed-fields annotation, the service alone writes
+	// them: a user's change would be written back on the service's next
+	// pass, so it is refused with the service's name.
+	{form: standaloneReplica, on: onUpdate,
+		applies: func(w write) bool {
+			return !w.who.controller && holderOf(w.old) != "" && rolloutControlChanged(w.old.Spec, w.obj.Spec)
+		},
+		deny: denyHeldFieldWrite},
 	// On a replica it does not project the controller is a composer, not
 	// the owner: it steers the rollout through the rollout-control fields
 	// and leaves every user field alone.
@@ -518,7 +535,7 @@ func decidedWithoutIdentity(w write) (admission.Response, bool) {
 // reach without pods; rejecting them leaves the replica as it was.
 func (v *Validator) admitShape(ctx context.Context, w write) admission.Response {
 	for _, check := range shapeChecks {
-		if err := check(w.obj); err != nil {
+		if err := check(w); err != nil {
 			return deny(w, err.Error())
 		}
 	}
@@ -582,11 +599,20 @@ func roleNames() string {
 }
 
 // shapeChecks hold for every writer and run after the ownership table.
-var shapeChecks = []func(*v1beta1.InferenceReplica) error{
-	validateIRAutoscaler,
-	validateIRPacing,
-	validateIRRunnerVolumes,
-	validateIRLifecycle,
+var shapeChecks = []func(write) error{
+	func(w write) error { return validateIRAutoscaler(w.obj) },
+	validatePacingWrite,
+	func(w write) error { return validateIRRunnerVolumes(w.obj) },
+	func(w write) error { return validateIRLifecycle(w.obj) },
+}
+
+// An owner may lower the count below the service's partition. The ownership check
+// keeps that partition fixed until the service sizes it for the new count.
+func validatePacingWrite(w write) error {
+	if !w.projected && !w.who.controller && holderOf(w.old) != "" {
+		return nil
+	}
+	return validateIRPacing(w.obj)
 }
 
 // validateIRAutoscaler applies the autoscaler shape check the

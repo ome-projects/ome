@@ -110,6 +110,18 @@ type TerminatingResult struct {
 	GraceSkipped bool
 }
 
+// terminatingPodReading is one pod read against the force-delete policy
+// and the lifecycle at one time, with the readers its node is read
+// through. Each exported entry point builds one, and the checks below
+// take that one reading.
+type terminatingPodReading struct {
+	readers   types.NodeReaders
+	pod       *corev1.Pod
+	policy    *types.ForceDeletePolicy
+	lifecycle types.Lifecycle
+	now       time.Time
+}
+
 // StuckTerminating classifies one Terminating pod for the force-delete
 // escalation, in this order: NotConfigured without a policy (no Node is
 // read); WithinGrace until the pod's query.DeletionDeadline plus OverdueSlack
@@ -120,31 +132,38 @@ type TerminatingResult struct {
 // report-only, while finalizers remain, since a force-delete cannot
 // remove them; otherwise NodeDeath decides from the live node.
 func StuckTerminating(ctx context.Context, readers types.NodeReaders, pod *corev1.Pod, policy *types.ForceDeletePolicy, lifecycle types.Lifecycle, now time.Time) TerminatingResult {
-	if policy == nil {
+	reading := terminatingPodReading{readers: readers, pod: pod, policy: policy, lifecycle: lifecycle, now: now}
+	return reading.classifyTerminatingPod(ctx)
+}
+
+// classifyTerminatingPod classifies the reading's pod for the
+// force-delete escalation.
+func (reading terminatingPodReading) classifyTerminatingPod(ctx context.Context) TerminatingResult {
+	if reading.policy == nil {
 		return TerminatingResult{Kind: NotConfigured}
 	}
-	if pod.DeletionTimestamp == nil {
+	if reading.pod.DeletionTimestamp == nil {
 		// Not Terminating — nothing to escalate. Defensive: callers only
 		// pass Terminating pods.
 		return TerminatingResult{Kind: WithinGrace}
 	}
-	overdueAt := query.DeletionDeadline(pod, lifecycle).Add(policy.OverdueSlack)
+	overdueAt := query.DeletionDeadline(reading.pod, reading.lifecycle).Add(reading.policy.OverdueSlack)
 	// overdue counts from the deadline itself, without the slack, so a text
 	// that carries it says how long the reading waited past the deadline.
-	overdue := now.Sub(overdueAt) + policy.OverdueSlack
-	if !now.After(overdueAt) {
+	overdue := reading.now.Sub(overdueAt) + reading.policy.OverdueSlack
+	if !reading.now.After(overdueAt) {
 		// The policy is strictly "past" the deadline. One nanosecond is the
 		// smallest representable wake after equality, not a polling cadence.
 		res := TerminatingResult{Kind: WithinGrace, RequeueAt: overdueAt.Add(time.Nanosecond)}
-		if policy.SkipGracePeriodOnUnreachableNode {
-			return unreachableInsideGrace(ctx, readers, pod, policy, now, overdue, res)
+		if reading.policy.SkipGracePeriodOnUnreachableNode {
+			return reading.unreachableInsideGrace(ctx, overdue, res)
 		}
 		return res
 	}
-	if len(pod.Finalizers) > 0 {
-		return TerminatingResult{Kind: ForeignFinalizers, NodeName: pod.Spec.NodeName, Overdue: overdue}
+	if len(reading.pod.Finalizers) > 0 {
+		return TerminatingResult{Kind: ForeignFinalizers, NodeName: reading.pod.Spec.NodeName, Overdue: overdue}
 	}
-	return NodeDeath(ctx, readers.Live, pod, policy, now, overdue)
+	return reading.nodeDeath(ctx, overdue)
 }
 
 // unreachableInsideGrace reads a pod inside its grace period, the time
@@ -157,25 +176,25 @@ func StuckTerminating(ctx context.Context, readers types.NodeReaders, pod *corev
 // pod waiting. Signs younger than the threshold move the requeue to the
 // moment they come of age, if that is sooner. overdue is carried through
 // for the caller's event text.
-func unreachableInsideGrace(ctx context.Context, readers types.NodeReaders, pod *corev1.Pod, policy *types.ForceDeletePolicy, now time.Time, overdue time.Duration, wait TerminatingResult) TerminatingResult {
-	if len(pod.Finalizers) > 0 || pod.Spec.NodeName == "" {
+func (reading terminatingPodReading) unreachableInsideGrace(ctx context.Context, overdue time.Duration, wait TerminatingResult) TerminatingResult {
+	if len(reading.pod.Finalizers) > 0 || reading.pod.Spec.NodeName == "" {
 		return wait
 	}
-	wait.NodeName = pod.Spec.NodeName
-	key := client.ObjectKey{Name: pod.Spec.NodeName}
+	wait.NodeName = reading.pod.Spec.NodeName
+	key := client.ObjectKey{Name: reading.pod.Spec.NodeName}
 	// The cached copy is only read, so the cache hands it over uncopied.
 	cached := &corev1.Node{}
-	if err := readers.Cache.Get(ctx, key, cached, client.UnsafeDisableDeepCopy); err != nil {
+	if err := reading.readers.Cache.Get(ctx, key, cached, client.UnsafeDisableDeepCopy); err != nil {
 		return waitAfterFailedRead(wait, err)
 	}
-	if kind, at := unreachableClass(cached, now, policy.NodeUnreachableThreshold); !kind.Actionable() {
+	if kind, at := unreachableClass(cached, reading.now, reading.policy.NodeUnreachableThreshold); !kind.Actionable() {
 		return waitUntil(wait, at)
 	}
 	live := &corev1.Node{}
-	if err := readers.Live.Get(ctx, key, live); err != nil {
+	if err := reading.readers.Live.Get(ctx, key, live); err != nil {
 		return waitAfterFailedRead(wait, err)
 	}
-	kind, at := unreachableClass(live, now, policy.NodeUnreachableThreshold)
+	kind, at := unreachableClass(live, reading.now, reading.policy.NodeUnreachableThreshold)
 	if !kind.Actionable() {
 		return waitUntil(wait, at)
 	}
@@ -213,17 +232,24 @@ func waitUntil(wait TerminatingResult, at time.Time) TerminatingResult {
 // stale cache can neither hold a recovered node "NotReady" nor miss a
 // fresh recovery.
 func NodeDeath(ctx context.Context, reader client.Reader, pod *corev1.Pod, policy *types.ForceDeletePolicy, now time.Time, overdue time.Duration) TerminatingResult {
-	if pod.Spec.NodeName == "" {
+	reading := terminatingPodReading{readers: types.NodeReaders{Live: reader}, pod: pod, policy: policy, now: now}
+	return reading.nodeDeath(ctx, overdue)
+}
+
+// nodeDeath classifies the reading's pod by the rule NodeDeath states,
+// carrying overdue into the result for the caller's event text.
+func (reading terminatingPodReading) nodeDeath(ctx context.Context, overdue time.Duration) TerminatingResult {
+	if reading.pod.Spec.NodeName == "" {
 		return TerminatingResult{Kind: Unscheduled, Overdue: overdue}
 	}
 	node := &corev1.Node{}
-	if err := reader.Get(ctx, client.ObjectKey{Name: pod.Spec.NodeName}, node); err != nil {
+	if err := reading.readers.Live.Get(ctx, client.ObjectKey{Name: reading.pod.Spec.NodeName}, node); err != nil {
 		if apierrors.IsNotFound(err) {
-			return TerminatingResult{Kind: NodeGone, NodeName: pod.Spec.NodeName, Overdue: overdue}
+			return TerminatingResult{Kind: NodeGone, NodeName: reading.pod.Spec.NodeName, Overdue: overdue}
 		}
-		return TerminatingResult{Kind: NodeReadError, NodeName: pod.Spec.NodeName, Overdue: overdue, NodeReadErr: err}
+		return TerminatingResult{Kind: NodeReadError, NodeName: reading.pod.Spec.NodeName, Overdue: overdue, NodeReadErr: err}
 	}
-	kind, requeueAt := nodeDeathClass(node, now, policy.NodeUnreachableThreshold)
+	kind, requeueAt := nodeDeathClass(node, reading.now, reading.policy.NodeUnreachableThreshold)
 	return TerminatingResult{Kind: kind, NodeName: node.Name, RequeueAt: requeueAt, Overdue: overdue}
 }
 
@@ -237,21 +263,28 @@ func NodeDeath(ctx context.Context, reader client.Reader, pod *corev1.Pod, polic
 // no live read: a missing Node carries no age for this reading to
 // measure, and the missing-node sweep confirms such a node live itself.
 func NodeDeathScreened(ctx context.Context, readers types.NodeReaders, pod *corev1.Pod, policy *types.ForceDeletePolicy, now time.Time) TerminatingResult {
-	if pod.Spec.NodeName == "" {
+	reading := terminatingPodReading{readers: readers, pod: pod, policy: policy, now: now}
+	return reading.nodeDeathScreened(ctx)
+}
+
+// nodeDeathScreened classifies the reading's pod by the rule
+// NodeDeathScreened states.
+func (reading terminatingPodReading) nodeDeathScreened(ctx context.Context) TerminatingResult {
+	if reading.pod.Spec.NodeName == "" {
 		return TerminatingResult{Kind: Unscheduled}
 	}
 	// The cached copy is only read, so the cache hands it over uncopied.
 	cached := &corev1.Node{}
-	if err := readers.Cache.Get(ctx, client.ObjectKey{Name: pod.Spec.NodeName}, cached, client.UnsafeDisableDeepCopy); err != nil {
+	if err := reading.readers.Cache.Get(ctx, client.ObjectKey{Name: reading.pod.Spec.NodeName}, cached, client.UnsafeDisableDeepCopy); err != nil {
 		if apierrors.IsNotFound(err) {
-			return TerminatingResult{Kind: NodeGone, NodeName: pod.Spec.NodeName}
+			return TerminatingResult{Kind: NodeGone, NodeName: reading.pod.Spec.NodeName}
 		}
-		return TerminatingResult{Kind: NodeReadError, NodeName: pod.Spec.NodeName, NodeReadErr: err}
+		return TerminatingResult{Kind: NodeReadError, NodeName: reading.pod.Spec.NodeName, NodeReadErr: err}
 	}
-	if kind, at := nodeDeathClass(cached, now, policy.NodeUnreachableThreshold); !kind.Actionable() {
+	if kind, at := nodeDeathClass(cached, reading.now, reading.policy.NodeUnreachableThreshold); !kind.Actionable() {
 		return TerminatingResult{Kind: kind, NodeName: cached.Name, RequeueAt: at}
 	}
-	return NodeDeath(ctx, readers.Live, pod, policy, now, 0)
+	return reading.nodeDeath(ctx, 0)
 }
 
 // nodeDeathClass reads a live Node in three steps. A current Ready=True
@@ -557,17 +590,18 @@ func AnyUnreportedPod(pods []*corev1.Pod, policy *types.ForceDeletePolicy) bool 
 // read a Node under. A read error is returned rather than read as
 // "kept": the sweep fails the pass on it too.
 func ReadUnreportedPod(ctx context.Context, readers types.NodeReaders, pod *corev1.Pod, policy *types.ForceDeletePolicy, lifecycle types.Lifecycle, now time.Time) (TerminatingClass, error) {
-	if policy == nil || pod == nil {
+	reading := terminatingPodReading{readers: readers, pod: pod, policy: policy, lifecycle: lifecycle, now: now}
+	if reading.policy == nil || reading.pod == nil {
 		return NotConfigured, nil
 	}
 	var res TerminatingResult
-	if pod.DeletionTimestamp == nil {
-		res = NodeDeath(ctx, readers.Live, pod, policy, now, 0)
+	if reading.pod.DeletionTimestamp == nil {
+		res = reading.nodeDeath(ctx, 0)
 	} else {
-		res = StuckTerminating(ctx, readers, pod, policy, lifecycle, now)
+		res = reading.classifyTerminatingPod(ctx)
 	}
 	if res.Kind == NodeReadError {
-		return res.Kind, fmt.Errorf("node-death evidence for pod %s: node %s read: %w", pod.Name, res.NodeName, res.NodeReadErr)
+		return res.Kind, fmt.Errorf("node-death evidence for pod %s: node %s read: %w", reading.pod.Name, res.NodeName, res.NodeReadErr)
 	}
 	return res.Kind, nil
 }

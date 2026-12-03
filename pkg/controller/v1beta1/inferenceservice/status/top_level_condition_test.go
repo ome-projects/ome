@@ -22,28 +22,30 @@ func replicas(i int32) *int32 { return &i }
 
 // TestTopLevelComponentReadyFromLifecycle locks the Instance-level readiness
 // contract: only lifecycle rollingUpdate.maxUnavailable relaxes the strict
-// all-Instances-serving floor.
+// serving minimum of every Instance.
 //
-// The floor scales against the desired count, so rollout surge cannot raise it.
+// The serving minimum scales against the desired count, so rollout surge cannot raise it.
 func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 	tests := []struct {
-		name       string
-		component  v1beta1.ComponentType
-		cs         *v1beta1.LifecycleStatus
-		lifecycle  *v1beta1.LifecycleSpec
-		desired    *int32
-		wantType   apis.ConditionType
-		wantStatus corev1.ConditionStatus
-		wantReason string
-		wantNil    bool
+		name        string
+		component   v1beta1.ComponentType
+		cs          *v1beta1.LifecycleStatus
+		lifecycle   *v1beta1.LifecycleSpec
+		desired     *int32
+		wantType    apis.ConditionType
+		wantStatus  corev1.ConditionStatus
+		wantReason  string
+		wantMessage string
+		wantNil     bool
 	}{
 		{
-			name:       "engine fully ready",
-			component:  v1beta1.EngineComponent,
-			cs:         &v1beta1.LifecycleStatus{Replicas: 2, ReadyReplicas: 2, ServingReplicas: 2},
-			wantType:   v1beta1.EngineReady,
-			wantStatus: corev1.ConditionTrue,
-			wantReason: "Ready",
+			name:        "engine fully ready",
+			component:   v1beta1.EngineComponent,
+			cs:          &v1beta1.LifecycleStatus{Replicas: 2, ReadyReplicas: 2, ServingReplicas: 2},
+			wantType:    v1beta1.EngineReady,
+			wantStatus:  corev1.ConditionTrue,
+			wantReason:  "Ready",
+			wantMessage: "All Instances are Ready",
 		},
 		{
 			name:       "encoder fully ready",
@@ -54,21 +56,23 @@ func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 			wantReason: "Ready",
 		},
 		{
-			name:       "engine partial, no budget: strict → not ready",
-			component:  v1beta1.EngineComponent,
-			cs:         &v1beta1.LifecycleStatus{Replicas: 2, ReadyReplicas: 1, ServingReplicas: 1},
-			wantType:   v1beta1.EngineReady,
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InsufficientAvailable",
+			name:        "engine partial, no budget: strict → not ready",
+			component:   v1beta1.EngineComponent,
+			cs:          &v1beta1.LifecycleStatus{Replicas: 2, ReadyReplicas: 1, ServingReplicas: 1},
+			wantType:    v1beta1.EngineReady,
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InsufficientAvailable",
+			wantMessage: "1/2 Instances serving, need 2",
 		},
 		{
-			name:       "engine 9/10 within lifecycle 25% maxUnavailable → ready",
-			component:  v1beta1.EngineComponent,
-			cs:         &v1beta1.LifecycleStatus{Replicas: 10, ReadyReplicas: 9, ServingReplicas: 9},
-			lifecycle:  lifecycleWithMaxUnavailable(intstr.FromString("25%")),
-			wantType:   v1beta1.EngineReady,
-			wantStatus: corev1.ConditionTrue,
-			wantReason: "MinimumAvailable",
+			name:        "engine 9/10 within lifecycle 25% maxUnavailable → ready",
+			component:   v1beta1.EngineComponent,
+			cs:          &v1beta1.LifecycleStatus{Replicas: 10, ReadyReplicas: 9, ServingReplicas: 9},
+			lifecycle:   lifecycleWithMaxUnavailable(intstr.FromString("25%")),
+			wantType:    v1beta1.EngineReady,
+			wantStatus:  corev1.ConditionTrue,
+			wantReason:  "MinimumAvailable",
+			wantMessage: "9/10 Instances serving (min 7)",
 		},
 		{
 			name:       "engine 6/10 below lifecycle 25% maxUnavailable → not ready",
@@ -107,12 +111,13 @@ func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 			wantReason: "MinimumAvailable",
 		},
 		{
-			name:       "engine zero replicas",
-			component:  v1beta1.EngineComponent,
-			cs:         &v1beta1.LifecycleStatus{Replicas: 0},
-			wantType:   v1beta1.EngineReady,
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "NoReplicas",
+			name:        "engine zero replicas",
+			component:   v1beta1.EngineComponent,
+			cs:          &v1beta1.LifecycleStatus{Replicas: 0},
+			wantType:    v1beta1.EngineReady,
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "NoReplicas",
+			wantMessage: "Component has no desired Instances",
 		},
 		{
 			name:       "engine nil status",
@@ -151,13 +156,24 @@ func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 		{
 			// 25% of one Instance rounds up to the whole component, so the
 			// budget alone would let it read ready with nothing serving.
-			name:       "router 1/1 containers ready, none serving, budget covers every Instance → not ready",
-			component:  v1beta1.RouterComponent,
-			cs:         &v1beta1.LifecycleStatus{Replicas: 1, ReadyReplicas: 1},
-			lifecycle:  lifecycleWithMaxUnavailable(intstr.FromString("25%")),
-			wantType:   v1beta1.RouterReady,
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InsufficientAvailable",
+			name:        "router 1/1 containers ready, none serving, budget covers every Instance → not ready",
+			component:   v1beta1.RouterComponent,
+			cs:          &v1beta1.LifecycleStatus{Replicas: 1, ReadyReplicas: 1},
+			lifecycle:   lifecycleWithMaxUnavailable(intstr.FromString("25%")),
+			wantType:    v1beta1.RouterReady,
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InsufficientAvailable",
+			wantMessage: "0/1 Instances serving, need 1",
+		},
+		{
+			name:        "engine one serving under a budget covering every Instance → ready at the serving minimum of one",
+			component:   v1beta1.EngineComponent,
+			cs:          &v1beta1.LifecycleStatus{Replicas: 4, ReadyReplicas: 1, ServingReplicas: 1},
+			lifecycle:   lifecycleWithMaxUnavailable(intstr.FromString("100%")),
+			wantType:    v1beta1.EngineReady,
+			wantStatus:  corev1.ConditionTrue,
+			wantReason:  "MinimumAvailable",
+			wantMessage: "1/4 Instances serving (min 1)",
 		},
 		{
 			// An in-place update drains one Instance while the other serves.
@@ -175,10 +191,10 @@ func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 			wantNil:   true,
 		},
 
-		// --- rollout surge: the floor must follow `desired`, not the surged live count ---
+		// --- rollout surge: the serving minimum must follow `desired`, not the surged live count ---
 		{
-			// 16 desired surged to 32 live, all 16 serving. Floor is 25% of 16 = 12,
-			// not of 32 (= 24).
+			// 16 desired surged to 32 live, all 16 serving. The serving minimum is
+			// 16 less 25% = 12, not 32 less 25% (= 24).
 			name:       "surged 16->32, all desired serving → ready",
 			component:  v1beta1.EngineComponent,
 			cs:         &v1beta1.LifecycleStatus{Replicas: 32, ReadyReplicas: 16, ServingReplicas: 16},
@@ -189,15 +205,16 @@ func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 			wantReason: "MinimumAvailable",
 		},
 		{
-			// Real unavailability during a surge must still be caught: 8 < floor 12.
-			name:       "surged 16->32, serving below desired floor → not ready",
-			component:  v1beta1.EngineComponent,
-			cs:         &v1beta1.LifecycleStatus{Replicas: 32, ReadyReplicas: 8, ServingReplicas: 8},
-			lifecycle:  lifecycleWithMaxUnavailable(intstr.FromString("25%")),
-			desired:    replicas(16),
-			wantType:   v1beta1.EngineReady,
-			wantStatus: corev1.ConditionFalse,
-			wantReason: "InsufficientAvailable",
+			// Real unavailability during a surge must still be caught: 8 is below the serving minimum of 12.
+			name:        "surged 16->32, serving below the desired serving minimum → not ready",
+			component:   v1beta1.EngineComponent,
+			cs:          &v1beta1.LifecycleStatus{Replicas: 32, ReadyReplicas: 8, ServingReplicas: 8},
+			lifecycle:   lifecycleWithMaxUnavailable(intstr.FromString("25%")),
+			desired:     replicas(16),
+			wantType:    v1beta1.EngineReady,
+			wantStatus:  corev1.ConditionFalse,
+			wantReason:  "InsufficientAvailable",
+			wantMessage: "8/32 Instances serving, need 12",
 		},
 		{
 			// Mid-drain: new Instances ready on top of the old set.
@@ -232,8 +249,8 @@ func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 			wantReason: "MinimumAvailable",
 		},
 		{
-			// Clamp: floor is 25% of the 8 live, not of the not-yet-real 16.
-			name:       "scale-up 8 live of 16 desired → clamped to live floor, ready",
+			// Clamp: the serving minimum is 8 live less 25%, not the not-yet-real 16 less 25%.
+			name:       "scale-up 8 live of 16 desired → clamped to the live serving minimum, ready",
 			component:  v1beta1.EngineComponent,
 			cs:         &v1beta1.LifecycleStatus{Replicas: 8, ReadyReplicas: 6, ServingReplicas: 6},
 			lifecycle:  lifecycleWithMaxUnavailable(intstr.FromString("25%")),
@@ -243,8 +260,8 @@ func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 			wantReason: "MinimumAvailable",
 		},
 		{
-			// nil desired keeps the live-count floor.
-			name:       "surged with nil desired → live-count floor",
+			// A nil desired count keeps the serving minimum on the live count.
+			name:       "surged with nil desired → serving minimum on the live count",
 			component:  v1beta1.EngineComponent,
 			cs:         &v1beta1.LifecycleStatus{Replicas: 32, ReadyReplicas: 16, ServingReplicas: 16},
 			lifecycle:  lifecycleWithMaxUnavailable(intstr.FromString("25%")),
@@ -306,12 +323,15 @@ func TestTopLevelComponentReadyFromLifecycle(t *testing.T) {
 			if got.Reason != tt.wantReason {
 				t.Errorf("Reason: got %q want %q", got.Reason, tt.wantReason)
 			}
+			if tt.wantMessage != "" && got.Message != tt.wantMessage {
+				t.Errorf("Message: got %q want %q", got.Message, tt.wantMessage)
+			}
 		})
 	}
 }
 
 // TestSurgeDoesNotInflateAvailabilityFloor verifies that rollout surge does not
-// raise the lifecycle availability floor above the desired Instance count.
+// raise the lifecycle serving minimum above the desired Instance count.
 func TestSurgeDoesNotInflateAvailabilityFloor(t *testing.T) {
 	cs := &v1beta1.LifecycleStatus{
 		Replicas:        32, // 16 desired + 100% surge
@@ -342,6 +362,9 @@ func TestSurgeDoesNotInflateAvailabilityFloor(t *testing.T) {
 
 func TestInstanceAvailabilityFloor(t *testing.T) {
 	lifecycle := lifecycleWithMaxUnavailable(intstr.FromString("25%"))
+	noUpdateStrategy := &v1beta1.LifecycleSpec{}
+	noRollingUpdate := &v1beta1.LifecycleSpec{UpdateStrategy: &v1beta1.UpdateStrategy{}}
+	noMaxUnavailable := &v1beta1.LifecycleSpec{UpdateStrategy: &v1beta1.UpdateStrategy{RollingUpdate: &v1beta1.RollingUpdate{}}}
 	tests := []struct {
 		name    string
 		actual  int32
@@ -352,6 +375,12 @@ func TestInstanceAvailabilityFloor(t *testing.T) {
 		{name: "surge scales against desired", actual: 32, desired: replicas(16), policy: lifecycle, want: 12},
 		{name: "nil desired scales against live", actual: 32, policy: lifecycle, want: 24},
 		{name: "absent lifecycle is strict", actual: 32, desired: replicas(16), want: 16},
+		{name: "lifecycle without an update strategy is strict", actual: 32, desired: replicas(16), policy: noUpdateStrategy, want: 16},
+		{name: "update strategy without a rolling update is strict", actual: 32, desired: replicas(16), policy: noRollingUpdate, want: 16},
+		{name: "rolling update without a budget is strict", actual: 32, desired: replicas(16), policy: noMaxUnavailable, want: 16},
+		{name: "percentage budget rounds the unavailable count up", actual: 10, policy: lifecycle, want: 7},
+		{name: "budget covering every desired Instance returns zero", actual: 32, desired: replicas(16), policy: lifecycleWithMaxUnavailable(intstr.FromString("100%")), want: 0},
+		{name: "zero live count returns zero", actual: 0, policy: lifecycle, want: 0},
 	}
 
 	for _, tt := range tests {
@@ -363,7 +392,7 @@ func TestInstanceAvailabilityFloor(t *testing.T) {
 	}
 }
 
-func TestFloorBasis(t *testing.T) {
+func TestServingMinimumBasis(t *testing.T) {
 	tests := []struct {
 		name    string
 		actual  int32
@@ -376,11 +405,13 @@ func TestFloorBasis(t *testing.T) {
 		{name: "nil desired falls back to live", actual: 32, desired: nil, want: 32},
 		{name: "zero desired falls back to live", actual: 32, desired: replicas(0), want: 32},
 		{name: "negative desired falls back to live", actual: 32, desired: replicas(-1), want: 32},
+		{name: "desired one below live count wins", actual: 2, desired: replicas(1), want: 1},
+		{name: "desired one above live count is clamped to live", actual: 8, desired: replicas(9), want: 8},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := floorBasis(tt.actual, tt.desired); got != tt.want {
-				t.Errorf("floorBasis(%d, %v) = %d, want %d", tt.actual, tt.desired, got, tt.want)
+			if got := servingMinimumBasis(tt.actual, tt.desired); got != tt.want {
+				t.Errorf("servingMinimumBasis(%d, %v) = %d, want %d", tt.actual, tt.desired, got, tt.want)
 			}
 		})
 	}

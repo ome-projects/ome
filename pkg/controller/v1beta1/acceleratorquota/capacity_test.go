@@ -6,15 +6,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus/testutil"
-
 	"github.com/google/go-cmp/cmp"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
@@ -542,5 +543,191 @@ func TestReconcileCapacity_PublishesTheAllocatableGauge(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(capacityAllocatable.WithLabelValues("example.com/chip", "flavor-a")); got != 4 {
 		t.Fatalf("ome_quota_capacity_allocatable{example.com/chip,flavor-a} = %v, want 4", got)
+	}
+}
+
+// Capacity reports follow the configured sampling interval.
+
+func TestCapacityReportDue_ObservedAgeVsInterval_DueWhenOldMissingOrFuture(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stamp := func(offset time.Duration) *metav1.Time { t := metav1.NewTime(now.Add(offset)); return &t }
+	for _, tt := range []struct {
+		name     string
+		observed *metav1.Time
+		interval time.Duration
+		want     bool
+	}{
+		{name: "fresh", observed: stamp(-time.Second), interval: time.Minute},
+		{name: "due", observed: stamp(-time.Minute), interval: time.Minute, want: true},
+		{name: "expired", observed: stamp(-2 * time.Minute), interval: time.Minute, want: true},
+		{name: "missing timestamp", interval: time.Minute, want: true},
+		{name: "future timestamp", observed: stamp(time.Second), interval: time.Minute, want: true},
+		{name: "disabled", observed: stamp(-time.Hour)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reports := []v1beta1.AcceleratorCapacityStatus{{ObservedAt: tt.observed}}
+			require.Equal(t, tt.want, capacityReportDue(reports, now, tt.interval))
+		})
+	}
+	require.False(t, capacityReportDue(nil, now, time.Minute))
+}
+
+func TestReconcileCapacity_IdleHardwareOnCadence_ResamplesWithoutRewritingStatus(t *testing.T) {
+	ctx := context.Background()
+	scheme := fakeclient.Scheme(t, kueuev1beta2.AddToScheme)
+	var failNodes bool
+	c := fakeclient.New(t,
+		fakeclient.WithScheme(scheme),
+		fakeclient.WithStatusSubresource(&v1beta1.AcceleratorQuota{}),
+		fakeclient.WithObjects(resourceFlavor("example-gpu", map[string]string{"accelerator": "example-gpu"}),
+			workerNode("node-a", withLabels(map[string]string{"accelerator": "example-gpu"}), withAllocatable(map[string]string{"example.com/gpu": "8"}))),
+		fakeclient.WithInterceptors(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, nodes := list.(*corev1.NodeList); nodes && failNodes {
+					return errors.New("node read unavailable")
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}),
+	)
+	r := &Reconciler{
+		Client: c, APIReader: c, Scheme: scheme, Log: logf.Log,
+		Options: tree.Options{RootName: rootName}, ResyncInterval: time.Hour,
+		Capacity: CapacityOptions{Resources: []string{"example.com/gpu"}, ReportInterval: time.Minute},
+	}
+	_, err := r.Reconcile(ctx, ctrl.Request{})
+	require.NoError(t, err)
+	result, err := r.Reconcile(ctx, ctrl.Request{})
+	require.NoError(t, err)
+	require.Equal(t, time.Minute, result.RequeueAfter, "idle hardware must be sampled on the report cadence")
+	var root v1beta1.AcceleratorQuota
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: rootName}, &root))
+	require.Len(t, root.Status.Capacity, 1)
+	original := root.Status.Capacity[0].DeepCopy()
+	root.Status.Capacity[0].ObservedAt = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+	require.NoError(t, c.Status().Update(ctx, &root))
+	stale := root.DeepCopy()
+
+	failNodes = true
+	require.ErrorContains(t, r.reconcileCapacity(ctx, &root), "node read unavailable")
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(&root), &root))
+	require.Equal(t, stale.Status.Capacity, root.Status.Capacity, "a failed sample cannot extend freshness")
+	failNodes = false
+	start := time.Now().Truncate(time.Second)
+	require.NoError(t, r.reconcileCapacity(ctx, &root))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(&root), &root))
+	require.False(t, root.Status.Capacity[0].ObservedAt.Time.Before(start))
+	require.Zero(t, original.Allocatable.Cmp(root.Status.Capacity[0].Allocatable))
+	require.Zero(t, original.HighWaterMark.Cmp(root.Status.Capacity[0].HighWaterMark))
+	fresh := root.DeepCopy()
+	require.NoError(t, r.reconcileCapacity(ctx, &root))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(&root), &root))
+	require.Equal(t, fresh.ResourceVersion, root.ResourceVersion, "a heartbeat watch event must not cause another status write")
+}
+
+func TestNextResync_ResyncAndReportIntervals_PicksEarlierAndRejectsNegative(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		resync      time.Duration
+		report      time.Duration
+		capacityOff bool
+		want        time.Duration
+	}{
+		{name: "report only", report: time.Minute, want: time.Minute},
+		{name: "earlier resync", resync: time.Second, report: time.Minute, want: time.Second},
+		{name: "earlier report", resync: time.Hour, report: time.Minute, want: time.Minute},
+		{name: "no report", resync: time.Hour, want: time.Hour},
+		{name: "capacity disabled", resync: time.Hour, report: time.Minute, capacityOff: true, want: time.Hour},
+		{name: "event driven"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &Reconciler{ResyncInterval: tt.resync, Capacity: CapacityOptions{ReportInterval: tt.report}}
+			if !tt.capacityOff {
+				r.Capacity.Resources = []string{"example.com/gpu"}
+			}
+			require.Equal(t, tt.want, r.nextResync())
+		})
+	}
+	r := &Reconciler{Capacity: CapacityOptions{ReportInterval: -time.Second}}
+	require.ErrorContains(t, r.SetupWithManager(nil), "capacity report interval must be nonnegative")
+}
+
+// Quota reconciliation handles failed reads and writes.
+
+// The startup root check writes through this component's own fail-closed
+// validating webhook, whose caBundle the same process injects seconds later. A
+// refused create is therefore the normal first outcome on a fresh install, and a
+// Runnable that returned it would stop the manager before the rotator ran —
+// making every restart lose the same race.
+func TestBootstrapRootEvery_WebhookRefusesCreate_RetriesAndNeverFailsTheManager(t *testing.T) {
+	// Fast enough to keep the test honest about retrying without paying the
+	// production cadence.
+	const retry = time.Millisecond
+
+	webhookRefusal := apierrors.NewInternalError(errors.New(
+		`failed calling webhook "acceleratorquota.ome-quota-manager.validator": ` +
+			`could not get REST client: unable to load root certificates`))
+
+	tests := []struct {
+		name string
+		// refusals is how many creates are refused before the admission path
+		// comes up. -1 never lets it up.
+		refusals int
+		wantRoot bool
+	}{
+		{name: "the admission path is already up", refusals: 0, wantRoot: true},
+		{name: "the caBundle lands on a later attempt", refusals: 3, wantRoot: true},
+		{name: "an admission path that never comes up is not fatal", refusals: -1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts int
+			s := fakeclient.Scheme(t)
+			c := fakeclient.New(t,
+				fakeclient.WithScheme(s),
+				fakeclient.WithStatusSubresource(&v1beta1.AcceleratorQuota{}),
+				fakeclient.WithInterceptors(interceptor.Funcs{
+					Create: func(ctx context.Context, cl client.WithWatch, obj client.Object,
+						opts ...client.CreateOption) error {
+						attempts++
+						if tc.refusals < 0 || attempts <= tc.refusals {
+							return webhookRefusal
+						}
+						return cl.Create(ctx, obj, opts...)
+					},
+				}),
+			)
+			r := &Reconciler{
+				Client: c, Scheme: s, Log: logf.Log.WithName("test"), APIReader: c,
+				Options: tree.Options{RootName: rootName, MaxDepth: 5},
+			}
+
+			ctx := context.Background()
+			if !tc.wantRoot {
+				// Nothing else ends the poll, so this stands in for the manager
+				// shutting down while the check is still trying.
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 100*retry)
+				defer cancel()
+			}
+
+			// The whole point: whatever the apiserver said, the manager lives.
+			if err := r.bootstrapRootEvery(ctx, retry); err != nil {
+				t.Fatalf("bootstrapRootEvery() = %v, want the manager left running", err)
+			}
+
+			err := c.Get(context.Background(), client.ObjectKey{Name: rootName}, &v1beta1.AcceleratorQuota{})
+			switch {
+			case tc.wantRoot && err != nil:
+				t.Fatalf("the reserved root was not created after %d attempts: %v", attempts, err)
+			case !tc.wantRoot && err == nil:
+				t.Fatal("a root was created while every create was refused")
+			}
+			if tc.wantRoot && attempts != tc.refusals+1 {
+				t.Errorf("attempts = %d, want %d (one per refusal, then the one that lands)",
+					attempts, tc.refusals+1)
+			}
+		})
 	}
 }

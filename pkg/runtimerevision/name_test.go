@@ -34,6 +34,26 @@ func TestName_UnknownKindIsDistinct(t *testing.T) {
 	if got == Name(KindClusterServingRuntime, "team-a", "srt-foo", "abc12345") {
 		t.Fatal("unknown kind silently aliased to cluster name shape")
 	}
+	want := "unknown-team-a-srt-foo-abc12345"
+	if got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+func TestName_ClusterIgnoresSourceNamespace(t *testing.T) {
+	got := Name(KindClusterServingRuntime, "team-a", "srt-foo", "abc12345")
+	want := "cr-srt-foo-abc12345"
+	if got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+func TestName_HashAcceptedVerbatim(t *testing.T) {
+	got := Name(KindClusterServingRuntime, "", "srt-foo", "NOT-HEX")
+	want := "cr-srt-foo-NOT-HEX"
+	if got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
 }
 
 func TestMatchesRuntime_Cluster(t *testing.T) {
@@ -72,6 +92,12 @@ func TestMatchesRuntime_Namespaced(t *testing.T) {
 		{"wrong namespace", "r-team-b-srt-foo-abc12345", false},
 		{"wrong runtime", "r-team-a-srt-other-abc12345", false},
 		{"cluster prefix rejected", "cr-srt-foo-abc12345", false},
+		{"missing hash", "r-team-a-srt-foo-", false},
+		{"short hash", "r-team-a-srt-foo-abc", false},
+		{"long hash", "r-team-a-srt-foo-abc1234567890", false},
+		{"uppercase hex rejected", "r-team-a-srt-foo-ABC12345", false},
+		{"non-hex chars rejected", "r-team-a-srt-foo-zzzzzzzz", false},
+		{"empty", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,5 +112,8 @@ func TestMatchesRuntime_Namespaced(t *testing.T) {
 func TestMatchesRuntime_UnknownKind(t *testing.T) {
 	if MatchesRuntime("cr-srt-llama-pd-abc12345", SourceKind("Bogus"), "", "srt-llama-pd") {
 		t.Fatal("MatchesRuntime should reject unknown kind")
+	}
+	if MatchesRuntime("abc12345", SourceKind("Bogus"), "", "srt-llama-pd") {
+		t.Fatal("MatchesRuntime should reject unknown kind even for a short hex name")
 	}
 }

@@ -129,6 +129,42 @@ func TestProportional(t *testing.T) {
 			weights: []Weight{w("z", "1"), w("m", "1"), w("a", "1")},
 			want:    []Share{s("a", "1"), s("m", "1"), s("z", "1")},
 		},
+		{
+			name:    "a smaller weight can hold the largest remainder",
+			total:   "9",
+			weights: []Weight{w("a", "4"), w("z", "3")},
+			want:    []Share{s("a", "5"), s("z", "4")},
+		},
+		{
+			name:    "two unplaced units go to the two largest remainders",
+			total:   "10",
+			weights: []Weight{w("m", "1"), w("z", "2"), w("a", "4")},
+			want:    []Share{s("a", "6"), s("m", "1"), s("z", "3")},
+		},
+		{
+			name:    "a tie for the last unit goes to the first tied name",
+			total:   "11",
+			weights: []Weight{w("y", "2"), w("a", "1"), w("b", "2")},
+			want:    []Share{s("a", "2"), s("b", "5"), s("y", "4")},
+		},
+		{
+			name:    "a zero weight takes no unplaced unit",
+			total:   "10",
+			weights: []Weight{w("d", "1"), w("a", "0"), w("c", "1"), w("b", "1")},
+			want:    []Share{s("a", "0"), s("b", "4"), s("c", "3"), s("d", "3")},
+		},
+		{
+			name:    "a finer weight first keeps its exact ratio",
+			total:   "1001",
+			weights: []Weight{w("tiny", "1m"), w("large", "1")},
+			want:    []Share{s("large", "1000"), s("tiny", "1")},
+		},
+		{
+			name:    "weights in coarse and fine units keep their exact ratio",
+			total:   "3001",
+			weights: []Weight{w("a", "1k"), w("b", "500"), w("c", "500m")},
+			want:    []Share{s("a", "2000"), s("b", "1000"), s("c", "1")},
+		},
 	}
 
 	for _, tc := range tests {
@@ -193,6 +229,12 @@ func TestProportionalRejects(t *testing.T) {
 			total:   "10",
 			weights: []Weight{w("a", "1"), w("b", "-1")},
 			wantErr: "negative capacity",
+		},
+		{
+			name:    "a zero total over a zero basis is still refused",
+			total:   "0",
+			weights: []Weight{w("a", "0"), w("b", "0m")},
+			wantErr: "every cluster reports zero capacity, so there is nothing to be proportional to",
 		},
 	}
 

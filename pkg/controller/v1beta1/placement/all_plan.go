@@ -163,7 +163,15 @@ func (r *Reconciler) resolveAllAssignments(ctx context.Context, source, desired 
 	pending := false
 	adopting := proposal.AdoptionDigest != ""
 	for _, name := range slices.Sorted(maps.Keys(proposal.Assignments)) {
-		assignment, hold := r.resolveAllAssignment(ctx, source, desired, name, proposal.Assignments[name], inventory, eligible, proposal.InputDigest, adopting)
+		assignment := proposal.Assignments[name]
+		request := memberPolicyRequest{
+			source:               source,
+			desired:              desired,
+			memberName:           name,
+			registrationIdentity: assignment.ClusterUID,
+			inputDigest:          proposal.InputDigest,
+		}
+		assignment, hold := r.resolveAllAssignment(ctx, request, assignment, inventory, eligible, adopting)
 		if hold != "" {
 			holds = append(holds, hold)
 		}
@@ -277,7 +285,8 @@ func assignMatchedMembers(matched map[string]types.UID, assignments map[string]v
 // records the matched terms, inventories a member the plan has not adopted,
 // and resolves a matched eligible member's policy. A resolution that fails
 // leaves the member waiting for its inputs and names the cause.
-func (r *Reconciler) resolveAllAssignment(ctx context.Context, source, desired *v1beta1.InferenceService, name string, a v1beta1.CandidateAllocationStatus, inventory allInventory, eligible []string, digest string, adopting bool) (v1beta1.CandidateAllocationStatus, string) {
+func (r *Reconciler) resolveAllAssignment(ctx context.Context, request memberPolicyRequest, a v1beta1.CandidateAllocationStatus, inventory allInventory, eligible []string, adopting bool) (v1beta1.CandidateAllocationStatus, string) {
+	name := request.memberName
 	a.MatchingTerms = inventory.terms[name]
 	a.Matched = inventory.matched[name] != ""
 	a.HomeInputsPending = a.Matched
@@ -285,7 +294,7 @@ func (r *Reconciler) resolveAllAssignment(ctx context.Context, source, desired *
 		a.DesiredHome, a.DesiredReplicas = nil, 0
 	}
 	if a.InventoryPending {
-		if err := r.adoptAllModeMember(ctx, source, name, &a, digest, adopting); err != nil {
+		if err := r.adoptAllModeMember(ctx, request.source, name, &a, request.inputDigest, adopting); err != nil {
 			r.Log.V(1).Info("home inventory is pending", "cluster", name, "error", err)
 		}
 	}
@@ -293,7 +302,7 @@ func (r *Reconciler) resolveAllAssignment(ctx context.Context, source, desired *
 		return a, ""
 	}
 	cctx, cancel := context.WithTimeout(ctx, r.placeTimeout())
-	policy, resolveErr := r.resolveFullPolicy(cctx, source, desired, name, a.ClusterUID, digest)
+	policy, resolveErr := r.resolveMemberPolicy(cctx, request)
 	cancel()
 	if resolveErr != nil {
 		r.Log.V(1).Info("home policy is unresolved", "cluster", name, "error", resolveErr)
@@ -342,24 +351,49 @@ func canAdoptResolvedPolicy(assignment v1beta1.CandidateAllocationStatus, inputD
 	return assignment.DesiredHome != nil && assignment.DesiredHome.InputDigest == inputDigest
 }
 
-func (r *Reconciler) resolveFullPolicy(ctx context.Context, source, desired *v1beta1.InferenceService, name string, uid types.UID, digest string) (*v1beta1.PlacementHomePolicy, error) {
-	cl, err := r.plannedClient(ctx, name, uid)
+// memberPolicyRequest names one member and the service its policy is
+// resolved for. The source names the copy to read and its owner. The
+// desired service is resolved at the plan's input digest.
+type memberPolicyRequest struct {
+	source               *v1beta1.InferenceService
+	desired              *v1beta1.InferenceService
+	memberName           string
+	registrationIdentity types.UID
+	inputDigest          string
+}
+
+// resolveMemberPolicy reads the member copy through the client bound to
+// the registration identity and resolves the desired service against it.
+// A missing copy resolves with no member. Another owner's copy is refused.
+func (r *Reconciler) resolveMemberPolicy(ctx context.Context, request memberPolicyRequest) (*v1beta1.PlacementHomePolicy, error) {
+	cl, err := r.plannedClient(ctx, request.memberName, request.registrationIdentity)
 	if err != nil {
 		return nil, err
 	}
 	member := &v1beta1.InferenceService{}
-	if err := cl.Get(ctx, client.ObjectKeyFromObject(source), member); apierrors.IsNotFound(err) {
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(request.source), member); apierrors.IsNotFound(err) {
 		member = nil
 	} else if err != nil {
 		return nil, err
-	} else if !isOurDerived(member, source) {
+	} else if !isOurDerived(member, request.source) {
 		return nil, fmt.Errorf("home is not owned by this source")
 	}
-	_, floors, err := (resolution.Resolver{Client: cl, OperatorNamespace: r.MemberOperatorNamespace}).ResolveAssignedCluster(ctx, desired, member)
+	_, floors, err := (resolution.Resolver{Client: cl, OperatorNamespace: r.MemberOperatorNamespace}).ResolveAssignedCluster(ctx, request.desired, member)
 	if err != nil {
 		return nil, err
 	}
-	return &v1beta1.PlacementHomePolicy{InputDigest: digest, ReplicaFloors: floors}, nil
+	return &v1beta1.PlacementHomePolicy{InputDigest: request.inputDigest, ReplicaFloors: floors}, nil
+}
+
+// resolveFullPolicy resolves a member policy from its separate values.
+func (r *Reconciler) resolveFullPolicy(ctx context.Context, source, desired *v1beta1.InferenceService, name string, uid types.UID, digest string) (*v1beta1.PlacementHomePolicy, error) {
+	return r.resolveMemberPolicy(ctx, memberPolicyRequest{
+		source:               source,
+		desired:              desired,
+		memberName:           name,
+		registrationIdentity: uid,
+		inputDigest:          digest,
+	})
 }
 
 // adoptAllModeMember inventories one member before an allocation exists. ctx is the
@@ -380,7 +414,13 @@ func (r *Reconciler) adoptAllModeMember(ctx context.Context, source *v1beta1.Inf
 			return fmt.Errorf("home has resources without a verifiable service policy")
 		}
 		cctx, cancel := context.WithTimeout(ctx, r.placeTimeout())
-		policy, err := r.resolveFullPolicy(cctx, source, observed.Member, name, assignment.ClusterUID, digest)
+		policy, err := r.resolveMemberPolicy(cctx, memberPolicyRequest{
+			source:               source,
+			desired:              observed.Member,
+			memberName:           name,
+			registrationIdentity: assignment.ClusterUID,
+			inputDigest:          digest,
+		})
 		cancel()
 		if err != nil {
 			return err

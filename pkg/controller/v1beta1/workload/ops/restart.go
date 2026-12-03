@@ -1230,36 +1230,20 @@ func runnerExitAfterReady(pods []*corev1.Pod, readySince *metav1.Time, now metav
 		if _, restarted := RunnerRestartedSinceReady(pod, readySince); !restarted {
 			continue
 		}
-		if t := workload.PodTermination(pod, now); t != nil && t.ContainerName != "" {
-			return t
-		}
-		return runnerExitUnobserved(pod, now)
+		return workload.RunnerRestartTermination(pod, *readySince, now)
 	}
 	return nil
 }
 
-// runnerExitUnobserved names pod's runner as the container that died,
-// with the exit unobserved, dated now. The record names a container so
-// the rebuilt set's death is read against it (RebuiltAfterFailure).
-func runnerExitUnobserved(pod *corev1.Pod, now metav1.Time) *workload.InstanceTermination {
-	return &workload.InstanceTermination{
-		PodName:       pod.Name,
-		ContainerName: constants.MainContainerName,
-		Reason:        workload.RunnerExitUnobservedReason,
-		Message:       workload.RunnerExitUnobservedMessage,
-		Time:          now,
+// While the node retries the runner in place, its waiting reason explains the delay.
+// A rebuild saves the runner's exit before the pod disappears.
+func runnerCrashTermination(crash runnerCrash, rebuilds bool, readySince, now metav1.Time) *workload.InstanceTermination {
+	if !rebuilds {
+		if report := workload.RunnerWaitingTermination(crash.pod, now); report != nil {
+			return report
+		}
 	}
-}
-
-// runnerCrashTermination is the record of a promoted set's crash: the
-// kubelet's termination or waiting reason when it shows one, else the
-// runner named with its exit unobserved, since the crash was read from
-// the new run's start alone.
-func runnerCrashTermination(crash runnerCrash, now metav1.Time) *workload.InstanceTermination {
-	if t := workload.PodTerminationWithReason(crash.pod, crash.reason, now); t.ContainerName != "" {
-		return t
-	}
-	return runnerExitUnobserved(crash.pod, now)
+	return workload.RunnerRestartTermination(crash.pod, readySince, now)
 }
 
 // rebuildTemplate is the template a repair of Instance idx renders:
@@ -2215,7 +2199,7 @@ func countCrashOnLadder(ctx context.Context, input workload.ReconcileInput, plan
 		return false, "", nil
 	}
 	now := metav1.NewTime(input.Now())
-	termination := runnerCrashTermination(reading.crash, now)
+	termination := runnerCrashTermination(reading.crash, rebuilds, *s.ReadySince, now)
 	if err := recordCrashOnRevision(ctx, input, inst.Index, reading, now); err != nil {
 		return false, "", err
 	}

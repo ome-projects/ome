@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
@@ -93,8 +92,8 @@ func (r *Reconciler) controllerOptions() controller.Options {
 //   - ServingRuntime / ClusterServingRuntime / BaseModel / ClusterBaseModel:
 //     mapped through the reference indexes onto the replicas that render
 //     their pods from modelRef or runtimeRef (watches.go).
-//   - InferenceService events enqueue the standalone replicas named in
-//     either the old or the new service spec.
+//   - Service spec changes, rollout starts and ends, and deletion enqueue
+//     the standalone replicas named in either version of the service.
 //
 // Services / PodMonitor are NOT watched: the IR re-reconciles its
 // headless Service unconditionally every pass (drift self-heals on the
@@ -249,11 +248,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1beta1.ClusterServingRuntime{}, handler.EnqueueRequestsFromMapFunc(r.runtimeToReplicas)).
 		Watches(&v1beta1.BaseModel{}, handler.EnqueueRequestsFromMapFunc(r.modelToReplicas)).
 		Watches(&v1beta1.ClusterBaseModel{}, handler.EnqueueRequestsFromMapFunc(r.modelToReplicas)).
-		// Status writes leave the service generation unchanged.
+		// A rollout can start or end without changing the service spec.
 		Watches(
 			&v1beta1.InferenceService{},
 			handler.EnqueueRequestsFromMapFunc(composerToReplicas),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+			builder.WithPredicates(composerPredicate()),
 		).
 		Complete(r); err != nil {
 		return err

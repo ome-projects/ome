@@ -50,30 +50,37 @@ func (r *Reconciler) readSplitCapacity(ctx context.Context, source *v1beta1.Infe
 	if err := r.Capacity.Validate(); err != nil {
 		return nil, err
 	}
-	inputs, err := r.resolveSplitDemands(ctx, source, clusters)
+	members, err := r.resolveSplitDemands(ctx, source, clusters)
 	if err != nil {
 		return nil, err
+	}
+	var matched []v1beta1.WorkloadCluster
+	demands := make(map[string]capacity.Demand, len(members))
+	for _, member := range members {
+		matched = append(matched, member.cluster)
+		demands[member.cluster.Name] = member.resolved.Demand
 	}
 	reader := capacity.Reader{Client: r.APIReader, RootName: r.Capacity.RootName, MaxAge: r.Capacity.MaxAge}
-	samples, err := reader.Read(ctx, inputs.matched, inputs.demands, now)
+	samples, err := reader.Read(ctx, matched, demands, now)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.verifySplitSamples(ctx, inputs.matched, inputs.resolved, samples); err != nil {
+	if err := r.verifySplitSamples(ctx, members, samples); err != nil {
 		return nil, err
 	}
 	return samples, nil
 }
 
-type splitCapacityInputs struct {
-	matched  []v1beta1.WorkloadCluster
-	demands  map[string]capacity.Demand
-	resolved map[string]*resolution.ResolvedDemand
+// splitMemberDemand is one matched member: its registration and the demand
+// resolved on that member. Members stay in the order they were read.
+type splitMemberDemand struct {
+	cluster  v1beta1.WorkloadCluster
+	resolved *resolution.ResolvedDemand
 }
 
 // resolveSplitDemands reads each live member that matches the service.
 // A failed member read ends selection at that member.
-func (r *Reconciler) resolveSplitDemands(parentContext context.Context, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster) (*splitCapacityInputs, error) {
+func (r *Reconciler) resolveSplitDemands(parentContext context.Context, source *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster) ([]splitMemberDemand, error) {
 	selector, err := placementSelector(source)
 	if err != nil || selector == nil {
 		return nil, fmt.Errorf("capacity placement requires valid cluster affinity: %v", err)
@@ -82,52 +89,48 @@ func (r *Reconciler) resolveSplitDemands(parentContext context.Context, source *
 	if err != nil {
 		return nil, err
 	}
-	inputs := &splitCapacityInputs{
-		demands:  make(map[string]capacity.Demand),
-		resolved: make(map[string]*resolution.ResolvedDemand),
-	}
+	var members []splitMemberDemand
 	for _, cluster := range clusters {
 		if _, matches := selector.Match(&cluster); !matches || !cluster.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if err := r.addSplitMemberDemand(parentContext, source, desired, cluster, inputs); err != nil {
+		members, err = r.addSplitMemberDemand(parentContext, source, desired, cluster, members)
+		if err != nil {
 			return nil, err
 		}
 	}
-	return inputs, nil
+	return members, nil
 }
 
 // addSplitMemberDemand records a member once its accelerator demand is known.
 // Two registrations with the same name cannot supply separate readings.
-func (r *Reconciler) addSplitMemberDemand(parentContext context.Context, source, desired *v1beta1.InferenceService, cluster v1beta1.WorkloadCluster, inputs *splitCapacityInputs) error {
-	if _, duplicate := inputs.resolved[cluster.Name]; duplicate {
-		return fmt.Errorf("duplicate capacity registration %q", cluster.Name)
+func (r *Reconciler) addSplitMemberDemand(parentContext context.Context, source, desired *v1beta1.InferenceService, cluster v1beta1.WorkloadCluster, members []splitMemberDemand) ([]splitMemberDemand, error) {
+	if slices.ContainsFunc(members, func(member splitMemberDemand) bool { return member.cluster.Name == cluster.Name }) {
+		return nil, fmt.Errorf("duplicate capacity registration %q", cluster.Name)
 	}
 	memberContext, cancel := context.WithTimeout(parentContext, r.placeTimeout())
 	demand, err := r.resolveCapacityMember(memberContext, source, desired, cluster.Name, cluster.UID)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("cluster %q demand: %w", cluster.Name, err)
+		return nil, fmt.Errorf("cluster %q demand: %w", cluster.Name, err)
 	}
-	inputs.matched = append(inputs.matched, cluster)
-	inputs.resolved[cluster.Name], inputs.demands[cluster.Name] = demand, demand.Demand
-	return nil
+	return append(members, splitMemberDemand{cluster: cluster, resolved: demand}), nil
 }
 
 // verifySplitSamples matches each hardware sample to its member demand,
 // refuses samples read from changed inputs and attaches the demand contract
 // that authorizes member workloads.
-func (r *Reconciler) verifySplitSamples(ctx context.Context, matched []v1beta1.WorkloadCluster, resolved map[string]*resolution.ResolvedDemand, samples map[string]capacity.Sample) error {
-	for _, cluster := range matched {
-		demand, sample := resolved[cluster.Name], samples[cluster.Name]
-		if err := matchCapacityReport(sample, demand); err != nil {
-			return fmt.Errorf("cluster %q: %w", cluster.Name, err)
+func (r *Reconciler) verifySplitSamples(ctx context.Context, members []splitMemberDemand, samples map[string]capacity.Sample) error {
+	for _, member := range members {
+		sample := samples[member.cluster.Name]
+		if err := matchCapacityReport(sample, member.resolved); err != nil {
+			return fmt.Errorf("cluster %q: %w", member.cluster.Name, err)
 		}
-		if err := r.recheckSplitInputs(ctx, cluster, demand); err != nil {
+		if err := r.recheckSplitInputs(ctx, member.cluster, member.resolved); err != nil {
 			return err
 		}
-		sample.DemandContract = demand.Contract.DeepCopy()
-		samples[cluster.Name] = sample
+		sample.DemandContract = member.resolved.Contract.DeepCopy()
+		samples[member.cluster.Name] = sample
 	}
 	return nil
 }

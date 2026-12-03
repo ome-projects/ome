@@ -114,9 +114,13 @@ func TestBuildPerRevisionServices_ReferencedRole(t *testing.T) {
 
 func TestEnsurePerRevisionServices_ReferencedRole(t *testing.T) {
 	t.Parallel()
-	c := fakeClient()
 	isvc := testISVC()
 	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}}
+	decoder := &v1beta1.InferenceReplica{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-d", Namespace: isvc.Namespace},
+		Spec:       v1beta1.InferenceReplicaSpec{Component: v1beta1.DecoderComponent},
+	}
+	c := fakeClient(isvc, decoder)
 	out, err := EnsurePerRevisionServices(context.Background(), c, isvc, v1beta1.DecoderComponent, "hash1", RevisionRoutingSelector{}, runnerPorts(), nil)
 	if err != nil {
 		t.Fatalf("ensure: %v", err)
@@ -124,14 +128,22 @@ func TestEnsurePerRevisionServices_ReferencedRole(t *testing.T) {
 	if out.RoutingName != "pool-d-decoder-rev-hash1" || out.HeadlessName != "pool-d-decoder-rev-hash1-headless" {
 		t.Errorf("names: got %+v", out)
 	}
-	for _, name := range []string{out.RoutingName, out.HeadlessName} {
-		svc := &corev1.Service{}
-		if err := c.Get(context.Background(), client.ObjectKey{Namespace: isvc.Namespace, Name: name}, svc); err != nil {
-			t.Fatalf("service %s missing: %v", name, err)
+	checkPair := func() {
+		t.Helper()
+		for _, name := range []string{out.RoutingName, out.HeadlessName} {
+			svc := &corev1.Service{}
+			if err := c.Get(context.Background(), client.ObjectKey{Namespace: isvc.Namespace, Name: name}, svc); err != nil {
+				t.Fatalf("service %s missing: %v", name, err)
+			}
+			checkSelector(t, svc.Spec.Selector, "pool-d", "decoder", "hash1")
+			checkOwnerRef(t, svc, isvc)
 		}
-		checkSelector(t, svc.Spec.Selector, "pool-d", "decoder", "hash1")
-		checkOwnerRef(t, svc, isvc)
 	}
+	checkPair()
+	if _, err := EnsurePerRevisionServicesWithReader(t.Context(), c, nil, isvc, v1beta1.DecoderComponent, "hash1", RevisionRoutingSelector{}, runnerPorts(), nil); err != nil {
+		t.Fatalf("a matching pair should need no live ownership read: %v", err)
+	}
+	checkPair()
 	if err := GCPerRevisionServices(context.Background(), c, isvc.Namespace, "pool-d", v1beta1.DecoderComponent, "hash1"); err != nil {
 		t.Fatalf("gc: %v", err)
 	}

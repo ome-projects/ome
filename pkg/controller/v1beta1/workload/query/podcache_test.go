@@ -218,3 +218,79 @@ func TestPodCacheTransformKeepsTheGangMemberCount(t *testing.T) {
 		t.Fatal("a pod outside OME's managed set should discard its environment")
 	}
 }
+
+// TestPodCacheTransformLockRules holds one row per rule the broader tests
+// above do not hold on their own.
+func TestPodCacheTransformLockRules(t *testing.T) {
+	t.Run("a temporary container loses every field the cache drops", func(t *testing.T) {
+		pod := cachedPodFixture()
+		full := pod.Spec.Containers[0]
+		pod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
+			EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+				Name: "debug", Image: full.Image, Ports: full.Ports,
+				Command: full.Command, Args: full.Args,
+				Env: full.Env, EnvFrom: full.EnvFrom,
+				Resources:     full.Resources,
+				VolumeMounts:  full.VolumeMounts,
+				VolumeDevices: full.VolumeDevices,
+				LivenessProbe: full.LivenessProbe, ReadinessProbe: full.ReadinessProbe, StartupProbe: full.StartupProbe,
+				Lifecycle: full.Lifecycle, SecurityContext: full.SecurityContext,
+			},
+		}}
+		out, err := PodCacheTransform()(pod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := out.(*corev1.Pod).Spec.EphemeralContainers[0].EphemeralContainerCommon
+		if got.Name != "debug" || got.Image == "" || len(got.Ports) == 0 {
+			t.Fatalf("the transform dropped a kept field of the temporary container: %+v", got)
+		}
+		if len(got.Command)+len(got.Args)+len(got.Env)+len(got.EnvFrom)+
+			len(got.VolumeMounts)+len(got.VolumeDevices) != 0 ||
+			got.Resources.Requests != nil || got.Resources.Limits != nil ||
+			got.LivenessProbe != nil || got.ReadinessProbe != nil || got.StartupProbe != nil ||
+			got.Lifecycle != nil || got.SecurityContext != nil {
+			t.Fatalf("the transform kept a dropped field of the temporary container: %+v", got)
+		}
+	})
+	t.Run("a pod another manager owns drops the member count", func(t *testing.T) {
+		pod := cachedPodFixture()
+		pod.Labels[LabelManagedBy] = "other"
+		pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: InstancePodCountEnv, Value: "4"}}
+		out, err := PodCacheTransform()(pod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trimmed := out.(*corev1.Pod)
+		if len(trimmed.Spec.Containers[0].Env) != 0 {
+			t.Fatalf("a pod another manager owns should discard its environment, got %+v", trimmed.Spec.Containers[0].Env)
+		}
+		if _, ok := RenderedGangWidth(trimmed); ok {
+			t.Fatal("a pod another manager owns should report no gang size")
+		}
+	})
+	t.Run("a waiting container state stays as the kubelet reported it", func(t *testing.T) {
+		pod := cachedPodFixture()
+		pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+			Reason: "ContainerCreating", Message: "pulling the image",
+		}}
+		out, err := PodCacheTransform()(pod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waiting := out.(*corev1.Pod).Status.ContainerStatuses[0].State.Waiting
+		if waiting == nil || waiting.Reason != "ContainerCreating" || waiting.Message != "pulling the image" {
+			t.Fatalf("the cached waiting state should stay intact, got %+v", waiting)
+		}
+	})
+	t.Run("the transform returns the object the field stripper produced", func(t *testing.T) {
+		pod := cachedPodFixture()
+		out, err := PodCacheTransform()(pod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.(*corev1.Pod) != pod {
+			t.Fatal("the transform should return the stripped pod itself, not a copy")
+		}
+	})
+}

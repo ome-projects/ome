@@ -3,9 +3,12 @@ package inferencereplica
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	testutil "sigs.k8s.io/ome/pkg/utils/testing"
 
 	kedav1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	"github.com/onsi/gomega"
@@ -862,6 +865,31 @@ func TestHandle(t *testing.T) {
 			wantContains: []string{composedFieldsDenial},
 		},
 		{
+			name: "standalone update of a held rollout-control field by a user → denied, naming the holder",
+			req: func(t *testing.T) admission.Request {
+				held := withComposedFields(standaloneIR(), constants.InferenceReplicaComposedFieldsValue("svc"))
+				return updateReq(t, held, withPacingPartition(held.DeepCopy(), 1))
+			},
+			wantContains: []string{"held by InferenceService prod-models/svc", "spec.rollout", constants.PausedRolloutAnnotation},
+		},
+		{
+			name: "standalone update of the owner's count on a held replica by a user → allowed",
+			req: func(t *testing.T) admission.Request {
+				held := withComposedFields(standaloneIR(), constants.InferenceReplicaComposedFieldsValue("svc"))
+				return updateReq(t, held, withReplicas(held.DeepCopy(), 3))
+			},
+			wantAllowed: true,
+		},
+		{
+			name: "controller-write update of a held rollout-control field → allowed",
+			req: func(t *testing.T) admission.Request {
+				held := withComposedFields(standaloneIR(), constants.InferenceReplicaComposedFieldsValue("svc"))
+				asController := withAnnotation(held.DeepCopy(), constants.InferenceReplicaControllerWriteAnnotationKey, constants.InferenceReplicaControllerWriteAnnotationVal)
+				return updateReq(t, held, withPacingPartition(asController, 1))
+			},
+			wantAllowed: true,
+		},
+		{
 			name: "standalone update changing another annotation → allowed (metadata only)",
 			req: func(t *testing.T) admission.Request {
 				return updateReq(t, standaloneIR(), withAnnotation(standaloneIR(), "example.com/note", "keep"))
@@ -886,6 +914,31 @@ func TestHandle(t *testing.T) {
 			g.Expect(resp.Allowed).To(gomega.Equal(tc.wantAllowed))
 			for _, sub := range tc.wantContains {
 				g.Expect(resp.Result.Message).To(gomega.ContainSubstring(sub))
+			}
+		})
+	}
+}
+
+func TestOwnerCanScaleBelowTheServicesPartition(t *testing.T) {
+	v := &Validator{Decoder: newDecoder(t)}
+	free := withReplicasAndPacingPartition(standaloneIR(), 4, 3)
+	held := withComposedFields(free, constants.InferenceReplicaComposedFieldsValue("svc"))
+	smaller := withReplicas(held, 2)
+	for _, tc := range []struct {
+		name     string
+		old, new *v1beta1.InferenceReplica
+		allowed  bool
+	}{
+		{"owner changes only the count", held, smaller, true},
+		{"owner edits the service's partition too", held, withPacingPartition(smaller, 2), false},
+		{"owner controls both fields", free, withReplicas(free, 2), false},
+		{"service sets an excessive partition", held, withAnnotation(withPacingPartition(held, 5),
+			constants.InferenceReplicaControllerWriteAnnotationKey, constants.InferenceReplicaControllerWriteAnnotationVal), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := v.Handle(t.Context(), updateReq(t, tc.old, tc.new))
+			if resp.Allowed != tc.allowed {
+				t.Fatalf("allowed=%t, want %t: %v", resp.Allowed, tc.allowed, resp.Result)
 			}
 		})
 	}
@@ -1158,7 +1211,7 @@ func TestReplicaAdmissionUsesConfiguredDepth(t *testing.T) {
 // order, and returns the first refusal.
 func firstShapeRefusal(ir *v1beta1.InferenceReplica) error {
 	for _, check := range shapeChecks {
-		if err := check(ir); err != nil {
+		if err := check(write{obj: ir}); err != nil {
 			return err
 		}
 	}
@@ -1213,5 +1266,36 @@ func TestShapeChecks_LeaderGoneGracePeriodMustBeAboveZero(t *testing.T) {
 	}
 	if err := validateIRLifecycle(nil); err != nil {
 		t.Fatalf("no replica, no refusal: %v", err)
+	}
+}
+
+func TestScaleAndPartitionOwners(t *testing.T) {
+	validator := &Validator{Decoder: newDecoder(t)}
+	count := 0
+	for _, row := range testutil.Combinations("free held", "owner controller", "2 3 4", "2 3 5") {
+		count++
+		t.Run(strings.Join(row, "/"), func(t *testing.T) {
+			scale, _ := strconv.Atoi(row[2])
+			partition, _ := strconv.Atoi(row[3])
+			original := withReplicasAndPacingPartition(standaloneIR(), 4, 3)
+			if row[0] == "held" {
+				original = withComposedFields(original, constants.InferenceReplicaComposedFieldsValue("svc"))
+			}
+			next := withReplicasAndPacingPartition(original, int32(scale), int32(partition))
+			allowed := partition <= scale
+			if row[1] == "controller" {
+				next = withAnnotation(next, constants.InferenceReplicaControllerWriteAnnotationKey, constants.InferenceReplicaControllerWriteAnnotationVal)
+				allowed = allowed && scale == 4
+			} else if row[0] == "held" {
+				allowed = partition == 3
+			}
+			response := validator.Handle(t.Context(), updateReq(t, original, next))
+			if response.Allowed != allowed || response.Result.Code >= 500 {
+				t.Errorf("allowed=%t, want %t: %v", response.Allowed, allowed, response.Result)
+			}
+		})
+	}
+	if count != 36 {
+		t.Fatalf("ran %d cases, want 36", count)
 	}
 }

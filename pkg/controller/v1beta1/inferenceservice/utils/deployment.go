@@ -37,28 +37,14 @@ func DetermineRoleDeploymentModes(specs v1beta1.RoleSpecs, specMode *constants.D
 }
 
 // RoleDeploymentMode determines the deployment mode of one role's block.
-//
-// Resolution order:
-//  1. Per-Component annotation (ome.io/deploymentMode) — highest priority,
-//     preserved as the operator escape hatch for mixed-mode experiments.
-//  2. specMode — the typed top-level spec.deploymentMode field. When set,
-//     propagates to every Component without mutating per-Component
-//     annotations (kept clean for `kubectl get -o yaml`).
-//  3. Leader/Worker shape inference → OMENative (native multi-node).
-//     LeaderWorkerSet-backed MultiNode is selected only by an explicit
-//     deployment-mode annotation or config default, never by shape.
-//  4. Default → RawDeployment.
-//
-// Every role resolves the same way, so a PD-disaggregated ISVC can opt each
-// role into OMENative independently. A nil block resolves to RawDeployment.
+// The annotation or spec field mode wins, then a leader or worker shape
+// gives OMENative, then RawDeployment. A nil block gives RawDeployment.
+// The shape never gives MultiNode.
 func RoleDeploymentMode(view *v1beta1.RoleView, specMode *constants.DeploymentModeType) constants.DeploymentModeType {
 	if view == nil {
 		return constants.RawDeployment
 	}
-	if mode, found := GetDeploymentModeFromAnnotations(view.Extension.Annotations); found {
-		return mode
-	}
-	if mode, found := deploymentModeFromSpecField(specMode); found {
+	if mode, found := deploymentModeFromAnnotationOrSpecField(view.Extension.Annotations, specMode); found {
 		return mode
 	}
 	if view.Leader != nil || view.Worker != nil {
@@ -67,12 +53,19 @@ func RoleDeploymentMode(view *v1beta1.RoleView, specMode *constants.DeploymentMo
 	return constants.RawDeployment
 }
 
-// deploymentModeFromSpecField returns (mode, true) when the typed
-// spec.deploymentMode field is set to a valid value. Invalid values are
-// ignored here; the CRD enum marker rejects them at admission time so
-// reaching this code with an invalid value would indicate a CRD/schema
-// mismatch — quietly falling through to the next precedence rung is the
-// safer behavior.
+// deploymentModeFromAnnotationOrSpecField reads the deployment mode an
+// annotation or the spec field sets, in that order. An unreadable value in
+// either place falls through, and found is false when neither sets a mode.
+func deploymentModeFromAnnotationOrSpecField(annotations map[string]string, specMode *constants.DeploymentModeType) (constants.DeploymentModeType, bool) {
+	if mode, found := GetDeploymentModeFromAnnotations(annotations); found {
+		return mode, true
+	}
+	return deploymentModeFromSpecField(specMode)
+}
+
+// deploymentModeFromSpecField returns the mode the typed spec.deploymentMode
+// field sets. A nil or unreadable field sets no mode, so resolution falls
+// through instead of failing.
 func deploymentModeFromSpecField(specMode *constants.DeploymentModeType) (constants.DeploymentModeType, bool) {
 	if specMode == nil {
 		return "", false
@@ -96,21 +89,16 @@ func DetermineEntrypointComponent(isvc *v1beta1.InferenceService) v1beta1.Compon
 	return v1beta1.EngineComponent
 }
 
-// InferenceServiceDeploymentMode resolves the mode of the InferenceService
-// as a whole: the top-level ome.io/deploymentMode annotation, then
-// spec.deploymentMode, then the declared shape (Engine+Decoder is
-// PDDisaggregated, an Engine Leader+Worker pair is OMENative), then the
-// operator default. It gates the InferenceService-level paths
-// (VirtualDeployment, status); per-Component dispatch uses
-// DetermineDeploymentModes.
+// InferenceServiceDeploymentMode resolves the mode of the service as a whole:
+// the annotation or spec field mode, then the shape (engine and decoder is
+// PDDisaggregated, an engine leader and worker pair is OMENative), then
+// defaultMode. A nil service gives defaultMode. It gates the service-level
+// paths, and per-role dispatch uses DetermineRoleDeploymentModes.
 func InferenceServiceDeploymentMode(isvc *v1beta1.InferenceService, defaultMode constants.DeploymentModeType) constants.DeploymentModeType {
 	if isvc == nil {
 		return defaultMode
 	}
-	if mode, found := GetDeploymentModeFromAnnotations(isvc.Annotations); found {
-		return mode
-	}
-	if mode, found := deploymentModeFromSpecField(isvc.Spec.DeploymentMode); found {
+	if mode, found := deploymentModeFromAnnotationOrSpecField(isvc.Annotations, isvc.Spec.DeploymentMode); found {
 		return mode
 	}
 	if isvc.Spec.Engine != nil && isvc.Spec.Decoder != nil {

@@ -192,7 +192,7 @@ func ValidatePairingProtocolUpdate(oldSpec, newSpec *v1beta1.InferenceServiceSpe
 	if oldProtocol == "" {
 		return nil
 	}
-	if newSpec.Engine == nil || newSpec.Decoder == nil {
+	if !declaresRole(newSpec, v1beta1.EngineComponent) || !declaresRole(newSpec, v1beta1.DecoderComponent) {
 		return nil // no pair to break
 	}
 	if aGroupRollsEngineWithDecoder(newSpec.GetRolloutGroups()) {
@@ -482,11 +482,14 @@ func componentPhrase(components []v1beta1.ComponentType) string {
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
-// declaredComponents returns the set of Components present on the spec.
+// declaredComponents returns the set of Components the spec serves: its
+// own blocks and the roles it fills with referenced replicas.
 func declaredComponents(spec *v1beta1.InferenceServiceSpec) map[v1beta1.ComponentType]struct{} {
 	out := map[v1beta1.ComponentType]struct{}{}
-	for _, r := range declaredRoles(spec) {
-		out[r.kind] = struct{}{}
+	for _, c := range ComponentRoles {
+		if declaresRole(spec, c) {
+			out[c] = struct{}{}
+		}
 	}
 	return out
 }
@@ -504,6 +507,13 @@ func omenativeDeploymentModeMap(spec *v1beta1.InferenceServiceSpec) map[v1beta1.
 	}
 	for _, r := range declaredRoles(spec) {
 		out[r.kind] = resolveComponentDeploymentMode(r.extension.Annotations, spec.DeploymentMode)
+	}
+	// A referenced replica is OMENative; nothing else is admitted into
+	// spec.replicaRefs.
+	for _, c := range ComponentRoles {
+		if ReferencedReplica(spec, c) != "" {
+			out[c] = string(constants.OMENative)
+		}
 	}
 	return out
 }
