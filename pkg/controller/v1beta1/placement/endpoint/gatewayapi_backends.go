@@ -336,6 +336,10 @@ func (p *GatewayAPIPublisher) pruneGatewayBackendResources(
 	)
 }
 
+// pruneGatewayBackendResourcesForSource deletes the observed EndpointSlices
+// and BackendTLSPolicies whose names the desired sets lack. Slices are
+// listed and deleted before policies are listed, and a failed kind does not
+// stop the other.
 func (p *GatewayAPIPublisher) pruneGatewayBackendResourcesForSource(
 	ctx context.Context,
 	routeNamespace string,
@@ -348,29 +352,42 @@ func (p *GatewayAPIPublisher) pruneGatewayBackendResourcesForSource(
 	if err != nil {
 		errs = append(errs, err)
 	} else {
-		for i := range slices {
-			if _, keep := desiredSlices[slices[i].Name]; keep {
-				continue
-			}
-			if err := p.deleteObservedObject(ctx, &slices[i]); err != nil {
-				errs = append(errs, fmt.Errorf("delete stale global backend EndpointSlice %s/%s: %w", slices[i].Namespace, slices[i].Name, err))
-			}
-		}
+		errs = append(errs, deleteStaleBackendObjects[discoveryv1.EndpointSlice, *discoveryv1.EndpointSlice](
+			ctx, p, "backend EndpointSlice", slices, desiredSlices)...)
 	}
 	policies, err := p.sourceBackendTLSPolicies(ctx, routeNamespace, sourceKey)
 	if err != nil {
 		errs = append(errs, err)
 	} else {
-		for i := range policies {
-			if _, keep := desiredPolicies[policies[i].Name]; keep {
-				continue
-			}
-			if err := p.deleteObservedObject(ctx, &policies[i]); err != nil {
-				errs = append(errs, fmt.Errorf("delete stale global BackendTLSPolicy %s/%s: %w", policies[i].Namespace, policies[i].Name, err))
-			}
-		}
+		errs = append(errs, deleteStaleBackendObjects[gatewayapiv1.BackendTLSPolicy, *gatewayapiv1.BackendTLSPolicy](
+			ctx, p, "BackendTLSPolicy", policies, desiredPolicies)...)
 	}
 	return errors.Join(errs...)
+}
+
+// deleteStaleBackendObjects deletes every observed object whose name the
+// desired set lacks, and returns one wrapped error per failed deletion.
+func deleteStaleBackendObjects[Item any, Object interface {
+	*Item
+	client.Object
+}](
+	ctx context.Context,
+	p *GatewayAPIPublisher,
+	kind string,
+	observed []Item,
+	desired map[string]struct{},
+) []error {
+	var errs []error
+	for i := range observed {
+		object := Object(&observed[i])
+		if _, keep := desired[object.GetName()]; keep {
+			continue
+		}
+		if err := p.deleteObservedObject(ctx, object); err != nil {
+			errs = append(errs, fmt.Errorf("delete stale global %s %s/%s: %w", kind, object.GetNamespace(), object.GetName(), err))
+		}
+	}
+	return errs
 }
 
 func (p *GatewayAPIPublisher) deleteGatewayBackendResourcesForSource(

@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/rollout"
+	"sigs.k8s.io/ome/pkg/validation"
 )
 
 // forceKeys are the annotations of a force request. They are removed once no
@@ -139,11 +140,30 @@ func endForcesWithoutGroup(isvc *v1beta1.InferenceService, policies rollout.Poli
 	}
 }
 
+// referencedGroupMember names a replica of the group the service fronts
+// through spec.replicaRefs, or "" when the service owns every member. A
+// disruptive force cannot run on such a group: the service writes the
+// replica's partition but never its owner's availability budget. fallback
+// stands in for the group's members when the group is unknown.
+func referencedGroupMember(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, fallback v1beta1.ComponentType) string {
+	members := []v1beta1.ComponentType{fallback}
+	if g != nil && len(g.Components) > 0 {
+		members = g.Components
+	}
+	for _, c := range members {
+		if name := validation.ReferencedReplica(&isvc.Spec, c); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
 // forceRefusal says why a force request cannot start on this unit, empty when
 // it can. everyUnit reports a reason that holds for the whole service. A
 // request admission let through can still find its run closed, rolled back or
 // complete by the time the executor reads it.
 func forceRefusal(in ReconcileInputs, cs *v1beta1.CanaryStatus, plan *v1beta1.GroupCanary, mode, value, runID string) (why string, everyUnit bool) {
+	refName := referencedGroupMember(in.ISVC, in.Group, in.Component)
 	switch {
 	case in.ForceMaxDuration <= 0:
 		return "the rollout.forceComplete block of the inferenceservice-config ConfigMap is absent or has no valid maxDuration", true
@@ -155,6 +175,8 @@ func forceRefusal(in ReconcileInputs, cs *v1beta1.CanaryStatus, plan *v1beta1.Gr
 		return "it names no run in " + constants.RolloutForceRunAnnotation, true
 	case value != runID:
 		return "it names run " + value + ", but the open run is " + runID, true
+	case refName != "":
+		return "the canary group moves InferenceReplica \"" + refName + "\", which this service references and does not own, so the owner's availability budget still paces the roll; ordinary steps, a pause and a rollback stay available", false
 	case cs.RolledBackRevisionHash != "" || rollbackRequestPending(in.ISVC):
 		return "the canary is rolling back", false
 	case !unitRetargeted(in):
@@ -199,9 +221,13 @@ func forceSpendable(in ReconcileInputs, runID string) bool {
 // a force on the run. A group the run leaves on its stable revision never
 // uses the request, whatever record an earlier run left on it. A group with
 // no canary record can start one only when the open run starts a canary on
-// it, so a first rollout with no earlier revision never uses it either.
+// it, so a first rollout with no earlier revision never uses it either. A
+// group that moves a referenced replica never uses it.
 func forceOpenOn(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, runID string) bool {
 	primary := rollout.PrimaryOf(g)
+	if referencedGroupMember(isvc, g, primary) != "" {
+		return false
+	}
 	cs := rollout.CanaryStatusFor(&isvc.Status, primary)
 	switch {
 	case cs == nil:
@@ -221,25 +247,33 @@ func forceOpenOn(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, runID 
 // RefuseUnclaimedForce removes a force request no canary group of the
 // service can act on: the service has no canary group, or the open run moves
 // no group that has a canary record and starts a canary on none, as on a
-// first rollout with no earlier version. Each group's own pass
-// answers a request it can read; this covers the request no group reads, so
-// it does not stay on the object after admission let it through. It returns
-// the annotations to remove.
+// first rollout with no earlier version. A group that moves a referenced
+// replica never claims it. Each group's own pass answers a request it can
+// read; this covers the request no group reads, so it does not stay on the
+// object after admission let it through. It returns the annotations to remove.
 func RefuseUnclaimedForce(isvc *v1beta1.InferenceService, policies rollout.Policies, recorder record.EventRecorder) []string {
 	if _, requested := isvc.Annotations[constants.RolloutForceModeAnnotation]; !requested {
 		return nil
 	}
 	groups := rollout.CanaryGroups(isvc, policies)
+	owned := false
 	for _, g := range groups {
 		primary := rollout.PrimaryOf(g)
+		if referencedGroupMember(isvc, g, primary) != "" {
+			continue
+		}
+		owned = true
 		cs := rollout.CanaryStatusFor(&isvc.Status, primary)
 		if (cs != nil && v1beta1.RolloutRunRetargets(isvc, g.Components)) || rollout.RunStartsCanary(isvc, g) {
 			return nil
 		}
 	}
 	why := "the open rollout run starts no canary (no canary group moves from an earlier version)"
-	if len(groups) == 0 {
+	switch {
+	case len(groups) == 0:
 		why = "the service has no canary group, so its rollout has no canary to force"
+	case !owned:
+		why = "every canary group moves a replica the service references and does not own, so no force can run"
 	}
 	emit(recorder, isvc, corev1.EventTypeWarning, EventReasonRolloutForceRefused,
 		"%s: %s; the request is removed", constants.RolloutForceModeAnnotation, why)

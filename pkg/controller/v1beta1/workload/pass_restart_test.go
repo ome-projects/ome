@@ -4,17 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand"
+	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	types "k8s.io/apimachinery/pkg/types"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -24,7 +29,6 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
-	"sigs.k8s.io/ome/pkg/controller/v1beta1/v1beta1convert"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/evidence"
@@ -32,8 +36,12 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
 )
+
+// Repairing failed instances during a rollout.
 
 // TestReconcile_RestartPass_HealthyRecreatePolicyNeedsNoLiveList pins the
 // healthy-path read cost. The cached observation proves there is no candidate,
@@ -982,179 +990,6 @@ func TestRestartPass_NoErrors_RequeuesAndCreatesFreshIndices(t *testing.T) {
 	}
 }
 
-func newRestartScaleTestFixture(
-	t *testing.T,
-	name string,
-	replicas int32,
-	paused bool,
-	status workloadtypes.InstanceStatus,
-	runners []workloadtypes.RunnerPlan,
-	pods ...client.Object,
-) *restartScaleTestFixture {
-	t.Helper()
-	scheme := makeScheme(t)
-	isvc := &v1beta1.InferenceService{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "prod", UID: types.UID("uid-" + name)},
-	}
-	ir := &v1beta1.InferenceReplica{
-		ObjectMeta: metav1.ObjectMeta{Namespace: isvc.Namespace, Name: isvc.Name + "-engine"},
-		Status: v1beta1.InferenceReplicaStatus{InstanceStatuses: []v1beta1.OMENativeInstanceStatus{
-			v1beta1convert.InstanceStatusFromWorkload(status),
-		}},
-	}
-	input := minimalInput(t)
-	objects := []client.Object{isvc, ir}
-	if status.RunningRevision != "" {
-		// The row names the revision it runs; the rebuild renders that
-		// revision's stored template.
-		objects = append(objects, revisionWithPodSpec(t, status.RunningRevision, isvc.Namespace, input.DesiredSpec.PodSpec))
-	}
-	objects = append(objects, pods...)
-	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(&v1beta1.InferenceService{}, &v1beta1.InferenceReplica{}).
-		WithObjects(objects...).Build()
-
-	input.OwnerObject = isvc
-	input.EventTarget = isvc
-	input.Key.OwnerName = isvc.Name
-	input.DesiredSpec.Replicas = replicas
-	input.DesiredSpec.MultiPod = len(runners) > 1
-	input.DesiredSpec.Paused = paused
-	input.ObservedState.UpdateRevision = status.RunningRevision
-	input.ObservedState.InstanceStatuses = []workloadtypes.InstanceStatus{cloneTestInstanceStatus(status)}
-	input.MutateInstance = roundTripMutateInstance(c, isvc, workloadtypes.ComponentEngine)
-
-	instances := make([]workloadtypes.InstancePlan, 0, replicas)
-	for idx := int32(0); idx < replicas; idx++ {
-		incarnation := int64(1)
-		if idx == status.Index {
-			incarnation = status.Incarnation
-		}
-		instances = append(instances, workloadtypes.InstancePlan{
-			Index: idx, Incarnation: incarnation,
-			Runners: append([]workloadtypes.RunnerPlan(nil), runners...),
-		})
-	}
-	plan := workloadtypes.ComponentPlan{
-		Component:            workloadtypes.ComponentEngine,
-		Replicas:             replicas,
-		RestartPolicy:        workloadtypes.RestartPolicyRecreateInstance,
-		InstanceReadyTimeout: time.Minute,
-		Paused:               paused,
-		Instances:            instances,
-	}
-	target := &appsv1.ControllerRevision{
-		ObjectMeta: metav1.ObjectMeta{Name: status.RunningRevision, Namespace: isvc.Namespace},
-	}
-	return &restartScaleTestFixture{isvc: isvc, client: c, input: input, plan: plan, target: target}
-}
-
-// wedgedEnginePod is an engine pod parked in a terminal kubelet waiting
-// reason for longer than any grace these fixtures configure.
-func wedgedEnginePod(idx int32) *corev1.Pod {
-	pod := enginePod("llama-70b", "prod", idx)
-	pod.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
-	pod.Status.Phase = corev1.PodPending
-	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-		Name:  constants.MainContainerName,
-		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
-	}}
-	return pod
-}
-
-// crashLoopRepairTarget is the roll target the repair tests reconcile
-// toward: the revision the wedged rows already run. A repair is selected
-// only while that revision is still the target; a Component wedged on a
-// revision that is not the target is the update pass's.
-func crashLoopRepairTarget() *appsv1.ControllerRevision {
-	return &appsv1.ControllerRevision{
-		ObjectMeta: metav1.ObjectMeta{Name: crashLoopRepairRevision, Namespace: "prod"},
-	}
-}
-
-// crashLoopRepairFixture wires n Ready, operation-free rows whose pods
-// are all wedged on the current revision — the shape one bad argument
-// or one bad image produces across a whole Component.
-func crashLoopRepairFixture(t *testing.T, n int32, maxUnavailable *intstr.IntOrString) (workloadtypes.ReconcileInput, workloadtypes.ComponentPlan, []client.Object) {
-	t.Helper()
-	in := minimalInput(t)
-	in.StuckPodGrace = time.Minute
-	in.ObservedState.CurrentRevision = crashLoopRepairRevision
-	in.DesiredSpec.Replicas = n
-	plan := workloadtypes.ComponentPlan{
-		Component:     workloadtypes.ComponentEngine,
-		Replicas:      n,
-		RestartPolicy: workloadtypes.RestartPolicyNone,
-		UpdateStrategy: workloadtypes.UpdateStrategy{
-			Type:          workloadtypes.UpdateStrategyRecreatePod,
-			RollingUpdate: &workloadtypes.RollingUpdate{MaxUnavailable: maxUnavailable},
-		},
-	}
-	var pods []client.Object
-	for idx := int32(0); idx < n; idx++ {
-		in.ObservedState.InstanceStatuses = append(in.ObservedState.InstanceStatuses, workloadtypes.InstanceStatus{
-			Index: idx, Incarnation: 1, Phase: workloadtypes.InstancePhaseReady,
-			PodCount: 1, RunningRevision: crashLoopRepairRevision,
-		})
-		plan.Instances = append(plan.Instances, workloadtypes.InstancePlan{
-			Index: idx, Incarnation: 1,
-			Runners: []workloadtypes.RunnerPlan{{Name: "default", Size: 1}},
-		})
-		pods = append(pods, wedgedEnginePod(idx))
-	}
-	return in, plan, pods
-}
-
-// installRepairStore routes every status adapter the restart pass uses
-// into one store, so a pass's repairs are observable as committed rows.
-func installRepairStore(in *workloadtypes.ReconcileInput) *testAtomicMutationStore {
-	store := installTestAtomicMutationStore(in)
-	in.ApplyInstanceMutations = func(ctx context.Context, muts []workloadtypes.InstanceMutation) error {
-		return store.apply(ctx, muts, "", nil)
-	}
-	in.MutateInstance = func(ctx context.Context, idx int32, mutate func(*workloadtypes.InstanceStatus) bool) error {
-		return store.apply(ctx, []workloadtypes.InstanceMutation{{Index: idx, Mutate: mutate}}, "", nil)
-	}
-	return store
-}
-
-// countRestarting reports how many rows the store holds in Restarting.
-func countRestarting(store *testAtomicMutationStore, n int32) int {
-	restarting := 0
-	for idx := int32(0); idx < n; idx++ {
-		if s := store.status(idx); s != nil && s.Phase == workloadtypes.InstancePhaseRestarting {
-			restarting++
-		}
-	}
-	return restarting
-}
-
-// assertRepairHeld drains the recorder and requires exactly one
-// RepairHeld warning carrying detail.
-func assertRepairHeld(t *testing.T, rec *record.FakeRecorder, detail string) {
-	t.Helper()
-	held := 0
-	var events []string
-	for {
-		select {
-		case e := <-rec.Events:
-			events = append(events, e)
-			if strings.Contains(e, string(workloadtypes.EventReasonRepairHeld)) {
-				held++
-				if !strings.Contains(e, detail) {
-					t.Errorf("RepairHeld must name the layer holding the repair; got %q", e)
-				}
-			}
-			continue
-		default:
-		}
-		break
-	}
-	if held != 1 {
-		t.Fatalf("RepairHeld events = %d, want 1 (events=%v)", held, events)
-	}
-}
-
 // newRestartHarness is the recovery harness with n single-pod Instances
 // under RestartPolicy=RecreateInstance, converged Ready on v1.
 func newRestartHarness(t *testing.T, replicas int32) *recoveryHarness {
@@ -1257,93 +1092,6 @@ func TestRestart_RebuiltPodGateWrittenButNeverReady_FailsAtTheDeadline(t *testin
 				t.Errorf("LastFailure.PodName: got %q want the %s member", got.LastFailure.PodName, tc.heldRunner)
 			}
 		})
-	}
-}
-
-// crashForm names how the old-revision Instance breaks: its pod dies at
-// every start and is never Ready again, its pod dies after it is up and
-// keeps coming back between crashes, or a gang loses a member outright.
-type crashForm string
-
-const (
-	crashAtStart   crashForm = "crash-at-start"
-	crashAfterUp   crashForm = "crash-after-ready"
-	gangMemberLost crashForm = "member-lost"
-	podSetLost     crashForm = "pod-set-lost"
-)
-
-// offTargetStrategies is every update strategy with the budget the closed
-// loop runs it under: one surge, or one Instance offline at a time.
-var offTargetStrategies = []struct {
-	strategy       workloadtypes.UpdateStrategyType
-	surge, unavail int32
-}{
-	{workloadtypes.UpdateStrategySurgeThenDrain, 1, 0},
-	{workloadtypes.UpdateStrategyRecreatePod, 0, 1},
-	{workloadtypes.UpdateStrategyInPlaceIfPossible, 0, 1},
-	{workloadtypes.UpdateStrategyInPlaceOnly, 0, 1},
-}
-
-// offTargetCrashHarness converges replicas Instances on v1 under the
-// named strategy, budget and restart policy, with the runner container
-// named as the renderer names it so container-restart evidence is read.
-func offTargetCrashHarness(t *testing.T, gang bool, strategy workloadtypes.UpdateStrategyType, surge, unavail int32, policy workloadtypes.RestartPolicy, replicas int32) *recoveryHarness {
-	t.Helper()
-	h := newRecoveryHarnessFor(t, gang, constants.MainContainerName)
-	h.recorder = record.NewFakeRecorder(64)
-	h.replicas = replicas
-	maxSurge := intstr.FromInt32(surge)
-	maxUnavailable := intstr.FromInt32(unavail)
-	h.lifecycle = workloadtypes.Lifecycle{
-		RestartPolicy: &policy,
-		UpdateStrategy: &workloadtypes.UpdateStrategy{
-			Type:          strategy,
-			RollingUpdate: &workloadtypes.RollingUpdate{MaxSurge: &maxSurge, MaxUnavailable: &maxUnavailable},
-		},
-	}
-	h.setTarget(h.revV1, goodImage)
-	if !h.run(40, func() bool { return h.settledOn(h.revV1, replicas) }) {
-		h.dumpState("initial create")
-		t.Fatalf("initial create never settled on v1 for %d instances", replicas)
-	}
-	return h
-}
-
-// breakInstance applies form to the Instance at idx on the running
-// revision: the leader (or single) pod is pointed at the crash image, the
-// gang's worker is deleted, or every pod of the Instance is deleted.
-func breakInstance(t *testing.T, h *recoveryHarness, idx int32, gang bool, form crashForm) {
-	t.Helper()
-	runner := ""
-	if gang {
-		runner = "leader"
-	}
-	switch form {
-	case crashAtStart:
-		h.crashPod(idx, runner, crashStartImage)
-	case crashAfterUp:
-		h.crashPod(idx, runner, crashLoadImage)
-	case podSetLost:
-		pods := h.podsOf(idx)
-		if len(pods) == 0 {
-			t.Fatalf("instance %d has no pod to lose", idx)
-		}
-		for _, pod := range pods {
-			if err := h.c.Delete(h.ctx, pod); err != nil {
-				t.Fatalf("delete pod %s: %v", pod.Name, err)
-			}
-		}
-	case gangMemberLost:
-		for _, pod := range h.podsOf(idx) {
-			if pod.Labels[query.LabelRunner] != "worker" {
-				continue
-			}
-			if err := h.c.Delete(h.ctx, pod); err != nil {
-				t.Fatalf("delete worker %s: %v", pod.Name, err)
-			}
-			return
-		}
-		t.Fatalf("instance %d has no worker to lose", idx)
 	}
 }
 
@@ -1462,63 +1210,6 @@ func assertNoRepairHeld(t *testing.T, rec *record.FakeRecorder) {
 	}
 }
 
-// planHoldGate is the coordination gate of a Component whose rollout
-// group has no run open: every consult is held on the plan gate, which is
-// what the gate stack answers until a run pins the group's plan. consults
-// counts the calls.
-func planHoldGate(consults *int) workloadtypes.UpdateGate {
-	return func(int32, string, workloadtypes.UpdateStrategyType, workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
-		*consults++
-		return false, workloadtypes.RolloutHoldGate(v1beta1.RolloutHoldGatePlan), "rollout plan not pinned: no active run for this rollout group"
-	}
-}
-
-// unpinnedPlanGate stands in for the plan seam of a rollout group with no
-// run pinned: every fresh start is held on the pin. consults counts the
-// calls.
-func unpinnedPlanGate(consults *int) func() (bool, workloadtypes.RolloutHoldGate, string) {
-	return func() (bool, workloadtypes.RolloutHoldGate, string) {
-		*consults++
-		return false, workloadtypes.RolloutHoldGate(v1beta1.RolloutHoldGatePlan), "rollout plan not pinned: no active run for this rollout group"
-	}
-}
-
-// gangPod renames an engine pod fixture as the named runner of a
-// leader+worker gang.
-func gangPod(pod *corev1.Pod, runner string) *corev1.Pod {
-	idx, _ := query.InstanceIdxFromLabels(pod)
-	pod.Name = query.PodName("llama-70b", workloadtypes.ComponentEngine, idx, runner, 0)
-	pod.UID = types.UID(pod.Name + "-uid")
-	pod.Labels[query.LabelRunner] = runner
-	return pod
-}
-
-// gangCrashLoopFixture wires n Ready leader+worker gangs on the current
-// revision under the given unavailability budget, with every worker
-// wedged. A gang listed in servingLeaders keeps its leader in rotation,
-// so a repair of it takes a serving pod offline; every other leader is
-// wedged too, so that gang serves nothing.
-func gangCrashLoopFixture(t *testing.T, n int32, maxUnavailable *intstr.IntOrString, servingLeaders ...int32) (workloadtypes.ReconcileInput, workloadtypes.ComponentPlan, []client.Object) {
-	t.Helper()
-	in, plan, _ := crashLoopRepairFixture(t, n, maxUnavailable)
-	in.DesiredSpec.MultiPod = true
-	serving := map[int32]bool{}
-	for _, idx := range servingLeaders {
-		serving[idx] = true
-	}
-	var pods []client.Object
-	for idx := int32(0); idx < n; idx++ {
-		plan.Instances[idx].Runners = []workloadtypes.RunnerPlan{{Name: "leader", Size: 1}, {Name: "worker", Size: 1}}
-		in.ObservedState.InstanceStatuses[idx].PodCount = 2
-		leader := wedgedEnginePod(idx)
-		if serving[idx] {
-			leader = servingEnginePod(idx)
-		}
-		pods = append(pods, gangPod(leader, "leader"), gangPod(wedgedEnginePod(idx), "worker"))
-	}
-	return in, plan, pods
-}
-
 // groupedISVC is the owner the repair fixtures reconcile under, listed in
 // a blueGreen rollout group; withRun pins that group as the active run.
 func groupedISVC(withRun bool) *v1beta1.InferenceService {
@@ -1538,85 +1229,6 @@ func groupedISVC(withRun bool) *v1beta1.InferenceService {
 		}}
 	}
 	return isvc
-}
-
-// publishedEngineReplica is the engine InferenceReplica the gate stack
-// reads: the fixture's rows under the counters the adapter publishes.
-func publishedEngineReplica(in workloadtypes.ReconcileInput, replicas, serving int32) *v1beta1.InferenceReplica {
-	ir := &v1beta1.InferenceReplica{
-		ObjectMeta: metav1.ObjectMeta{Name: "llama-70b-engine", Namespace: "prod"},
-		Spec:       v1beta1.InferenceReplicaSpec{Replicas: &replicas},
-		Status:     v1beta1.InferenceReplicaStatus{Replicas: replicas, ServingReplicas: serving},
-	}
-	for _, row := range in.ObservedState.InstanceStatuses {
-		ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, v1beta1convert.InstanceStatusFromWorkload(row))
-	}
-	return ir
-}
-
-// servingInstances counts the Instances whose full pod set is in rotation
-// (ContainersReady with the serving gate), which is how the Component's
-// published ServingReplicas counts a gang: one member out of rotation
-// takes the whole Instance out of the count.
-func (h *recoveryHarness) servingInstances() int32 {
-	perInstance := len(h.desired.Runners)
-	serving := map[int32]int{}
-	for _, pod := range h.livePods() {
-		idx, ok := query.InstanceIdxFromLabels(pod)
-		if !ok || !podreadiness.IsContainersReady(pod) || !podreadiness.IsServing(pod) {
-			continue
-		}
-		serving[idx]++
-	}
-	var n int32
-	for _, count := range serving {
-		if count >= perInstance {
-			n++
-		}
-	}
-	return n
-}
-
-// instanceInRotation reports whether every pod of the Instance at idx is
-// in rotation: ContainersReady with the serving gate, none missing.
-func (h *recoveryHarness) instanceInRotation(idx int32) bool {
-	pods := h.podsOf(idx)
-	if len(pods) != len(h.desired.Runners) {
-		return false
-	}
-	for _, pod := range pods {
-		if !podreadiness.IsContainersReady(pod) || !podreadiness.IsServing(pod) {
-			return false
-		}
-	}
-	return true
-}
-
-// coordinationUnavailabilityGate stands in for a coordination group's
-// unavailability gate, read the way the group gate reads the Component's
-// published counters: the Instances not serving are the unavailability
-// already open, and a drain-first start is admitted while that count, plus
-// the starts this pass has opened, plus this one, stays within
-// maxUnavailable. A surge start never reaches it.
-func coordinationUnavailabilityGate(h *recoveryHarness, replicas, maxUnavailable int32, consults *int) workloadtypes.UpdateGate {
-	return func(_ int32, _ string, strategy workloadtypes.UpdateStrategyType, inFlight workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
-		h.t.Helper()
-		*consults++
-		if strategy == workloadtypes.UpdateStrategySurgeThenDrain {
-			h.t.Fatalf("a drain-first roll consulted the gate as a surge start")
-		}
-		unavailable := replicas - h.servingInstances()
-		if unavailable < 0 {
-			unavailable = 0
-		}
-		projected := unavailable + inFlight.Unavailable + 1
-		if projected > maxUnavailable {
-			return false, workloadtypes.RolloutHoldGateBudget, fmt.Sprintf(
-				"unavailable budget %d exhausted (current %d, in-flight %d, would become %d)",
-				maxUnavailable, unavailable, inFlight.Unavailable, projected)
-		}
-		return true, "", ""
-	}
 }
 
 // TestReconcile_OffTargetCrash_GangStartIsExemptFromTheCoordinationGate
@@ -1680,50 +1292,6 @@ func TestReconcile_OffTargetCrash_GangStartIsExemptFromTheCoordinationGate(t *te
 // set coming up on its own resumes the promote, and a set that stays
 // wedged is rebuilt again on the operator's retry ladder until it heals
 // or the ladder is spent.
-
-// retryLadder is the seconds-scale lifecycle.updateRetry the stories run
-// under, read here for a parked repair's re-arms; the fake clock steps at
-// least 30s per pass.
-func retryLadder(maxAttempts int32, initial time.Duration) *workloadtypes.RetryPolicy {
-	return &workloadtypes.RetryPolicy{MaxAttempts: maxAttempts, InitialDelay: initial, MaxDelay: 10 * time.Minute, Multiplier: 2}
-}
-
-// parkedRepair reports whether the Instance is Failed with its Restart
-// operation preserved.
-func parkedRepair(h *recoveryHarness, idx int32) bool {
-	s := h.instance(idx)
-	return s != nil && s.Phase == workloadtypes.InstancePhaseFailed &&
-		s.Operation != nil && s.Operation.Type == workloadtypes.InstanceOperationRestart
-}
-
-// servingReady reports whether the Instance is Ready with no operation
-// and exactly n live pods, all in rotation.
-func servingReady(h *recoveryHarness, idx int32, n int) bool {
-	s := h.instance(idx)
-	if s == nil || s.Phase != workloadtypes.InstancePhaseReady || s.Operation != nil {
-		return false
-	}
-	serving := 0
-	for _, pod := range h.podsOf(idx) {
-		if podreadiness.IsServing(pod) {
-			serving++
-		}
-	}
-	return len(h.podsOf(idx)) == n && serving == n
-}
-
-// parkRepair drives a converged Instance into the parked shape: the pod
-// set is lost, the rebuild wedges in reason, and the escalation fails the
-// attempt with its Restart preserved.
-func parkRepair(t *testing.T, h *recoveryHarness, reason string, sticky bool) {
-	t.Helper()
-	h.armWedge(reason, sticky)
-	h.losePods(0)
-	if !h.run(40, func() bool { return parkedRepair(h, 0) }) {
-		h.dumpState("park")
-		t.Fatalf("the rebuild never parked at Failed with its Restart preserved")
-	}
-}
 
 // eventCount is how many of the events recorded so far carry reason.
 func eventCount(h *recoveryHarness, reason string) int {
@@ -2398,35 +1966,6 @@ func TestReconcile_GroupedCrashLoop_RepairsAtSteadyState(t *testing.T) {
 	}
 }
 
-// restartsRecorded counts the RestartTriggered events the harness has
-// recorded since its events were last cleared.
-func (h *recoveryHarness) restartsRecorded() int {
-	n := 0
-	for _, e := range h.events {
-		if strings.Contains(e, string(workloadtypes.EventReasonRestartTriggered)) {
-			n++
-		}
-	}
-	return n
-}
-
-// rollStaysWithinBudget fails the test when the roll of the peers exceeds
-// the budget it runs under: one surge in flight under SurgeThenDrain, one
-// Instance offline otherwise.
-func rollStaysWithinBudget(t *testing.T, h *recoveryHarness, strategy workloadtypes.UpdateStrategyType, surge, unavail int32) {
-	t.Helper()
-	statuses := h.irStatuses()
-	if strategy == workloadtypes.UpdateStrategySurgeThenDrain {
-		if n := escalation.CurrentSurgeInFlight(statuses); n > surge {
-			t.Fatalf("%d surges in flight, budget %d", n, surge)
-		}
-		return
-	}
-	if n := escalation.CurrentUnavailableInFlight(statuses); n > unavail {
-		t.Fatalf("%d Instances offline for the roll, budget %d", n, unavail)
-	}
-}
-
 // TestReconcile_OpenRepair_TargetMovesBeforeTheCreate: an Instance
 // crash-loops on the running revision and its repair opens; the pods are
 // deleted and the rebuild has created none of its own when the fix is
@@ -2530,7 +2069,7 @@ func TestReconcile_OpenRepair_TargetMovesAfterThePodsExist(t *testing.T) {
 					h.dumpState("after the crash")
 					t.Fatalf("the repair never rebuilt the pod set")
 				}
-				builtOnV1 := map[types.UID]struct{}{}
+				builtOnV1 := map[k8stypes.UID]struct{}{}
 				for _, pod := range h.podsOf(0) {
 					builtOnV1[pod.UID] = struct{}{}
 					if tc.starting {
@@ -2678,7 +2217,7 @@ func TestReconcile_PushedGangCrashesAfterPromotion_RollbackLandsOnItsRepair(t *t
 				t.Fatalf("no repair of a promoted gang whose leader died reached the moment the story rolls back at")
 			}
 			pushedHash := query.RevisionOf(revPushed).Hash()
-			alive := map[types.UID]struct{}{}
+			alive := map[k8stypes.UID]struct{}{}
 			for _, pod := range h.livePods() {
 				if pod.Labels[query.LabelRevisionHash] == pushedHash {
 					alive[pod.UID] = struct{}{}
@@ -2832,160 +2371,6 @@ func TestReconcile_OpenRepair_PeersStayInRotationWhileTheTargetMoves(t *testing.
 				}
 			})
 		}
-	}
-}
-
-// landedOn lists the Instances Ready on rev with no operation, lowest
-// index first: the Instances whose roll to rev is finished.
-func (h *recoveryHarness) landedOn(rev *appsv1.ControllerRevision) []int32 {
-	var out []int32
-	for _, s := range h.irStatuses() {
-		if s.Phase == workloadtypes.InstancePhaseReady && s.Operation == nil && s.RunningRevision == rev.Name {
-			out = append(out, s.Index)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
-}
-
-// untouchedOn reports whether the Instance at idx is Ready on rev with no
-// operation: no roll and no repair has taken it.
-func (h *recoveryHarness) untouchedOn(idx int32, rev *appsv1.ControllerRevision) bool {
-	s := h.instance(idx)
-	return s != nil && s.Phase == workloadtypes.InstancePhaseReady && s.Operation == nil && s.RunningRevision == rev.Name
-}
-
-// instanceServes reports whether the Instance at idx has its full pod set
-// in rotation (ContainersReady with the serving gate), whatever else is
-// alive under its index: a surge replacement standing beside a serving
-// source does not take the source out of rotation.
-func (h *recoveryHarness) instanceServes(idx int32) bool {
-	serving := 0
-	for _, pod := range h.podsOf(idx) {
-		if podreadiness.IsContainersReady(pod) && podreadiness.IsServing(pod) {
-			serving++
-		}
-	}
-	return serving >= len(h.desired.Runners)
-}
-
-// rollingGroupGate stands in for the gate stack of a rollout group with a
-// run open, read the way the group gate reads the Component's published
-// counters. A surge start is admitted while the surges in flight, plus
-// the surges this pass opened, plus this one, stay within maxSurge; a
-// drain-first start while the Instances not serving, plus the starts this
-// pass opened, plus this one, stay within maxUnavailable; an in-place
-// start returns the same pod and is waived. consults counts the calls.
-func rollingGroupGate(h *recoveryHarness, replicas, maxSurge, maxUnavailable int32, consults *int) workloadtypes.UpdateGate {
-	drainFirst := coordinationUnavailabilityGate(h, replicas, maxUnavailable, consults)
-	return func(index int32, _ string, strategy workloadtypes.UpdateStrategyType, inFlight workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
-		switch strategy {
-		case workloadtypes.UpdateStrategySurgeThenDrain:
-			*consults++
-			projected := escalation.CurrentSurgeInFlight(h.irStatuses()) + inFlight.Surge + 1
-			if projected > maxSurge {
-				return false, workloadtypes.RolloutHoldGateBudget, fmt.Sprintf("surge budget %d exhausted (would become %d)", maxSurge, projected)
-			}
-			return true, "", ""
-		case workloadtypes.UpdateStrategyInPlaceIfPossible, workloadtypes.UpdateStrategyInPlaceOnly:
-			*consults++
-			return true, "", ""
-		default:
-			return drainFirst(index, "", strategy, inFlight)
-		}
-	}
-}
-
-// rollShapes are the two places a Component rolls from: standalone, with
-// no gate in front of it, and listed in a rollout group with a run open.
-var rollShapes = []struct {
-	name  string
-	gated bool
-}{
-	{"standalone", false},
-	{"rolling group", true},
-}
-
-// requireDarkInstanceRollsFirst drives the roll on the fixed revision
-// until done holds and checks, after every pass, the story of a fix
-// pushed over a dark Instance: the roll stays inside its budget, no
-// repair opens, every pod created after the bump runs the fix, the
-// Instances in held never move, and until the first new landing every
-// Instance in serving is untouched on v1 and in rotation, so the first
-// landing is the dark Instance's and costs no capacity. Landings that
-// predate the call are not counted.
-func requireDarkInstanceRollsFirst(t *testing.T, h *recoveryHarness, victim int32, serving, held []int32, strategy workloadtypes.UpdateStrategyType, surge, unavail int32, done func() bool) {
-	t.Helper()
-	bumpedAt := h.clk.Now()
-	fixedHash := query.RevisionOf(h.revFixed).Hash()
-	alreadyLanded := map[int32]bool{}
-	for _, idx := range h.landedOn(h.revFixed) {
-		alreadyLanded[idx] = true
-	}
-	var firstLanded []int32
-	invariant := func() {
-		if h.repairInFlight() {
-			h.dumpState("repair opened")
-			t.Fatalf("a repair opened on an Instance whose revision is not the roll target")
-		}
-		sts := h.irStatuses()
-		if strategy == workloadtypes.UpdateStrategySurgeThenDrain {
-			if n := escalation.CurrentSurgeInFlight(sts); n > surge {
-				t.Fatalf("%d surges in flight, budget %d", n, surge)
-			}
-		} else if n := escalation.CurrentUnavailableInFlight(sts); n > unavail {
-			t.Fatalf("%d Instances offline for the roll, budget %d", n, unavail)
-		}
-		for _, pod := range h.livePods() {
-			if !pod.CreationTimestamp.Time.After(bumpedAt) {
-				continue
-			}
-			if pod.Labels[query.LabelRevisionHash] != fixedHash || pod.Spec.Containers[0].Image != fixedImage {
-				h.dumpState("pod created off the fix")
-				t.Fatalf("pod %s was created on %s after the fix was pushed", pod.Name, pod.Spec.Containers[0].Image)
-			}
-		}
-		for _, idx := range held {
-			if !h.untouchedOn(idx, h.revV1) {
-				h.dumpState("held instance moved")
-				t.Fatalf("instance %d is held and must not move", idx)
-			}
-		}
-		if firstLanded != nil {
-			return
-		}
-		var landed []int32
-		for _, idx := range h.landedOn(h.revFixed) {
-			if !alreadyLanded[idx] {
-				landed = append(landed, idx)
-			}
-		}
-		if len(landed) > 0 {
-			firstLanded = landed
-			for _, peer := range serving {
-				if !h.untouchedOn(peer, h.revV1) {
-					h.dumpState("first landing")
-					t.Fatalf("instance %d was rolled before the dark instance %d landed the fix (landed %v)", peer, victim, landed)
-				}
-			}
-			return
-		}
-		for _, peer := range serving {
-			if !h.untouchedOn(peer, h.revV1) || !h.instanceServes(peer) {
-				h.dumpState("peer taken first")
-				t.Fatalf("instance %d was taken by the roll before the dark instance %d landed the fix", peer, victim)
-			}
-		}
-	}
-	if !h.runWithInvariant(100, done, invariant) {
-		h.dumpState("after the bump")
-		t.Fatalf("the roll never reached its end state")
-	}
-	if firstLanded == nil {
-		t.Fatalf("no Instance landed the fix")
-	}
-	if h.sawEvent(workloadtypes.EventReasonRestartTriggered) {
-		t.Fatalf("a restart was recorded for an Instance the roll owned: %v", h.events)
 	}
 }
 
@@ -3224,14 +2609,6 @@ func TestReconcile_DarkInstance_PreferredInsideTheCanaryStep(t *testing.T) {
 		})
 	}
 }
-
-// wakeTestGrace is the stuck-pod grace the wake-up stories run under,
-// and kubeletBackOff the kubelet's capped back-off between image pulls:
-// the next pod event a controller that asked for no wake-up is woken by.
-const (
-	wakeTestGrace  = 10 * time.Second
-	kubeletBackOff = 5 * time.Minute
-)
 
 // wakeCadences are the dispatcher cadences the wake-up stories run
 // under: none, which leaves a pass with work left to the rate-limited
@@ -3652,56 +3029,6 @@ func openRepairOn(t *testing.T, h *recoveryHarness, idx int32, image string) int
 	return before
 }
 
-// podObjectsOf is every pod object of the Instance at idx, Terminating
-// ones included.
-func podObjectsOf(h *recoveryHarness, idx int32) []*corev1.Pod {
-	h.t.Helper()
-	pods := &corev1.PodList{}
-	if err := h.c.List(h.ctx, pods, client.InNamespace(recoveryNS)); err != nil {
-		h.t.Fatalf("list pods: %v", err)
-	}
-	var out []*corev1.Pod
-	for i := range pods.Items {
-		if got, ok := query.InstanceIdxFromLabels(&pods.Items[i]); ok && got == idx {
-			out = append(out, &pods.Items[i])
-		}
-	}
-	return out
-}
-
-// observedIndices is the sorted set of indices any row or any pod object
-// of the Component carries.
-func observedIndices(h *recoveryHarness) []int32 {
-	h.t.Helper()
-	seen := map[int32]struct{}{}
-	for _, row := range h.irStatuses() {
-		seen[row.Index] = struct{}{}
-	}
-	pods := &corev1.PodList{}
-	if err := h.c.List(h.ctx, pods, client.InNamespace(recoveryNS)); err != nil {
-		h.t.Fatalf("list pods: %v", err)
-	}
-	for i := range pods.Items {
-		if idx, ok := query.InstanceIdxFromLabels(&pods.Items[i]); ok {
-			seen[idx] = struct{}{}
-		}
-	}
-	out := make([]int32, 0, len(seen))
-	for idx := range seen {
-		out = append(out, idx)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
-}
-
-func indicesString(indices []int32) string {
-	parts := make([]string, 0, len(indices))
-	for _, idx := range indices {
-		parts = append(parts, fmt.Sprint(idx))
-	}
-	return "[" + strings.Join(parts, " ") + "]"
-}
-
 // requireIdentitiesKept fails when any of the Instances changed pods or
 // incarnation since before was recorded.
 func requireIdentitiesKept(t *testing.T, h *recoveryHarness, before map[int32]string, label string) {
@@ -3989,17 +3316,6 @@ func TestReconcile_GangWithParkedWorker_RepairOpensInsideTheGroupBudget(t *testi
 			}
 		}
 	}
-}
-
-// sawEventWith reports whether the harness recorded an event of reason
-// whose message carries detail.
-func (h *recoveryHarness) sawEventWith(reason workloadtypes.EventReason, detail string) bool {
-	for _, e := range h.events {
-		if strings.Contains(e, string(reason)) && strings.Contains(e, detail) {
-			return true
-		}
-	}
-	return false
 }
 
 // TestReconcile_GroupedRoll_BreakAfterPush_KeepsHealthyInstancesServing is
@@ -4576,10 +3892,6 @@ func TestRepairDrainStuckTerminatingOnADeadNode_ParksAtTheDeadline(t *testing.T)
 	}
 }
 
-// missingKeyReason is the kubelet's waiting reason for a container whose
-// ConfigMap key is gone; the kubelet retries the start in place.
-const missingKeyReason = "CreateContainerConfigError"
-
 // missingKeyShapes are the Instance shapes a missing key is read under:
 // one pod, or a gang whose leader alone reads it.
 var missingKeyShapes = []struct {
@@ -4811,7 +4123,7 @@ func TestRepairRetryDue_RecordInBackoffForTheRevisionTheInstanceServed_RebuildSt
 	// Instance 1's patched runner never passes readiness. The fault is set
 	// on the container the patch started, which the kubelet model reports
 	// running and not yet ready for one pass.
-	var unreadyUID types.UID
+	var unreadyUID k8stypes.UID
 	holdReadiness := func() {
 		if unreadyUID != "" {
 			return
@@ -5086,5 +4398,1757 @@ func TestReconcile_CrashLoopRepair_HeldBesideAnInstanceUpOnlyBetweenItsCrashes(t
 			}
 			assertNoRepairHeld(t, rec)
 		})
+	}
+}
+
+// Repair attempts after a pod or its node fails.
+
+// This file drives the real dispatcher (workload.Reconcile with its
+// restart pass, its escalation pass and the retry record) over the
+// recovery harness's kubelet, scheduler, node and endpoint models, and
+// explores what the engine does when pods break: a runner that exits once
+// or on every run, an image that cannot be pulled, a pod whose node is
+// lost or whose kubelet stops reporting, a gang short of a member, a pod
+// deleted by hand, a pod that never finishes terminating, a cluster with
+// no room, a push of a revision that crashes, a move of an Instance; each
+// at every moment of a pod's life, with the clock advanced past every
+// deadline and grace the operator configured.
+//
+// Every configuration is explored breadth-first to a bound with a hash of
+// visited states, then played through by seeded runs that reach the
+// depths the walk does not. At every state the explorer checks that a
+// repair is never opened on a promoted set without a failure record
+// naming its runner, that no pod of a revision whose retry record holds
+// is built afterwards, that a gang under RecreateInstanceOnPodRestart is
+// never rebuilt one member at a time, that the engine never errors, and
+// that the pod churn stays bounded. At every state the engine has settled
+// in, with no deadline or grace left to run, every Instance must either
+// serve or name the reason it does not: a Failed row with its cause, a
+// wait token on its operation, a hold on the Component, or an event that
+// names it. Two pictures the model found are held by lock tests:
+// TestRepair_AWaitDuringARebuildKeepsTheRunnersExitRecord holds that a
+// wait landing on a repair keeps the runner's exit record, and
+// TestRepair_AHeldRepairDoesNotStopTheForceDeleteOfALostNode holds that a
+// held repair does not stop the force delete of another Instance's lost
+// node; the explorer counts both pictures as known classes.
+// OME_REPAIR_HUNT=full widens the sample and the bounds;
+// OME_REPAIR_HUNT_ONLY=<text> keeps the configurations whose name carries
+// the text, to replay one finding.
+//
+// The operator's values go in the way the controller loads them: written
+// as a controllerconfig.LifecycleConfig, the shape of the
+// inferenceservice-config ConfigMap, and parsed by its own loaders; the
+// test never sets a duration or a count on the engine's input directly.
+
+func (k repairKnobs) String() string {
+	s := fmt.Sprintf("%s/tries=%d", k.deadlines, k.tries)
+	if k.shortDelays {
+		s += "/short-delays"
+	}
+	if k.forceDelete {
+		s += "/force-delete"
+	}
+	return s
+}
+
+func (s repairShape) String() string {
+	if s.pods > 1 {
+		return fmt.Sprintf("%d gangs of %d", s.instances, s.pods)
+	}
+	return fmt.Sprintf("%d single-pod", s.instances)
+}
+
+// recoveryHarnessFields is how many fields recoveryHarness carries. The
+// snapshot copies each map and slice by hand, so a field added to the
+// harness must be added there too; this count is what makes the test
+// say so instead of sharing state between branches.
+const recoveryHarnessFields = 99
+
+// TestRepair_ReplayPath replays one path of a report under one
+// configuration and logs the picture after every pass, for a reader who
+// wants to watch a finding happen. It runs only when OME_REPAIR_HUNT_PATH
+// names the path (moves joined by " -> ") and OME_REPAIR_HUNT_ONLY the
+// configuration.
+func TestRepair_ReplayPath(t *testing.T) {
+	text := os.Getenv("OME_REPAIR_HUNT_PATH")
+	only := os.Getenv("OME_REPAIR_HUNT_ONLY")
+	if text == "" || only == "" {
+		t.Skip("set OME_REPAIR_HUNT_PATH and OME_REPAIR_HUNT_ONLY to replay a path")
+	}
+	configs := repairConfigs(true, func(c repairConfig) bool { return strings.Contains(c.String(), only) })
+	if len(configs) == 0 {
+		t.Fatalf("no configuration carries %q", only)
+	}
+	w := newRepairWorld(t, configs[0])
+	t.Logf("configuration: %s", configs[0])
+	n := w.start()
+	for _, part := range strings.Split(text, "->") {
+		mv, err := parseRepairMove(strings.TrimSpace(part))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := w.restore(n.snap)
+		child := &repairNode{mem: n.mem.clone(), path: append(append([]repairMove(nil), n.path...), mv)}
+		child.mem.eventsAt = len(h.events)
+		child.mem.roll.noteMove(mv)
+		for i := 0; i < mv.after; i++ {
+			w.pass(child, h)
+			t.Logf("after %d pass(es) before %s, clock +%s:\n      %s", i+1, mv, h.clk.Now().Sub(n.snap.now).Round(time.Second), w.picture(h))
+		}
+		w.play(child, h, mv)
+		t.Logf("move %s landed, clock +%s:\n      %s", mv, h.clk.Now().Sub(n.snap.now).Round(time.Second), w.picture(h))
+		prev := w.key(h)
+		for i := 0; i < w.settlePasses; i++ {
+			w.pass(child, h)
+			k := w.key(h)
+			t.Logf("pass %d after %s, clock +%s, timers=%v:\n      %s", i+1, mv, h.clk.Now().Sub(n.snap.now).Round(time.Second), w.timerKinds(h), w.picture(h))
+			if k == prev {
+				child.quiet = true
+				break
+			}
+			prev = k
+		}
+		w.finish(child, h)
+		for _, f := range child.found {
+			t.Logf("finding %s: %s", f.class, f.message)
+		}
+		n = child
+	}
+}
+
+// repairLockWorld is the world the two locks below run in: eight single-pod
+// Instances under RecreateInstanceOnPodRestart and the chart's values, with
+// the force-delete policy on when a lock needs it.
+func repairLockWorld(t *testing.T, forceDelete bool) *repairWorld {
+	t.Helper()
+	cfg := repairConfig{shape: repairShape{8, 1}, policy: v1beta1.InstanceRestartPolicyRecreateInstance,
+		knobs: repairKnobs{deadlines: "chart", tries: 3, forceDelete: forceDelete}, story: storyRoom}
+	return newRepairWorld(t, cfg)
+}
+
+// TestRepair_AWaitDuringARebuildKeepsTheRunnersExitRecord: Instance 0's
+// runner exits once after it served, and the engine rebuilds the Instance
+// at once, recording the exit on the row. The rebuilt pod then waits: for
+// room on the cluster, or for the apiserver's admission webhook. The wait
+// must not replace the exit record: when the wait ends and the rebuilt
+// pod's runner exits again inside the crash window, the engine reads the
+// rebuilt set's death, counts it on the running revision's retry record
+// and makes the next rebuild wait for the schedule.
+func TestRepair_AWaitDuringARebuildKeepsTheRunnersExitRecord(t *testing.T) {
+	// The rebuilt pod must be created inside the crash window after the
+	// exit (the stuck-pod grace, 60 s under the chart's values): the
+	// scheduler's wait holds a pod that already exists, so the tick to
+	// the next timer is free; the webhook's wait holds the create itself,
+	// and the tick would land it one second past the window, where the
+	// next death is a steady-state break by design.
+	for _, wait := range []struct {
+		name  string
+		moves []string
+	}{
+		{"no room on the cluster", []string{"exit@0", "no-room", "tick", "room-back"}},
+		{"the admission webhook unreachable", []string{"exit@0", "webhook-down", "webhook-back"}},
+	} {
+		t.Run(wait.name, func(t *testing.T) {
+			w := repairLockWorld(t, false)
+			n := w.walk(w.root(), wait.moves...)
+			h := w.restore(n.snap)
+			s := h.instance(0)
+			if s == nil || s.Phase != workloadtypes.InstancePhaseReady || s.Incarnation != 2 || !w.servingSet(h, 0) {
+				t.Fatalf("the rebuilt Instance 0 should serve at incarnation 2 once the wait ends; picture:\n%s", w.picture(h))
+			}
+			if s.LastFailure == nil || s.LastFailure.ContainerName == "" {
+				t.Errorf("the rebuilt Instance 0 carries no failure record naming its runner after the wait (%s); the next death of its set cannot be read as the set's", terminationText(s.LastFailure))
+			}
+			restarts := eventsNaming(h, workloadtypes.EventReasonRestartTriggered, 0)
+			n = w.walk(n, "exit@0+1p")
+			h = w.restore(n.snap)
+			if b := h.findBlock(h.revV1.Name); b == nil {
+				t.Errorf("the rebuilt set died inside the crash window and the running revision's retry record did not count it")
+			}
+			if again := eventsNaming(h, workloadtypes.EventReasonRestartTriggered, 0); again != restarts {
+				t.Errorf("the engine rebuilt Instance 0 at once a second time (%d restarts after the second death, %d before) instead of waiting for the retry schedule; picture:\n%s", again, restarts, w.picture(h))
+			}
+		})
+	}
+}
+
+// TestRepair_AHeldRepairDoesNotStopTheForceDeleteOfALostNode: the
+// force-delete policy is on, Instance 0's rebuild waits on the admission
+// webhook, and the node under Instance 1 stops reporting. The lost node's
+// pod must be freed at the node threshold while Instance 0's repair still
+// waits, and Instance 1 must serve again off the lost node once the
+// webhook returns.
+func TestRepair_AHeldRepairDoesNotStopTheForceDeleteOfALostNode(t *testing.T) {
+	w := repairLockWorld(t, true)
+	n := w.walk(w.root(), "webhook-down", "waiting:ImagePullBackOff@0", "tick-all", "node-lost@1", "tick-all", "tick-all")
+	h := w.restore(n.snap)
+	if s := h.instance(0); s == nil || s.Operation == nil || s.Operation.Waiting != workloadtypes.RejectionReasonAdmissionUnavailable {
+		t.Fatalf("Instance 0's repair should be waiting on the admission webhook; picture:\n%s", w.picture(h))
+	}
+	if len(h.deadNodes) != 1 {
+		t.Fatalf("one node should have stopped reporting, got %v", h.deadNodes)
+	}
+	if freed := eventsNaming(h, workloadtypes.EventReasonPodForceDeleted, 1); freed == 0 {
+		t.Errorf("Instance 1's pod on the lost node was not force-deleted while Instance 0's repair waited; picture:\n%s", w.picture(h))
+	}
+	for _, pod := range h.podsOf(1) {
+		if h.deadNodes[pod.Spec.NodeName] && h.kubeletStopped(pod) {
+			t.Errorf("Instance 1's pod %s still sits on the lost node %s while Instance 0's repair waits", pod.Name, pod.Spec.NodeName)
+		}
+	}
+	n = w.walk(n, "webhook-back", "tick-all", "tick-all")
+	h = w.restore(n.snap)
+	if !w.servingSet(h, 1) {
+		t.Errorf("once the webhook returned, Instance 1 should serve again off the lost node; picture:\n%s", w.picture(h))
+	}
+	for _, pod := range h.podsOf(1) {
+		if h.deadNodes[pod.Spec.NodeName] {
+			t.Errorf("Instance 1's rebuilt pod %s sits on the lost node %s", pod.Name, pod.Spec.NodeName)
+		}
+	}
+}
+
+// TestRepair_HarnessSnapshotCopiesEveryField fails when the recovery
+// harness grows a field the snapshot does not copy by hand.
+func TestRepair_HarnessSnapshotCopiesEveryField(t *testing.T) {
+	if n := reflect.TypeOf(recoveryHarness{}).NumField(); n != recoveryHarnessFields {
+		t.Fatalf("recoveryHarness has %d fields, the snapshot copies %d: add the new map or slice fields to copyHarnessCollections and raise recoveryHarnessFields", n, recoveryHarnessFields)
+	}
+}
+
+// TestRepair_SnapshotCopiesLastPlan keeps each explored branch on its
+// own plan: the snapshot shares no list, map or overlay with the copy.
+func TestRepair_SnapshotCopiesLastPlan(t *testing.T) {
+	src := &recoveryHarness{lastPlan: &workloadtypes.ComponentPlan{
+		Component: workloadtypes.ComponentEngine,
+		Replicas:  2,
+		Instances: []workloadtypes.InstancePlan{{
+			Index:         2,
+			Runners:       []workloadtypes.RunnerPlan{{Name: workloadtypes.RunnerLeader, Size: 1}, {Name: workloadtypes.RunnerWorker, Size: 7}},
+			ExcludedNodes: []workloadtypes.NodeExclusion{{Node: "node-c", Revision: "v1"}},
+			PeerHostnames: []string{"pod-0", "pod-1"},
+			MigrationOverlay: &workloadtypes.MigrationOverlay{
+				FromNode: "node-a", HintTargetNodes: []string{"node-b"},
+			},
+		}},
+		Runners:              []workloadtypes.RunnerPlan{{Name: workloadtypes.RunnerWorker, Size: 7}},
+		InstanceTopologyKeys: map[int32]string{2: "rack-a"},
+		WorkerSizeByRevision: map[string]int32{"v2": 7},
+		GangScheduleTimeout:  &workloadtypes.GangScheduleTimeoutClamp{Min: time.Second, Max: time.Minute},
+	}}
+	dst := &recoveryHarness{}
+	copyHarnessCollections(dst, src)
+	if dst.lastPlan == nil || dst.lastPlan == src.lastPlan {
+		t.Fatal("the snapshot must carry its own copy of the plan")
+	}
+	if !reflect.DeepEqual(dst.lastPlan, src.lastPlan) {
+		t.Fatal("the copied plan differs from the stored one")
+	}
+	src.lastPlan.Instances[0].Runners[1].Size = 1
+	src.lastPlan.Instances[0].ExcludedNodes[0].Node = "node-z"
+	src.lastPlan.Instances[0].PeerHostnames[0] = "pod-z"
+	src.lastPlan.Instances[0].MigrationOverlay.HintTargetNodes[0] = "node-z"
+	src.lastPlan.Runners[0].Size = 1
+	src.lastPlan.InstanceTopologyKeys[2] = "rack-z"
+	src.lastPlan.WorkerSizeByRevision["v2"] = 1
+	src.lastPlan.GangScheduleTimeout.Min = time.Hour
+	kept := dst.lastPlan
+	if kept.Instances[0].Runners[1].Size != 7 || kept.Instances[0].ExcludedNodes[0].Node != "node-c" ||
+		kept.Instances[0].PeerHostnames[0] != "pod-0" || kept.Instances[0].MigrationOverlay.HintTargetNodes[0] != "node-b" ||
+		kept.Runners[0].Size != 7 || kept.InstanceTopologyKeys[2] != "rack-a" ||
+		kept.WorkerSizeByRevision["v2"] != 7 || kept.GangScheduleTimeout.Min != time.Second {
+		t.Fatalf("the snapshot shares plan state with the harness: %+v", kept)
+	}
+	empty, emptyDst := &recoveryHarness{}, &recoveryHarness{}
+	copyHarnessCollections(emptyDst, empty)
+	if emptyDst.lastPlan != nil {
+		t.Fatal("a missing plan must stay missing in the snapshot")
+	}
+}
+
+func TestRepair_RestoredPlansKeepTheirRolloutSettings(t *testing.T) {
+	h := newRecoveryHarness(t, false)
+	h.useRollingBudget(workloadtypes.UpdateStrategySurgeThenDrain)
+	partition := int32(1)
+	h.lifecycle.UpdateStrategy.RollingUpdate.Partition = &partition
+	h.step()
+	snap := snapshotHarness(h)
+	world := &repairWorld{t: t, scheme: makeScheme(t)}
+
+	for _, branch := range []*recoveryHarness{h, world.restore(snap)} {
+		settings := branch.lastPlan.UpdateStrategy
+		*settings.RollingUpdate.Partition = 2
+		*settings.RollingUpdate.MaxSurge = intstr.FromInt(3)
+		*settings.RollingUpdate.MaxUnavailable = intstr.FromInt(2)
+		*settings.InPlaceUpdateStrategy.MarkNotReadyDuringLifecycle = false
+	}
+
+	kept := world.restore(snap).lastPlan.UpdateStrategy
+	if got := *kept.RollingUpdate.Partition; got != 1 {
+		t.Errorf("the saved partition is %d, want 1", got)
+	}
+	if got := kept.RollingUpdate.MaxSurge.IntValue(); got != 1 {
+		t.Errorf("the saved limit on extra copies is %d, want 1", got)
+	}
+	if got := kept.RollingUpdate.MaxUnavailable.IntValue(); got != 0 {
+		t.Errorf("the saved limit on unavailable copies is %d, want 0", got)
+	}
+	if !*kept.InPlaceUpdateStrategy.MarkNotReadyDuringLifecycle {
+		t.Error("the saved plan must still mark a pod unready during its update")
+	}
+}
+
+func TestRepair_SnapshotPreservesEmptyPlanLists(t *testing.T) {
+	plan := &workloadtypes.ComponentPlan{
+		UpdateStrategy: workloadtypes.UpdateStrategy{
+			RollingUpdate:         &workloadtypes.RollingUpdate{},
+			InPlaceUpdateStrategy: &workloadtypes.InPlaceUpdateStrategy{},
+		},
+		Runners: []workloadtypes.RunnerPlan{},
+		Instances: []workloadtypes.InstancePlan{{
+			Runners:          []workloadtypes.RunnerPlan{},
+			ExcludedNodes:    []workloadtypes.NodeExclusion{},
+			PeerHostnames:    []string{},
+			MigrationOverlay: &workloadtypes.MigrationOverlay{HintTargetNodes: []string{}},
+		}, {Index: 1}},
+	}
+	dst := &recoveryHarness{}
+	copyHarnessCollections(dst, &recoveryHarness{lastPlan: plan})
+	if diff := cmp.Diff(plan, dst.lastPlan); diff != "" {
+		t.Fatalf("the saved plan differs from the original (-original +saved):\n%s", diff)
+	}
+}
+
+// TestRepair_PodFaultsEndServingOrNamed explores the faults that hit a pod
+// where it runs: a runner that exits, a pod the kubelet cannot start, a
+// pod deleted or evicted.
+func TestRepair_PodFaultsEndServingOrNamed(t *testing.T) {
+	repairExplore(t, func(c repairConfig) bool {
+		if c.moment != "" {
+			return false
+		}
+		switch c.story {
+		case storyExit, storyWaiting, storyLost:
+			return true
+		}
+		return false
+	})
+}
+
+// TestRepair_NodeFaultsEndServingOrNamed explores the faults that come
+// from under the pod: a node lost, a kubelet that stops reporting, a
+// cluster with no room, and a move of an Instance.
+func TestRepair_NodeFaultsEndServingOrNamed(t *testing.T) {
+	repairExplore(t, func(c repairConfig) bool {
+		if c.moment != "" {
+			return false
+		}
+		switch c.story {
+		case storyNode, storySilent, storyRoom, storyMove:
+			return true
+		}
+		return false
+	})
+}
+
+// TestRepair_PushesOfABrokenRevisionEndHeldOrNamed explores a push of a
+// revision whose pods crash after serving, crash on every run, cannot pull
+// their image or never become ready, with a corrective push after it.
+func TestRepair_PushesOfABrokenRevisionEndHeldOrNamed(t *testing.T) {
+	repairExplore(t, func(c repairConfig) bool {
+		if c.moment != "" {
+			return false
+		}
+		switch c.story {
+		case storyPushCrashOnce, storyPushCrashLoop, storyPushBadImage, storyPushNoReady:
+			return true
+		}
+		return false
+	})
+}
+
+// podlessFleetRoll is one pass over a replica of gangs of one leader and
+// seven workers, every gang Ready on version 1 with every pod of it gone,
+// and version 2 pushed under RecreatePod one gang at a time. The fake
+// client holds version 1's revision and no pod, so both pod reads of the
+// pass find every Instance empty: every row is a repair candidate, and the
+// restart selection asks each one whether its repair yields to the roll,
+// which takes a row off the target that serves nothing. The group's gate
+// is closed, as the other member of a group keeps it while its own batch
+// is mid-step, but a row with no pod left is already outside the group's
+// serving count, so its rebuild skips that gate and the per-Component
+// budget alone sizes the batch: the pass rebuilds the first gang at
+// version 2 and leaves the rest to the passes after it. One gang keeps
+// what the pass creates, and the live pod read before each recreate, the
+// same at every size. The rows are kept by an in-memory store, so what
+// the pass wrote can be read after it.
+type podlessFleetRoll struct {
+	deps   workloadtypes.Deps
+	input  workloadtypes.ReconcileInput
+	plan   workloadtypes.ComponentPlan
+	target *appsv1.ControllerRevision
+	rows   *testAtomicMutationStore
+	// pods is the size of a gang: what the pass creates for the one it
+	// rebuilds.
+	pods int
+}
+
+func newPodlessFleetRoll(t *testing.T, instances int) podlessFleetRoll {
+	t.Helper()
+	const running, pushed = "svc-engine-rev-a", "svc-engine-rev-b"
+	const pods = 8
+	input := fleetInput(instances, instances, pods, running)
+	oneGang := intstr.FromInt32(1)
+	input.DesiredSpec.Lifecycle.UpdateStrategy.RollingUpdate.MaxUnavailable = &oneGang
+	input.UpdateGate = func(int32, string, workloadtypes.UpdateStrategyType, workloadtypes.InFlightStarts) (bool, workloadtypes.RolloutHoldGate, string) {
+		return false, workloadtypes.RolloutHoldGateRatio, "the other member of the group is mid-step"
+	}
+	rows := installTestAtomicMutationStore(&input)
+	input.ObservedState.IndexRows()
+	plan, err := workload.BuildPlan(workloadtypes.ComponentEngine, input.DesiredSpec, input.ObservedState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: pushed, Namespace: "ns"}}
+	c := fake.NewClientBuilder().WithScheme(makeScheme(t)).
+		WithObjects(revisionWithPodSpec(t, running, "ns", input.DesiredSpec.PodSpec)).Build()
+	deps := workloadtypes.Deps{Client: c, Expectations: workloadtypes.NewExpectations()}
+	return podlessFleetRoll{deps: deps, input: input, plan: plan, target: target, rows: rows, pods: pods}
+}
+
+// reconcile runs the whole pass: observe, plan and execute.
+func (r podlessFleetRoll) reconcile(ctx context.Context) error {
+	_, err := workload.Reconcile(ctx, r.deps, r.input, r.plan, r.target)
+	return err
+}
+
+// repairsOpened is the number of rows the pass put under a repair.
+func (r podlessFleetRoll) repairsOpened() int {
+	n := 0
+	for i := range r.rows.statuses {
+		row := &r.rows.statuses[i]
+		if row.Phase == workloadtypes.InstancePhaseRestarting || (row.Operation != nil && row.Operation.Type == workloadtypes.InstanceOperationRestart) {
+			n++
+		}
+	}
+	return n
+}
+
+// podsCreated is the number of pods the pass created.
+func (r podlessFleetRoll) podsCreated(ctx context.Context) (int, error) {
+	pods := &corev1.PodList{}
+	if err := r.deps.Client.List(ctx, pods); err != nil {
+		return 0, err
+	}
+	return len(pods.Items), nil
+}
+
+// TestPassOverAPodlessFleetCostGrowsWithTheInstanceCount: the pass over
+// 4,000 gangs that have lost every pod while version 2 is pushed costs
+// about four times the pass over 1,000, not sixteen. Every row is a
+// repair candidate the roll takes, and the restart selection asks the
+// question once per row against one held set read once for the pass,
+// instead of rebuilding that set, one row lookup per planned Instance,
+// for every row it asks about; the one gang the roll rebuilds costs the
+// same at either size. The cost is read as the pass's allocation count,
+// which is the same on every machine whatever else it runs, so one
+// ceiling gates everywhere; a duration would move with the load beside
+// the test.
+func TestPassOverAPodlessFleetCostGrowsWithTheInstanceCount(t *testing.T) {
+	if testing.Short() {
+		t.Skip("fleet-size gate; skipped under -short")
+	}
+	const small, large = 1000, 4000
+	// A cost that grows with the count gives a ratio of 4 between the two
+	// sizes, less the pass's fixed share, and one that grows with its
+	// square gives 16. The ceiling sits just above the linear reading: the
+	// count does not move with the machine, so it needs no room for load.
+	const ceiling = 5.0
+	ctx := logr.NewContext(context.Background(), logr.Discard())
+	allocations := map[int]int64{}
+	for _, n := range []int{small, large} {
+		allocations[n] = podlessFleetPassAllocations(t, ctx, n)
+	}
+	ratio := float64(allocations[large]) / float64(allocations[small])
+	t.Logf("pass over gangs with no pods left: %d allocations at %d gangs, %d at %d, %.2fx (ceiling %.0fx)", allocations[small], small, allocations[large], large, ratio, ceiling)
+	if ratio > ceiling {
+		t.Errorf("the pass over %d gangs allocates %.2fx what the pass over %d allocates, above the ceiling of %.0fx: the cost grows faster than the count", large, ratio, small, ceiling)
+	}
+}
+
+// podlessFleetPassAllocations is the allocation count of one pass over a
+// fresh fleet of n gangs with no pods left: the smallest of
+// allocbudget.Samples passes, each over its own fleet built outside the
+// reading. Every pass must open no repair on the rows the roll takes and
+// create the pods of the one gang the roll rebuilds.
+func podlessFleetPassAllocations(t *testing.T, ctx context.Context, n int) int64 {
+	t.Helper()
+	best := int64(-1)
+	for i := 0; i < allocbudget.Samples; i++ {
+		roll := newPodlessFleetRoll(t, n)
+		reading, err := measureCall(func() error { return roll.reconcile(ctx) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opened := roll.repairsOpened(); opened != 0 {
+			t.Fatalf("%d gangs: the pass opened %d repairs on rows the roll takes", n, opened)
+		}
+		created, err := roll.podsCreated(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created != roll.pods {
+			t.Fatalf("%d gangs: the pass created %d pods, not the %d of the one gang the roll rebuilds", n, created, roll.pods)
+		}
+		if count := int64(reading.allocs); best < 0 || count < best {
+			best = count
+		}
+	}
+	return best
+}
+
+// Repairing instances while a rollout waits.
+
+// Three single-pod Instances serve version 1 and roll by recreate, one at
+// a time, to a version 2 whose pod never passes readiness. The first
+// Instance's attempt ends at the ready timeout and the roll waits on
+// version 2's retry schedule. Then another Instance's only pod is lost.
+// The roll cannot take that Instance while the schedule holds it, so
+// leaving it to the roll would keep it down until the schedule or an
+// operator moves the roll: it is rebuilt on version 1 instead and serves
+// again while the roll stays held. Under RecreateInstanceOnPodRestart the
+// restart pass rebuilds it; under None the Create pass refills it. No pod
+// of the lost Instance is created on version 2 while the schedule holds,
+// version 2's record keeps its one failed attempt, and the failed Instance
+// keeps its attempt. The contrast: with a healthy version 2 the same loss
+// is left to the roll, which rebuilds the Instance on version 2 at once and
+// records no repair.
+func TestReconcile_InstanceLostWhileTheRollIsHeld_RebuiltOnItsOwnRevision(t *testing.T) {
+	const (
+		replicas     = 3
+		readyTimeout = 3 * time.Minute
+		retryDelay   = 30 * time.Minute
+	)
+	for _, policy := range []workloadtypes.RestartPolicy{workloadtypes.RestartPolicyRecreateInstance, workloadtypes.RestartPolicyNone} {
+		t.Run(string(policy), func(t *testing.T) {
+			h := offTargetCrashHarness(t, false, workloadtypes.UpdateStrategyRecreatePod, 0, 1, policy, replicas)
+			h.lifecycle.InstanceReadyTimeout = &metav1.Duration{Duration: readyTimeout}
+			h.retryPolicy = &workloadtypes.RetryPolicy{MaxAttempts: 3, InitialDelay: retryDelay, MaxDelay: 2 * retryDelay, Multiplier: 2}
+			h.stepCap = 30 * time.Second
+
+			// Version 2 is version 1's image behind a readiness probe its pod
+			// never passes.
+			unreadySpec := h.podSpec(goodImage)
+			unreadySpec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{Path: neverReadyPath, Port: intstr.FromInt32(8080)},
+			}}
+			revUnready := h.ensureRevision(unreadySpec)
+			unreadyHash := query.RevisionOf(revUnready).Hash()
+			h.setTarget(revUnready, goodImage)
+			h.desired.PodSpec = unreadySpec
+
+			// The roll is held once one attempt failed at the ready timeout and
+			// version 2's record waits in backoff; the other two Instances
+			// still serve version 1.
+			held := func() bool {
+				b := retryBlockOf(h, revUnready.Name)
+				return b != nil && b.State == workloadtypes.RetryBlockBackoff && len(h.landedOn(h.revV1)) == replicas-1
+			}
+			if !h.run(60, held) {
+				h.dumpState("held roll")
+				t.Fatalf("the roll never failed an attempt at %s and waited on its retry schedule", revUnready.Name)
+			}
+			var failed, lost int32 = -1, -1
+			for _, s := range h.irStatuses() {
+				switch {
+				case s.Phase == workloadtypes.InstancePhaseFailed:
+					failed = s.Index
+				case lost < 0 && h.untouchedOn(s.Index, h.revV1):
+					lost = s.Index
+				}
+			}
+			if failed < 0 || lost < 0 {
+				h.dumpState("held roll")
+				t.Fatalf("the story needs one Failed Instance and one still serving version 1")
+			}
+
+			breakInstance(t, h, lost, false, podSetLost)
+			h.events = nil
+			lostAt := h.clk.Now()
+			rebuilt := func() bool {
+				if !h.untouchedOn(lost, h.revV1) || !h.instanceServes(lost) {
+					return false
+				}
+				for _, pod := range h.podsOf(lost) {
+					if !pod.CreationTimestamp.Time.After(lostAt) {
+						return false
+					}
+				}
+				return true
+			}
+			stillHeld := func() {
+				for _, pod := range h.podsOf(lost) {
+					if pod.CreationTimestamp.Time.After(lostAt) && pod.Labels[query.LabelRevisionHash] == unreadyHash {
+						h.dumpState("rebuilt on the held version")
+						t.Fatalf("pod %s of the lost Instance was created on %s, the version the roll is held on", pod.Name, revUnready.Name)
+					}
+				}
+				if b := retryBlockOf(h, revUnready.Name); b == nil || b.State != workloadtypes.RetryBlockBackoff || b.AttemptsStarted != 1 {
+					h.dumpState("record moved")
+					t.Fatalf("version 2's record must keep its one failed attempt in backoff, got %+v", b)
+				}
+				if s := h.instance(failed); s == nil || s.Phase != workloadtypes.InstancePhaseFailed {
+					h.dumpState("failed Instance moved")
+					t.Fatalf("the failed Instance must keep its attempt while the schedule holds, got %+v", s)
+				}
+			}
+			if !h.runWithInvariant(60, rebuilt, stillHeld) {
+				h.dumpState("after the loss")
+				t.Fatalf("Instance %d was not rebuilt on version 1 while the roll was held; last hold %+v", lost, h.lastHold())
+			}
+			if repaired := h.sawEvent(workloadtypes.EventReasonRestartTriggered); repaired != (policy == workloadtypes.RestartPolicyRecreateInstance) {
+				t.Fatalf("RestartTriggered recorded = %v under %s: the restart pass rebuilds under RecreateInstanceOnPodRestart and the Create pass refills under None; events %v", repaired, policy, h.events)
+			}
+		})
+	}
+
+	t.Run("a roll that is not held takes the lost Instance", func(t *testing.T) {
+		h := offTargetCrashHarness(t, false, workloadtypes.UpdateStrategyRecreatePod, 0, 1, workloadtypes.RestartPolicyRecreateInstance, replicas)
+		h.setTarget(h.revFixed, fixedImage)
+		const lost = int32(replicas - 1)
+		breakInstance(t, h, lost, false, podSetLost)
+		h.events = nil
+		lostAt := h.clk.Now()
+		fixedHash := query.RevisionOf(h.revFixed).Hash()
+		leftToTheRoll := func() {
+			if h.repairInFlight() {
+				h.dumpState("repair opened")
+				t.Fatalf("a repair opened on an Instance a roll that can start takes")
+			}
+			for _, pod := range h.podsOf(lost) {
+				if pod.CreationTimestamp.Time.After(lostAt) && pod.Labels[query.LabelRevisionHash] != fixedHash {
+					t.Fatalf("pod %s was created off the roll target after the loss; the roll owns the rebuild", pod.Name)
+				}
+			}
+		}
+		if !h.runWithInvariant(100, func() bool { return h.settledOn(h.revFixed, replicas) }, leftToTheRoll) {
+			h.dumpState("after the loss")
+			t.Fatalf("the roll never rebuilt the lost Instance on %s; last hold %+v", h.revFixed.Name, h.lastHold())
+		}
+		if h.sawEvent(workloadtypes.EventReasonRestartTriggered) {
+			t.Fatalf("a restart was recorded for an Instance the roll owned: %v", h.events)
+		}
+	})
+}
+
+// retryBlockOf is the harness's record for rev, nil when none is kept.
+func retryBlockOf(h *recoveryHarness, rev string) *workloadtypes.RetryBlock {
+	for i := range h.blocks {
+		if h.blocks[i].TargetRevision == rev {
+			return &h.blocks[i]
+		}
+	}
+	return nil
+}
+
+// An open repair when its revision must wait.
+
+// Two Instances serve one revision under RecreateInstanceOnPodRestart with
+// a retry record that allows one attempt. The first Instance's runner dies
+// after Ready and the policy rebuilds it for free. The second Instance's
+// runner then dies the same way, so its repair opens and its old set is
+// deleted. While that set is still terminating, the first Instance's
+// rebuilt runner dies: that set was the record's attempt, so the death
+// spends the one attempt and the revision is held. The second Instance's
+// old set is gone a few passes later, with the hold standing. The open
+// repair reads the record again before its first create and builds no
+// set: the row is written Failed with no operation, keeping the failure
+// that opened the repair, one InstanceFailed warning names the held
+// revision, and no pod of the new set is ever created. The row
+// then waits on the record, and a corrected push rebuilds it first, as it
+// takes every Instance that serves nothing.
+func TestRepairOpenWhenItsRevisionTurnsHeld_BuildsNoSetAndTheRowSaysWhy(t *testing.T) {
+	cases := []struct {
+		name     string
+		strategy workloadtypes.UpdateStrategyType
+		multiPod bool
+	}{
+		{name: "two single-pod Instances under RecreatePod maxUnavailable 1", strategy: workloadtypes.UpdateStrategyRecreatePod},
+		{name: "two single-pod Instances under SurgeThenDrain maxSurge 1", strategy: workloadtypes.UpdateStrategySurgeThenDrain},
+		{name: "two leader+worker gangs under RecreatePod maxUnavailable 1", strategy: workloadtypes.UpdateStrategyRecreatePod, multiPod: true},
+		{name: "two leader+worker gangs under SurgeThenDrain maxSurge 1", strategy: workloadtypes.UpdateStrategySurgeThenDrain, multiPod: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := heldMidRepairHarness(t, tc.multiPod, tc.strategy, 1)
+			rebuiltSetNumber := openRepairThenHoldItsRevision(t, h)
+			assertRepairStopsOnTheHold(t, h, rebuiltSetNumber)
+			assertRowWaitsOnTheRecord(t, h, rebuiltSetNumber)
+			assertCorrectedPushRebuildsTheRow(t, h, tc.strategy)
+		})
+	}
+}
+
+// noSetOnTheHeldRevision fails the test the moment a pod of Instance 1 with
+// the open repair's set number exists.
+func noSetOnTheHeldRevision(t *testing.T, h *recoveryHarness, rebuiltSetNumber int64) func() {
+	t.Helper()
+	return func() {
+		for _, pod := range h.podsOf(1) {
+			if inc, ok := query.InstanceIncarnationFromLabels(pod); ok && inc >= rebuiltSetNumber {
+				h.dumpState("built on a held revision")
+				t.Fatalf("pod %s of Instance 1 was created with set number %d after revision %s was held", pod.Name, inc, h.revV1.Name)
+			}
+		}
+	}
+}
+
+// assertRepairStopsOnTheHold drives Instance 1's old set away and holds
+// the repair to the stop: the row Failed with no operation and the
+// opening failure kept, no pod, one InstanceFailed warning naming the
+// held revision.
+func assertRepairStopsOnTheHold(t *testing.T, h *recoveryHarness, rebuiltSetNumber int64) {
+	t.Helper()
+	stopped := func() bool {
+		s := h.instance(1)
+		return s != nil && s.Phase == workloadtypes.InstancePhaseFailed && s.Operation == nil
+	}
+	if !h.runWithInvariant(20, stopped, noSetOnTheHeldRevision(t, h, rebuiltSetNumber)) {
+		h.dumpState("repair did not stop")
+		t.Fatalf("Instance 1's repair did not stop on the held revision: %+v", *h.instance(1))
+	}
+	row := h.instance(1)
+	if row.LastFailure == nil || row.LastFailure.PodName == "" {
+		t.Errorf("the stop must keep the failure that opened the repair, got %+v", row.LastFailure)
+	}
+	if got := len(h.podsOf(1)); got != 0 {
+		t.Errorf("Instance 1 has %d live pod(s) after the stop, want none", got)
+	}
+	var named []string
+	for _, w := range h.failedWarnings {
+		if strings.HasPrefix(w, "instance=1 ") {
+			named = append(named, w)
+		}
+	}
+	if len(named) != 1 || !strings.Contains(named[0], "held after 1 failed attempts") || !strings.Contains(named[0], "builds no set") {
+		t.Errorf("InstanceFailed warnings for Instance 1 = %v, want exactly one naming the held revision", named)
+	}
+}
+
+// assertRowWaitsOnTheRecord holds the stopped row across further passes:
+// Failed with no operation, no pod, the record still held.
+func assertRowWaitsOnTheRecord(t *testing.T, h *recoveryHarness, rebuiltSetNumber int64) {
+	t.Helper()
+	noSet := noSetOnTheHeldRevision(t, h, rebuiltSetNumber)
+	for i := 0; i < 5; i++ {
+		h.step()
+		noSet()
+		if s := h.instance(1); s.Phase != workloadtypes.InstancePhaseFailed || s.Operation != nil {
+			t.Fatalf("pass %d after the stop: Instance 1 reads %+v, want Failed with no operation while the record holds", i+1, *s)
+		}
+	}
+	if b := h.findBlock(h.revV1.Name); b == nil || b.State != workloadtypes.RetryBlockHeld {
+		t.Fatalf("the record is %+v, want it still Held", b)
+	}
+}
+
+// assertCorrectedPushRebuildsTheRow pushes the corrected revision and
+// holds both Instances to settling on it; a recreate roll takes the
+// podless Instance first, a surge roll orders its replacements by its own
+// budget.
+func assertCorrectedPushRebuildsTheRow(t *testing.T, h *recoveryHarness, strategy workloadtypes.UpdateStrategyType) {
+	t.Helper()
+	h.setTarget(h.revFixed, fixedImage)
+	firstFixedPod := map[int32]int{}
+	pass := 0
+	if !h.runWithInvariant(120, func() bool { return h.settledOn(h.revFixed, 2) }, func() {
+		pass++
+		for _, pod := range h.livePods() {
+			if pod.Spec.Containers[0].Image != fixedImage {
+				continue
+			}
+			if idx, ok := query.InstanceIdxFromLabels(pod); ok {
+				if _, seen := firstFixedPod[idx]; !seen {
+					firstFixedPod[idx] = pass
+				}
+			}
+		}
+	}) {
+		h.dumpState("corrected push")
+		t.Fatalf("the corrected push did not settle both Instances on %s", h.revFixed.Name)
+	}
+	if strategy == workloadtypes.UpdateStrategyRecreatePod && firstFixedPod[1] > firstFixedPod[0] {
+		t.Errorf("the corrected push built Instance 0 at pass %d before the podless Instance 1 at pass %d", firstFixedPod[0], firstFixedPod[1])
+	}
+	if !servingReady(h, 1, len(h.desired.Runners)) {
+		t.Errorf("Instance 1 is not serving its full set on the corrected revision: %+v", *h.instance(1))
+	}
+}
+
+// The same picture with a record that allows two attempts: the first
+// Instance's rebuilt death spends one, so the record is in backoff, not
+// Held, when the second Instance's repair reaches its create. A record in
+// backoff paces the push's fresh starts; a rebuild of a revision the
+// Instance already served is none, so the open repair builds its set and
+// the Instance serves again with the attempt's set number.
+func TestRepairOpenWhenItsRevisionCountsAnAttempt_StillBuildsItsSet(t *testing.T) {
+	for _, multiPod := range []bool{false, true} {
+		name := "two single-pod Instances"
+		if multiPod {
+			name = "two leader+worker gangs"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := heldMidRepairHarness(t, multiPod, workloadtypes.UpdateStrategyRecreatePod, 2)
+			runners := len(h.desired.Runners)
+			rebuiltSetNumber := openRepairThenCountOneAttempt(t, h)
+			if !h.run(40, func() bool { return servingReady(h, 1, runners) }) {
+				h.dumpState("rebuild under a record in backoff")
+				t.Fatalf("Instance 1 did not serve again while the record was in backoff: %+v", *h.instance(1))
+			}
+			if got := h.instance(1).Incarnation; got != rebuiltSetNumber {
+				t.Errorf("Instance 1 serves with set number %d, want the open repair's %d", got, rebuiltSetNumber)
+			}
+			for _, w := range h.failedWarnings {
+				if strings.HasPrefix(w, "instance=1 ") {
+					t.Errorf("Instance 1 was reported failed while its revision was only in backoff: %s", w)
+				}
+			}
+		})
+	}
+}
+
+// heldMidRepairHarness is two Instances serving v1 under
+// RecreateInstanceOnPodRestart with a retry record of maxAttempts
+// attempts. Passes are a fixed interval apart and a deleted pod lingers
+// Terminating for three of them, so a sibling's crash can land while a
+// repair still drains its old set.
+func heldMidRepairHarness(t *testing.T, multiPod bool, strategy workloadtypes.UpdateStrategyType, maxAttempts int32) *recoveryHarness {
+	t.Helper()
+	h := newRecoveryHarnessFor(t, multiPod, constants.MainContainerName)
+	h.recorder = record.NewFakeRecorder(512)
+	h.replicas = 2
+	rebuild := workloadtypes.RestartPolicyRecreateInstance
+	h.lifecycle.RestartPolicy = &rebuild
+	h.retryPolicy = &workloadtypes.RetryPolicy{MaxAttempts: maxAttempts, InitialDelay: 20 * time.Second, MaxDelay: time.Minute, Multiplier: 2}
+	h.stepCap = h.stepFloor
+	h.podGrace = 3*h.stepFloor + h.stepFloor/3
+	// A death inside the crash window after Ready is the policy's; the
+	// window outlives the passes the picture takes between two deaths.
+	h.stuckGrace = 10 * time.Minute
+	h.useRollingBudget(strategy)
+	if !h.run(60, func() bool { return h.settledOn(h.revV1, 2) }) {
+		h.dumpState("initial create")
+		t.Fatalf("the initial create never settled two Instances on v1")
+	}
+	return h
+}
+
+// openRepairThenHoldItsRevision drives the picture to the hold: Instance
+// 0 is rebuilt once for free, Instance 1's repair opens and drains, and
+// Instance 0's rebuilt runner dies while that drain is still under way,
+// holding the revision. It returns the set number of Instance 1's open
+// repair.
+func openRepairThenHoldItsRevision(t *testing.T, h *recoveryHarness) int64 {
+	t.Helper()
+	rebuilt := openRepairThenCountOneAttempt(t, h)
+	if b := h.findBlock(h.revV1.Name); b == nil || b.State != workloadtypes.RetryBlockHeld {
+		h.dumpState("not held")
+		t.Fatalf("the rebuilt set's death left the record %+v, want Held", b)
+	}
+	return rebuilt
+}
+
+// openRepairThenCountOneAttempt is openRepairThenHoldItsRevision up to the
+// record counting Instance 0's rebuilt death; what the count makes of the
+// record is the policy's.
+func openRepairThenCountOneAttempt(t *testing.T, h *recoveryHarness) int64 {
+	t.Helper()
+	runners := len(h.desired.Runners)
+
+	// Instance 0's runner dies once after Ready: the policy's free rebuild.
+	inc0 := h.instance(0).Incarnation
+	h.killRunnerOnce(runnerPodOf(t, h, 0))
+	if !h.run(40, func() bool {
+		s := h.instance(0)
+		return s != nil && s.Incarnation > inc0 && servingReady(h, 0, runners)
+	}) {
+		h.dumpState("free rebuild")
+		t.Fatalf("Instance 0 was not rebuilt and serving again after its first death: %+v", *h.instance(0))
+	}
+	if b := h.findBlock(h.revV1.Name); b != nil {
+		t.Fatalf("the first death after Ready counted on the record: %+v", *b)
+	}
+
+	// Instance 1's runner dies once: its repair opens and its old set is
+	// deleted, lingering Terminating.
+	inc1 := h.instance(1).Incarnation
+	h.killRunnerOnce(runnerPodOf(t, h, 1))
+	if !h.run(20, func() bool {
+		s := h.instance(1)
+		return s != nil && s.Phase == workloadtypes.InstancePhaseRestarting && s.Incarnation > inc1 &&
+			len(h.podsOf(1)) == 0 && terminatingPodsOf(t, h, 1) > 0
+	}) {
+		h.dumpState("repair open")
+		t.Fatalf("Instance 1's repair did not open and delete its old set: %+v", *h.instance(1))
+	}
+	rebuilt := h.instance(1).Incarnation
+
+	// While Instance 1's old set still terminates, Instance 0's rebuilt
+	// runner dies: that set was the record's attempt, so the death counts.
+	h.killRunnerOnce(runnerPodOf(t, h, 0))
+	if !h.run(6, func() bool { return h.findBlock(h.revV1.Name) != nil }) {
+		h.dumpState("count")
+		t.Fatalf("the rebuilt set's death did not count on the record")
+	}
+	if terminatingPodsOf(t, h, 1) == 0 {
+		h.dumpState("count after the drain")
+		t.Fatalf("the record counted after Instance 1's old set was gone; the picture needs a longer pod grace")
+	}
+	return rebuilt
+}
+
+// runnerPodOf is the pod whose runner the picture stops: the leader of a
+// gang, the only pod of a single-pod Instance.
+func runnerPodOf(t *testing.T, h *recoveryHarness, idx int32) *corev1.Pod {
+	t.Helper()
+	for _, pod := range h.podsOf(idx) {
+		if runner := pod.Labels[query.LabelRunner]; runner == "leader" || runner == "default" {
+			return pod
+		}
+	}
+	t.Fatalf("Instance %d has no runner pod to stop", idx)
+	return nil
+}
+
+// terminatingPodsOf counts the pods of Instance idx that are on their way
+// out: deleted, and still held by the kubelet model's grace.
+func terminatingPodsOf(t *testing.T, h *recoveryHarness, idx int32) int {
+	t.Helper()
+	pods := &corev1.PodList{}
+	if err := h.c.List(h.ctx, pods, client.InNamespace(recoveryNS)); err != nil {
+		t.Fatalf("list pods: %v", err)
+	}
+	n := 0
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.DeletionTimestamp == nil {
+			continue
+		}
+		if i, ok := query.InstanceIdxFromLabels(pod); ok && i == idx {
+			n++
+		}
+	}
+	return n
+}
+
+// A leader repair while another gang is being replaced.
+
+func TestReconcile_ServingLeaderRepairWaitsForAnotherGangsSurge(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		sourceServes bool
+	}{
+		{"source leader lost", false},
+		{"source leader still serves", true},
+	} {
+		t.Run(test.name, func(t *testing.T) { checkRepairBesideSurge(t, test.sourceServes) })
+	}
+}
+
+func checkRepairBesideSurge(t *testing.T, sourceServes bool) {
+	t.Helper()
+	one := intstr.FromInt32(1)
+	in, plan, peers := gangCrashLoopFixture(t, 2, &one, 1)
+	replacement := int32(2)
+	source := &in.ObservedState.InstanceStatuses[0]
+	source.Phase = types.InstancePhaseUpdating
+	source.RunningRevision = servingRow(0).RunningRevision
+	source.TargetRevision = crashLoopRepairRevision
+	now := time.Now()
+	source.Operation = &types.InstanceOperation{
+		Type: types.InstanceOperationUpdate, Step: types.UpdateStepSurge, Strategy: types.UpdateStrategySurgeThenDrain,
+		TargetRevision: source.TargetRevision, SurgeIndex: &replacement,
+		StartedAt: metav1.NewTime(now), LastProgressAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(time.Hour)),
+	}
+	// Gang 1 can still receive traffic while its worker keeps restarting.
+	pods := append([]client.Object{gangPod(servingEnginePod(0), "worker")}, peers[2:]...)
+	if sourceServes {
+		pods = append(pods, gangPod(servingEnginePod(0), "leader"))
+	}
+	c := fake.NewClientBuilder().WithScheme(makeScheme(t)).WithObjects(pods...).Build()
+	store := installRepairStore(&in)
+	rec := record.NewFakeRecorder(16)
+	deps := types.Deps{Client: c, APIReader: c, Recorder: rec, Expectations: types.NewExpectations()}
+
+	if _, err := workload.Reconcile(t.Context(), deps, in, plan, crashLoopRepairTarget()); err != nil {
+		t.Fatal(err)
+	}
+	if sourceServes {
+		if countRestarting(store, 2) != 1 {
+			t.Fatal("gang 1 did not start its repair while gang 0 served")
+		}
+		return
+	}
+	if row := store.status(1); row.Phase != types.InstancePhaseReady || row.Operation != nil {
+		t.Fatalf("gang 1 started a repair while gang 0 had no serving leader: %+v", row.Operation)
+	}
+	assertRepairHeld(t, rec, "Instance 0 not serving")
+}
+
+// Retrying a revision whose pods repeatedly crash.
+
+// These tests use repairWorld to model retries of a revision whose
+// pods repeatedly crash. They cover a runner that exits after
+// it has served, once per set (crash-after-serving,
+// the kubelet keeps it down), on and off between the kubelet's restarts
+// (flap-after-serving, the shape of a runner that dies under load and
+// comes back), or at every start (crash-start), under RecreatePod and
+// SurgeThenDrain, under both restart policies, on single pods and gangs,
+// with the retry schedule the chart ships and a short one.
+//
+// The world's moves beside the engine's own passes: the clock moved to
+// the next timer, the corrected push, a gang member the scheduler places
+// one pass after the rest of its gang (the gang scheduler's wait for every
+// member, which shifts when a set comes up against the other sets'
+// crashes), and a pass whose copy of the rows is one write behind: the
+// pass before it wrote a row and the next pass started before the cache
+// showed the write. The stale pass lands after a fixed number of passes,
+// at the next promote of a rebuilt set, or at the next open of a repair.
+//
+// What the model reads at every pass. An Instance's set number moves only
+// with an event that opens the move and names the number (a repair
+// opened, the roll's recreate, a repair that follows the roll target).
+// Once the crashing revision's retry record exists, a new set of that
+// revision at an Instance is the open attempt's one rebuild of it, the
+// restart policy's one rebuild after the set's first death, or the roll's
+// own first set; a second set inside one attempt, or a set built while
+// the record waits in backoff, is a rebuild the status never published.
+// No Instance gets more sets of the crashing revision than the roll's
+// own, the policy's and one per attempt the schedule allows. The sets a
+// gang surge builds at its surge slot are the roll's own and are not
+// read against a schedule. The repair
+// world's own readings run beside these: no set built after the record
+// holds, the record charged once per loss, no churn, and every settled
+// state served or named.
+//
+// OME_CRASHLOOP_HUNT=full widens the configurations and the bounds;
+// OME_CRASHLOOP_HUNT_ONLY=<text> keeps the configurations whose name
+// carries the text.
+
+// crashLoopConfigs lists the configurations: the reference shapes
+// first (two gangs of two under RecreatePod and policy None, the
+// runner coming back between crashes; two gangs of two under
+// SurgeThenDrain rebuilt by the policy), then the other images, policies
+// and strategies, and in full mode a seeded sample over the whole space.
+func crashLoopConfigs(full bool) []crashLoopConfig {
+	chart := repairKnobs{deadlines: "chart", tries: 3}
+	short := repairKnobs{deadlines: "short", tries: 2, shortDelays: true, forceDelete: true}
+	recreate, none := v1beta1.InstanceRestartPolicyRecreateInstance, v1beta1.InstanceRestartPolicyNone
+	recreatePod, surge := workloadtypes.UpdateStrategyRecreatePod, workloadtypes.UpdateStrategySurgeThenDrain
+	cfg := func(shape repairShape, policy v1beta1.InstanceRestartPolicy, knobs repairKnobs, strategy workloadtypes.UpdateStrategyType, tag string, late bool) crashLoopConfig {
+		return crashLoopConfig{repair: repairConfig{shape: shape, policy: policy, knobs: knobs, story: storyPushCrashLoop, strategy: strategy}, tag: tag, lateWorker: late}
+	}
+	out := []crashLoopConfig{
+		cfg(repairShape{2, 2}, none, chart, recreatePod, crashTagFlaps, false),
+		cfg(repairShape{2, 2}, none, chart, recreatePod, crashTagFlaps, true),
+		cfg(repairShape{2, 2}, recreate, chart, surge, crashTagStaysDown, false),
+		cfg(repairShape{2, 1}, recreate, chart, recreatePod, crashTagFlaps, false),
+		cfg(repairShape{2, 1}, none, chart, recreatePod, crashTagFlaps, false),
+		cfg(repairShape{2, 1}, none, chart, recreatePod, crashTagStaysDown, false),
+		cfg(repairShape{3, 1}, recreate, short, recreatePod, crashTagStaysDown, false),
+		cfg(repairShape{4, 2}, none, short, surge, crashTagFlaps, false),
+		cfg(repairShape{2, 2}, none, chart, recreatePod, crashTagAtStart, false),
+		cfg(repairShape{4, 1}, recreate, chart, surge, crashTagAtStart, false),
+		cfg(repairShape{3, 2}, recreate, chart, recreatePod, crashTagFlaps, true),
+	}
+	if !full {
+		return out
+	}
+	shapes := []repairShape{{4, 1}, {8, 1}, {12, 1}, {16, 1}, {4, 2}, {8, 2}, {4, 4}, {2, 8}, {4, 8}, {3, 3}}
+	rng := rand.New(rand.NewSource(20261110))
+	for k := 0; k < 36; k++ {
+		shape := shapes[rng.Intn(len(shapes))]
+		policy := recreate
+		if rng.Intn(2) == 0 {
+			policy = none
+		}
+		knobs := chart
+		if rng.Intn(3) == 0 {
+			knobs = short
+		}
+		strategy := recreatePod
+		if rng.Intn(2) == 0 {
+			strategy = surge
+		}
+		tag := crashTags[rng.Intn(len(crashTags))]
+		if policy == none && tag == crashTagStaysDown {
+			tag = crashTagFlaps
+		}
+		out = append(out, cfg(shape, policy, knobs, strategy, tag, shape.pods > 1 && rng.Intn(2) == 0))
+	}
+	return out
+}
+
+// TestCrashLoopRetries_EveryRebuildOfACrashingVersionHasAnOpeningEvent explores
+// every configuration and fails on a set of the crashing revision no
+// event opened, on more sets than the schedule allows, and on
+// the repair world's own failing classes.
+func TestCrashLoopRetries_EveryRebuildOfACrashingVersionHasAnOpeningEvent(t *testing.T) {
+	t.Parallel()
+	full := os.Getenv("OME_CRASHLOOP_HUNT") == "full"
+	runCrashLoopHunt(t, keptConfigs(crashLoopConfigs(full), os.Getenv("OME_CRASHLOOP_HUNT_ONLY")), crashHuntBoundsFor(full), newCrashLoopWorld)
+}
+
+// runUntilRepairEvent runs fresh passes, moving the clock to the next
+// timer whenever nothing changes, until a pass publishes the reason for
+// an Instance; it returns that Instance and the rows and records the
+// publishing pass opened on.
+func (w *crashLoopWorld) runUntilRepairEvent(n *crashNode, h *recoveryHarness, reason string) (int32, []workloadtypes.InstanceStatus, []workloadtypes.RetryBlock) {
+	w.t.Helper()
+	prev := ""
+	for i := 0; i < 8*w.settlePasses; i++ {
+		rows, blocks := w.copyRows(h)
+		before := len(h.events)
+		w.fresh(n, h)
+		for _, e := range h.events[before:] {
+			if !strings.Contains(e, " "+reason+" ") {
+				continue
+			}
+			for _, s := range rows {
+				if strings.Contains(e, " "+workloadtypes.InstanceKey(h.component, s.Index)+" ") {
+					return s.Index, rows, blocks
+				}
+			}
+		}
+		key := w.stableKey(h)
+		if key == prev {
+			if timers := w.timers(h); len(timers) > 0 {
+				stepPast(h, timers[0].at)
+			}
+		}
+		prev = key
+	}
+	w.t.Fatalf("[%s] no pass published %s; picture:\n%s", w.cfg, reason, w.picture(h))
+	return 0, nil, nil
+}
+
+// crashLoopLockConfigs are the reference shapes for the lock tests, all
+// under RecreatePod: two gangs of two under policy None with the runner
+// coming back between crashes, two gangs of two rebuilt by the policy
+// with the runner staying down, and the single-pod twins of both.
+func crashLoopLockConfigs() []crashLoopConfig {
+	chart := repairKnobs{deadlines: "chart", tries: 3}
+	none, recreate := v1beta1.InstanceRestartPolicyNone, v1beta1.InstanceRestartPolicyRecreateInstance
+	cfg := func(shape repairShape, policy v1beta1.InstanceRestartPolicy, strategy workloadtypes.UpdateStrategyType, tag string) crashLoopConfig {
+		return crashLoopConfig{repair: repairConfig{shape: shape, policy: policy, knobs: chart, story: storyPushCrashLoop, strategy: strategy}, tag: tag}
+	}
+	return []crashLoopConfig{
+		cfg(repairShape{2, 2}, none, workloadtypes.UpdateStrategyRecreatePod, crashTagFlaps),
+		cfg(repairShape{2, 2}, recreate, workloadtypes.UpdateStrategyRecreatePod, crashTagStaysDown),
+		cfg(repairShape{2, 1}, none, workloadtypes.UpdateStrategyRecreatePod, crashTagFlaps),
+		cfg(repairShape{2, 1}, recreate, workloadtypes.UpdateStrategyRecreatePod, crashTagStaysDown),
+	}
+}
+
+// TestCrashLoopRetries_APassOneWriteBehindThePromoteLeavesThePromotedSet:
+// two Instances are pushed to a revision whose runner exits after it has
+// served. The retry schedule counts the crash, waits its backoff and
+// rebuilds the Instance; the rebuilt set comes up and the pass promotes
+// it (RestartCompleted). The next pass starts before the cache shows that
+// write, so its copy of the row still reads Restarting while the live row
+// is Ready. That pass opens nothing: the row keeps its set number and
+// stays Ready, no RestartTriggered is published, and the promoted set is
+// neither deleted nor built again; the crash loop goes on under the
+// schedule's own events.
+func TestCrashLoopRetries_APassOneWriteBehindThePromoteLeavesThePromotedSet(t *testing.T) {
+	for _, cfg := range crashLoopLockConfigs() {
+		t.Run(cfg.String(), func(t *testing.T) {
+			w := newCrashLoopWorld(t, cfg)
+			n := w.start()
+			h := w.prepare(w.restore(n.snap))
+			w.play(n, h, repairMove{kind: "push", arg: cfg.tag})
+			idx, rows, blocks := w.runUntilRepairEvent(n, h, string(workloadtypes.EventReasonRestartCompleted))
+			promoted := h.instance(idx)
+			if promoted == nil || promoted.Phase != workloadtypes.InstancePhaseReady || promoted.Operation != nil {
+				t.Fatalf("Instance %d should be Ready with nothing open after its repair completed; picture:\n%s", idx, w.picture(h))
+			}
+			set, triggered, pods := promoted.Incarnation, eventsNaming(h, workloadtypes.EventReasonRestartTriggered, idx), len(h.podsOf(idx))
+			w.stalePass(n, h, rows, blocks)
+			if got := eventsNaming(h, workloadtypes.EventReasonRestartTriggered, idx); got != triggered {
+				t.Errorf("a pass behind the promote published %d RestartTriggered for Instance %d, want none", got-triggered, idx)
+			}
+			leftAlone(t, w, h, idx, set, pods)
+			w.settle(n, h)
+			noFailingClass(t, n, "after the pass behind the promote")
+		})
+	}
+}
+
+// leftAlone checks the picture after a pass behind the promote of
+// Instance idx: the row keeps its set number and reads Ready with nothing
+// open, and the promoted set of pods pods has none above set and none
+// being deleted.
+func leftAlone(t *testing.T, w *crashLoopWorld, h *recoveryHarness, idx int32, set int64, pods int) {
+	t.Helper()
+	after := h.instance(idx)
+	if after == nil {
+		t.Fatalf("Instance %d lost its row; picture:\n%s", idx, w.picture(h))
+	}
+	if after.Incarnation != set || after.Phase != workloadtypes.InstancePhaseReady || after.Operation != nil {
+		t.Errorf("a pass behind the promote must leave Instance %d Ready at set %d; got set %d, %s; picture:\n%s", idx, set, after.Incarnation, after.Phase, w.picture(h))
+	}
+	if rebuilt, deleting := podsAboveSet(h, idx, set), podsDeleting(h, idx); rebuilt != 0 || deleting != 0 {
+		t.Errorf("a pass behind the promote must keep the promoted set of Instance %d (%d pods): %d pods above set %d, %d being deleted; picture:\n%s", idx, pods, rebuilt, set, deleting, w.picture(h))
+	}
+}
+
+// TestCrashLoopRetries_APassOneWriteBehindARollsPromoteLeavesTheRolledSet:
+// the Instances are pushed to the crashing revision and then to a
+// corrected one under RecreatePod; the recreate of an Instance comes up
+// and the pass promotes it (RecreateUpdateCompleted). The next pass
+// starts on a copy of the row from before that write, so its copy still
+// reads Updating at the drain step while the live row is Ready. That
+// pass opens nothing: the row keeps its set number and stays Ready on
+// the corrected revision, no RecreateUpdateStarted is published, and the
+// promoted set is neither deleted nor built again.
+func TestCrashLoopRetries_APassOneWriteBehindARollsPromoteLeavesTheRolledSet(t *testing.T) {
+	for _, cfg := range crashLoopLockConfigs() {
+		if cfg.repair.strategy != workloadtypes.UpdateStrategyRecreatePod {
+			continue
+		}
+		t.Run(cfg.String(), func(t *testing.T) {
+			w := newCrashLoopWorld(t, cfg)
+			n := w.start()
+			h := w.prepare(w.restore(n.snap))
+			w.play(n, h, repairMove{kind: "push", arg: cfg.tag})
+			w.settle(n, h)
+			w.play(n, h, repairMove{kind: "push", arg: strings.TrimPrefix(fixedImage, rollImagePrefix)})
+			idx, rows, blocks := w.runUntilRepairEvent(n, h, string(workloadtypes.EventReasonRecreateUpdateCompleted))
+			promoted := h.instance(idx)
+			if promoted == nil || promoted.Phase != workloadtypes.InstancePhaseReady || promoted.Operation != nil || promoted.RunningRevision != h.target.Name {
+				t.Fatalf("Instance %d should be Ready on the corrected revision after its recreate completed; picture:\n%s", idx, w.picture(h))
+			}
+			set, started, pods := promoted.Incarnation, eventsNaming(h, workloadtypes.EventReasonRecreateUpdateStarted, idx), len(h.podsOf(idx))
+			w.stalePass(n, h, rows, blocks)
+			if got := eventsNaming(h, workloadtypes.EventReasonRecreateUpdateStarted, idx); got != started {
+				t.Errorf("a pass behind the promote published %d RecreateUpdateStarted for Instance %d, want none", got-started, idx)
+			}
+			leftAlone(t, w, h, idx, set, pods)
+			if after := h.instance(idx); after != nil && after.RunningRevision != h.target.Name {
+				t.Errorf("a pass behind the promote must leave Instance %d on the corrected revision; it runs %s", idx, after.RunningRevision)
+			}
+			w.settle(n, h)
+			if rebuilt := podsAboveSet(h, idx, set); rebuilt != 0 {
+				t.Errorf("the corrected revision does not crash, yet Instance %d got %d pods above set %d after the pass behind the promote; picture:\n%s", idx, rebuilt, set, w.picture(h))
+			}
+			noFailingClass(t, n, "after the pass behind the promote")
+		})
+	}
+}
+
+// Counting one crash starts a new wait even when the same pass opens a second Instance's repair.
+func TestCrashLoopRetries_ACrashCountedBesideARepairOpenedLeavesTheRecordWaiting(t *testing.T) {
+	for _, cfg := range crashLoopLockConfigs() {
+		if cfg.repair.policy != v1beta1.InstanceRestartPolicyRecreateInstance {
+			continue
+		}
+		t.Run(cfg.String(), func(t *testing.T) {
+			w := newCrashLoopWorld(t, cfg)
+			n := w.start()
+			h := w.prepare(w.restore(n.snap))
+			w.play(n, h, repairMove{kind: "push", arg: cfg.tag})
+			_, rows, blocks := w.runUntilRepairEvent(n, h, string(workloadtypes.EventReasonRestartCompleted))
+			w.stalePass(n, h, rows, blocks)
+			requireHeldAfterTheSchedule(t, w, n, h, cfg.repair.knobs.tries)
+		})
+	}
+}
+
+// podsAboveSet counts the Instance's live pods labelled with a set number
+// above the given one.
+func podsAboveSet(h *recoveryHarness, idx int32, set int64) int {
+	rebuilt := 0
+	for _, pod := range h.podsOf(idx) {
+		if inc, ok := query.InstanceIncarnationFromLabels(pod); ok && inc > set {
+			rebuilt++
+		}
+	}
+	return rebuilt
+}
+
+// podsDeleting counts the Instance's pods with a deletion timestamp.
+func podsDeleting(h *recoveryHarness, idx int32) int {
+	deleting := 0
+	for _, pod := range h.podsOf(idx) {
+		if pod.DeletionTimestamp != nil {
+			deleting++
+		}
+	}
+	return deleting
+}
+
+// TestCrashLoopRetries_APassOneWriteBehindTheOpenKeepsTheAttempt: the pass
+// after a repair opens reads a copy from before the open, so its copy
+// says Ready with the crash remembered while the live row is Restarting.
+// The attempt goes on at the set number the open gave it: no second set
+// number, no second set.
+func TestCrashLoopRetries_APassOneWriteBehindTheOpenKeepsTheAttempt(t *testing.T) {
+	for _, cfg := range crashLoopLockConfigs() {
+		t.Run(cfg.String(), func(t *testing.T) {
+			w := newCrashLoopWorld(t, cfg)
+			n := w.start()
+			h := w.prepare(w.restore(n.snap))
+			w.play(n, h, repairMove{kind: "push", arg: cfg.tag})
+			idx, rows, blocks := w.runUntilRepairEvent(n, h, string(workloadtypes.EventReasonRestartTriggered))
+			opened := h.instance(idx)
+			if opened == nil || opened.Phase != workloadtypes.InstancePhaseRestarting {
+				t.Fatalf("Instance %d should be Restarting after its repair opened; picture:\n%s", idx, w.picture(h))
+			}
+			set := opened.Incarnation
+			w.stalePass(n, h, rows, blocks)
+			w.settle(n, h)
+			after := h.instance(idx)
+			if after == nil || after.Incarnation != set {
+				t.Fatalf("the attempt must go on at set %d; got %+v; picture:\n%s", set, after, w.picture(h))
+			}
+			noFailingClass(t, n, "the pass behind the open must leave the attempt as it is;")
+		})
+	}
+}
+
+func TestCrashLoopRetries_AChangedTargetStillChecksTheOtherInstances(t *testing.T) {
+	cfg := crashLoopLockConfigs()[3]
+	w := newCrashLoopWorld(t, cfg)
+	n := w.start()
+	h := w.prepare(w.restore(n.snap))
+	w.play(n, h, repairMove{kind: "push", arg: cfg.tag})
+	w.settle(n, h)
+	w.setPartition(h, 1)
+	w.play(n, h, repairMove{kind: "push", arg: strings.TrimPrefix(fixedImage, rollImagePrefix)})
+	var updated *workloadtypes.InstanceStatus
+	for i := 0; i < 3*w.settlePasses && updated == nil; i++ {
+		w.fresh(n, h)
+		for _, row := range h.irStatuses() {
+			if row.Phase == workloadtypes.InstancePhaseReady && row.RunningRevision == h.target.Name {
+				updated = &row
+			}
+		}
+	}
+	if updated == nil || len(h.podsOf(updated.Index)) == 0 {
+		t.Fatal("the corrected version did not reach one instance")
+	}
+	limit := 2 + int(cfg.repair.knobs.tries)
+	for i := 1; i <= limit+1; i++ {
+		extra := h.podsOf(updated.Index)[0].DeepCopy()
+		extra.Name = fmt.Sprintf("extra-%d", i)
+		extra.ResourceVersion, extra.UID = "", ""
+		extra.Labels[query.LabelRevisionHash] = query.RevisionFromName(n.mem.crashRev).Hash()
+		extra.Labels[query.LabelInstanceIncarnation] = fmt.Sprint(updated.Incarnation + int64(i))
+		if err := h.c.Create(h.ctx, extra); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(n.found)
+	w.watchSets(n, h, h.irStatuses())
+	for _, f := range n.found[before:] {
+		if f.class == classMoreSetsThanSpec {
+			return
+		}
+	}
+	t.Fatalf("the model accepted %d old-version sets at updated instance %d", limit+1, updated.Index)
+}
+
+func TestCrashLoopRetries_AStationaryOldInstanceCannotExcuseChangesElsewhere(t *testing.T) {
+	w := newCrashLoopWorld(t, crashLoopLockConfigs()[3])
+	n := w.start()
+	h := w.prepare(w.restore(n.snap))
+	n.mem.crashRev = h.target.Name
+	w.setPartition(h, 1)
+	w.play(n, h, repairMove{kind: "push", arg: strings.TrimPrefix(fixedImage, rollImagePrefix)})
+	before := len(n.found)
+	w.settlePasses = 3
+	w.settle(n, h)
+	if n.quiet {
+		t.Fatal("the model needs three changing passes on the instance being updated")
+	}
+	for _, f := range n.found[before:] {
+		if f.class == "churn" {
+			return
+		}
+	}
+	t.Fatal("the model excused three changing passes although the old instance did not rebuild")
+}
+
+// Repairing an instance while its rollout or configuration changes.
+
+// These tests use repairWorld when a component is idle, during a rollout,
+// and when an operator acts while a fault is present. Each configuration
+// sets when the fault occurs. The cases include
+// the roll idle; a push of a sound revision settling (the first attempt
+// opened, nothing promoted yet), rotating (some Instances promoted, one
+// attempt open, some still on the old version), draining (an attempt's
+// old pods are leaving) or at its last Instance; a push whose retries are
+// spent, the old Instances serving on; a canary step (a partition keeps
+// every Instance but one on the old version); a roll paused mid-way. Each
+// runs under RecreatePod or SurgeThenDrain at 10 percent, for gangs of
+// one to eight pods. The faults are the idle model's, plus a pod the
+// kubelet refused after placement. The operator's moves are a push back
+// to the old version, a push forward, a resize by one Instance each way,
+// a partition set or cleared, a pause and a resume.
+//
+// Two checks are added at every state. A revision's retry record is
+// charged at most once per loss: a loss is an attempt that ended or a
+// failure newly recorded on a row, counted along the path, and the
+// record's attempts never run ahead of the losses. Once no fault stands
+// in the world and nothing is left to wait for, every Instance serves
+// whole unless its revision's retries are spent, which only the operator
+// ends: a Failed row that never starts again, a repair that never opens
+// while nothing holds it, an attempt or a wait that never ends each fail
+// the test.
+
+// TestRepair_FaultsDuringARollEndServingOrNamed lands the faults while a
+// push of a sound revision is settling, rotating, draining or at its last
+// Instance, under RecreatePod and SurgeThenDrain.
+func TestRepair_FaultsDuringARollEndServingOrNamed(t *testing.T) {
+	repairExplore(t, func(c repairConfig) bool {
+		switch c.moment {
+		case momentSettling, momentRotating, momentDraining, momentLast:
+			return c.story != storyOperator
+		}
+		return false
+	})
+}
+
+// TestRepair_FaultsUnderAHeldCanaryOrPausedRollEndServingOrNamed lands the
+// faults on a roll whose retries are spent, on a canary step and on a
+// paused roll, and on the idle Component under both strategies.
+func TestRepair_FaultsUnderAHeldCanaryOrPausedRollEndServingOrNamed(t *testing.T) {
+	repairExplore(t, func(c repairConfig) bool {
+		switch c.moment {
+		case momentIdle, momentHeld, momentCanary, momentPaused:
+			return c.story != storyOperator
+		}
+		return false
+	})
+}
+
+// TestRepair_OperatorActionsBesideAFaultEndServingOrNamed plays the
+// operator's actions (a push back or forward, a resize, a partition, a
+// pause and a resume) beside a lost pod or an exiting runner at every
+// moment.
+func TestRepair_OperatorActionsBesideAFaultEndServingOrNamed(t *testing.T) {
+	repairExplore(t, func(c repairConfig) bool { return c.moment != "" && c.story == storyOperator })
+}
+
+// TestRepair_ACanaryInstanceWhosePodCannotStartAfterPromotionIsFailedWithoutARepair
+// holds the current reading of the model's first finding. Eight single-pod
+// Instances; a canary step keeps seven on version 1 and moves Instance 7
+// to version 2, which serves. Its pod then stops in ImagePullBackOff (the
+// node lost the image after a container restart) and the start grace
+// passes. The row is written Failed with no operation, no retry
+// record names version 2, no repair opens, and the roll's hold names the
+// Instance for good. A fix flips the three middle checks: the repair
+// opens, or the failure counts on version 2's retry record so the
+// Instance is rebuilt on the retry schedule and the revision is held once
+// the retries are spent.
+func TestRepair_ACanaryInstanceWhosePodCannotStartAfterPromotionIsFailedWithoutARepair(t *testing.T) {
+	cfg := repairConfig{shape: repairShape{8, 1}, policy: v1beta1.InstanceRestartPolicyRecreateInstance,
+		knobs: repairKnobs{deadlines: "chart", tries: 3}, story: storyWaiting, moment: momentCanary, strategy: workloadtypes.UpdateStrategyRecreatePod}
+	w := newRepairWorld(t, cfg)
+	n := w.walk(w.start(), "waiting:ImagePullBackOff@7", "tick-all")
+	h := w.restore(n.snap)
+	s := h.instance(7)
+	if s == nil || s.RunningRevision != h.target.Name {
+		t.Fatalf("Instance 7 should run the canary revision; picture:\n%s", w.picture(h))
+	}
+	if h.currentRevision == h.target.Name {
+		t.Fatalf("the canary step should keep the current revision at version 1; picture:\n%s", w.picture(h))
+	}
+	if s.Phase != workloadtypes.InstancePhaseFailed || s.Operation != nil {
+		t.Errorf("current reading: Instance 7 is written Failed with no operation; got %s with operation %v; picture:\n%s", s.Phase, s.Operation, w.picture(h))
+	}
+	if b := h.findBlock(h.target.Name); b != nil {
+		t.Errorf("current reading: no retry record names the canary revision; got %s with %d attempts", b.State, b.AttemptsStarted)
+	}
+	if restarts := eventsNaming(h, workloadtypes.EventReasonRestartTriggered, 7); restarts != 0 {
+		t.Errorf("current reading: no repair opens on Instance 7; got %d RestartTriggered events", restarts)
+	}
+	if named := w.named(n, h, *s); !strings.HasPrefix(named, "hold:") && !strings.HasPrefix(named, "Failed:") {
+		t.Errorf("the state should name Instance 7 through the roll's hold or its failure record; got %q", named)
+	}
+	for _, f := range n.found {
+		if f.class == knownFailedAheadOfCurrent {
+			return
+		}
+	}
+	t.Errorf("the model should read the picture as %s; it found %v", knownFailedAheadOfCurrent, n.found)
+}
+
+// TestRepair_ARefusedWorkerDuringARebuildKeepsTheCrashOnTheRetrySchedule:
+// four gangs of two pods are rebuilt whole on a pod restart, with a retry
+// schedule of two attempts for the revision. The leader of gang 0 exits
+// after Ready, the policy rebuilds the gang, and the row's record names
+// the leader's container. The kubelet refuses the forming gang's worker;
+// the refused member is deleted for its replacement and the record keeps
+// naming the leader's exit. So when the rebuilt gang's leader exits again
+// inside the crash window, the exit counts as attempt 1 of 2 on version
+// 1's retry record and the next rebuild waits the backoff, exactly as it
+// does without the refusal (the control).
+func TestRepair_ARefusedWorkerDuringARebuildKeepsTheCrashOnTheRetrySchedule(t *testing.T) {
+	cfg := repairConfig{shape: repairShape{4, 2}, policy: v1beta1.InstanceRestartPolicyRecreateInstance,
+		knobs: repairKnobs{deadlines: "short", tries: 2, shortDelays: true, forceDelete: true}, story: storyExit}
+	retryText := func(b *workloadtypes.RetryBlock) string {
+		if b == nil {
+			return "no retry record"
+		}
+		return fmt.Sprintf("%s after %d attempt(s)", b.State, b.AttemptsStarted)
+	}
+
+	control := newRepairWorld(t, cfg)
+	n := control.walk(control.root(), "exit@0/leader", "exit@0/leader+5p")
+	h := control.restore(n.snap)
+	controlRow, controlBlock := h.instance(0), h.findBlock(h.target.Name)
+	if controlRow == nil || controlBlock == nil || controlBlock.AttemptsStarted != 1 {
+		t.Fatalf("without a refusal, the rebuilt gang's exit after Ready counts as attempt 1 of 2 on version 1's retry record; got %s; picture:\n%s", retryText(controlBlock), control.picture(h))
+	}
+	controlRestarts := eventsNaming(h, workloadtypes.EventReasonRestartTriggered, 0)
+
+	w := newRepairWorld(t, cfg)
+	n = w.walk(w.root(), "exit@0/leader", "reject:UnexpectedAdmissionError@0/worker+2p")
+	h = w.restore(n.snap)
+	s := h.instance(0)
+	if s == nil || eventsNaming(h, workloadtypes.EventReasonRestartTriggered, 0) != 1 {
+		t.Fatalf("the leader's exit should have opened one repair of gang 0; picture:\n%s", w.picture(h))
+	}
+	if eventsNaming(h, workloadtypes.EventReasonTerminalPodRecycled, 0) == 0 {
+		t.Fatalf("the refused worker should have been deleted for its replacement; picture:\n%s", w.picture(h))
+	}
+	if b := h.findBlock(h.target.Name); b != nil {
+		t.Fatalf("no exit has counted yet, so version 1 should have no retry record; got %s", retryText(b))
+	}
+	if s.LastFailure == nil || !strings.HasSuffix(s.LastFailure.PodName, "-leader-0") || s.LastFailure.ContainerName == "" {
+		t.Errorf("the row's record must keep naming the leader's exit while the refused worker is replaced; got %s", terminationText(s.LastFailure))
+	}
+	for _, f := range n.found {
+		if f.class == "rebuild-without-record" {
+			t.Errorf("the model read the rebuild as one without a record: %s", f.message)
+		}
+	}
+
+	n = w.walk(n, "exit@0/leader+5p")
+	h = w.restore(n.snap)
+	s = h.instance(0)
+	if b := h.findBlock(h.target.Name); b == nil || b.AttemptsStarted != 1 || b.State != controlBlock.State {
+		t.Errorf("the exit after the refusal must count on version 1's retry record as the exit without it does (%s); got %s; picture:\n%s", retryText(controlBlock), retryText(b), w.picture(h))
+	}
+	if s == nil || s.Phase != controlRow.Phase || eventsNaming(h, workloadtypes.EventReasonRestartTriggered, 0) != controlRestarts {
+		t.Errorf("the gang must wait the retry schedule as it does without the refusal (%s, %d restart(s)); picture:\n%s", controlRow.Phase, controlRestarts, w.picture(h))
+	}
+}
+
+// TestRepair_APromotedGangThatLosesAMemberUnderNoneIsRefilledWhileTheRollIsOpen:
+// four gangs of two pods under restart policy None roll; at the rotating
+// moment one gang is already promoted, one attempt is open and two gangs
+// still run version 1, and at the canary moment one gang is promoted while
+// a partition holds the other three. The promoted gang's leader is
+// deleted. The policy rebuilds nothing, so the lost pod is the Create
+// pass's to refill, and the open roll must not keep that pass from it:
+// once the kubelet has let the deleted pod go, the leader is re-created,
+// the gang serves whole again, no hold names it, and the roll goes on to
+// its end once the operator lets it. The canary case is the control: with
+// nothing to start the pass reaches the full Create scope on its own.
+func TestRepair_APromotedGangThatLosesAMemberUnderNoneIsRefilledWhileTheRollIsOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		strategy workloadtypes.UpdateStrategyType
+		moment   string
+	}{
+		{"surge roll with one attempt open", workloadtypes.UpdateStrategySurgeThenDrain, momentRotating},
+		{"drain-first roll with one attempt open", workloadtypes.UpdateStrategyRecreatePod, momentRotating},
+		{"canary step holding the rest", workloadtypes.UpdateStrategySurgeThenDrain, momentCanary},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := repairConfig{shape: repairShape{4, 2}, policy: v1beta1.InstanceRestartPolicyNone,
+				knobs: repairKnobs{deadlines: "short", tries: 2, shortDelays: true, forceDelete: true}, story: storyExit, moment: tc.moment, strategy: tc.strategy}
+			w := newRepairWorld(t, cfg)
+			root := w.start()
+			h := w.restore(root.snap)
+			promoted := promotedGangOf(h)
+			if promoted < 0 {
+				t.Fatalf("the %s moment should hold a promoted gang; picture:\n%s", tc.moment, w.picture(h))
+			}
+			// The deleted pod leaves once its termination grace has run;
+			// the tick steps the clock past it.
+			n := w.walk(root, fmt.Sprintf("delete@%d/leader", promoted), "tick")
+			h = w.restore(n.snap)
+			if live := len(h.podsOf(promoted)); live != 2 {
+				t.Errorf("the lost leader must be re-created while the roll is open; the gang has %d live pod(s); picture:\n%s", live, w.picture(h))
+			}
+			s := h.instance(promoted)
+			if s == nil || s.Phase != workloadtypes.InstancePhaseReady || s.Operation != nil || s.RunningRevision != h.target.Name || !w.servingSet(h, promoted) {
+				t.Errorf("the refilled gang must serve whole again on version 2 with no operation; picture:\n%s", w.picture(h))
+			}
+			if s != nil {
+				if named := w.named(n, h, *s); strings.HasPrefix(named, "hold:") {
+					t.Errorf("no hold may name the refilled gang; got %q; picture:\n%s", named, w.picture(h))
+				}
+			}
+			if tc.moment == momentCanary {
+				n = w.walk(n, "partition:clear")
+			}
+			n, h = w.tickUntilSettled(n, 12)
+			if !w.settled(h) {
+				t.Errorf("the roll must go on to its end once the gang serves whole; picture:\n%s", w.picture(h))
+			}
+			for _, f := range n.found {
+				t.Errorf("the model must read nothing to report on this path; it found %s: %s", f.class, f.message)
+			}
+		})
+	}
+}
+
+// promotedGangOf is the index of the first Instance Ready on the target
+// with no operation, or -1 when none is.
+func promotedGangOf(h *recoveryHarness) int32 {
+	for _, s := range h.irStatuses() {
+		if s.Phase == workloadtypes.InstancePhaseReady && s.Operation == nil && s.RunningRevision == h.target.Name {
+			return s.Index
+		}
+	}
+	return -1
+}
+
+// tickUntilSettled steps the clock past the next timer, at most limit
+// times, until every Instance serves whole on the target, and returns
+// the node and the harness it reached.
+func (w *repairWorld) tickUntilSettled(n *repairNode, limit int) (*repairNode, *recoveryHarness) {
+	h := w.restore(n.snap)
+	for i := 0; i < limit && !w.settled(h); i++ {
+		n = w.walk(n, "tick")
+		h = w.restore(n.snap)
+	}
+	return n, h
+}
+
+// TestRepair_AGangWhoseRefillRanPastTheDeadlineServesAgainOnceItsSetRuns:
+// eight gangs of three under restart policy None, a canary step keeping
+// seven on version 1. The kubelet refuses gang 0's leader; the engine
+// deletes the refused pod and opens a Create for the gap; the clock runs
+// past InstanceReadyTimeout before the refused pod has gone. The row is
+// written Failed with no operation and version 1's retry record counts
+// one attempt. The replacement leader then runs, and once the record's
+// backoff has passed the gang, held on version 1 by the canary step, is
+// put back into rotation: the row returns to Ready on version 1 with
+// every pod serving, and the model reads nothing wrong in the picture.
+func TestRepair_AGangWhoseRefillRanPastTheDeadlineServesAgainOnceItsSetRuns(t *testing.T) {
+	cfg := repairConfig{shape: repairShape{8, 3}, policy: v1beta1.InstanceRestartPolicyNone,
+		knobs: repairKnobs{deadlines: "short", tries: 2, shortDelays: true, forceDelete: true}, story: storyNode, moment: momentCanary, strategy: workloadtypes.UpdateStrategyRecreatePod}
+	w := newRepairWorld(t, cfg)
+	n := w.walk(w.start(), "reject:UnexpectedAdmissionError@0/leader", "tick-all")
+	h := w.restore(n.snap)
+	s := h.instance(0)
+	if s == nil || s.Phase != workloadtypes.InstancePhaseFailed || s.Operation != nil || s.LastFailure == nil || s.LastFailure.Reason != "DeadlineExceeded" {
+		t.Fatalf("the refill should have run past the deadline and left the row Failed with no operation; picture:\n%s", w.picture(h))
+	}
+	revision := s.RunningRevision
+	if revision == "" || revision == h.target.Name {
+		t.Fatalf("the canary step should keep gang 0 on version 1; picture:\n%s", w.picture(h))
+	}
+	if b := h.findBlock(revision); b == nil || b.AttemptsStarted != 1 {
+		t.Fatalf("the deadline should count as attempt 1 on version 1's retry record; picture:\n%s", w.picture(h))
+	}
+
+	n = w.walk(n, "tick-all", "tick-1m")
+	h = w.restore(n.snap)
+	s = h.instance(0)
+	if s == nil || s.Phase != workloadtypes.InstancePhaseReady || s.Operation != nil || s.RunningRevision != revision || !w.servingSet(h, 0) {
+		t.Errorf("once its set runs the gang must return to Ready on version 1 with every pod serving; picture:\n%s", w.picture(h))
+	}
+	serving := 0
+	for _, pod := range h.podsOf(0) {
+		if pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil && podConditionTrue(pod, corev1.PodReady) {
+			serving++
+		}
+	}
+	if serving != 3 {
+		t.Errorf("every pod of the gang must be in rotation; got %d of 3; picture:\n%s", serving, w.picture(h))
+	}
+	for _, f := range n.found {
+		t.Errorf("the model should read nothing wrong once the gang serves again; it found %s: %s", f.class, f.message)
+	}
+}
+
+// TestRepair_AHeldInstanceWhoseRebuildHadNoRoomServesAgainOnceItIsPlaced:
+// eight single-pod Instances under restart policy None, a canary step
+// keeping seven on version 1. The cluster has no room when Instance 0's
+// pod is deleted, so the Create pass's rebuild on version 1 waits for
+// placement until the placement grace ends it: the row is written Failed
+// with no operation, and the failure, the environment's, counts on no
+// retry record. When room comes back the pod is placed and runs, and the
+// Instance, held on version 1 by the step, is put back into rotation at
+// once: the row returns to Ready on version 1 with its pod serving.
+func TestRepair_AHeldInstanceWhoseRebuildHadNoRoomServesAgainOnceItIsPlaced(t *testing.T) {
+	cfg := repairConfig{shape: repairShape{8, 1}, policy: v1beta1.InstanceRestartPolicyNone,
+		knobs: repairKnobs{deadlines: "short", tries: 2, shortDelays: true, forceDelete: true}, story: storyRoom, moment: momentCanary, strategy: workloadtypes.UpdateStrategyRecreatePod}
+	w := newRepairWorld(t, cfg)
+	n := w.walk(w.start(), "no-room", "delete@0", "tick-all", "tick-all")
+	h := w.restore(n.snap)
+	s := h.instance(0)
+	if s == nil || s.Phase != workloadtypes.InstancePhaseFailed || s.Operation != nil || s.LastFailure == nil || s.LastFailure.Reason != "Unschedulable" {
+		t.Fatalf("the placement grace should have ended the rebuild and left the row Failed with no operation; picture:\n%s", w.picture(h))
+	}
+	revision := s.RunningRevision
+	if revision == "" || revision == h.target.Name {
+		t.Fatalf("the canary step should keep Instance 0 on version 1; picture:\n%s", w.picture(h))
+	}
+	if b := h.findBlock(revision); b != nil {
+		t.Fatalf("a failure the environment caused counts on no retry record; got %s after %d attempt(s)", b.State, b.AttemptsStarted)
+	}
+
+	n = w.walk(n, "room-back")
+	h = w.restore(n.snap)
+	s = h.instance(0)
+	if s == nil || s.Phase != workloadtypes.InstancePhaseReady || s.Operation != nil || s.RunningRevision != revision || !w.servingSet(h, 0) {
+		t.Errorf("once its pod is placed and runs the Instance must return to Ready on version 1 with the pod serving; picture:\n%s", w.picture(h))
+	}
+	for _, f := range n.found {
+		t.Errorf("the model should read nothing wrong once the Instance serves again; it found %s: %s", f.class, f.message)
+	}
+}
+
+// TestRepair_AFailedInstanceTheRollMayTakeIsRecreatedByTheRoll holds the
+// boundary of the held re-prove: eight single-pod Instances under restart
+// policy None with a roll under way and nothing holding Instance 0 on
+// version 1. The same placement wait ends its rebuild Failed with no
+// operation; the row is the roll's, so once room comes back the roll
+// recreates the Instance onto version 2 instead of the Create pass proving
+// it on version 1, and the roll finishes with every Instance on version 2.
+func TestRepair_AFailedInstanceTheRollMayTakeIsRecreatedByTheRoll(t *testing.T) {
+	cfg := repairConfig{shape: repairShape{8, 1}, policy: v1beta1.InstanceRestartPolicyNone,
+		knobs: repairKnobs{deadlines: "short", tries: 5, shortDelays: true, forceDelete: true}, story: storyRoom, moment: momentRotating, strategy: workloadtypes.UpdateStrategyRecreatePod}
+	w := newRepairWorld(t, cfg)
+	root := w.start()
+	h := w.restore(root.snap)
+	old := int32(-1)
+	for _, s := range h.irStatuses() {
+		if s.Phase == workloadtypes.InstancePhaseReady && s.Operation == nil && s.RunningRevision != h.target.Name {
+			old = s.Index
+			break
+		}
+	}
+	if old < 0 {
+		t.Fatalf("the rotating moment should hold an Instance still on version 1; picture:\n%s", w.picture(h))
+	}
+	n := w.walk(root, "no-room", fmt.Sprintf("delete@%d", old), "tick-all", "tick-all")
+	h = w.restore(n.snap)
+	s := h.instance(old)
+	if s == nil || s.Phase != workloadtypes.InstancePhaseFailed || s.Operation != nil {
+		t.Fatalf("the placement grace should have ended the rebuild and left the row Failed with no operation; picture:\n%s", w.picture(h))
+	}
+	n = w.walk(n, "room-back", "tick-1m", "tick-1m", "tick-1m", "tick-1m")
+	h = w.restore(n.snap)
+	s = h.instance(old)
+	if s == nil || s.Phase != workloadtypes.InstancePhaseReady || s.Operation != nil || s.RunningRevision != h.target.Name || !w.servingSet(h, old) {
+		t.Errorf("a Failed Instance the roll may take is the roll's: it must end Ready on version 2 with its pod serving; picture:\n%s", w.picture(h))
 	}
 }

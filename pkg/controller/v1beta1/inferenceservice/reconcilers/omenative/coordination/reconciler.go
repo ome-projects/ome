@@ -244,7 +244,7 @@ func Reconcile(ctx context.Context, in ReconcileInputs) (*Result, error) {
 				continue
 			}
 			routing := perRevisionRouting[c][hash]
-			if _, err := EnsurePerRevisionServices(ctx, in.Client, in.ISVC, c, hash, routing, in.ComponentRunnerPorts[c], in.ComponentServicePortAppProtocols[c]); err != nil {
+			if _, err := EnsurePerRevisionServicesWithReader(ctx, in.Client, in.Reader, in.ISVC, c, hash, routing, in.ComponentRunnerPorts[c], in.ComponentServicePortAppProtocols[c]); err != nil {
 				// The namespace is being torn down (common during test
 				// teardown and any namespace-scoped delete): the create is
 				// forbidden and will never succeed, and the ISVC is going

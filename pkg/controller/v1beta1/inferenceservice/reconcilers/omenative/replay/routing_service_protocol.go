@@ -26,8 +26,13 @@ type routingServiceObservation struct {
 
 // ReadRouting copies both lists while the pods and traffic table belong to this tick.
 func (v *TickView) ReadRouting(ctx context.Context, reads client.Reader) error {
-	scope := []client.ListOption{client.InNamespace(v.Service.Namespace),
-		client.MatchingLabels{constants.InferenceServicePodLabelKey: v.Service.Name}}
+	return v.ReadRoutingFor(ctx, reads, client.ObjectKeyFromObject(v.Service))
+}
+
+// ReadRoutingFor also reads any Services and endpoints left after the workload is deleted.
+func (v *TickView) ReadRoutingFor(ctx context.Context, reads client.Reader, key client.ObjectKey) error {
+	scope := []client.ListOption{client.InNamespace(key.Namespace),
+		client.MatchingLabels{constants.InferenceServicePodLabelKey: key.Name}}
 	var services corev1.ServiceList
 	if err := reads.List(ctx, &services, scope...); err != nil {
 		return fmt.Errorf("read traffic sample Services: %w", err)

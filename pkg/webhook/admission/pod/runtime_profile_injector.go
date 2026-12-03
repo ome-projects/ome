@@ -1,7 +1,6 @@
 package pod
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -49,15 +48,7 @@ type ProbeTiming struct {
 // block is nil: a probe profile then injects nothing, and an observability
 // profile serves only pods that name their port.
 func newRuntimeProfilesConfig(configMap *v1.ConfigMap) (*RuntimeProfilesConfig, error) {
-	raw, ok := configMap.Data[RuntimeProfilesConfigKeyName]
-	if !ok {
-		return nil, nil
-	}
-	config := &RuntimeProfilesConfig{}
-	if err := json.Unmarshal([]byte(raw), config); err != nil {
-		return nil, fmt.Errorf("unable to unmarshal %v json string: %w", RuntimeProfilesConfigKeyName, err)
-	}
-	return config, nil
+	return parseConfigBlock[RuntimeProfilesConfig](configMap, RuntimeProfilesConfigKeyName)
 }
 
 func runtimeTargetContainer(pod *v1.Pod) *v1.Container {

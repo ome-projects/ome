@@ -302,6 +302,7 @@ type serviceBuilder func(*v1beta1.InferenceService, v1beta1.ComponentType, strin
 // inputs beside the builder are what the builder reads, so the writer can
 // tell an unchanged stored Service from the inputs without rendering.
 type perRevisionServiceWrite struct {
+	live         client.Reader
 	isvc         *v1beta1.InferenceService
 	component    v1beta1.ComponentType
 	revisionHash string
@@ -380,6 +381,11 @@ func resolvePerRevisionPair(ctx context.Context, reads client.Reader, isvc *v1be
 // rewrites the routing Service's ports, so an existing Service gains or drops
 // an appProtocol when the argument changes.
 func EnsurePerRevisionServices(ctx context.Context, c client.Client, isvc *v1beta1.InferenceService, component v1beta1.ComponentType, revisionHash string, routing RevisionRoutingSelector, runnerPorts []corev1.ContainerPort, appProtocols map[string]string) (PerRevisionService, error) {
+	return EnsurePerRevisionServicesWithReader(ctx, c, c, isvc, component, revisionHash, routing, runnerPorts, appProtocols)
+}
+
+// EnsurePerRevisionServicesWithReader checks who controls a referenced replica before assigning a backend owner.
+func EnsurePerRevisionServicesWithReader(ctx context.Context, c client.Client, live client.Reader, isvc *v1beta1.InferenceService, component v1beta1.ComponentType, revisionHash string, routing RevisionRoutingSelector, runnerPorts []corev1.ContainerPort, appProtocols map[string]string) (PerRevisionService, error) {
 	out := PerRevisionServiceNames(prefixFor(isvc, component), component, revisionHash)
 	if c == nil {
 		return out, fmt.Errorf("EnsurePerRevisionServices: nil client")
@@ -388,6 +394,7 @@ func EnsurePerRevisionServices(ctx context.Context, c client.Client, isvc *v1bet
 	if err != nil {
 		return out, err
 	}
+	pair.routing.live, pair.headless.live = live, live
 	switch err := ensureService(ctx, c, pair.routing); {
 	case errors.Is(err, ErrNoServingPort):
 		log.FromContext(ctx).Info("Skipping per-revision routing Service: component serving template declares no container port",
@@ -552,6 +559,38 @@ func (f perRevisionServiceFields) applyTo(svc *corev1.Service) {
 	svc.Spec.PublishNotReadyAddresses = f.PublishNotReadyAddresses
 }
 
+// A cached claim can outlive the rollout. Check who controls the replica before writing the backend's owner.
+func (w perRevisionServiceWrite) checkOwnerChange(ctx context.Context, target *corev1.Service) error {
+	ref := irprojector.RoleReplicaRef(w.isvc, w.component)
+	if ref == "" || metav1.IsControlledBy(target, w.isvc) {
+		return nil
+	}
+	if w.live == nil {
+		return fmt.Errorf("cannot check the owner of Service %s without a replica reader", target.Name)
+	}
+	service := &v1beta1.InferenceService{}
+	if err := w.live.Get(ctx, client.ObjectKeyFromObject(w.isvc), service); err != nil {
+		return err
+	}
+	conflict := apierrors.NewConflict(corev1.Resource("services"), target.Name,
+		fmt.Errorf("InferenceService %s does not control the backend for InferenceReplica %s", w.isvc.Name, ref))
+	if service.UID != w.isvc.UID || irprojector.RoleReplicaRef(service, w.component) != ref {
+		return conflict
+	}
+	ir, err := irprojector.ComponentIRFor(ctx, w.live, service, w.component)
+	if err != nil {
+		return err
+	}
+	allowed, err := irprojector.CanOwnRevisionServices(ctx, w.live, service, w.component, ir)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return conflict
+	}
+	return nil
+}
+
 // matchesCached compares the stored labels, owner, selector, ports and publish flag
 // with the values the writer would set. Other fields survive an update.
 func (w perRevisionServiceWrite) matchesCached(cached *corev1.Service) bool {
@@ -698,29 +737,28 @@ func ensureService(ctx context.Context, c client.Client, w perRevisionServiceWri
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("get per-revision service %s/%s: %w", target.Namespace, target.Name, err)
 	}
-	if err == nil {
-		if w.matchesCached(target) {
-			return nil
-		}
-		desired, err := w.desired()
-		if err != nil {
-			return fmt.Errorf("build per-revision service %s: %w", w.name, err)
-		}
-		perRevisionServiceFieldsOf(desired).applyTo(target)
-		if err := c.Update(ctx, target); err != nil {
-			return fmt.Errorf("update per-revision service %s/%s: %w", target.Namespace, target.Name, err)
-		}
+	found := err == nil
+	if found && w.matchesCached(target) {
 		return nil
+	}
+	if err := w.checkOwnerChange(ctx, target); err != nil {
+		return err
 	}
 	desired, err := w.desired()
 	if err != nil {
 		return fmt.Errorf("build per-revision service %s: %w", w.name, err)
 	}
+	perRevisionServiceFieldsOf(desired).applyTo(target)
+	if found {
+		if err := c.Update(ctx, target); err != nil {
+			return fmt.Errorf("update per-revision service %s/%s: %w", target.Namespace, target.Name, err)
+		}
+		return nil
+	}
 	if w.headless {
 		target.Spec.ClusterIP = corev1.ClusterIPNone
 	}
 	target.Spec.Type = desired.Spec.Type
-	perRevisionServiceFieldsOf(desired).applyTo(target)
 	if err := c.Create(ctx, target); err != nil {
 		return fmt.Errorf("create per-revision service %s/%s: %w", target.Namespace, target.Name, err)
 	}

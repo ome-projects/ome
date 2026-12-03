@@ -182,6 +182,8 @@ type rowState struct {
 	// failureReason is the reason the row's last failure recorded, published
 	// on the row; empty when no failure named one.
 	failureReason string
+	// A replica can keep the scheduler's report after placement succeeds.
+	placementFailure *v1beta1.InstanceTermination
 	// draining is the replacement whose listed endpoint let the replica unroute the old pod.
 	draining *memberVersion
 	// waiting is the token the row's open attempt waits on in the cluster,
@@ -1715,7 +1717,9 @@ func (d *driver) publishedRow(ctx context.Context, m *member, r rowState, count 
 	if row.Operation != nil && r.waiting != "" {
 		row.Operation.Waiting = r.waiting
 	}
-	if r.failureReason != "" {
+	if r.placementFailure != nil {
+		row.LastFailure = r.placementFailure.DeepCopy()
+	} else if r.failureReason != "" {
 		row.LastFailure = &v1beta1.InstanceTermination{Reason: r.failureReason, PodName: r.failurePod, Time: r.failureTime}
 	}
 	if !r.readySince.IsZero() {

@@ -85,19 +85,15 @@ func MigrationPinMutation(input types.ReconcileInput, idx, siblingIdx int32, rol
 	}}
 }
 
-// StartMigration commits both sides of the pair in one batch: the
-// source pin and the surge pin, fenced on the identities the pass
-// decided from, both naming revisionName as the replacement's revision
-// when it is not the source's running one. Reports whether the pair is
-// established afterwards — by this write, or because a previous pass
-// already wrote it.
+// StartMigration records a move on the source Instance and its replacement in one write.
+// It checks the versions before writing. After an uncertain response, it confirms the move
+// by checking that both rows still name the request and point to each other.
 func StartMigration(
 	ctx context.Context,
 	input types.ReconcileInput,
-	source *types.InstanceStatus,
-	surge *types.InstanceStatus,
+	source, replacement *types.InstanceStatus,
 	requestUUID string,
-	surgeIdx int32,
+	replacementIndex int32,
 	revisionName string,
 	timeout time.Duration,
 ) (bool, error) {
@@ -105,49 +101,73 @@ func StartMigration(
 	if err != nil {
 		return false, err
 	}
-	sourceGuard, sourceState := Guard(input, source.Index, source)
-	surgeGuard, surgeState := Guard(input, surgeIdx, surge)
-	wantSource, wantSurge := revisionName, revisionName
-	if MigrationSourceOwnsRemoval(source, requestUUID, surgeIdx) {
-		wantSource = source.Operation.TargetRevision
-	}
-	if MigrationSurgeOwnsPromotion(surge, requestUUID, source.Index) {
-		wantSurge = surge.Operation.TargetRevision
-	}
-	batchGuard := write.guard(func(rows types.InstanceMutationSnapshot) bool {
-		currentSource, sourceFound := rows.Instances[source.Index]
-		currentSurge, surgeFound := rows.Instances[surgeIdx]
-		currentSourceOwned := sourceFound && MigrationSourceOwnsRemoval(&currentSource, requestUUID, surgeIdx)
-		currentSurgeOwned := surgeFound && MigrationSurgeOwnsPromotion(&currentSurge, requestUUID, source.Index)
-		if currentSourceOwned && currentSurgeOwned {
-			// A pass that missed a retry must read the chosen version before it builds or drains pods.
-			write.confirmed = currentSource.Operation.TargetRevision == wantSource &&
-				currentSurge.Operation.TargetRevision == wantSurge
-			return write.confirmed
-		}
-		if surge == nil && currentSourceOwned && !surgeFound {
-			write.confirmed = currentSource.Operation.TargetRevision == wantSource
-			return write.confirmed
-		}
-		write.confirmed = sourceGuard(rows) && sourceState.Matched && surgeGuard(rows)
-		if surge == nil {
-			write.confirmed = write.confirmed && surgeState.Absent
-		} else {
-			write.confirmed = write.confirmed && surgeState.Matched
-		}
+	sourceRow := migrationStartRow{source, func(row *types.InstanceStatus) bool {
+		return MigrationSourceOwnsRemoval(row, requestUUID, replacementIndex)
+	}}
+	replacementRow := migrationStartRow{replacement, func(row *types.InstanceStatus) bool {
+		return MigrationSurgeOwnsPromotion(row, requestUUID, source.Index)
+	}}
+	allowed := migrationStartAllowed(input, sourceRow, replacementRow, replacementIndex, revisionName)
+	sourceMutation := MigrationPinMutation(input, source.Index, replacementIndex, MigrationRoleSource, requestUUID, revisionName, timeout)
+	sourceMutation.BatchPrecondition = write.guard(func(rows types.InstanceMutationSnapshot) bool {
+		write.confirmed = allowed(rows)
 		return write.confirmed
 	})
+	sourceMutation.Postcondition = sourceRow.ownsMove
+	replacementMutation := MigrationPinMutation(input, replacementIndex, source.Index, MigrationRoleSurge, requestUUID, revisionName, timeout)
+	replacementMutation.Postcondition = replacementRow.ownsMove
+	return write.commit(ctx, input, []types.InstanceMutation{sourceMutation, replacementMutation}, "", nil)
+}
 
-	sourceMutation := MigrationPinMutation(input, source.Index, surgeIdx, MigrationRoleSource, requestUUID, revisionName, timeout)
-	sourceMutation.BatchPrecondition = batchGuard
-	sourceMutation.Postcondition = func(row *types.InstanceStatus) bool {
-		return MigrationSourceOwnsRemoval(row, requestUUID, surgeIdx)
+type migrationStartRow struct {
+	read     *types.InstanceStatus
+	ownsMove func(*types.InstanceStatus) bool
+}
+
+// expectedRevision keeps the version the pass saw on an existing move.
+func (row migrationStartRow) expectedRevision(requested string) string {
+	if row.ownsMove(row.read) {
+		return row.read.Operation.TargetRevision
 	}
-	surgeMutation := MigrationPinMutation(input, surgeIdx, source.Index, MigrationRoleSurge, requestUUID, revisionName, timeout)
-	surgeMutation.Postcondition = func(row *types.InstanceStatus) bool {
-		return MigrationSurgeOwnsPromotion(row, requestUUID, source.Index)
+	return requested
+}
+
+// matchesRead accepts the same row identity, or a missing row if it was also missing at the read.
+func (row migrationStartRow) matchesRead(input types.ReconcileInput, index int32) func(types.InstanceMutationSnapshot) bool {
+	guard, state := Guard(input, index, row.read)
+	return func(rows types.InstanceMutationSnapshot) bool {
+		return guard(rows) && (state.Matched || row.read == nil)
 	}
-	return write.commit(ctx, input, []types.InstanceMutation{sourceMutation, surgeMutation}, "", nil)
+}
+
+func migrationStartAllowed(
+	input types.ReconcileInput,
+	source, replacement migrationStartRow,
+	replacementIndex int32,
+	revisionName string,
+) func(types.InstanceMutationSnapshot) bool {
+	sourceMatchesRead := source.matchesRead(input, source.read.Index)
+	replacementMatchesRead := replacement.matchesRead(input, replacementIndex)
+	sourceVersion := source.expectedRevision(revisionName)
+	replacementVersion := replacement.expectedRevision(revisionName)
+	return func(rows types.InstanceMutationSnapshot) bool {
+		currentSource, sourceFound := rows.Instances[source.read.Index]
+		currentReplacement, replacementFound := rows.Instances[replacementIndex]
+		sourceOwnsMove := sourceFound && source.ownsMove(&currentSource)
+		bothOwnMove := sourceOwnsMove && replacementFound && replacement.ownsMove(&currentReplacement)
+		replacementAbsentAtBothReads := replacement.read == nil && !replacementFound
+
+		// Another pass can record this move after the read. Check its versions before requiring unchanged rows.
+		switch {
+		case bothOwnMove:
+			return currentSource.Operation.TargetRevision == sourceVersion &&
+				currentReplacement.Operation.TargetRevision == replacementVersion
+		case sourceOwnsMove && replacementAbsentAtBothReads:
+			return currentSource.Operation.TargetRevision == sourceVersion
+		default:
+			return sourceMatchesRead(rows) && replacementMatchesRead(rows)
+		}
+	}
 }
 
 // SetMigrationRevision changes the version on one side of a move while both rows still

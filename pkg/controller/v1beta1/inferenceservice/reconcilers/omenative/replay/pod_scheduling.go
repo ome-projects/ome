@@ -15,6 +15,37 @@ import (
 
 const podScheduledEvent = "pod.scheduled"
 
+// The replica can report a scheduling refusal before the gang gets its nodes.
+// Its diagnostic stays on the Instance after the pods begin serving.
+func (d *driver) observeSchedulingWait(ctx context.Context, m *member, ev TimelineEvent) (string, error) {
+	index := *ev.Args.Index
+	staged := m.row(index)
+	if staged == nil || staged.waiting != types.WaitingReasonUnschedulable {
+		return "", fmt.Errorf("replay: %s Instance %d has no scheduling wait", m.component, index)
+	}
+	ir, err := d.replica(ctx, m.component)
+	if err != nil {
+		return "", err
+	}
+	pass, err := d.replicaConsult(ctx, ir)
+	if err != nil {
+		return "", err
+	}
+	target, err := d.revisionName(ctx, m, staged.target)
+	if err != nil {
+		return "", err
+	}
+	for _, row := range pass.rows {
+		if row.Index == index && row.TargetRevision == target && row.Incarnation == 1+staged.rebuilds &&
+			row.Operation != nil && row.Operation.Waiting == types.WaitingReasonUnschedulable &&
+			row.LastFailure != nil && row.LastFailure.Reason == types.WaitingReasonUnschedulable {
+			staged.placementFailure = row.LastFailure.DeepCopy()
+			return fmt.Sprintf("component=%s index=%d pod=%s reason=%s", m.component, index, row.LastFailure.PodName, row.LastFailure.Reason), nil
+		}
+	}
+	return "", fmt.Errorf("replay: the replica has no scheduling refusal for %s Instance %d", m.component, index)
+}
+
 func (m *member) validateUnassignedPod(ir *v1beta1.InferenceReplica, ev TimelineEvent) error {
 	if !ev.Args.Unassigned {
 		return nil

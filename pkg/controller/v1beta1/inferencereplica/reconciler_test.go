@@ -49,6 +49,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus/irstatustest"
@@ -10096,5 +10097,298 @@ func TestCleanupChecksTheLiveReplicaOnceForAllSelectedInstances(t *testing.T) {
 				t.Fatalf("checking six instances made %d live reads, want one", reads.gets)
 			}
 		})
+	}
+}
+
+// referencingService is a service in the default namespace naming the given
+// standalone replicas through spec.replicaRefs, with a rollout group over
+// the engine.
+func referencingService(name, engine, router string) *v1beta1.InferenceService {
+	isvc := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+		Spec: v1beta1.InferenceServiceSpec{
+			ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{engine}},
+			Rollout: &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+				Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, BlueGreen: &v1beta1.GroupBlueGreen{},
+			}}},
+		},
+	}
+	if router != "" {
+		isvc.Spec.ReplicaRefs.Router = []string{router}
+	}
+	return isvc
+}
+
+// standaloneRole is a standalone replica of one role in the default
+// namespace: no parent, no owner, the given name.
+func standaloneRole(name string, c v1beta1.ComponentType) *v1beta1.InferenceReplica {
+	ir := baselineIR(name, "default", 1)
+	ir.Spec.Component = c
+	ir.Spec.ParentRef = nil
+	ir.OwnerReferences = nil
+	return ir
+}
+
+func heldBy(ir *v1beta1.InferenceReplica, service string) *v1beta1.InferenceReplica {
+	ir.Annotations[constants.InferenceReplicaComposedFieldsAnnotationKey] = irprojector.ComposedFieldsAnnotationValue(service)
+	return ir
+}
+
+// The composer of a standalone replica is the service holding its
+// rollout-control fields, else the one service naming it; a projected
+// replica, a replica two services name with no holder, and a holder that is
+// gone resolve to none.
+func TestResolveComposer(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]struct {
+		ir   *v1beta1.InferenceReplica
+		objs []*v1beta1.InferenceService
+		want string
+	}{
+		"the one service naming the replica": {
+			ir:   standaloneRole("pool-a", v1beta1.EngineComponent),
+			objs: []*v1beta1.InferenceService{referencingService("svc", "pool-a", ""), referencingService("other", "pool-b", "")},
+			want: "svc",
+		},
+		"the holder among two services naming it": {
+			ir:   heldBy(standaloneRole("pool-a", v1beta1.EngineComponent), "second"),
+			objs: []*v1beta1.InferenceService{referencingService("first", "pool-a", ""), referencingService("second", "pool-a", "")},
+			want: "second",
+		},
+		"two services naming it and no holder": {
+			ir:   standaloneRole("pool-a", v1beta1.EngineComponent),
+			objs: []*v1beta1.InferenceService{referencingService("first", "pool-a", ""), referencingService("second", "pool-a", "")},
+		},
+		"a holder that is gone": {
+			ir:   heldBy(standaloneRole("pool-a", v1beta1.EngineComponent), "gone"),
+			objs: []*v1beta1.InferenceService{referencingService("svc", "pool-a", "")},
+		},
+		"no service names it": {
+			ir:   standaloneRole("pool-a", v1beta1.EngineComponent),
+			objs: []*v1beta1.InferenceService{referencingService("svc", "pool-b", "")},
+		},
+		"the name now belongs to a router": {
+			ir:   standaloneRole("pool-a", v1beta1.RouterComponent),
+			objs: []*v1beta1.InferenceService{referencingService("svc", "pool-a", "")},
+		},
+		"a projected replica has a parent, not a composer": {
+			ir:   projectedIR(v1beta1.EngineComponent, "7", "e1", "e1"),
+			objs: []*v1beta1.InferenceService{referencingService("svc", "llama-engine", ""), pdParent()},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			objs := make([]client.Object, 0, len(tc.objs)+1)
+			objs = append(objs, tc.ir)
+			for _, isvc := range tc.objs {
+				objs = append(objs, isvc)
+			}
+			r, _ := newReconciler(t, objs...)
+			got := r.resolveComposer(ctx, tc.ir)
+			switch {
+			case tc.want == "" && got != nil:
+				t.Fatalf("resolveComposer = %s, want none", got.Name)
+			case tc.want != "" && (got == nil || got.Name != tc.want):
+				t.Fatalf("resolveComposer = %v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// The service whose rollout steers a replica is its parent when it has one,
+// else its composer.
+func TestRolloutServiceOf(t *testing.T) {
+	ctx := context.Background()
+	engine := projectedIR(v1beta1.EngineComponent, "7", "e1", "e1")
+	standalone := standaloneRole("pool-a", v1beta1.EngineComponent)
+	r, _ := newReconciler(t, engine, standalone, pdParent(), referencingService("svc", "pool-a", ""))
+	if got := r.rolloutServiceOf(ctx, engine); got == nil || got.Name != "llama" {
+		t.Fatalf("rolloutServiceOf(projected) = %v, want the parent llama", got)
+	}
+	if got := r.rolloutServiceOf(ctx, standalone); got == nil || got.Name != "svc" {
+		t.Fatalf("rolloutServiceOf(standalone) = %v, want the composer svc", got)
+	}
+	parentGone := projectedIR(v1beta1.DecoderComponent, "7", "d1", "d1")
+	parentGone.Spec.ParentRef = &v1beta1.ParentReference{Name: "gone"}
+	if got := r.rolloutServiceOf(ctx, parentGone); got != nil {
+		t.Fatalf("rolloutServiceOf(a projected replica whose parent is gone) = %s, want none", got.Name)
+	}
+}
+
+func TestReplicaKeepsThePauseOfALiveHolder(t *testing.T) {
+	ir := heldBy(standaloneRole("pool-a", v1beta1.EngineComponent), "svc")
+	ir.Spec.Paused = true
+	r, live := newReconciler(t, ir, referencingService("svc", ir.Name, ""))
+	r.Client = interceptor.NewClient(live.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1beta1.InferenceService); ok {
+				return apierrors.NewNotFound(v1beta1.Resource("inferenceservices"), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	p := &replicaPass{ir: ir, reconciler: r, log: r.Log}
+	if next, err := p.resolveComposer(t.Context()); !next || err != nil {
+		t.Fatalf("read the service: next=%t err=%v", next, err)
+	}
+	if next, err := p.releaseStaleHold(t.Context()); !next || err != nil {
+		t.Fatalf("a cache miss released the live service's hold: next=%t err=%v", next, err)
+	}
+	got := &v1beta1.InferenceReplica{}
+	if err := live.Get(t.Context(), client.ObjectKeyFromObject(ir), got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Spec.Paused || p.composer == nil || irprojector.ComposedFieldsHolder(got) != "svc" {
+		t.Fatal("the replica lost its pause or the service that guards its next update")
+	}
+}
+
+func TestReplicaWaitsWhenItCannotReadItsService(t *testing.T) {
+	ir := standaloneRole("pool-a", v1beta1.EngineComponent)
+	r, c := newReconciler(t, ir, referencingService("svc", ir.Name, ""))
+	unavailable := errors.New("service index unavailable")
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return unavailable
+		},
+	})
+	p := &replicaPass{ir: ir, reconciler: r}
+	if next, err := p.resolveComposer(t.Context()); next || !errors.Is(err, unavailable) {
+		t.Fatalf("expected a retry before starting a pod, got next=%t err=%v", next, err)
+	}
+}
+
+// A standalone replica whose rollout-control fields a service held is given
+// back to its owner by its own controller once that service is gone or
+// declares no rollout: the fields return to their zero values, the
+// annotation goes, and the replica records why. A hold that stands is kept.
+func TestReconcile_ReleasesAHoldWhoseServiceDoesNotStand(t *testing.T) {
+	ctx := context.Background()
+	withoutRollout := referencingService("quiet", "pool-a", "")
+	withoutRollout.Spec.Rollout = nil
+	cases := map[string]struct {
+		holder   string
+		services []client.Object
+		released bool
+	}{
+		"the holder is gone":             {holder: "gone", released: true},
+		"the holder declares no rollout": {holder: "quiet", services: []client.Object{withoutRollout}, released: true},
+		"the holder stands":              {holder: "svc", services: []client.Object{referencingService("svc", "pool-a", "")}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ir := heldBy(standaloneRole("pool-a", v1beta1.EngineComponent), tc.holder)
+			ir.Spec.Paused = true
+			r, c := newReconciler(t, append([]client.Object{ir}, tc.services...)...)
+			recorder := record.NewFakeRecorder(20)
+			r.Recorder = recorder
+			_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)})
+			got := &v1beta1.InferenceReplica{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(ir), got); err != nil {
+				t.Fatal(err)
+			}
+			_, held := got.Annotations[constants.InferenceReplicaComposedFieldsAnnotationKey]
+			if held == tc.released || got.Spec.Paused == tc.released {
+				t.Fatalf("released=%v: annotation present=%v paused=%v", tc.released, held, got.Spec.Paused)
+			}
+			var recorded bool
+			for len(recorder.Events) > 0 {
+				if e := <-recorder.Events; strings.Contains(e, EventReasonRolloutControlReleased) {
+					recorded = true
+				}
+			}
+			if recorded != tc.released {
+				t.Fatalf("RolloutControlReleased event recorded = %v, want %v", recorded, tc.released)
+			}
+		})
+	}
+}
+
+// A release the webhook refuses is reported on the replica with a Warning
+// event, the fields stay, and the pass goes on instead of failing.
+func TestReconcile_ReportsARefusedStaleRelease(t *testing.T) {
+	ctx := context.Background()
+	ir := heldBy(standaloneRole("pool-a", v1beta1.EngineComponent), "gone")
+	ir.Spec.Paused = true
+	r, c := newReconciler(t, ir)
+	recorder := record.NewFakeRecorder(20)
+	r.Recorder = recorder
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, isReplica := obj.(*v1beta1.InferenceReplica); isReplica {
+				return apierrors.NewForbidden(v1beta1.Resource("inferencereplicas"), obj.GetName(), errors.New("the webhook refuses"))
+			}
+			return cl.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)})
+	if err != nil && strings.Contains(err.Error(), "release the rollout-control fields") {
+		t.Fatalf("a refused release failed the pass: %v", err)
+	}
+	got := &v1beta1.InferenceReplica{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(ir), got); err != nil {
+		t.Fatal(err)
+	}
+	if _, held := got.Annotations[constants.InferenceReplicaComposedFieldsAnnotationKey]; !held || !got.Spec.Paused {
+		t.Fatalf("the refused release changed the replica: annotation present=%v paused=%v", held, got.Spec.Paused)
+	}
+	var denied bool
+	for len(recorder.Events) > 0 {
+		if e := <-recorder.Events; strings.Contains(e, EventReasonRolloutControlReleaseDenied) {
+			denied = true
+		}
+	}
+	if !denied {
+		t.Fatal("no RolloutControlReleaseDenied event was recorded")
+	}
+}
+
+func TestReplicaReportsOnlyAReleaseItWrote(t *testing.T) {
+	ir := heldBy(standaloneRole("pool-a", v1beta1.EngineComponent), "svc")
+	ir.Spec.Paused = true
+	service := referencingService("svc", ir.Name, "")
+	r, live := newReconciler(t, ir)
+	recorder := record.NewFakeRecorder(1)
+	r.Recorder = recorder
+	p := &replicaPass{ir: ir, reconciler: r, log: r.Log}
+	if _, err := p.resolveComposer(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Create(t.Context(), service); err != nil {
+		t.Fatal(err)
+	}
+	next, err := p.releaseStaleHold(t.Context())
+	got := &v1beta1.InferenceReplica{}
+	if readErr := live.Get(t.Context(), client.ObjectKeyFromObject(ir), got); readErr != nil {
+		t.Fatal(readErr)
+	}
+	if next || err != nil || !p.result.Requeue || !got.Spec.Paused || irprojector.ComposedFieldsHolder(got) != service.Name {
+		t.Fatalf("expected to retry with the pause intact: next=%t err=%v result=%+v", next, err, p.result)
+	}
+	select {
+	case event := <-recorder.Events:
+		t.Fatalf("the replica still has its pause but reported %s", event)
+	default:
+	}
+}
+
+func TestReplicaRetriesARefusedReadBeforeRelease(t *testing.T) {
+	ir := heldBy(standaloneRole("pool-a", v1beta1.EngineComponent), "svc")
+	r, live := newReconciler(t, ir)
+	p := &replicaPass{ir: ir, reconciler: r, log: r.Log}
+	if _, err := p.resolveComposer(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	refused := apierrors.NewForbidden(v1beta1.Resource("inferenceservices"), "svc", errors.New("service read refused"))
+	r.APIReader = interceptor.NewClient(live.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1beta1.InferenceService); ok {
+				return refused
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	if next, err := p.releaseStaleHold(t.Context()); next || !errors.Is(err, refused) {
+		t.Fatalf("the replica must retry the service read before running pods: next=%t err=%v", next, err)
 	}
 }

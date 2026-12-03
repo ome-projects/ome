@@ -118,35 +118,21 @@ func (p *DomainAssignments) OtherClaims(id uint64, domain Domain, names []string
 	return p.otherClaims(id, domain, names)
 }
 
-func (p *DomainAssignments) otherClaims(id uint64, domain Domain, names []string) NodeClaims {
-	var claims NodeClaims
-	whole := p.domainOwner[domain]
-	// Two reserved domains can gain a shared node. Each gang can still use
-	// the nodes that belong to its reservation alone.
-	_, holding := p.evictions[id]
+// otherClaims reads the other gangs' claims on the candidates while the caller holds the lock.
+func (p *DomainAssignments) otherClaims(requestingReservation uint64, domain Domain, names []string) NodeClaims {
+	domainOwner := p.domainOwner[domain]
+	_, holding := p.evictions[requestingReservation]
+	// Two reserved domains can gain a shared node. A gang waiting for evictions
+	// can still use the nodes that only its own reservation covers.
 	if !holding && len(p.evictions) != 0 {
-		for _, name := range names {
-			if owner := p.otherEviction(id, name); owner != 0 {
-				whole = owner
-				break
-			}
-		}
+		domainOwner = p.firstCandidateEvictionOwner(requestingReservation, names, domainOwner)
 	}
-	for _, owner := range p.unnamedOwners[domain] {
-		if owner != id {
-			whole = owner
-			break
-		}
-	}
+	domainOwner = p.firstUnnamedOwner(requestingReservation, domain, domainOwner)
+
+	var claims NodeClaims
 	for _, name := range names {
-		owner := whole
-		if owner == 0 || owner == id {
-			owner = p.nodeOwner[name]
-		}
-		if holding && (owner == 0 || owner == id) {
-			owner = p.otherEviction(id, name)
-		}
-		if owner == 0 || owner == id {
+		owner := p.nodeClaimOwner(requestingReservation, name, domainOwner, holding)
+		if owner == 0 {
 			continue
 		}
 		if claims == nil {
@@ -155,6 +141,42 @@ func (p *DomainAssignments) otherClaims(id uint64, domain Domain, names []string
 		claims[name] = owner
 	}
 	return claims
+}
+
+// firstCandidateEvictionOwner uses the first matching candidate's eviction owner for all candidates.
+// Without a match, the domain keeps its owner.
+func (p *DomainAssignments) firstCandidateEvictionOwner(requestingReservation uint64, names []string, domainOwner uint64) uint64 {
+	for _, name := range names {
+		if owner := p.otherEviction(requestingReservation, name); owner != 0 {
+			return owner
+		}
+	}
+	return domainOwner
+}
+
+// firstUnnamedOwner prefers the first other gang that reserved a place in this domain without naming a node.
+func (p *DomainAssignments) firstUnnamedOwner(requestingReservation uint64, domain Domain, domainOwner uint64) uint64 {
+	for _, owner := range p.unnamedOwners[domain] {
+		if owner != requestingReservation {
+			return owner
+		}
+	}
+	return domainOwner
+}
+
+// nodeClaimOwner prefers a claim covering every candidate, then the node's recorded owner.
+// A gang holding an eviction also checks for another eviction on this node.
+func (p *DomainAssignments) nodeClaimOwner(requestingReservation uint64, name string, domainOwner uint64, holding bool) uint64 {
+	if domainOwner != 0 && domainOwner != requestingReservation {
+		return domainOwner
+	}
+	if owner := p.nodeOwner[name]; owner != 0 && owner != requestingReservation {
+		return owner
+	}
+	if holding {
+		return p.otherEviction(requestingReservation, name)
+	}
+	return 0
 }
 
 // Caller holds the lock while exchanging a domain claim for the physical

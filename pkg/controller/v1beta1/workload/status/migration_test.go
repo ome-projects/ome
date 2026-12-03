@@ -2,11 +2,14 @@ package status
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
@@ -150,6 +153,202 @@ func TestStartMigration_WritesThePairOnlyAgainstTheSourceItRead(t *testing.T) {
 	started, err = StartMigration(context.Background(), input, &source, nil, "req-1", 1, "", time.Hour)
 	if err != nil || started || replaced.writes != 0 {
 		t.Fatalf("start against a replaced owner = %v, %v (writes=%d), want nothing written", started, err, replaced.writes)
+	}
+}
+
+type migrationStartCase struct {
+	name                        string
+	readSource, readReplacement *types.InstanceStatus
+	liveSource, liveReplacement *types.InstanceStatus
+	allowed                     bool
+	writes                      int
+}
+
+// check runs the batch against the live rows and checks both the writer's decision and the caller's answer.
+func (scenario migrationStartCase) check(t *testing.T) {
+	store := &terminalMutationStore{ownerUID: "owner-a"}
+	_, input := migrationPair(store)
+	store.statuses = make(map[int32]types.InstanceStatus)
+	for _, row := range []*types.InstanceStatus{scenario.liveSource, scenario.liveReplacement} {
+		if row != nil {
+			store.statuses[row.Index] = cloneTerminalStatus(*row)
+		}
+	}
+	before := cloneTerminalStatuses(store.statuses)
+	input.ApplyInstanceMutationsWithRetryBlock = func(ctx context.Context, changes []types.InstanceMutation, revision string, retry func(*types.RetryBlock) types.RetryBlockDisposition) error {
+		err := store.apply(ctx, changes, revision, retry)
+		require.Equal(t, scenario.allowed, err == nil, "batch precondition")
+		return err
+	}
+	started, err := StartMigration(t.Context(), input, scenario.readSource, scenario.readReplacement, "request-a", 1, "version-2", time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, scenario.allowed, started)
+	require.Equal(t, 1, store.applyCall)
+	require.Equal(t, scenario.writes, store.writes)
+	if scenario.writes == 0 {
+		require.Equal(t, before, store.statuses)
+		return
+	}
+	scenario.checkWrittenRows(t, store.statuses)
+}
+
+// A fresh replacement takes the requested version while an existing source keeps its own operation.
+func (scenario migrationStartCase) checkWrittenRows(t *testing.T, rows map[int32]types.InstanceStatus) {
+	source, replacement := rows[0], rows[1]
+	require.True(t, MigrationSourceOwnsRemoval(&source, "request-a", 1))
+	require.True(t, MigrationSurgeOwnsPromotion(&replacement, "request-a", 0))
+	require.Equal(t, "version-2", replacement.Operation.TargetRevision)
+	if scenario.liveSource.Operation != nil {
+		require.Equal(t, *scenario.liveSource, source)
+	} else {
+		require.Equal(t, "version-2", source.Operation.TargetRevision)
+	}
+}
+
+// The pass can confirm work another writer finished while it was waiting to write.
+func TestStartMigrationChecksTheRowsAtWriteTime(t *testing.T) {
+	ready, _ := migrationPair(&terminalMutationStore{})
+	waiting := types.InstanceStatus{Index: 1, Incarnation: 1, Phase: types.InstancePhasePending}
+	moving := func(version string) *types.InstanceStatus {
+		row := ready
+		row.Phase = types.InstancePhaseMigrating
+		row.Operation = &types.InstanceOperation{Type: types.InstanceOperationMigrate, RequestUUID: "request-a", SurgeIndex: &waiting.Index, TargetRevision: version}
+		return &row
+	}
+	creating := func(version string) *types.InstanceStatus {
+		row := waiting
+		row.Phase = types.InstancePhaseCreating
+		row.Operation = &types.InstanceOperation{Type: types.InstanceOperationMigrate, RequestUUID: "request-a", SurgeIndex: &ready.Index, TargetRevision: version}
+		return &row
+	}
+	nextSource, nextReplacement := ready, waiting
+	nextSource.Incarnation++
+	nextReplacement.Incarnation++
+	retriedSource := moving("version-3")
+	retriedSource.Operation.RetryCount++
+	otherRequest, otherSource := creating("version-2"), creating("version-2")
+	otherRequest.Operation.RequestUUID = "request-b"
+	otherSource.Operation.SurgeIndex = &waiting.Index
+	for _, row := range []migrationStartCase{
+		{"both rows acquired the requested version", &ready, nil, moving("version-2"), creating("version-2"), true, 0},
+		{"both rows acquired another version", &ready, nil, moving("version-3"), creating("version-3"), false, 0},
+		{"each row kept the version read for it", moving("version-3"), creating("version-4"), retriedSource, creating("version-4"), true, 0},
+		{"only the source changed version", moving("version-3"), creating("version-4"), moving("version-2"), creating("version-4"), false, 0},
+		{"only the replacement changed version", moving("version-3"), creating("version-4"), moving("version-3"), creating("version-2"), false, 0},
+		{"the source alone acquired the requested version", &ready, nil, moving("version-2"), nil, true, 1},
+		{"the source alone acquired another version", &ready, nil, moving("version-3"), nil, false, 0},
+		{"the source alone kept its observed version", moving("version-3"), nil, retriedSource, nil, true, 1},
+		{"both rows match the read", &ready, &waiting, &ready, &waiting, true, 1},
+		{"the replacement is still absent", &ready, nil, &ready, nil, true, 1},
+		{"another Instance replaced the source", &ready, nil, &nextSource, nil, false, 0},
+		{"the source disappeared", &ready, nil, nil, nil, false, 0},
+		{"only the replacement still carries the move", moving("version-2"), creating("version-2"), nil, creating("version-2"), false, 0},
+		{"another Instance took the replacement row", &ready, &waiting, &ready, &nextReplacement, false, 0},
+		{"a replacement appeared", &ready, nil, &ready, &waiting, false, 0},
+		{"the observed replacement disappeared", moving("version-2"), creating("version-2"), moving("version-2"), nil, false, 0},
+		{"the replacement belongs to another request", &ready, nil, moving("version-2"), otherRequest, false, 0},
+		{"the replacement points to another source", &ready, nil, moving("version-2"), otherSource, false, 0},
+	} {
+		t.Run(row.name, row.check)
+	}
+}
+
+// A retry checks the owner again even when the first try found both operations in place.
+func TestStartMigrationChecksTheOwnerAgainOnRetry(t *testing.T) {
+	store := &terminalMutationStore{ownerUID: "owner-a"}
+	source, input := migrationPair(store)
+	started, err := StartMigration(t.Context(), input, &source, nil, "request-a", 1, "", time.Hour)
+	require.NoError(t, err)
+	require.True(t, started)
+	input.ApplyInstanceMutationsWithRetryBlock = func(_ context.Context, changes []types.InstanceMutation, _ string, _ func(*types.RetryBlock) types.RetryBlockDisposition) error {
+		snapshot := types.InstanceMutationSnapshot{OwnerUID: store.ownerUID, Instances: store.statuses}
+		require.NotNil(t, changes[0].BatchPrecondition)
+		require.True(t, changes[0].BatchPrecondition(snapshot))
+		snapshot.OwnerUID = "owner-b"
+		require.False(t, changes[0].BatchPrecondition(snapshot))
+		return nil
+	}
+	started, err = StartMigration(t.Context(), input, &source, nil, "request-a", 1, "", time.Hour)
+	require.NoError(t, err)
+	require.False(t, started)
+}
+
+type migrationStartClock struct {
+	*clocktesting.FakeClock
+}
+
+func (clock migrationStartClock) Now() time.Time {
+	clock.Step(time.Second)
+	return clock.FakeClock.Now()
+}
+
+// An ambiguous response can confirm the batch only from the move recorded on each side.
+func TestStartMigrationWritesSourceThenReplacement(t *testing.T) {
+	store := &terminalMutationStore{ownerUID: "owner-a"}
+	source, input := migrationPair(store)
+	start := time.Unix(0, 0).UTC()
+	input.Clock = migrationStartClock{clocktesting.NewFakeClock(start)}
+	var batch []types.InstanceMutation
+	input.ApplyInstanceMutationsWithRetryBlock = func(ctx context.Context, changes []types.InstanceMutation, revision string, retry func(*types.RetryBlock) types.RetryBlockDisposition) error {
+		require.Empty(t, revision)
+		require.Nil(t, retry)
+		batch = changes
+		return store.apply(ctx, changes, revision, retry)
+	}
+	started, err := StartMigration(t.Context(), input, &source, nil, "request-a", 1, "version-2", time.Hour)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.Len(t, batch, 2)
+	require.NotNil(t, batch[0].BatchPrecondition)
+	require.Nil(t, batch[1].BatchPrecondition)
+	for i, change := range batch {
+		require.EqualValues(t, i, change.Index)
+		row := store.statuses[change.Index]
+		require.NotNil(t, row.Operation)
+		require.Equal(t, "version-2", row.Operation.TargetRevision)
+		require.Equal(t, start.Add(time.Duration(i+1)*time.Second), row.Operation.StartedAt.Time)
+		require.Equal(t, time.Hour, row.Operation.Deadline.Sub(row.Operation.StartedAt.Time))
+		require.NotNil(t, change.Postcondition)
+		require.True(t, change.Postcondition(&row))
+		require.False(t, change.Postcondition(nil))
+		other := cloneTerminalStatus(row)
+		other.Operation.RequestUUID = "request-b"
+		require.False(t, change.Postcondition(&other))
+		anotherVersion := cloneTerminalStatus(row)
+		anotherVersion.Operation.TargetRevision = "version-3"
+		require.True(t, change.Postcondition(&anotherVersion))
+	}
+}
+
+// A failed status write leaves both rows as they were and returns the writer's error.
+func TestStartMigrationReturnsTheWriteError(t *testing.T) {
+	store := &terminalMutationStore{ownerUID: "owner-a", applyErr: errors.New("write refused")}
+	source, input := migrationPair(store)
+	before := cloneTerminalStatuses(store.statuses)
+	started, err := StartMigration(t.Context(), input, &source, nil, "request-a", 1, "", time.Hour)
+	require.Same(t, store.applyErr, err)
+	require.False(t, started)
+	require.Equal(t, before, store.statuses)
+	require.Zero(t, store.writes)
+}
+
+// The writer must know which owner to update before it can examine either Instance.
+func TestStartMigrationRequiresAnOwnerAndWriter(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		input types.ReconcileInput
+	}{
+		{"missing owner", types.ReconcileInput{}},
+		{"empty owner identity", types.ReconcileInput{OwnerObject: &corev1.ConfigMap{}}},
+		{"missing writer", types.ReconcileInput{OwnerObject: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "owner-a"}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			want := RequireOwner(row.input)
+			require.Error(t, want)
+			started, err := StartMigration(t.Context(), row.input, nil, nil, "request-a", 1, "", time.Hour)
+			require.EqualError(t, err, want.Error())
+			require.False(t, started)
+		})
 	}
 }
 

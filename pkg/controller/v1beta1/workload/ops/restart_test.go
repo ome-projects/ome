@@ -566,3 +566,44 @@ func TestDeleteOldSet_GangGrace(t *testing.T) {
 		})
 	}
 }
+
+func TestRunnerExitAfterReadyNamesTheRestartedContainer(t *testing.T) {
+	ready := metav1.NewTime(time.Unix(100000, 0))
+	now := metav1.NewTime(ready.Add(time.Minute))
+	started := metav1.NewTime(ready.Add(10 * time.Second))
+	main := corev1.ContainerStatus{
+		Name: constants.MainContainerName, RestartCount: 1,
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}},
+	}
+	setup := corev1.ContainerStatus{Name: "prepare", State: corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{Reason: "Completed", FinishedAt: ready},
+	}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "example-leader"}, Status: corev1.PodStatus{
+		ContainerStatuses: []corev1.ContainerStatus{main}, InitContainerStatuses: []corev1.ContainerStatus{setup},
+	}}
+	report := runnerExitAfterReady([]*corev1.Pod{pod}, &ready, now)
+	if report == nil || report.ContainerName != main.Name || report.Reason != workload.RunnerExitUnobservedReason || report.ExitCode != nil {
+		t.Fatalf("the runner restarted after Ready and only the setup container reported an exit, got %+v", report)
+	}
+}
+
+func TestRunnerCrashKeepsTheWaitingReasonUntilARebuild(t *testing.T) {
+	ready := metav1.NewTime(time.Unix(100000, 0))
+	finished := metav1.NewTime(ready.Add(time.Minute))
+	wait := &corev1.ContainerStateWaiting{Reason: constants.StateReasonCrashLoopBackOff, Message: "waiting to restart"}
+	exit := &corev1.ContainerStateTerminated{Reason: "Completed", FinishedAt: finished}
+	runner := corev1.ContainerStatus{
+		Name: constants.MainContainerName, RestartCount: 1,
+		State:                corev1.ContainerState{Waiting: wait},
+		LastTerminationState: corev1.ContainerState{Terminated: exit},
+	}
+	crash := runnerCrash{pod: &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{runner}}}}
+	report := runnerCrashTermination(crash, false, ready, finished)
+	if report.ContainerName != runner.Name || report.Reason != wait.Reason || report.Message != wait.Message || report.ExitCode != nil {
+		t.Fatalf("the node is delaying the runner's restart, got %+v", report)
+	}
+	report = runnerCrashTermination(crash, true, ready, finished)
+	if report.ContainerName != runner.Name || report.Reason != exit.Reason || report.ExitCode == nil || *report.ExitCode != exit.ExitCode || !report.Time.Equal(&finished) {
+		t.Fatalf("the replica is rebuilding after the runner exited successfully, got %+v", report)
+	}
+}

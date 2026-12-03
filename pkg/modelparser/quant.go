@@ -6,6 +6,29 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
 
+// exactQuantizationNames holds the five spellings that match a full input.
+// The compressed tensors entries name the container format, not the precision.
+var exactQuantizationNames = map[string]v1beta1.ModelQuantization{
+	"fbgemm_fp8":         v1beta1.ModelQuantizationFbgemmFP8,
+	"nvfp4":              v1beta1.ModelQuantizationNVFP4,
+	"mxfp4":              v1beta1.ModelQuantizationMXFP4,
+	"compressed-tensors": v1beta1.ModelQuantizationCompressedTensors,
+	"compressed_tensors": v1beta1.ModelQuantizationCompressedTensors,
+}
+
+// partialQuantizationRule pairs a substring with the value it reports.
+// Entries run in order, so the four-bit spellings win over the eight-bit one.
+type partialQuantizationRule struct {
+	spelling string
+	value    v1beta1.ModelQuantization
+}
+
+var partialQuantizationRules = []partialQuantizationRule{
+	{spelling: "int4", value: v1beta1.ModelQuantizationINT4},
+	{spelling: "w4a", value: v1beta1.ModelQuantizationINT4},
+	{spelling: "fp8", value: v1beta1.ModelQuantizationFP8},
+}
+
 // QuantAlgoToOMEEnum maps a quantization algorithm name (from either
 // config.json's quantization_config.quant_method or hf_quant_config.json's
 // quantization.quant_algo) to the OME enum.
@@ -16,27 +39,29 @@ import (
 // "fp8" / "FP8" / "fp8_per_tensor" / "INT4_AWQ" / "w4a16_awq" all
 // collapse to the same enum.
 func QuantAlgoToOMEEnum(s string) v1beta1.ModelQuantization {
-	v := strings.ToLower(strings.TrimSpace(s))
-	if v == "" {
+	normalized := normalizeQuantizationSpelling(s)
+	if normalized == "" {
 		return ""
 	}
-	switch {
-	case v == "fbgemm_fp8":
-		return v1beta1.ModelQuantizationFbgemmFP8
-	case v == "nvfp4":
-		return v1beta1.ModelQuantizationNVFP4
-	case v == "mxfp4":
-		return v1beta1.ModelQuantizationMXFP4
-	case v == "compressed-tensors" || v == "compressed_tensors":
-		// Container format (vLLM / llm-compressor); names the format, not
-		// the precision (which lives in config_groups, currently unparsed).
-		return v1beta1.ModelQuantizationCompressedTensors
-	case strings.Contains(v, "int4") || strings.Contains(v, "w4a"):
-		return v1beta1.ModelQuantizationINT4
-	case strings.Contains(v, "fp8"):
-		// fbgemm_fp8 is matched above; this is the catch-all for plain
-		// fp8, fp8_per_tensor, fp8_e4m3, etc.
-		return v1beta1.ModelQuantizationFP8
+	if value, found := exactQuantizationNames[normalized]; found {
+		return value
+	}
+	return matchPartialQuantization(normalized)
+}
+
+// normalizeQuantizationSpelling trims surrounding space and ignores case,
+// because upstream tools mix both conventions.
+func normalizeQuantizationSpelling(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// matchPartialQuantization reports the value of the first rule whose
+// spelling the input contains, or empty when no rule matches.
+func matchPartialQuantization(normalized string) v1beta1.ModelQuantization {
+	for _, rule := range partialQuantizationRules {
+		if strings.Contains(normalized, rule.spelling) {
+			return rule.value
+		}
 	}
 	return ""
 }

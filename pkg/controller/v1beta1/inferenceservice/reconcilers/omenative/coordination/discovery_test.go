@@ -294,3 +294,32 @@ func TestServingPeersNamesEveryOtherDeclaredRole(t *testing.T) {
 		})
 	}
 }
+
+// A service over referenced replicas serves the roles it names, so those
+// roles are each other's peers, as inline roles are.
+func TestServingPeers_ReadsReferencedRoles(t *testing.T) {
+	t.Parallel()
+	isvc := &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+		ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}, Router: []string{"router-a"}},
+	}}
+	cases := map[v1beta1.ComponentType][]v1beta1.ComponentType{
+		v1beta1.EngineComponent:  {v1beta1.DecoderComponent, v1beta1.RouterComponent},
+		v1beta1.RouterComponent:  {v1beta1.DecoderComponent, v1beta1.EngineComponent},
+		v1beta1.EncoderComponent: {v1beta1.DecoderComponent, v1beta1.EngineComponent, v1beta1.RouterComponent},
+	}
+	for caller, want := range cases {
+		got := ServingPeers(isvc, caller)
+		if len(got) != len(want) {
+			t.Fatalf("ServingPeers(%s) = %v, want %v", caller, got, want)
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("ServingPeers(%s) = %v, want %v", caller, got, want)
+			}
+		}
+	}
+	engineOnly := &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}}}}
+	if got := ServingPeers(engineOnly, v1beta1.EngineComponent); got != nil {
+		t.Fatalf("ServingPeers over a lone referenced engine = %v, want none", got)
+	}
+}

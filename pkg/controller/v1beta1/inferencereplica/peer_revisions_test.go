@@ -65,6 +65,36 @@ func projectedIR(component v1beta1.ComponentType, parentGeneration, currentHash,
 	return ir
 }
 
+func TestRouterWaitsForItsOwnReferencedEngine(t *testing.T) {
+	service := referencingService("svc", "pool-a", "router-a")
+	router := standaloneRole("router-a", v1beta1.RouterComponent)
+	router.OwnerReferences = nil
+	ir := standaloneRole("pool-a", v1beta1.EngineComponent)
+	ir.OwnerReferences = nil
+	ir.Status.UpdateRevision = "pool-a-engine-aaaaaaaa"
+	ir.Status.ObservedGeneration = ir.Generation
+	for _, holder := range []string{"other", "svc", ""} {
+		t.Run(holder, func(t *testing.T) {
+			engine := ir.DeepCopy()
+			if holder != "" {
+				heldBy(engine, holder)
+			}
+			r, _ := newReconciler(t, service, router, engine)
+			peers, wait, err := r.resolvePeerRevisions(t.Context(), router, service, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holder != "" && holder != service.Name {
+				if wait == "" || peers != nil {
+					t.Fatal("the router accepted another service's engine revision")
+				}
+			} else if wait != "" || peers.hashFor(v1beta1.EngineComponent, "") != "aaaaaaaa" {
+				t.Fatalf("the router could not use its own engine revision: %s", wait)
+			}
+		})
+	}
+}
+
 func ownTargetCR(name string) *appsv1.ControllerRevision {
 	return &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
 }

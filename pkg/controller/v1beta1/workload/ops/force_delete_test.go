@@ -1383,3 +1383,573 @@ func TestForceDeleteOfATerminatingPod_AShortenedWorkerIsReadOnItsKubeletsCount(t
 		t.Fatalf("events %v, want one that says %q", events, waited)
 	}
 }
+
+// nodeDeathLockRow is one row of the node-death lock table: the setup on
+// the left, the expected outcome on the right.
+type nodeDeathLockRow struct {
+	name        string
+	node        *corev1.Node
+	seedPod     bool
+	terminating bool
+	noPolicy    bool
+	failRead    bool
+	conflict    bool
+	wantKind    evidence.TerminatingClass
+	wantAt      time.Time
+	wantAttempt bool
+	wantRemoved bool
+	wantEvent   string
+	wantErr     string
+	wantReads   int
+}
+
+// The node-death path removes a pod nobody asked to delete once the node
+// under it proves lost, and otherwise waits or fails loud.
+func TestForceDeleteOnNodeDeath_Lock_NodeReadingDecides(t *testing.T) {
+	threshold := fdPolicy().NodeUnreachableThreshold
+	rows := []nodeDeathLockRow{
+		{name: "missing node removes the pod", seedPod: true, wantKind: evidence.NodeGone, wantAttempt: true, wantRemoved: true, wantEvent: "node-gone", wantReads: 1},
+		{name: "unreachable past the threshold removes the pod", node: fdNodeUnreachable("node-a", 10*time.Minute), seedPod: true, wantKind: evidence.NodeUnreachableTaint, wantAttempt: true, wantRemoved: true, wantEvent: "node-unreachable-taint", wantReads: 1},
+		{name: "not ready past the threshold removes the pod", node: fdNodeNotReady("node-a", 10*time.Minute), seedPod: true, wantKind: evidence.NodeNotReady, wantAttempt: true, wantRemoved: true, wantEvent: "node-not-ready", wantReads: 1},
+		{name: "young unreachable signs wait for the threshold", node: fdNodeUnreachable("node-a", 2*time.Minute), seedPod: true, wantKind: evidence.NodeNotDeadLongEnough, wantAt: fdNow.Add(3 * time.Minute), wantReads: 1},
+		{name: "ready node leaves the pod", node: fdNodeReady("node-a"), seedPod: true, wantKind: evidence.NodeHealthy, wantAt: fdNow.Add(threshold), wantReads: 1},
+		{name: "no policy reads nothing", node: fdNodeUnreachable("node-a", 10*time.Minute), seedPod: true, noPolicy: true, wantKind: evidence.NotConfigured},
+		{name: "terminating pod is not this path's", node: fdNodeUnreachable("node-a", 10*time.Minute), seedPod: true, terminating: true, wantKind: evidence.NotConfigured},
+		{name: "unreadable node fails the call", node: fdNodeUnreachable("node-a", 10*time.Minute), seedPod: true, failRead: true, wantKind: evidence.NodeReadError, wantErr: "node-death reading for pod pod-0: node node-a read", wantReads: 1},
+		{name: "pod already gone is done", wantKind: evidence.NodeGone, wantAttempt: true, wantReads: 1},
+		{name: "successor holding the name is done", seedPod: true, conflict: true, wantKind: evidence.NodeGone, wantAttempt: true, wantReads: 1},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			runNodeDeathLockRow(t, tc)
+		})
+	}
+}
+
+// nodeDeathLockCalls records the API calls one lock row makes.
+type nodeDeathLockCalls struct {
+	deletes   []recordedDeleteOpts
+	nodeReads int
+}
+
+// runNodeDeathLockRow runs one lock row through forceDeleteOnNodeDeath.
+func runNodeDeathLockRow(t *testing.T, tc nodeDeathLockRow) {
+	t.Helper()
+	pod := fdTerminatingPod("pod-0", "node-a", overdueTS)
+	if !tc.terminating {
+		pod.DeletionTimestamp = nil
+	}
+	var calls nodeDeathLockCalls
+	c := seedNodeDeathLock(t, tc, pod, &calls)
+	isvc := fdISVC("llama")
+	rec := record.NewFakeRecorder(4)
+	policy := fdPolicy()
+	if tc.noPolicy {
+		policy = nil
+	}
+	kind, at, err := forceDeleteOnNodeDeath(context.Background(), workload.Deps{Client: c, Recorder: rec}, fdInput(isvc, policy), pod, 2)
+	checkNodeDeathLockRow(t, tc, pod, &calls, kind, at, err, fdDrainEvents(rec), fdAuditEntries(t, c, isvc))
+}
+
+// seedNodeDeathLock builds the row's client with its pod, node, and
+// failure injection, and counts the calls the row makes.
+func seedNodeDeathLock(t *testing.T, tc nodeDeathLockRow, pod *corev1.Pod, calls *nodeDeathLockCalls) client.Client {
+	t.Helper()
+	funcs := fdDeleteRecorder(&calls.deletes)
+	funcs.Get = func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Node); ok {
+			calls.nodeReads++
+			if tc.failRead {
+				return apierrors.NewServiceUnavailable("apiserver down")
+			}
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}
+	if tc.conflict {
+		funcs.Delete = func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			calls.deletes = append(calls.deletes, recordedDeleteOf(obj, opts))
+			return apierrors.NewConflict(corev1.Resource("pods"), obj.GetName(), nil)
+		}
+	}
+	var objs []client.Object
+	if tc.seedPod {
+		objs = append(objs, fdStoredCopy(pod))
+	}
+	if tc.node != nil {
+		objs = append(objs, tc.node)
+	}
+	return fdFakeClient(t, &funcs, objs...)
+}
+
+// recordedDeleteOf reads the applied delete options into a record.
+func recordedDeleteOf(obj client.Object, opts []client.DeleteOption) recordedDeleteOpts {
+	do := &client.DeleteOptions{}
+	for _, o := range opts {
+		o.ApplyToDelete(do)
+	}
+	var uid *k8stypes.UID
+	if do.Preconditions != nil {
+		uid = do.Preconditions.UID
+	}
+	return recordedDeleteOpts{name: obj.GetName(), grace: do.GracePeriodSeconds, uid: uid}
+}
+
+// checkNodeDeathLockRow checks one lock row's outcome against its wants.
+func checkNodeDeathLockRow(t *testing.T, tc nodeDeathLockRow, pod *corev1.Pod, calls *nodeDeathLockCalls, kind evidence.TerminatingClass, at time.Time, err error, events []string, entries []audit.Entry) {
+	t.Helper()
+	if kind != tc.wantKind {
+		t.Errorf("kind: got %s want %s", kind, tc.wantKind)
+	}
+	if !at.Equal(tc.wantAt) {
+		t.Errorf("boundary: got %v want %v", at, tc.wantAt)
+	}
+	checkNodeDeathLockErr(t, tc.wantErr, err)
+	if calls.nodeReads != tc.wantReads {
+		t.Errorf("node reads: got %d want %d", calls.nodeReads, tc.wantReads)
+	}
+	if len(calls.deletes) != boolCount(tc.wantAttempt) {
+		t.Fatalf("delete attempts: got %+v want %v", calls.deletes, tc.wantAttempt)
+	}
+	if tc.wantAttempt && !nodeDeathDeleteOK(calls.deletes[0], pod) {
+		t.Errorf("delete = %+v, want grace zero under the pod UID", calls.deletes[0])
+	}
+	if !tc.wantRemoved {
+		if len(events) != 0 || len(entries) != 0 {
+			t.Errorf("events=%v entries=%d, want none without a removal", events, len(entries))
+		}
+		return
+	}
+	if len(events) != 1 || !strings.Contains(events[0], "which its kubelet stopped reporting") || !strings.Contains(events[0], tc.wantEvent) || !strings.Contains(events[0], "instance=2") {
+		t.Errorf("events = %v, want one warning of %q at instance 2", events, tc.wantEvent)
+	}
+	checkNodeDeathLockEntry(t, tc, entries)
+}
+
+// checkNodeDeathLockErr checks the row's error against its want.
+func checkNodeDeathLockErr(t *testing.T, want string, err error) {
+	t.Helper()
+	if want == "" && err != nil {
+		t.Fatalf("error: got %v want nil", err)
+	}
+	if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+		t.Fatalf("error: got %v want containing %q", err, want)
+	}
+}
+
+// nodeDeathDeleteOK reports whether a recorded delete is grace zero under
+// the pod's UID.
+func nodeDeathDeleteOK(d recordedDeleteOpts, pod *corev1.Pod) bool {
+	return d.grace != nil && *d.grace == 0 && d.uid != nil && *d.uid == pod.UID
+}
+
+// checkNodeDeathLockEntry checks the audit row of a removed pod.
+func checkNodeDeathLockEntry(t *testing.T, tc nodeDeathLockRow, entries []audit.Entry) {
+	t.Helper()
+	if len(entries) != 1 || entries[0].SourceInstance != 2 || entries[0].Outcome != audit.OutcomeForceDeleteUnreachable || entries[0].FromNode != "node-a" {
+		t.Errorf("entries = %+v, want one unreachable row at instance 2 naming node-a", entries)
+	}
+}
+
+// A refused audit write on the node-death path costs the row and nothing
+// else: the pod is gone and warned, and the refusal is returned.
+func TestForceDeleteOnNodeDeath_Lock_RefusedRecordIsReturnedAfterTheDelete(t *testing.T) {
+	pod := fdTerminatingPod("pod-0", "gone-node", overdueTS)
+	pod.DeletionTimestamp = nil
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	funcs.Create = func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			return apierrors.NewAlreadyExists(corev1.Resource("configmaps"), "audit")
+		}
+		return cl.Create(ctx, obj, opts...)
+	}
+	isvc := fdISVC("llama")
+	c := fdFakeClient(t, &funcs, fdStoredCopy(pod))
+	rec := record.NewFakeRecorder(4)
+	kind, at, err := forceDeleteOnNodeDeath(context.Background(), workload.Deps{Client: c, Recorder: rec}, fdInput(isvc, fdPolicy()), pod, 0)
+	if !kind.Actionable() || kind != evidence.NodeGone {
+		t.Errorf("kind: got %s want node-gone", kind)
+	}
+	if !at.IsZero() {
+		t.Errorf("boundary: got %v want zero, the pod went", at)
+	}
+	if err == nil {
+		t.Fatalf("error: got nil want the lost row")
+	}
+	if len(deletes) != 1 {
+		t.Fatalf("deletes = %+v, want the delete ahead of the refused write", deletes)
+	}
+	if n := fdCountEvents(fdDrainEvents(rec), workload.EventReasonPodForceDeleted); n != 1 {
+		t.Errorf("warnings: got %d want 1", n)
+	}
+	if entries := fdAuditEntries(t, c, isvc); len(entries) != 0 {
+		t.Errorf("entries = %+v, want none when the write is refused", entries)
+	}
+}
+
+// boolCount turns a want flag into the delete count the table asserts.
+func boolCount(want bool) int {
+	if want {
+		return 1
+	}
+	return 0
+}
+
+// A pod the pass already removed is left alone when seen again: no node
+// is read, nothing is deleted, and no new boundary is reported for it.
+func TestForceDelete_Lock_SweptPodIsLeftAlone(t *testing.T) {
+	pod := fdTerminatingPod("pod-0", "lost-node", overdueTS)
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	nodeReads := 0
+	funcs.Get = func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Node); ok {
+			nodeReads++
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}
+	c := fdFakeClient(t, &funcs, fdStoredCopy(pod), fdNodeUnreachable("lost-node", 10*time.Minute))
+	input := fdInput(fdISVC("llama"), fdPolicy())
+	input.Swept = &workload.SweptPods{}
+	input.Swept.Record(pod.UID)
+	at, err := escalateStuckTerminatingWithDeadline(context.Background(), workload.Deps{Client: c}, input, pod, 0)
+	if err != nil || !at.IsZero() {
+		t.Fatalf("boundary=%v err=%v, want zero time and nil error", at, err)
+	}
+	if nodeReads != 0 || len(deletes) != 0 {
+		t.Fatalf("node reads=%d deletes=%d, want none for a swept pod", nodeReads, len(deletes))
+	}
+}
+
+// A delete the apiserver refuses for any other reason fails the call: the
+// pod stays, and no warning or audit row claims it went.
+func TestForceDelete_Lock_DeleteRefusedByApiserverFailsTheCall(t *testing.T) {
+	pod := fdTerminatingPod("pod-0", "gone-node", overdueTS)
+	funcs := interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		return apierrors.NewServiceUnavailable("apiserver down")
+	}}
+	c := fdFakeClient(t, &funcs, fdStoredCopy(pod))
+	isvc := fdISVC("llama")
+	rec := record.NewFakeRecorder(4)
+	input := fdInput(isvc, fdPolicy())
+	input.Swept = &workload.SweptPods{}
+	err := escalateStuckTerminating(context.Background(), workload.Deps{Client: c, Recorder: rec}, input, pod, 0)
+	if err == nil || !strings.Contains(err.Error(), "force-delete pod prod/pod-0") {
+		t.Fatalf("error: got %v want naming the pod's delete", err)
+	}
+	got := &corev1.Pod{}
+	if c.Get(context.Background(), client.ObjectKeyFromObject(pod), got) != nil {
+		t.Fatalf("the refused pod must still exist: %+v", got)
+	}
+	if events := fdDrainEvents(rec); len(events) != 0 {
+		t.Errorf("events = %v, want none when the delete failed", events)
+	}
+	if entries := fdAuditEntries(t, c, isvc); len(entries) != 0 {
+		t.Errorf("entries = %+v, want none when the delete failed", entries)
+	}
+	if input.Swept.Swept(pod.UID) {
+		t.Errorf("a pod whose delete failed must not read as swept")
+	}
+}
+
+// The pass marks the pod swept before the audit write is attempted, so a
+// refused write still leaves the pod marked.
+func TestForceDelete_Lock_SweptMarkedBeforeAuditWrite(t *testing.T) {
+	pod := fdTerminatingPod("pod-0", "gone-node", overdueTS)
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	funcs.Create = func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			return apierrors.NewAlreadyExists(corev1.Resource("configmaps"), "audit")
+		}
+		return cl.Create(ctx, obj, opts...)
+	}
+	c := fdFakeClient(t, &funcs, fdStoredCopy(pod))
+	rec := record.NewFakeRecorder(4)
+	input := fdInput(fdISVC("llama"), fdPolicy())
+	input.Swept = &workload.SweptPods{}
+	if err := escalateStuckTerminating(context.Background(), workload.Deps{Client: c, Recorder: rec}, input, pod, 0); err == nil {
+		t.Fatalf("escalate: nil error, want the refused write returned")
+	}
+	if len(deletes) != 1 {
+		t.Fatalf("deletes = %+v, want the delete ahead of the refused write", deletes)
+	}
+	if !input.Swept.Swept(pod.UID) {
+		t.Errorf("the removed pod must read as swept even when its row is lost")
+	}
+}
+
+// The finalizer warning names how far the pod is past its own deletion
+// deadline and which finalizers block it.
+func TestForceDelete_Lock_FinalizerWarningNamesTheWait(t *testing.T) {
+	pod := fdTerminatingPod("pod-0", "gone-node", overdueTS, "someone.else/finalizer")
+	c := fdFakeClient(t, nil)
+	rec := record.NewFakeRecorder(4)
+	if err := escalateStuckTerminating(context.Background(), workload.Deps{Client: c, Recorder: rec}, fdInput(fdISVC("llama"), fdPolicy()), pod, 0); err != nil {
+		t.Fatalf("escalate: %v", err)
+	}
+	events := fdDrainEvents(rec)
+	if len(events) != 1 || !strings.Contains(events[0], "past its own deletion deadline") || !strings.Contains(events[0], "finalizers [someone.else/finalizer]") {
+		t.Errorf("events = %v, want one warning naming the wait and the finalizers", events)
+	}
+}
+
+// A pod whose force-delete already fired warns again when a finalizer
+// appears after the delete: a new condition, not a repeat.
+func TestForceDelete_Lock_FinalizerAfterActionStillWarns(t *testing.T) {
+	pod := fdTerminatingPod("pod-0", "gone-node", overdueTS)
+	c := fdFakeClient(t, nil, fdStoredCopy(pod))
+	isvc := fdISVC("llama")
+	rec := record.NewFakeRecorder(4)
+	deps := workload.Deps{Client: c, Recorder: rec}
+	input := fdInput(isvc, fdPolicy())
+	if err := escalateStuckTerminating(context.Background(), deps, input, pod, 0); err != nil {
+		t.Fatalf("first escalate: %v", err)
+	}
+	pod.Finalizers = []string{"someone.else/finalizer"}
+	if err := escalateStuckTerminating(context.Background(), deps, input, pod, 0); err != nil {
+		t.Fatalf("second escalate: %v", err)
+	}
+	events := fdDrainEvents(rec)
+	if fdCountEvents(events, workload.EventReasonPodForceDeleted) != 1 || fdCountEvents(events, workload.EventReasonPodDeleteBlockedByFinalizer) != 1 {
+		t.Fatalf("events = %v, want the action warning and the new finalizer warning", events)
+	}
+	entries := fdAuditEntries(t, c, isvc)
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeForceDeleteFinalizerReport || entries[0].RequestUUID != string(pod.UID) {
+		t.Errorf("entries = %+v, want the one row now carrying the finalizer report", entries)
+	}
+}
+
+// A record that cannot be read fails the finalizer report: no warning is
+// emitted for a condition that cannot be recorded.
+func TestForceDelete_Lock_FinalizerReportFailsWhenTheRecordCannotBeRead(t *testing.T) {
+	pod := fdTerminatingPod("pod-0", "gone-node", overdueTS, "someone.else/finalizer")
+	funcs := interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			return apierrors.NewServiceUnavailable("apiserver down")
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}}
+	c := fdFakeClient(t, &funcs)
+	rec := record.NewFakeRecorder(4)
+	err := escalateStuckTerminating(context.Background(), workload.Deps{Client: c, Recorder: rec}, fdInput(fdISVC("llama"), fdPolicy()), pod, 0)
+	if err == nil {
+		t.Fatalf("error: got nil want the failed record load")
+	}
+	if events := fdDrainEvents(rec); len(events) != 0 {
+		t.Errorf("events = %v, want none without a recorded report", events)
+	}
+}
+
+// A record that cannot be read fails the removal's record after the fact:
+// the pod is gone and warned, and the lost row returns as the error.
+func TestForceDelete_Lock_RemovalRecordFailsWhenTheRecordCannotBeRead(t *testing.T) {
+	pod := fdTerminatingPod("pod-0", "gone-node", overdueTS)
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	funcs.Get = func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			return apierrors.NewServiceUnavailable("apiserver down")
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}
+	c := fdFakeClient(t, &funcs, fdStoredCopy(pod))
+	isvc := fdISVC("llama")
+	rec := record.NewFakeRecorder(4)
+	err := escalateStuckTerminating(context.Background(), workload.Deps{Client: c, Recorder: rec}, fdInput(isvc, fdPolicy()), pod, 0)
+	if err == nil {
+		t.Fatalf("error: got nil want the lost row")
+	}
+	if len(deletes) != 1 {
+		t.Fatalf("deletes = %+v, want the delete ahead of the failed record", deletes)
+	}
+	if n := fdCountEvents(fdDrainEvents(rec), workload.EventReasonPodForceDeleted); n != 1 {
+		t.Errorf("warnings: got %d want 1", n)
+	}
+	got := &corev1.Pod{}
+	if c.Get(context.Background(), client.ObjectKeyFromObject(pod), got) == nil {
+		t.Fatalf("the pod must be gone when only its row is lost")
+	}
+}
+
+// A write that loses the race to another writer is loaded again and
+// retried: both rows land and the call succeeds.
+func TestForceDelete_Lock_LostWriteRaceIsRetried(t *testing.T) {
+	first := fdTerminatingPod("pod-0", "gone-node", overdueTS)
+	first.UID = k8stypes.UID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001")
+	second := fdTerminatingPod("pod-1", "gone-node", overdueTS)
+	second.UID = k8stypes.UID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0002")
+	isvc := fdISVC("llama")
+	updates := 0
+	failNext := false
+	funcs := interceptor.Funcs{Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			updates++
+			if failNext {
+				failNext = false
+				return apierrors.NewConflict(corev1.Resource("configmaps"), obj.GetName(), nil)
+			}
+		}
+		return cl.Update(ctx, obj, opts...)
+	}}
+	c := fdFakeClient(t, &funcs, fdStoredCopy(first), fdStoredCopy(second))
+	deps := workload.Deps{Client: c, Recorder: record.NewFakeRecorder(4)}
+	input := fdInput(isvc, fdPolicy())
+	if err := escalateStuckTerminating(context.Background(), deps, input, first, 0); err != nil {
+		t.Fatalf("first escalate: %v", err)
+	}
+	failNext = true
+	if err := escalateStuckTerminating(context.Background(), deps, input, second, 1); err != nil {
+		t.Fatalf("second escalate: %v, want the lost race retried", err)
+	}
+	if updates != 2 {
+		t.Fatalf("configmap updates: got %d want 2 (lost race, then retry)", updates)
+	}
+	entries := fdAuditEntries(t, c, isvc)
+	if len(entries) != 2 || entries[0].SourceInstance != 0 || entries[1].SourceInstance != 1 {
+		t.Errorf("entries = %+v, want both rows kept at their own index", entries)
+	}
+}
+
+// A bucket holding no pod for an index is skipped: the sweep reads the
+// pods it has and reports no boundary for the gap.
+func TestSweepTerminatingPods_Lock_SkipsNilPods(t *testing.T) {
+	target := fdTerminatingPod("pod-0", "lost-node", overdueTS)
+	c := fdFakeClient(t, nil, fdStoredCopy(target), fdNodeUnreachable("lost-node", 10*time.Minute))
+	at, err := SweepStuckTerminatingPods(context.Background(), workload.Deps{Client: c, Recorder: record.NewFakeRecorder(4)},
+		fdInput(fdISVC("llama"), fdPolicy()), map[int32][]*corev1.Pod{0: {nil}, 1: {target}, 2: nil})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if !at.IsZero() {
+		t.Errorf("boundary: got %v want zero, the one pod went", at)
+	}
+	got := &corev1.Pod{}
+	if c.Get(context.Background(), client.ObjectKeyFromObject(target), got) == nil {
+		t.Fatalf("the target pod must be gone after the sweep")
+	}
+}
+
+// The teardown sweep stops at the first node it cannot read and reports
+// it: pods past the failure wait for the next pass.
+func TestForceDeletePods_Lock_StopsAtFirstUnreadableNode(t *testing.T) {
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	funcs.Get = func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Node); ok && key.Name == "broken-node" {
+			return apierrors.NewServiceUnavailable("apiserver down")
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}
+	unreadable := fdTerminatingPod("unreadable", "broken-node", overdueTS)
+	target := fdTerminatingPod("target", "lost-node", overdueTS)
+	c := fdFakeClient(t, &funcs, fdStoredCopy(unreadable), fdStoredCopy(target), fdNodeUnreachable("lost-node", 10*time.Minute))
+	err := escalateStuckTerminatingPods(context.Background(), workload.Deps{Client: c}, fdInput(fdISVC("llama"), fdPolicy()),
+		[]*corev1.Pod{unreadable, target}, 0)
+	if err == nil || !strings.Contains(err.Error(), "unreadable") {
+		t.Fatalf("error: got %v want naming the unreadable pod", err)
+	}
+	if len(deletes) != 0 {
+		t.Errorf("deletes = %+v, want none past the failure", deletes)
+	}
+}
+
+// A rebuilt pod that never ran on an unreachable node names the taint in
+// its warning, and a pod already gone needs no delete.
+func TestForceDeleteNeverRanPods_Lock_TaintTextAndGonePods(t *testing.T) {
+	tainted := fdNeverRanPod("rebuilt-0", "lost-node", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001")
+	vanished := fdNeverRanPod("rebuilt-1", "lost-node", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0002")
+	isvc := fdISVC("llama")
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	c := fdFakeClient(t, &funcs, tainted, fdNodeUnreachable("lost-node", 10*time.Minute))
+	rec := record.NewFakeRecorder(4)
+	removed, nextAt, err := forceDeleteNeverRanPodsOnNodeDeath(context.Background(), workload.Deps{Client: c, Recorder: rec},
+		fdInput(isvc, fdPolicy()), 0, []*corev1.Pod{tainted, vanished})
+	if err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if !removed || !nextAt.IsZero() {
+		t.Fatalf("removed=%v nextAt=%v, want the tainted pod gone and no boundary", removed, nextAt)
+	}
+	if len(deletes) != 2 || deletes[0].name != "rebuilt-0" || deletes[1].name != "rebuilt-1" {
+		t.Fatalf("deletes = %+v, want one attempt per pod that never ran", deletes)
+	}
+	want := "has carried the unreachable taint for at least 5m0s (reading=node-unreachable-taint)"
+	if events := fdDrainEvents(rec); len(events) != 1 || !strings.Contains(events[0], want) {
+		t.Errorf("events = %q, want one warning containing %q", events, want)
+	}
+	if entries := fdAuditEntries(t, c, isvc); len(entries) != 1 {
+		t.Errorf("rows = %d, want one for the removed pod", len(entries))
+	}
+}
+
+// One pod's unreadable node and another's refused delete are both
+// reported, and the pod that can go still goes.
+func TestForceDeleteNeverRanPods_Lock_ErrorsJoinAndTheRestStillGo(t *testing.T) {
+	unreadable := fdNeverRanPod("rebuilt-0", "broken-node", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001")
+	refused := fdNeverRanPod("rebuilt-1", "lost-node", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0002")
+	freed := fdNeverRanPod("rebuilt-2", "lost-node", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0003")
+	isvc := fdISVC("llama")
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	innerDelete := funcs.Delete
+	funcs.Get = func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Node); ok && key.Name == "broken-node" {
+			return apierrors.NewServiceUnavailable("apiserver down")
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}
+	funcs.Delete = func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if obj.GetName() == "rebuilt-1" {
+			_ = innerDelete(ctx, cl, obj, opts...)
+			return apierrors.NewServiceUnavailable("apiserver down")
+		}
+		return innerDelete(ctx, cl, obj, opts...)
+	}
+	c := fdFakeClient(t, &funcs, unreadable, refused, freed, fdNodeNotReady("lost-node", 10*time.Minute))
+	rec := record.NewFakeRecorder(4)
+	removed, _, err := forceDeleteNeverRanPodsOnNodeDeath(context.Background(), workload.Deps{Client: c, Recorder: rec},
+		fdInput(isvc, fdPolicy()), 0, []*corev1.Pod{unreadable, refused, freed})
+	if err == nil || !strings.Contains(err.Error(), "rebuilt-0") || !strings.Contains(err.Error(), "rebuilt-1") {
+		t.Fatalf("error: got %v want naming both failed pods", err)
+	}
+	if !removed {
+		t.Fatalf("removed = false, want the pod that can go still freed")
+	}
+	got := &corev1.Pod{}
+	if c.Get(context.Background(), client.ObjectKeyFromObject(freed), got) == nil {
+		t.Fatalf("the freed pod must be gone")
+	}
+	if n := fdCountEvents(fdDrainEvents(rec), workload.EventReasonPodForceDeleted); n != 1 {
+		t.Errorf("warnings: got %d want 1 for the freed pod", n)
+	}
+}
+
+// A refused audit write on the never-ran path costs the row and nothing
+// else: the pod is gone and warned, and the refusal is returned.
+func TestForceDeleteNeverRanPods_Lock_RefusedRecordIsReturnedAfterTheDelete(t *testing.T) {
+	pod := fdNeverRanPod("rebuilt-0", "lost-node", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001")
+	isvc := fdISVC("llama")
+	var deletes []recordedDeleteOpts
+	funcs := fdDeleteRecorder(&deletes)
+	funcs.Create = func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			return apierrors.NewAlreadyExists(corev1.Resource("configmaps"), "audit")
+		}
+		return cl.Create(ctx, obj, opts...)
+	}
+	c := fdFakeClient(t, &funcs, pod, fdNodeNotReady("lost-node", 10*time.Minute))
+	rec := record.NewFakeRecorder(4)
+	removed, _, err := forceDeleteNeverRanPodsOnNodeDeath(context.Background(), workload.Deps{Client: c, Recorder: rec},
+		fdInput(isvc, fdPolicy()), 0, []*corev1.Pod{pod})
+	if err == nil {
+		t.Fatalf("error: got nil want the lost row")
+	}
+	if !removed || len(deletes) != 1 {
+		t.Fatalf("removed=%v deletes=%+v, want the delete ahead of the refused write", removed, deletes)
+	}
+	if n := fdCountEvents(fdDrainEvents(rec), workload.EventReasonPodForceDeleted); n != 1 {
+		t.Errorf("warnings: got %d want 1", n)
+	}
+}

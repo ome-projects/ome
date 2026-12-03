@@ -93,7 +93,7 @@ func TestReadSplitCapacity(t *testing.T) {
 			f.source.Spec.DeploymentMode = ptr.To(constants.RawDeployment)
 		}, wantErr: true, wantErrText: `cluster "member-a" demand`},
 		{name: "stale hardware", edit: func(_ *testing.T, f *capacityProviderFixture) { f.clock.Step(providerConfig().MaxAge) }, wantErr: true,
-			wantErrText: "capacity unknown"},
+			wantErrExact: `cluster "member-a" capacity unknown: report for example.com/gpu/gpu-a is missing a fresh observation time`},
 		{name: "report version mismatch", edit: func(t *testing.T, f *capacityProviderFixture) {
 			root := &v1beta1.AcceleratorQuota{}
 			if err := f.workers["member-b"].Get(t.Context(), client.ObjectKey{Name: providerConfig().RootName}, root); err != nil {
@@ -185,15 +185,19 @@ func configureContractApplication(t *testing.T, source *v1beta1.InferenceService
 
 func TestCapacityProviderRejectsChangesDuringRead(t *testing.T) {
 	for _, tt := range []struct {
+		name        string
 		change      string
+		member      string
 		wantErrText string
 	}{
-		{change: "runtime", wantErrText: "capacity inputs changed"},
-		{change: "registration", wantErrText: "capacity inputs changed"},
-		{change: "source read error", wantErrText: "read fleet capacity"},
+		{name: "runtime", change: "runtime", member: "member-a", wantErrText: "capacity inputs changed"},
+		{name: "registration", change: "registration", member: "member-a", wantErrText: "capacity inputs changed"},
+		{name: "runtime on the second member", change: "runtime", member: "member-b", wantErrText: "capacity inputs changed"},
+		{name: "registration on the second member", change: "registration", member: "member-b", wantErrText: "capacity inputs changed"},
+		{name: "source read error", change: "source read error", member: "member-a", wantErrText: "read fleet capacity"},
 	} {
-		change := tt.change
-		t.Run(change, func(t *testing.T) {
+		change, member := tt.change, tt.member
+		t.Run(tt.name, func(t *testing.T) {
 			f := newCapacityProviderFixture(t)
 			registrationReads := fakeclient.CountingVerb(fakeclient.Get).OnKind(&v1beta1.WorkloadCluster{})
 			f.r.APIReader = fakeclient.Wrap(t, f.r.Client.(client.WithWatch), registrationReads, fakeclient.WithInterceptors(interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -206,14 +210,14 @@ func TestCapacityProviderRejectsChangesDuringRead(t *testing.T) {
 				switch change {
 				case "runtime":
 					runtime := &v1beta1.ClusterServingRuntime{}
-					if err := f.workers["member-a"].Get(ctx, client.ObjectKey{Name: "runtime-a"}, runtime); err != nil {
+					if err := f.workers[member].Get(ctx, client.ObjectKey{Name: "runtime-a"}, runtime); err != nil {
 						return err
 					}
 					runtime.Spec.EngineConfig.Runner.Image = "example.com/serving:v2"
-					return f.workers["member-a"].Update(ctx, runtime)
+					return f.workers[member].Update(ctx, runtime)
 				case "registration":
-					registration := f.clusters[0].DeepCopy()
-					if err := cl.Get(ctx, client.ObjectKeyFromObject(registration), registration); err != nil {
+					registration := &v1beta1.WorkloadCluster{}
+					if err := cl.Get(ctx, client.ObjectKey{Name: member}, registration); err != nil {
 						return err
 					}
 					registration.UID = "replacement"
@@ -226,7 +230,7 @@ func TestCapacityProviderRejectsChangesDuringRead(t *testing.T) {
 			if err == nil {
 				t.Fatal("unverified inputs returned capacity")
 			}
-			if change == "runtime" && registrationReads.Count() != len(f.clusters) {
+			if change == "runtime" && member == "member-a" && registrationReads.Count() != len(f.clusters) {
 				t.Fatalf("read %d registrations for %d members after a runtime changed", registrationReads.Count(), len(f.clusters))
 			}
 			if !strings.Contains(err.Error(), tt.wantErrText) {
@@ -675,5 +679,22 @@ func TestReadSplitCapacityMatchesMembersInReadOrder(t *testing.T) {
 	samples, err = fixture.r.readSplitCapacity(t.Context(), fixture.source, members, fixture.clock.Now())
 	if err != nil || len(samples) != 1 || labelMessages != 1 {
 		t.Fatalf("first member accepted: samples %v, error %v, later label messages %d", samples, err, labelMessages)
+	}
+}
+
+// A repeated registration name refuses the reading by name, whichever
+// identity the repeated entry carries, and the repeated entry is not
+// resolved again: only the two distinct members are read.
+func TestReadSplitCapacityRefusesARepeatedNameWithoutResolvingIt(t *testing.T) {
+	fixture := newCapacityProviderFixture(t)
+	registrationReads := fakeclient.CountingVerb(fakeclient.Get).OnKind(&v1beta1.WorkloadCluster{})
+	fixture.r.APIReader = fakeclient.Wrap(t, fixture.r.Client.(client.WithWatch), registrationReads)
+	repeated := fixture.clusters[1]
+	repeated.UID = "replacement"
+	clusters := []v1beta1.WorkloadCluster{fixture.clusters[0], fixture.clusters[1], repeated}
+	samples, err := fixture.r.readSplitCapacity(t.Context(), fixture.source, clusters, fixture.clock.Now())
+	want := `duplicate capacity registration "member-b"`
+	if samples != nil || err == nil || err.Error() != want || registrationReads.Count() != 2 {
+		t.Fatalf("got samples %v, error %v and %d registration reads, want no samples, %q and 2 reads", samples, err, registrationReads.Count(), want)
 	}
 }

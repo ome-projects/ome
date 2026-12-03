@@ -234,6 +234,284 @@ func TestBuildHelmChartNoRepeatsKeepsSchemaInline(t *testing.T) {
 	}
 }
 
+// paddedSchema is an object whose canonical size grows one byte per padding
+// letter, so tests can sit exactly on the size boundary.
+func paddedSchema(padLen int) map[string]interface{} {
+	return map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"note": map[string]interface{}{"type": "string", "description": strings.Repeat("a", padLen)},
+		},
+	}
+}
+
+func partialName(prefix string, schema map[string]interface{}) string {
+	return prefix + "." + digest.Short([]byte(canonical(schema)), partialHashLength)
+}
+
+func TestBuildHelmChartRepeatedSchemaRules(t *testing.T) {
+	rows := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"schema seen twice becomes a shared partial", ruleSchemaSeenTwiceBecomesASharedPartial},
+		{"schema seen once stays inline", ruleSchemaSeenOnceStaysInline},
+		{"schema at exactly min bytes counts", ruleSchemaAtExactlyMinBytesCounts},
+		{"schema one byte under min bytes stays inline", ruleSchemaOneByteUnderMinBytesStaysInline},
+		{"a properties map never becomes a partial", ruleAPropertiesMapNeverBecomesAPartial},
+		{"a schema inside a list never becomes a partial", ruleASchemaInsideAListNeverBecomesAPartial},
+		{"a nested schema under items stays eligible", ruleANestedSchemaUnderItemsStaysEligible},
+		{"an identical schema in two files becomes one top partial", ruleAnIdenticalSchemaInTwoFilesBecomesOneTopPartial},
+		{"a repeated schema stays inline inside a list", ruleARepeatedSchemaStaysInlineInsideAList},
+		{"define blocks run in name order", ruleDefineBlocksRunInNameOrder},
+		{"a partial body includes the partials it holds", ruleAPartialBodyIncludesThePartialsItHolds},
+		{"input order changes no output byte", ruleInputOrderChangesNoOutputByte},
+		{"the partials file keeps its header with no partials", ruleThePartialsFileKeepsItsHeaderWithNoPartials},
+		{"every define body holds an object", ruleEveryDefineBodyHoldsAnObject},
+	}
+	for _, row := range rows {
+		t.Run(row.name, row.run)
+	}
+}
+
+func ruleSchemaSeenTwiceBecomesASharedPartial(t *testing.T) {
+	dir := t.TempDir()
+	a := crdDoc("TwiceA", map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"engine": podSchema(),
+		"tagA":   map[string]interface{}{"type": "string"},
+	}})
+	b := crdDoc("TwiceB", map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"engine": podSchema(),
+		"tagB":   map[string]interface{}{"type": "string"},
+	}})
+	inputs := []string{writeDoc(t, dir, "a.yaml", a), writeDoc(t, dir, "b.yaml", b)}
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	partials := parsePartials(files["_schemas.tpl"])
+	assert.Contains(t, partials, partialName("test.schema", podSchema()))
+	assert.Equal(t, 1, len(includeLine.FindAll(files["a.yaml"], -1)))
+	assert.Equal(t, 1, len(includeLine.FindAll(files["b.yaml"], -1)))
+}
+
+func ruleSchemaSeenOnceStaysInline(t *testing.T) {
+	dir := t.TempDir()
+	a := crdDoc("OnceA", map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"engine": podSchema(),
+		"tagA":   map[string]interface{}{"type": "string"},
+	}})
+	inputs := []string{writeDoc(t, dir, "a.yaml", a)}
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	partials := parsePartials(files["_schemas.tpl"])
+	assert.NotContains(t, partials, partialName("test.schema", podSchema()))
+	// The container schema occurs twice inside the one file, so it is shared.
+	assert.Contains(t, partials, partialName("test.schema", containerSchema()))
+	got := parseDoc(t, []byte(expandIncludes(t, string(files["a.yaml"]), partials)))
+	assert.True(t, reflect.DeepEqual(parseDoc(t, mustRead(t, inputs[0])), got))
+}
+
+func ruleSchemaAtExactlyMinBytesCounts(t *testing.T) {
+	pad := testOpts.MinBytes - len(canonical(paddedSchema(0)))
+	require.GreaterOrEqual(t, pad, 1)
+	block := paddedSchema(pad)
+	require.Equal(t, testOpts.MinBytes, len(canonical(block)))
+	dir := t.TempDir()
+	mkdoc := func(name, tag string) map[string]interface{} {
+		return crdDoc(name, map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+			"block": block,
+			tag:     map[string]interface{}{"type": "string"},
+		}})
+	}
+	inputs := []string{
+		writeDoc(t, dir, "a.yaml", mkdoc("ExactA", "tagA")),
+		writeDoc(t, dir, "b.yaml", mkdoc("ExactB", "tagB")),
+	}
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	assert.Contains(t, parsePartials(files["_schemas.tpl"]), partialName("test.schema", block))
+}
+
+func ruleSchemaOneByteUnderMinBytesStaysInline(t *testing.T) {
+	pad := testOpts.MinBytes - len(canonical(paddedSchema(0))) - 1
+	require.GreaterOrEqual(t, pad, 1)
+	block := paddedSchema(pad)
+	require.Equal(t, testOpts.MinBytes-1, len(canonical(block)))
+	dir := t.TempDir()
+	mkdoc := func(name, tag string) map[string]interface{} {
+		return crdDoc(name, map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+			"block": block,
+			tag:     map[string]interface{}{"type": "string"},
+		}})
+	}
+	inputs := []string{
+		writeDoc(t, dir, "a.yaml", mkdoc("SmallA", "tagA")),
+		writeDoc(t, dir, "b.yaml", mkdoc("SmallB", "tagB")),
+	}
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	partials := parsePartials(files["_schemas.tpl"])
+	assert.NotContains(t, partials, partialName("test.schema", block))
+	for _, in := range inputs {
+		assert.Empty(t, includeLine.FindAll(files[filepath.Base(in)], -1))
+		assert.True(t, reflect.DeepEqual(parseDoc(t, mustRead(t, in)), parseDoc(t, files[filepath.Base(in)])))
+	}
+}
+
+func ruleAPropertiesMapNeverBecomesAPartial(t *testing.T) {
+	props, ok := containerSchema()["properties"].(map[string]interface{})
+	require.True(t, ok)
+	require.GreaterOrEqual(t, len(canonical(props)), testOpts.MinBytes)
+	inputs := fixtureInputs(t)
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	assert.NotContains(t, parsePartials(files["_schemas.tpl"]), partialName("test.schema", props))
+}
+
+func ruleASchemaInsideAListNeverBecomesAPartial(t *testing.T) {
+	entry := paddedSchema(64)
+	require.GreaterOrEqual(t, len(canonical(entry)), testOpts.MinBytes)
+	dir := t.TempDir()
+	mkdoc := func(name, tag string) map[string]interface{} {
+		return crdDoc(name, map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+			"choice": map[string]interface{}{"allOf": []interface{}{entry}},
+			tag:      map[string]interface{}{"type": "string"},
+		}})
+	}
+	inputs := []string{
+		writeDoc(t, dir, "a.yaml", mkdoc("ListA", "tagA")),
+		writeDoc(t, dir, "b.yaml", mkdoc("ListB", "tagB")),
+	}
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	assert.NotContains(t, parsePartials(files["_schemas.tpl"]), partialName("test.schema", entry))
+}
+
+func ruleANestedSchemaUnderItemsStaysEligible(t *testing.T) {
+	ports, ok := containerSchema()["properties"].(map[string]interface{})["ports"].(map[string]interface{})
+	require.True(t, ok)
+	items, ok := ports["items"].(map[string]interface{})
+	require.True(t, ok)
+	require.GreaterOrEqual(t, len(canonical(items)), testOpts.MinBytes)
+	inputs := fixtureInputs(t)
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	assert.Contains(t, parsePartials(files["_schemas.tpl"]), partialName("test.schema", items))
+}
+
+func ruleAnIdenticalSchemaInTwoFilesBecomesOneTopPartial(t *testing.T) {
+	spec := map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"engine": podSchema(),
+	}}
+	root := map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"spec": spec,
+	}}
+	dir := t.TempDir()
+	inputs := []string{
+		writeDoc(t, dir, "a.yaml", crdDoc("RootA", spec)),
+		writeDoc(t, dir, "b.yaml", crdDoc("RootB", spec)),
+	}
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	partials := parsePartials(files["_schemas.tpl"])
+	rootName := partialName("test.schema", root)
+	assert.Contains(t, partials, rootName)
+	assert.Equal(t, 1, len(includeLine.FindAll(files["a.yaml"], -1)))
+	assert.Equal(t, 1, len(includeLine.FindAll(files["b.yaml"], -1)))
+	assert.Contains(t, string(files["a.yaml"]), `{{- include "`+rootName+`"`)
+	assert.Contains(t, string(files["b.yaml"]), `{{- include "`+rootName+`"`)
+}
+
+func ruleARepeatedSchemaStaysInlineInsideAList(t *testing.T) {
+	entry := paddedSchema(64)
+	require.GreaterOrEqual(t, len(canonical(entry)), testOpts.MinBytes)
+	dir := t.TempDir()
+	a := crdDoc("BothA", map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"block":  entry,
+		"choice": map[string]interface{}{"allOf": []interface{}{entry}},
+		"tagA":   map[string]interface{}{"type": "string"},
+	}})
+	b := crdDoc("BothB", map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"block": entry,
+		"tagB":  map[string]interface{}{"type": "string"},
+	}})
+	inputs := []string{writeDoc(t, dir, "a.yaml", a), writeDoc(t, dir, "b.yaml", b)}
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	partials := parsePartials(files["_schemas.tpl"])
+	assert.Contains(t, partials, partialName("test.schema", entry))
+	for _, in := range inputs {
+		got := parseDoc(t, []byte(expandIncludes(t, string(files[filepath.Base(in)]), partials)))
+		assert.True(t, reflect.DeepEqual(parseDoc(t, mustRead(t, in)), got), in)
+	}
+}
+
+func ruleDefineBlocksRunInNameOrder(t *testing.T) {
+	inputs := fixtureInputs(t)
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	var names []string
+	for _, m := range defineBlock.FindAllSubmatch(files["_schemas.tpl"], -1) {
+		names = append(names, string(m[1]))
+	}
+	require.NotEmpty(t, names)
+	for i := 1; i < len(names); i++ {
+		assert.Greater(t, names[i], names[i-1], "defines out of order")
+	}
+}
+
+func ruleAPartialBodyIncludesThePartialsItHolds(t *testing.T) {
+	inputs := fixtureInputs(t)
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	partials := parsePartials(files["_schemas.tpl"])
+	pod := partialName("test.schema", podSchema())
+	wrapper := partialName("test.schema", map[string]interface{}{"type": "array", "items": containerSchema()})
+	container := partialName("test.schema", containerSchema())
+	resources := partialName("test.schema", resourcesSchema())
+	require.Contains(t, partials, pod)
+	require.Contains(t, partials, wrapper)
+	require.Contains(t, partials, container)
+	assert.Contains(t, partials[pod], `{{- include "`+wrapper+`"`)
+	assert.Contains(t, partials[pod], `{{- include "`+resources+`"`)
+	assert.Contains(t, partials[wrapper], `{{- include "`+container+`"`)
+	assert.Contains(t, partials[container], `{{- include "`+resources+`"`)
+}
+
+func ruleInputOrderChangesNoOutputByte(t *testing.T) {
+	inputs := fixtureInputs(t)
+	first, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	second, err := buildHelmChart([]string{inputs[1], inputs[0]}, testOpts)
+	require.NoError(t, err)
+	require.Equal(t, len(first), len(second))
+	for name, data := range first {
+		assert.True(t, bytes.Equal(data, second[name]), "%s differs with input order", name)
+	}
+}
+
+func ruleThePartialsFileKeepsItsHeaderWithNoPartials(t *testing.T) {
+	inputs := fixtureInputs(t)
+	opts := testOpts
+	opts.MinBytes = 1 << 20
+	files, err := buildHelmChart(inputs, opts)
+	require.NoError(t, err)
+	assert.Empty(t, parsePartials(files["_schemas.tpl"]))
+	assert.Contains(t, string(files["_schemas.tpl"]), "Schema subtrees shared by the CRD templates")
+}
+
+func ruleEveryDefineBodyHoldsAnObject(t *testing.T) {
+	inputs := fixtureInputs(t)
+	files, err := buildHelmChart(inputs, testOpts)
+	require.NoError(t, err)
+	partials := parsePartials(files["_schemas.tpl"])
+	require.NotEmpty(t, partials)
+	for name, body := range partials {
+		expanded := expandIncludes(t, body, partials)
+		doc := map[string]interface{}{}
+		require.NoError(t, yaml.Unmarshal([]byte(expanded), &doc), name)
+		assert.NotEmpty(t, doc, name)
+	}
+}
 func TestBuildHelmChartRejectsTemplateDelimiters(t *testing.T) {
 	dir := t.TempDir()
 	doc := crdDoc("Gamma", map[string]interface{}{

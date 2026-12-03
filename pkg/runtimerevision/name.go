@@ -21,15 +21,24 @@ const (
 //
 //	team-a/srt-foo  and  team-b/srt-foo
 func Name(kind SourceKind, sourceNamespace, runtimeName, shortHash string) string {
+	if prefix, ok := revisionPrefix(kind, sourceNamespace, runtimeName); ok {
+		return prefix + shortHash
+	}
+	// Defensive: a typo'd SourceKind shouldn't silently produce
+	// the cluster-scoped shape; surface it.
+	return fmt.Sprintf("unknown-%s-%s-%s", sourceNamespace, runtimeName, shortHash)
+}
+
+// revisionPrefix builds the opening of a revision name from the source
+// scope. It reports false for a kind the engine does not know.
+func revisionPrefix(kind SourceKind, sourceNamespace, runtimeName string) (string, bool) {
 	switch kind {
 	case KindClusterServingRuntime:
-		return fmt.Sprintf("cr-%s-%s", runtimeName, shortHash)
+		return fmt.Sprintf("cr-%s-", runtimeName), true
 	case KindServingRuntime:
-		return fmt.Sprintf("r-%s-%s-%s", sourceNamespace, runtimeName, shortHash)
+		return fmt.Sprintf("r-%s-%s-", sourceNamespace, runtimeName), true
 	default:
-		// Defensive: a typo'd SourceKind shouldn't silently produce
-		// the cluster-scoped shape; surface it.
-		return fmt.Sprintf("unknown-%s-%s-%s", sourceNamespace, runtimeName, shortHash)
+		return "", false
 	}
 }
 
@@ -43,13 +52,8 @@ func Name(kind SourceKind, sourceNamespace, runtimeName, shortHash string) strin
 // characters are lowercase hex. Does NOT confirm existence — that's
 // deferred to reconcile.
 func MatchesRuntime(revName string, kind SourceKind, sourceNamespace, runtimeName string) bool {
-	var prefix string
-	switch kind {
-	case KindClusterServingRuntime:
-		prefix = fmt.Sprintf("cr-%s-", runtimeName)
-	case KindServingRuntime:
-		prefix = fmt.Sprintf("r-%s-%s-", sourceNamespace, runtimeName)
-	default:
+	prefix, ok := revisionPrefix(kind, sourceNamespace, runtimeName)
+	if !ok {
 		return false
 	}
 	if !strings.HasPrefix(revName, prefix) {

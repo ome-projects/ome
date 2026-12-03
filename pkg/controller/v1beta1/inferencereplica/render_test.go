@@ -953,6 +953,38 @@ func TestISVCRenderHook_PeerAddressesCarryTheConfiguredClusterDomain(t *testing.
 	}
 }
 
+// A service over referenced replicas names its stable Services for the
+// generic peer endpoints and the peer replica's own name for the
+// per-revision one: the per-revision Services of a referenced replica are
+// keyed on the replica.
+func TestISVCRenderHook_InjectsPeerEnvForReferencedRoles(t *testing.T) {
+	isvc := referencingService("svc", "pool-a", "router-a")
+	isvc.Namespace = "prod"
+	hook := ISVCRenderHook(isvc, "cluster.local", func(peer v1beta1.ComponentType, _ string) string {
+		if peer == v1beta1.EngineComponent {
+			return "eng123"
+		}
+		return ""
+	})
+	if hook == nil {
+		t.Fatal("ISVCRenderHook returned nil for a referencing service with a rollout")
+	}
+	pod := renderedPod(v1beta1.RouterComponent)
+	hook(pod, "runner-0", 0, "rtr456")
+	wantRevision := coordination.PerRevisionServiceName("pool-a", v1beta1.EngineComponent, "eng123") + ".prod.svc.cluster.local"
+	for _, ctr := range pod.Spec.Containers {
+		if got, _ := envValue(ctr, "OME_ENGINE_ENDPOINT"); got != "svc-engine.prod.svc.cluster.local" {
+			t.Errorf("container %q: OME_ENGINE_ENDPOINT = %q, want the service's stable engine Service", ctr.Name, got)
+		}
+		if got, _ := envValue(ctr, "OME_ENGINE_REVISION_ENDPOINT"); got != wantRevision {
+			t.Errorf("container %q: OME_ENGINE_REVISION_ENDPOINT = %q, want %q", ctr.Name, got, wantRevision)
+		}
+		if _, found := envValue(ctr, "OME_ROUTER_ENDPOINT"); found {
+			t.Errorf("container %q: the router must not name itself as a peer", ctr.Name)
+		}
+	}
+}
+
 // TestISVCRenderHook_NoResolverEmitsGenericOnly pins the degraded shape: with
 // no resolver the hook must inject only the revision-agnostic endpoint, never
 // a per-revision DNS name derived from the pod's own hash.

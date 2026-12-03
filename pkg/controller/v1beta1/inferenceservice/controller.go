@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
@@ -160,6 +161,8 @@ type InferenceServiceReconciler struct {
 	Log       logr.Logger
 	Scheme    *runtime.Scheme
 	Recorder  record.EventRecorder
+	// Each service remembers the holder it reported for each referenced role.
+	heldReplicaHolders sync.Map
 	// Clock measures spec.ttlSecondsAfterCreation and dates the rollout run
 	// and the canary's steps. Nil means the real clock.
 	Clock           clock.PassiveClock
@@ -235,6 +238,9 @@ func (r *InferenceServiceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	isvc := &v1beta1.InferenceService{}
 	if err := r.Get(ctx, req.NamespacedName, isvc); err != nil {
 		if apierrors.IsNotFound(err) {
+			for _, role := range v1beta1.RoleTypes() {
+				r.heldReplicaHolders.Delete(replicaWarningKey{req.NamespacedName, role})
+			}
 			// A deleted service has nothing to reconcile: the objects it
 			// owned are garbage collected.
 			return reconcile.Result{}, nil
@@ -313,6 +319,10 @@ type servicePass struct {
 
 	reconcilers           []components.Component
 	ingressDeploymentMode constants.DeploymentModeType
+	// referenced holds, per role, the standalone replica a service over
+	// referenced replicas fronts this pass; the rollout-control write reads
+	// it. Empty on an inline service and for a role without a replica.
+	referenced map[v1beta1.ComponentType]*v1beta1.InferenceReplica
 	// pendingRequeue gathers the requeue the run layer, the components and
 	// the canary groups asked for, folded by SoonestRequeue: any Requeue,
 	// the soonest positive RequeueAfter.
@@ -564,6 +574,11 @@ func (p *servicePass) finishDeletion(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if controllerutil.ContainsFinalizer(p.isvc, inferenceServiceFinalizer) {
+		if irprojector.ReferencesReplicas(p.isvc) {
+			if err := p.releaseReferencedReplicas(ctx); err != nil {
+				return false, err
+			}
+		}
 		coordination.DeleteForISVC(p.isvc.Namespace, p.isvc.Name)
 		canary.DeleteForISVC(p.isvc.Namespace, p.isvc.Name)
 		obsmetrics.DeleteISVCSeries(p.isvc.Namespace, p.isvc.Name)
@@ -613,16 +628,6 @@ func (p *servicePass) loadServiceConfig(context.Context) (bool, error) {
 	}
 	p.isvcConfig = isvcConfig
 	return true, nil
-}
-
-// frontReferencedReplicas ends the pass of a service over referenced
-// replicas, which renders and projects nothing: its pass is the fronting
-// alone.
-func (p *servicePass) frontReferencedReplicas(ctx context.Context) (bool, error) {
-	if !irprojector.ReferencesReplicas(p.isvc) {
-		return true, nil
-	}
-	return p.end(p.reconciler.reconcileReferencedReplicas(ctx, p.isvc, p.deploymentMode, p.isvcConfig, p.deployConfig, p.base))
 }
 
 // reconcileModelConfig writes the mounted model configuration of a local
@@ -1137,6 +1142,9 @@ func (p *servicePass) dispatchCanaryGroups(ctx context.Context) (bool, error) {
 		return false, errors.Wrapf(err, "fails to load canaryAnalysis config")
 	}
 	for _, group := range canaryGroups {
+		if slices.ContainsFunc(group.Components, func(c v1beta1.ComponentType) bool { return !p.steersRole(c) }) {
+			continue
+		}
 		out, err := canary.Dispatch(ctx, p.canaryDispatchDeps(group, analysisConfig))
 		if err != nil {
 			p.log.Error(err, "Failed to reconcile canary rollout")
@@ -1247,7 +1255,7 @@ func (p *servicePass) reconcileCoordination(ctx context.Context) (bool, error) {
 		Recorder:                     p.reconciler.Recorder,
 		TrafficWeightDeadbandPercent: coordinationConfig.TrafficWeightDeadbandPercent,
 		DefaultRatioTolerancePercent: coordinationConfig.DefaultRatioTolerancePercent,
-		ComponentDeploymentModes:     p.resolved.Modes,
+		ComponentDeploymentModes:     p.coordinationModes(),
 		ComponentRunnerPorts:         p.componentRunnerPorts,
 		// Same declarations as the stable Service, so both Services agree.
 		ComponentServicePortAppProtocols: p.componentServicePortAppProtocols,
@@ -1276,8 +1284,7 @@ func (p *servicePass) flushRequeueingPass(ctx context.Context) (bool, error) {
 	if !requeueing {
 		return true, nil
 	}
-	if err := irprojector.AggregateIRStatus(ctx, p.reconciler.Client, p.reconciler.APIReader, p.isvc, p.resolved.Modes); err != nil {
-		p.reconciler.Recorder.Event(p.isvc, v1.EventTypeWarning, "InternalError", err.Error())
+	if _, err := p.aggregateReplicaStatus(ctx); err != nil {
 		return false, err
 	}
 	if err := p.reconciler.FlushStatusThenConsume(ctx, p.isvc, p.deploymentMode, p.canaryConsume, p.base); err != nil {
@@ -1335,7 +1342,7 @@ func (p *servicePass) reconcileTraffic(ctx context.Context) (bool, error) {
 	if p.reconciler.TrafficReconciler == nil {
 		return true, nil
 	}
-	targetRoutes := traffic.ComputeTargetHTTPRoutes(p.isvc, p.resolved.Specs.Decoder != nil, p.resolved.Specs.Router != nil)
+	targetRoutes := traffic.ComputeTargetHTTPRoutes(p.isvc, p.servesRole(v1beta1.DecoderComponent), p.servesRole(v1beta1.RouterComponent))
 	trafficStatus, err := p.reconciler.TrafficReconciler.Reconcile(ctx, p.isvc, targetRoutes)
 	p.isvc.Status.Traffic = trafficStatus
 	if err != nil {
@@ -1346,6 +1353,16 @@ func (p *servicePass) reconcileTraffic(ctx context.Context) (bool, error) {
 		return false, errors.Wrapf(err, "fails to reconcile traffic policy")
 	}
 	return true, nil
+}
+
+// servesRole reports whether the pass serves a role: through a referenced
+// replica on a service over referenced replicas, else through the merged
+// spec of an inline service.
+func (p *servicePass) servesRole(c v1beta1.ComponentType) bool {
+	if irprojector.ReferencesReplicas(p.isvc) {
+		return irprojector.RoleReplicaRef(p.isvc, c) != ""
+	}
+	return p.resolved.Specs.View(c) != nil
 }
 
 // setURLWhenIngressDisabled runs while ingress creation is disabled: it
@@ -1408,10 +1425,21 @@ func (p *servicePass) cleanupUndeclaredComponents(ctx context.Context) (bool, er
 // written by its own reconciler) and writes the status. A status conflict
 // and a stale canary record requeue at once instead of reporting an error.
 func (p *servicePass) flushSettledPass(ctx context.Context) (bool, error) {
+	if _, err := p.aggregateReplicaStatus(ctx); err != nil {
+		return false, err
+	}
+	return p.flushSettledStatus(ctx)
+}
+
+func (p *servicePass) aggregateReplicaStatus(ctx context.Context) (bool, error) {
 	if err := irprojector.AggregateIRStatus(ctx, p.reconciler.Client, p.reconciler.APIReader, p.isvc, p.resolved.Modes); err != nil {
 		p.reconciler.Recorder.Event(p.isvc, v1.EventTypeWarning, "InternalError", err.Error())
 		return false, err
 	}
+	return true, nil
+}
+
+func (p *servicePass) flushSettledStatus(ctx context.Context) (bool, error) {
 	if err := p.reconciler.FlushStatusThenConsume(ctx, p.isvc, p.deploymentMode, p.canaryConsume, p.base); err != nil {
 		if apierrors.IsConflict(err) {
 			return p.end(ctrl.Result{Requeue: true}, nil)
@@ -1751,6 +1779,11 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 		if err := r.APIReader.Get(context.TODO(), namespacedName, latest); err != nil {
 			return err
 		}
+		if entries == groupEntriesRunBoundary && completion != nil && base.RetryAfterServiceChange(desiredService, latest) {
+			desiredService.Status = *latest.Status.DeepCopy()
+			keptLiveStatus = true
+			return nil
+		}
 		// A replica's readiness belongs to the service and spec that named it.
 		if irprojector.ReferencesReplicas(desiredService) && (latest.UID != desiredService.UID || latest.Generation != desiredService.Generation) {
 			keptLiveStatus = true
@@ -1768,6 +1801,7 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 			}
 		}
 		preWriteReady = latest.Status.GetCondition(knapis.ConditionReady)
+		activeRunID := v1beta1.ActiveRolloutRunID(latest)
 		if entries == groupEntriesRunBoundary {
 			mergeRunBoundaryOverLive(desiredService, latest, base, completion)
 		} else {
@@ -1780,6 +1814,7 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 			return err
 		}
 		if entries == groupEntriesRunBoundary {
+			rolloutrun.ReportCompletion(r.Recorder, activeRunID, latest)
 			// A pass that requeues skips the traffic policy check. Its final write
 			// must carry the policy status this write read from the API server.
 			desiredService.Status.Traffic = latest.Status.Traffic.DeepCopy()
@@ -1800,9 +1835,8 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 		return nil
 	}
 	obsmetrics.RecordStatusUpdate(obsmetrics.ControllerISVC, obsmetrics.ResultSuccess)
-	// The boundary write keeps the live conditions, so it flips no
-	// readiness and fires no event; the pass's final flush reports what the
-	// pass computed.
+	// Saving the run keeps the service's live readiness. The final status
+	// write reports any readiness change.
 	if entries != groupEntriesRunBoundary {
 		r.recordReadinessChange(desiredService, wasReady, preWriteReady)
 	}

@@ -41,18 +41,17 @@ func PodStuckInTerminalWaiting(pod *corev1.Pod, now time.Time, grace time.Durati
 	return podStuckInTerminalWaitingSince(pod, now, grace, time.Time{})
 }
 
-// podStuckInTerminalWaitingSince is PodStuckInTerminalWaiting with the
-// waiting episode's start floored at floor: a reason the pod already held
-// when an attempt began acting on it is that attempt's reason, not yet its
-// failure, so the grace runs from the attempt's own start. A zero floor
-// measures from the episode alone.
-func podStuckInTerminalWaitingSince(pod *corev1.Pod, now time.Time, grace time.Duration, floor time.Time) (string, bool) {
+// podStuckInTerminalWaitingSince is PodStuckInTerminalWaiting measured
+// from the later of the waiting episode and earliestStartTime. A reason
+// the pod already held when an attempt began is that attempt's reason,
+// not yet its failure. A zero earliestStartTime uses the episode alone.
+func podStuckInTerminalWaitingSince(pod *corev1.Pod, now time.Time, grace time.Duration, earliestStartTime time.Time) (string, bool) {
 	since := WaitingEpisodeStart(pod)
 	if since.IsZero() {
 		return "", false
 	}
-	if floor.After(since) {
-		since = floor
+	if earliestStartTime.After(since) {
+		since = earliestStartTime
 	}
 	if now.Sub(since) < grace {
 		return "", false
@@ -92,9 +91,9 @@ func TerminalWaitingGraceLeft(pod *corev1.Pod, now time.Time, grace time.Duratio
 	return 0
 }
 
-// PodUnreadyPastGrace reports whether a promoted pod has failed its readiness
-// for at least grace (unreadySince): out of its Service for longer than a pod
-// gets to come up, it is dark. No grace configured means no such window.
+// PodUnreadyPastGrace reports whether a promoted pod is unready past the
+// grace period: out of its Service, it has failed readiness for at least
+// grace (unreadySince). No grace configured means no such window.
 func PodUnreadyPastGrace(pod *corev1.Pod, now time.Time, grace time.Duration) bool {
 	if grace <= 0 {
 		return false
@@ -123,7 +122,7 @@ func ContainersUnreadyPastGrace(pod *corev1.Pod, now time.Time, grace time.Durat
 }
 
 // UnreadyGraceLeft is how much of grace a promoted unready pod has left before
-// PodUnreadyPastGrace reads it as dark, zero once past or for any other pod.
+// it is unready past the grace period, zero once past or for any other pod.
 // The grace ending raises no event, so a pass that read it owes itself the wait.
 func UnreadyGraceLeft(pod *corev1.Pod, now time.Time, grace time.Duration) time.Duration {
 	if grace <= 0 {
@@ -199,17 +198,17 @@ func terminalWaitingReason(pod *corev1.Pod) (string, bool) {
 
 // FirstStuckPodForInstanceSince returns the first live pod in pods with a
 // container, regular or init, in a terminal kubelet waiting reason for at
-// least grace since its waiting episode began, floored at floor
-// (podStuckInTerminalWaitingSince), plus the kubelet reason. (nil, "")
+// least grace, measured from the later of its waiting episode and
+// earliestStartTime, plus the kubelet reason. It returns (nil, "")
 // when there is none. "First" follows the order of pods.
-func FirstStuckPodForInstanceSince(pods []*corev1.Pod, now time.Time, grace time.Duration, floor time.Time) (*corev1.Pod, string) {
+func FirstStuckPodForInstanceSince(pods []*corev1.Pod, now time.Time, grace time.Duration, earliestStartTime time.Time) (*corev1.Pod, string) {
 	for _, pod := range pods {
 		// A pod marked for deletion is on its way out, so a waiting
 		// reason on it counts for nothing.
 		if pod == nil || pod.DeletionTimestamp != nil {
 			continue
 		}
-		if reason, stuck := podStuckInTerminalWaitingSince(pod, now, grace, floor); stuck {
+		if reason, stuck := podStuckInTerminalWaitingSince(pod, now, grace, earliestStartTime); stuck {
 			return pod, reason
 		}
 	}

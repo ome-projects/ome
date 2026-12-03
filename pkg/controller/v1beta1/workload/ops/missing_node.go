@@ -34,7 +34,8 @@ func FreePodsOnMissingNodes(ctx context.Context, deps workload.Deps, input workl
 		}
 		idx, _ := query.InstanceIdxFromLabels(pod)
 		text := fmt.Sprintf("force-deleted pod %s bound to node %s, which no longer exists", pod.Name, pod.Spec.NodeName)
-		if _, err := forceDeletePod(ctx, deps, input, pod, idx, text); err != nil {
+		request := podDeletionRequest{deps: deps, input: input, pod: pod, index: idx}
+		if _, err := forceDeletePod(ctx, request, text); err != nil {
 			errs = append(errs, err)
 		}
 	}

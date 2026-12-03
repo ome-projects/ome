@@ -272,10 +272,22 @@ func (b *Base) Stale() bool {
 	return b != nil && b.stale
 }
 
+// RetryAfterServiceChange asks for a fresh pass when the service or its requested size may have changed.
+func (b *Base) RetryAfterServiceChange(read, live *v1beta1.InferenceService) bool {
+	if read.UID == live.UID && read.Generation == live.Generation {
+		return false
+	}
+	if b != nil {
+		b.stale = true
+	}
+	return true
+}
+
 // StaleForCompletion marks a pass for retry if a different run already owns the service.
 // The next run can open before its progress changes any canary field.
 func (b *Base) StaleForCompletion(runID string, live *v1beta1.RolloutStatus) bool {
-	if b != nil && len(b.owned) > 0 && live != nil && live.ActiveRun != nil && live.ActiveRun.RunID != runID {
+	if b != nil && (b.runID == runID || len(b.owned) > 0) &&
+		live != nil && live.ActiveRun != nil && live.ActiveRun.RunID != runID {
 		b.stale = true
 	}
 	return b.Stale()

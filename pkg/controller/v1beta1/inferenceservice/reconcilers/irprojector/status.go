@@ -87,7 +87,7 @@ func AggregateIRStatus(ctx context.Context, c client.Client, reads client.Reader
 		return fmt.Errorf("AggregateIRStatus: nil ISVC")
 	}
 
-	for _, comp := range allDeclaredComponents(isvc) {
+	for _, comp := range ServedRoles(isvc) {
 		mode := componentModes[comp]
 		// Non-OMENative Components are reconciled by their own dispatch
 		// path (RawDeployment / MultiNode), which already wrote their
@@ -185,7 +185,8 @@ func (w *roleStatusWrite) persist(ctx context.Context, c client.Client, reads cl
 		previousReady := fresh.Status.GetCondition(knapis.ConditionReady)
 		w.lifecycle.ObservedGeneration = lifecycleObservedGeneration(w.replica, prior, fresh.Generation)
 		sameSummary := equality.Semantic.DeepEqual(prior, w.lifecycle)
-		w.keepWaitingReason = sameSummary && w.ready.IsTrue() && sameReadiness(fresh.Status.GetCondition(w.ready.Type), w.ready)
+		w.keepWaitingReason = frontWaitsForRoute(fresh) ||
+			(sameSummary && w.ready.IsTrue() && sameReadiness(fresh.Status.GetCondition(w.ready.Type), w.ready))
 		w.mirrorOnto(fresh, nil)
 		// This write owns the component summary and the conditions.
 		if sameSummary && slices.EqualFunc(before, fresh.Status.Conditions, sameConditionValue) {
@@ -208,6 +209,15 @@ func (w *roleStatusWrite) persist(ctx context.Context, c client.Client, reads cl
 		w.mirrorOnto(working, published)
 	}
 	return flip, err
+}
+
+// While ingress waits for a referenced role, its reason remains valid across individual replica status writes.
+func frontWaitsForRoute(isvc *v1beta1.InferenceService) bool {
+	if isvc.Spec.Rollout != nil || !ReferencesReplicas(isvc) {
+		return false
+	}
+	route := isvc.Status.GetCondition(v1beta1.IngressReady)
+	return route != nil && route.IsFalse() && sameReadiness(isvc.Status.GetCondition(knapis.ConditionReady), route)
 }
 
 // mirrorOnto copies the replica summary onto the service that this pass is updating.
@@ -557,12 +567,11 @@ func lifecycleObservedGeneration(ir *v1beta1.InferenceReplica, live *v1beta1.Lif
 	return stamp
 }
 
-// allDeclaredComponents returns the ComponentTypes that have a
-// non-nil spec on the ISVC, or the roles it serves through referenced
-// replicas. Used by AggregateIRStatus to decide which IRs to look up.
-// Components whose specs are nil are not reconciled by anything —
-// including IR-managed paths — so we skip them.
-func allDeclaredComponents(isvc *v1beta1.InferenceService) []v1beta1.ComponentType {
+// ServedRoles returns the roles the service serves: the Components with a
+// non-nil spec on the service, or the roles it serves through referenced
+// replicas. A role with neither is reconciled by nothing, so readers of the
+// per-role replicas (the status aggregation, the serving peers) skip it.
+func ServedRoles(isvc *v1beta1.InferenceService) []v1beta1.ComponentType {
 	if ReferencesReplicas(isvc) {
 		return ReferencedRoles(isvc)
 	}

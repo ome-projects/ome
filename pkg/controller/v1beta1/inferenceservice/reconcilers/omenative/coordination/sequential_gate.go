@@ -208,10 +208,13 @@ func observeSequentialComponentsForGate(ctx context.Context, reads client.Reader
 			obs.TargetRevisionHash = tgt.Hash()
 			obs.ReadyAt = readyTransitionAt(summary.Conditions)
 			obs.NotReady = readyConditionFalseOrAbsent(summary.Conditions)
+			// A service over referenced replicas projects nothing onto them,
+			// so no projection can lag its generation; such a replica is read
+			// on its status alone.
 			signals := inFlightSignals{
 				revisionSkew:  !tgt.IsZero() && !tgt.Same(cur),
 				statusLag:     !StatusObservedTemplates(ir),
-				projectionLag: irParentGenerationMismatch(ir, isvc.Generation),
+				projectionLag: !irprojector.ReferencesReplicas(isvc) && irParentGenerationMismatch(ir, isvc.Generation),
 			}
 			obs.RolloutInFlight = signals.inFlight()
 			// The staged-shape reading says the member's roll is done: every

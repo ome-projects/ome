@@ -3654,10 +3654,12 @@ func (w *retargetWorld) servicePass(st *retargetState) {
 	if !w.trial {
 		w.runPasses++
 	}
+	active := v1beta1.ActiveRolloutRunID(svc)
 	out, err := rolloutrun.Reconcile(w.ctx, rolloutrun.Inputs{Client: retargetClient{reads: reads}, Reader: reads, Recorder: w.recorder, ISVC: svc, Now: w.clock})
 	if err != nil {
 		w.t.Fatalf("run layer: %v (%s)", err, st)
 	}
+	rolloutrun.ReportCompletion(w.recorder, active, svc)
 	w.recordRunEvents(st)
 	if out.Opened {
 		for _, g := range rollout.CanaryGroups(svc, rollout.Policies{}) {

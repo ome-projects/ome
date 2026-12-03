@@ -913,6 +913,24 @@ func TestMergeDecoderSpec_FoldComponentPodSpec(t *testing.T) {
 		assert.Nil(t, merged.Worker)
 		assert.Equal(t, []string{"dshm"}, volumeNames(merged.Volumes))
 	})
+
+	t.Run("runtime-nil ISVC-only path also folds", func(t *testing.T) {
+		isvcDecoder := &v1beta1.DecoderSpec{
+			PodSpec: v1beta1.PodSpec{
+				NodeSelector:     map[string]string{"gpu": "h100"},
+				ImagePullSecrets: []v1.LocalObjectReference{{Name: "regcred"}},
+			},
+			Leader: &v1beta1.LeaderSpec{},
+			Worker: &v1beta1.WorkerSpec{Size: ptrInt(1)},
+		}
+
+		merged, err := MergeDecoderSpec(nil, isvcDecoder)
+		assert.NoError(t, err)
+		assert.Equal(t, "h100", merged.Leader.NodeSelector["gpu"])
+		assert.Equal(t, "h100", merged.Worker.NodeSelector["gpu"])
+		assert.Equal(t, []v1.LocalObjectReference{{Name: "regcred"}}, merged.Leader.ImagePullSecrets)
+		assert.Equal(t, []v1.LocalObjectReference{{Name: "regcred"}}, merged.Worker.ImagePullSecrets)
+	})
 }
 
 // TestFoldComponentPodSpecIntoLeaderWorker_NilSafety pins the guard
@@ -1112,5 +1130,290 @@ func TestMergeSpecs_LeaderGoneGracePeriod(t *testing.T) {
 		if assert.NotNil(t, merged.Lifecycle) {
 			assert.Equal(t, grace(30*time.Second), merged.Lifecycle.LeaderGoneGracePeriod)
 		}
+	})
+}
+
+// TestMergeSpecs_AcceleratorOverride states which accelerator override the
+// merge keeps: the service's override always survives intact, and a
+// runtime-only override is dropped because the merge inherits only the
+// listed runtime fields.
+func TestMergeSpecs_AcceleratorOverride(t *testing.T) {
+	class := func(s string) *string { return &s }
+	memory := func(gb int64) *int64 { return &gb }
+
+	t.Run("an engine service override wins over a runtime one", func(t *testing.T) {
+		runtime := &v1beta1.EngineSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{
+			Constraints: &v1beta1.AcceleratorConstraints{MinMemory: memory(40)},
+		}}
+		isvc := &v1beta1.EngineSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{
+			AcceleratorClass: class("class-b"), Policy: v1beta1.CheapestPolicy,
+		}}
+		merged, err := MergeEngineSpec(runtime, isvc)
+		assert.NoError(t, err)
+		assert.Equal(t, isvc.AcceleratorOverride, merged.AcceleratorOverride)
+	})
+
+	t.Run("a decoder service override wins over a runtime one", func(t *testing.T) {
+		runtime := &v1beta1.DecoderSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{
+			Constraints: &v1beta1.AcceleratorConstraints{MinMemory: memory(80)},
+		}}
+		isvc := &v1beta1.DecoderSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{
+			AcceleratorClass: class("class-c"), Policy: v1beta1.BestFitPolicy,
+		}}
+		merged, err := MergeDecoderSpec(runtime, isvc)
+		assert.NoError(t, err)
+		assert.Equal(t, isvc.AcceleratorOverride, merged.AcceleratorOverride)
+	})
+
+	t.Run("an engine runtime-only override is dropped", func(t *testing.T) {
+		runtime := &v1beta1.EngineSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{
+			AcceleratorClass: class("class-a"),
+		}}
+		merged, err := MergeEngineSpec(runtime, &v1beta1.EngineSpec{})
+		assert.NoError(t, err)
+		assert.Nil(t, merged.AcceleratorOverride)
+	})
+
+	t.Run("a decoder runtime-only override is dropped", func(t *testing.T) {
+		runtime := &v1beta1.DecoderSpec{AcceleratorOverride: &v1beta1.AcceleratorSelector{
+			AcceleratorClass: class("class-a"),
+		}}
+		merged, err := MergeDecoderSpec(runtime, &v1beta1.DecoderSpec{})
+		assert.NoError(t, err)
+		assert.Nil(t, merged.AcceleratorOverride)
+	})
+}
+
+// mergeLeavesInputsAlone merges runtime with isvc, requires both inputs
+// unchanged, runs touch on the merged spec, and requires both inputs
+// still unchanged, so the merged spec shares no storage with them.
+func mergeLeavesInputsAlone[Spec any](
+	t *testing.T,
+	runtime, runtimeBefore, isvc, isvcBefore *Spec,
+	merge func(runtime, isvc *Spec) (*Spec, error),
+	touch func(*Spec),
+) {
+	t.Helper()
+	merged, err := merge(runtime, isvc)
+	assert.NoError(t, err)
+	assert.Equal(t, runtimeBefore, runtime)
+	assert.Equal(t, isvcBefore, isvc)
+	touch(merged)
+	assert.Equal(t, runtimeBefore, runtime)
+	assert.Equal(t, isvcBefore, isvc)
+}
+
+// TestMergeSpecs_LeaveInputsAlone requires that a merge never writes to
+// the runtime or service specs, and that the merged spec shares no
+// storage with them, so changing the merged spec leaves both inputs
+// exactly as they were.
+func TestMergeSpecs_LeaveInputsAlone(t *testing.T) {
+	t.Run("an engine merge touches neither input", func(t *testing.T) {
+		runtime := &v1beta1.EngineSpec{
+			PodSpec: v1beta1.PodSpec{NodeSelector: map[string]string{"gpu": "a100"}},
+			Runner:  &v1beta1.RunnerSpec{Container: v1.Container{Name: "rt-runner", Image: "rt:v1"}},
+			Leader:  &v1beta1.LeaderSpec{},
+		}
+		isvc := &v1beta1.EngineSpec{
+			PodSpec: v1beta1.PodSpec{NodeSelector: map[string]string{"zone": "b"}},
+			Runner:  &v1beta1.RunnerSpec{Container: v1.Container{Name: "isvc-runner", Image: "isvc:v2"}},
+		}
+		mergeLeavesInputsAlone(t, runtime, runtime.DeepCopy(), isvc, isvc.DeepCopy(),
+			MergeEngineSpec, func(merged *v1beta1.EngineSpec) {
+				merged.NodeSelector["probe"] = "x"
+				merged.Runner.Image = "mutated"
+			})
+	})
+
+	t.Run("a decoder merge touches neither input", func(t *testing.T) {
+		runtime := &v1beta1.DecoderSpec{
+			PodSpec: v1beta1.PodSpec{Volumes: []v1.Volume{emptyDirVolume("dshm")}},
+			Runner:  &v1beta1.RunnerSpec{Container: v1.Container{Name: "rt-decode", Image: "rt:v1"}},
+			Worker:  &v1beta1.WorkerSpec{Size: ptrInt(2)},
+		}
+		isvc := &v1beta1.DecoderSpec{
+			PodSpec: v1beta1.PodSpec{Volumes: []v1.Volume{emptyDirVolume("cache")}},
+			Runner:  &v1beta1.RunnerSpec{Container: v1.Container{Name: "isvc-decode", Image: "isvc:v2"}},
+		}
+		mergeLeavesInputsAlone(t, runtime, runtime.DeepCopy(), isvc, isvc.DeepCopy(),
+			MergeDecoderSpec, func(merged *v1beta1.DecoderSpec) {
+				merged.Volumes[0].Name = "mutated"
+				merged.Runner.Image = "mutated"
+			})
+	})
+
+	t.Run("an engine service-only merge copies before it folds", func(t *testing.T) {
+		isvc := &v1beta1.EngineSpec{
+			PodSpec: v1beta1.PodSpec{NodeSelector: map[string]string{"gpu": "a100"}},
+			ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+				ServicePortAppProtocols: map[string]string{},
+			},
+			Runner: &v1beta1.RunnerSpec{Container: v1.Container{Name: "isvc-runner", Image: "isvc:v2"}},
+			Leader: &v1beta1.LeaderSpec{},
+			Worker: &v1beta1.WorkerSpec{Size: ptrInt(2)},
+		}
+		mergeLeavesInputsAlone(t, nil, nil, isvc, isvc.DeepCopy(),
+			MergeEngineSpec, func(merged *v1beta1.EngineSpec) {
+				assert.NotNil(t, merged.ServicePortAppProtocols,
+					"a copy keeps an empty map non-nil where a patch round trip would drop it")
+				merged.Leader.NodeSelector["probe"] = "x"
+				merged.Runner.Image = "mutated"
+			})
+	})
+
+	t.Run("a decoder service-only merge copies before it folds", func(t *testing.T) {
+		isvc := &v1beta1.DecoderSpec{
+			PodSpec: v1beta1.PodSpec{
+				Volumes:     []v1.Volume{emptyDirVolume("dshm")},
+				Tolerations: []v1.Toleration{{Key: "gpu", Operator: v1.TolerationOpExists}},
+			},
+			ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+				ServicePortAppProtocols: map[string]string{},
+			},
+			Runner: &v1beta1.RunnerSpec{Container: v1.Container{Name: "isvc-decode", Image: "isvc:v2"}},
+			Leader: &v1beta1.LeaderSpec{},
+			Worker: &v1beta1.WorkerSpec{Size: ptrInt(1)},
+		}
+		mergeLeavesInputsAlone(t, nil, nil, isvc, isvc.DeepCopy(),
+			MergeDecoderSpec, func(merged *v1beta1.DecoderSpec) {
+				assert.NotNil(t, merged.ServicePortAppProtocols,
+					"a copy keeps an empty map non-nil where a patch round trip would drop it")
+				merged.Volumes[0].Name = "mutated"
+				merged.Leader.Tolerations[0].Key = "mutated"
+				merged.Runner.Image = "mutated"
+			})
+	})
+}
+
+// TestMergeSpecs_DecoderSpreadKeyInheritsRuntime requires that a decoder
+// takes the runtime's topology spread key when the service leaves it
+// unset, the same inheritance the engine side already checks.
+func TestMergeSpecs_DecoderSpreadKeyInheritsRuntime(t *testing.T) {
+	key := "topology.example.com/subblock"
+	merged, err := MergeDecoderSpec(
+		&v1beta1.DecoderSpec{TopologySpreadKey: &key},
+		&v1beta1.DecoderSpec{})
+	assert.NoError(t, err)
+	if assert.NotNil(t, merged.TopologySpreadKey) {
+		assert.Equal(t, key, *merged.TopologySpreadKey)
+	}
+}
+
+// TestMergeSpecs_PatchErrorPropagates requires that a merge reports a
+// patch failure instead of a result: a service map entry that reads as an
+// unknown patch directive fails the merge when the runtime sets the same
+// map, and fails the service-only fold when the leader carries it.
+func TestMergeSpecs_PatchErrorPropagates(t *testing.T) {
+	bogus := map[string]string{"$patch": "bogus"}
+	plain := map[string]string{"gpu": "a100"}
+
+	t.Run("an engine merge of conflicting maps fails", func(t *testing.T) {
+		runtime := &v1beta1.EngineSpec{
+			PodSpec: v1beta1.PodSpec{NodeSelector: plain},
+			Leader:  &v1beta1.LeaderSpec{},
+		}
+		isvc := &v1beta1.EngineSpec{PodSpec: v1beta1.PodSpec{NodeSelector: bogus}}
+		merged, err := MergeEngineSpec(runtime, isvc)
+		assert.Error(t, err)
+		assert.Nil(t, merged)
+	})
+
+	t.Run("a decoder merge of conflicting maps fails", func(t *testing.T) {
+		runtime := &v1beta1.DecoderSpec{
+			PodSpec: v1beta1.PodSpec{NodeSelector: plain},
+			Leader:  &v1beta1.LeaderSpec{},
+		}
+		isvc := &v1beta1.DecoderSpec{PodSpec: v1beta1.PodSpec{NodeSelector: bogus}}
+		merged, err := MergeDecoderSpec(runtime, isvc)
+		assert.Error(t, err)
+		assert.Nil(t, merged)
+	})
+
+	t.Run("an engine service-only fold of conflicting maps fails", func(t *testing.T) {
+		isvc := &v1beta1.EngineSpec{
+			PodSpec: v1beta1.PodSpec{NodeSelector: plain},
+			Leader:  &v1beta1.LeaderSpec{PodSpec: v1beta1.PodSpec{NodeSelector: bogus}},
+		}
+		merged, err := MergeEngineSpec(nil, isvc)
+		assert.Error(t, err)
+		assert.Nil(t, merged)
+	})
+
+	t.Run("a decoder service-only fold of conflicting maps fails", func(t *testing.T) {
+		isvc := &v1beta1.DecoderSpec{
+			PodSpec: v1beta1.PodSpec{NodeSelector: plain},
+			Leader:  &v1beta1.LeaderSpec{PodSpec: v1beta1.PodSpec{NodeSelector: bogus}},
+		}
+		merged, err := MergeDecoderSpec(nil, isvc)
+		assert.Error(t, err)
+		assert.Nil(t, merged)
+	})
+}
+
+// runnerNameAfterMerge merges an image-only service runner and requires
+// the merged runner to carry the wanted name with the service image.
+func runnerNameAfterMerge[Spec any](
+	t *testing.T,
+	runtime, isvc *Spec,
+	merge func(*Spec, *Spec) (*Spec, error),
+	runner func(*Spec) *v1beta1.RunnerSpec,
+	want string,
+) {
+	t.Helper()
+	merged, err := merge(runtime, isvc)
+	assert.NoError(t, err)
+	assert.Equal(t, want, runner(merged).Name)
+	assert.Equal(t, "user:v2", runner(merged).Image)
+}
+
+// TestMergeSpecs_RunnerNameDefaultWhenBothEmpty checks the last step of
+// the runner name walk through both merges: with no name on either side
+// the merged runner takes the shared default name.
+func TestMergeSpecs_RunnerNameDefaultWhenBothEmpty(t *testing.T) {
+	t.Run("engine", func(t *testing.T) {
+		runtime := &v1beta1.EngineSpec{Runner: &v1beta1.RunnerSpec{Container: v1.Container{Image: "rt:v1"}}}
+		isvc := &v1beta1.EngineSpec{Runner: &v1beta1.RunnerSpec{Container: v1.Container{Image: "user:v2"}}}
+		runnerNameAfterMerge(t, runtime, isvc, MergeEngineSpec,
+			func(spec *v1beta1.EngineSpec) *v1beta1.RunnerSpec { return spec.Runner },
+			constants.MainContainerName)
+	})
+
+	t.Run("decoder", func(t *testing.T) {
+		runtime := &v1beta1.DecoderSpec{Runner: &v1beta1.RunnerSpec{Container: v1.Container{Image: "rt:v1"}}}
+		isvc := &v1beta1.DecoderSpec{Runner: &v1beta1.RunnerSpec{Container: v1.Container{Image: "user:v2"}}}
+		runnerNameAfterMerge(t, runtime, isvc, MergeDecoderSpec,
+			func(spec *v1beta1.DecoderSpec) *v1beta1.RunnerSpec { return spec.Runner },
+			constants.MainContainerName)
+	})
+
+	t.Run("an engine runtime piece with no runner still defaults the name", func(t *testing.T) {
+		isvc := &v1beta1.EngineSpec{Runner: &v1beta1.RunnerSpec{Container: v1.Container{Image: "user:v2"}}}
+		runnerNameAfterMerge(t, &v1beta1.EngineSpec{}, isvc, MergeEngineSpec,
+			func(spec *v1beta1.EngineSpec) *v1beta1.RunnerSpec { return spec.Runner },
+			constants.MainContainerName)
+	})
+
+	t.Run("a decoder runtime piece with no runner still defaults the name", func(t *testing.T) {
+		isvc := &v1beta1.DecoderSpec{Runner: &v1beta1.RunnerSpec{Container: v1.Container{Image: "user:v2"}}}
+		runnerNameAfterMerge(t, &v1beta1.DecoderSpec{}, isvc, MergeDecoderSpec,
+			func(spec *v1beta1.DecoderSpec) *v1beta1.RunnerSpec { return spec.Runner },
+			constants.MainContainerName)
+	})
+}
+
+// TestMergeSpecs_ServiceOnlyRunnerNameStaysEmpty checks where the runner
+// name fix-up stops: it runs on the patched path only, so a service-only
+// merge keeps an unnamed runner unnamed.
+func TestMergeSpecs_ServiceOnlyRunnerNameStaysEmpty(t *testing.T) {
+	t.Run("engine", func(t *testing.T) {
+		isvc := &v1beta1.EngineSpec{Runner: &v1beta1.RunnerSpec{Container: v1.Container{Image: "user:v2"}}}
+		runnerNameAfterMerge(t, nil, isvc, MergeEngineSpec,
+			func(spec *v1beta1.EngineSpec) *v1beta1.RunnerSpec { return spec.Runner }, "")
+	})
+
+	t.Run("decoder", func(t *testing.T) {
+		isvc := &v1beta1.DecoderSpec{Runner: &v1beta1.RunnerSpec{Container: v1.Container{Image: "user:v2"}}}
+		runnerNameAfterMerge(t, nil, isvc, MergeDecoderSpec,
+			func(spec *v1beta1.DecoderSpec) *v1beta1.RunnerSpec { return spec.Runner }, "")
 	})
 }

@@ -28,6 +28,17 @@ const metadataJobRBACComponent = "ome-model-metadata-job"
 // granted OME-ns write access to?" via a single kubectl get -L.
 const metadataJobSourceNamespaceLabel = "models.ome/metadata-source-namespace"
 
+// metadataJobRBACRequest carries one metadata job's identity through
+// the two writers below: where the job runs, the account it runs as,
+// and the role that account is granted.
+type metadataJobRBACRequest struct {
+	client             client.Client
+	log                logr.Logger
+	jobNamespace       string
+	serviceAccountName string
+	clusterRoleName    string
+}
+
 // ensureMetadataJobRBAC makes sure the RBAC the metadata-extraction
 // Job needs in `jobNamespace` exists. The chart pre-installs everything
 // in the OME namespace; this function patches the gap for any other
@@ -57,43 +68,56 @@ const metadataJobSourceNamespaceLabel = "models.ome/metadata-source-namespace"
 // provisions everything there; creating an extra RoleBinding with the
 // same name would conflict with the chart-managed ClusterRoleBinding.
 func ensureMetadataJobRBAC(ctx context.Context, c client.Client, log logr.Logger, jobNamespace, saName, clusterRoleName string) error {
-	if saName == "" {
+	request := metadataJobRBACRequest{
+		client:             c,
+		log:                log,
+		jobNamespace:       jobNamespace,
+		serviceAccountName: saName,
+		clusterRoleName:    clusterRoleName,
+	}
+	if request.serviceAccountName == "" {
 		// Caller's responsibility — buildMetadataJob would also fail
 		// later with "ome-agent image must be configured" or similar.
 		// Treat as no-op so we don't create a nameless SA.
 		return nil
 	}
-	if jobNamespace == constants.OMENamespace {
+	if request.jobNamespace == constants.OMENamespace {
 		return nil
 	}
 
-	if err := ensureMetadataJobServiceAccount(ctx, c, log, jobNamespace, saName); err != nil {
+	if err := ensureMetadataJobServiceAccount(ctx, request); err != nil {
 		return err
 	}
-	return ensureMetadataJobOMENamespaceRoleBinding(ctx, c, log, jobNamespace, saName, clusterRoleName)
+	return ensureMetadataJobOMENamespaceRoleBinding(ctx, request)
 }
 
-func ensureMetadataJobServiceAccount(ctx context.Context, c client.Client, log logr.Logger, namespace, saName string) error {
-	sa := &corev1.ServiceAccount{}
-	err := c.Get(ctx, types.NamespacedName{Name: saName, Namespace: namespace}, sa)
+// ensureMetadataJobServiceAccount creates the job's account in the
+// job namespace when no account of that name stands there.
+func ensureMetadataJobServiceAccount(ctx context.Context, request metadataJobRBACRequest) error {
+	account := &corev1.ServiceAccount{}
+	err := request.client.Get(ctx, types.NamespacedName{
+		Name: request.serviceAccountName, Namespace: request.jobNamespace}, account)
 	if err == nil {
 		return nil
 	}
 	if !errors.IsNotFound(err) {
-		return fmt.Errorf("get metadata Job ServiceAccount %s/%s: %w", namespace, saName, err)
+		return fmt.Errorf("get metadata Job ServiceAccount %s/%s: %w",
+			request.jobNamespace, request.serviceAccountName, err)
 	}
 
-	sa = &corev1.ServiceAccount{
+	account = &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      saName,
-			Namespace: namespace,
+			Name:      request.serviceAccountName,
+			Namespace: request.jobNamespace,
 			Labels:    map[string]string{"app.kubernetes.io/component": metadataJobRBACComponent},
 		},
 	}
-	if err := c.Create(ctx, sa); err != nil && !errors.IsAlreadyExists(err) {
-		return fmt.Errorf("create metadata Job ServiceAccount %s/%s: %w", namespace, saName, err)
+	if err := request.client.Create(ctx, account); err != nil && !errors.IsAlreadyExists(err) {
+		return fmt.Errorf("create metadata Job ServiceAccount %s/%s: %w",
+			request.jobNamespace, request.serviceAccountName, err)
 	}
-	log.Info("Created metadata Job ServiceAccount", "namespace", namespace, "name", saName)
+	request.log.Info("Created metadata Job ServiceAccount",
+		"namespace", request.jobNamespace, "name", request.serviceAccountName)
 	return nil
 }
 
@@ -103,47 +127,56 @@ func ensureMetadataJobServiceAccount(ctx context.Context, c client.Client, log l
 // 1:1 mapping per source ns so concurrent BaseModels in the same
 // jobNamespace reuse the same RoleBinding (idempotent), and BMs in
 // different namespaces get distinct RoleBindings (no subject churn).
-func metadataJobOMENamespaceRoleBindingName(saName, jobNamespace string) string {
-	return saName + "-" + jobNamespace
+func metadataJobOMENamespaceRoleBindingName(serviceAccountName, jobNamespace string) string {
+	return serviceAccountName + "-" + jobNamespace
 }
 
-func ensureMetadataJobOMENamespaceRoleBinding(ctx context.Context, c client.Client, log logr.Logger, jobNamespace, saName, clusterRoleName string) error {
-	rbName := metadataJobOMENamespaceRoleBindingName(saName, jobNamespace)
-	rb := &rbacv1.RoleBinding{}
-	err := c.Get(ctx, types.NamespacedName{Name: rbName, Namespace: constants.OMENamespace}, rb)
+// ensureMetadataJobOMENamespaceRoleBinding creates the binding in
+// the operator namespace when no binding of that name stands there.
+func ensureMetadataJobOMENamespaceRoleBinding(ctx context.Context, request metadataJobRBACRequest) error {
+	bindingName := metadataJobOMENamespaceRoleBindingName(request.serviceAccountName, request.jobNamespace)
+	binding := &rbacv1.RoleBinding{}
+	err := request.client.Get(ctx, types.NamespacedName{
+		Name: bindingName, Namespace: constants.OMENamespace}, binding)
 	if err == nil {
 		return nil
 	}
 	if !errors.IsNotFound(err) {
-		return fmt.Errorf("get metadata Job RoleBinding %s/%s: %w", constants.OMENamespace, rbName, err)
+		return fmt.Errorf("get metadata Job RoleBinding %s/%s: %w", constants.OMENamespace, bindingName, err)
 	}
 
-	rb = &rbacv1.RoleBinding{
+	binding = newMetadataJobRoleBinding(request, bindingName)
+	if err := request.client.Create(ctx, binding); err != nil && !errors.IsAlreadyExists(err) {
+		return fmt.Errorf("create metadata Job RoleBinding %s/%s: %w", constants.OMENamespace, bindingName, err)
+	}
+	request.log.Info("Created metadata Job RoleBinding in OME namespace",
+		"name", bindingName,
+		"jobNamespace", request.jobNamespace,
+		"clusterRole", request.clusterRoleName)
+	return nil
+}
+
+// newMetadataJobRoleBinding builds the binding that grants the
+// job's account the cluster role in the operator namespace.
+func newMetadataJobRoleBinding(request metadataJobRBACRequest, bindingName string) *rbacv1.RoleBinding {
+	return &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      rbName,
+			Name:      bindingName,
 			Namespace: constants.OMENamespace,
 			Labels: map[string]string{
 				"app.kubernetes.io/component":   metadataJobRBACComponent,
-				metadataJobSourceNamespaceLabel: jobNamespace,
+				metadataJobSourceNamespaceLabel: request.jobNamespace,
 			},
 		},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
 			Kind:     "ClusterRole",
-			Name:     clusterRoleName,
+			Name:     request.clusterRoleName,
 		},
 		Subjects: []rbacv1.Subject{{
 			Kind:      "ServiceAccount",
-			Name:      saName,
-			Namespace: jobNamespace,
+			Name:      request.serviceAccountName,
+			Namespace: request.jobNamespace,
 		}},
 	}
-	if err := c.Create(ctx, rb); err != nil && !errors.IsAlreadyExists(err) {
-		return fmt.Errorf("create metadata Job RoleBinding %s/%s: %w", constants.OMENamespace, rbName, err)
-	}
-	log.Info("Created metadata Job RoleBinding in OME namespace",
-		"name", rbName,
-		"jobNamespace", jobNamespace,
-		"clusterRole", clusterRoleName)
-	return nil
 }

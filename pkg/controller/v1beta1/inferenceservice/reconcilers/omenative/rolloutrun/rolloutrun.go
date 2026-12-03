@@ -333,12 +333,28 @@ func emitRetargetClose(in Inputs, closed *v1beta1.RolloutRun, then string) {
 func closeAndRest(in Inputs, active *v1beta1.RolloutRun, outcome v1beta1.RolloutRunOutcome, now metav1.Time, messageFmt string, args ...interface{}) {
 	isvc := in.ISVC
 	closeRun(isvc, active, outcome, now)
-	recordRunClosed(isvc, outcome)
-	recordDrift(isvc, false)
-	emit(in.Recorder, isvc, corev1.EventTypeNormal, EventRunClosed, messageFmt, args...)
+	if outcome != v1beta1.RolloutRunCompleted {
+		recordRunClosed(isvc, outcome)
+		recordDrift(isvc, false)
+		emit(in.Recorder, isvc, corev1.EventTypeNormal, EventRunClosed, messageFmt, args...)
+	}
 	setPlanReady(isvc, corev1.ConditionTrue, v1beta1.RolloutPlanReasonNoRun,
 		fmt.Sprintf("last run closed %s", outcome), now)
 	setPlanDrift(isvc, false, v1beta1.RolloutPlanDriftReasonInSync, "", now)
+}
+
+// ReportCompletion sends the event once the status write replaces the open run with its completed record.
+func ReportCompletion(recorder record.EventRecorder, activeRunID string, saved *v1beta1.InferenceService) {
+	roll := saved.Status.Rollout
+	if activeRunID == "" || roll == nil || roll.ActiveRun != nil || roll.LastRun == nil {
+		return
+	}
+	last := roll.LastRun
+	if last.RunID == activeRunID && last.Outcome == v1beta1.RolloutRunCompleted {
+		recordRunClosed(saved, last.Outcome)
+		recordDrift(saved, false)
+		emit(recorder, saved, corev1.EventTypeNormal, EventRunClosed, "run %s closed: %s", last.RunID, last.Outcome)
+	}
 }
 
 // reportGroupsRemoved records the drift of a run whose spec declares no

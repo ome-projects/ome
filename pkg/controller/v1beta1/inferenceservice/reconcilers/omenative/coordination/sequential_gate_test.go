@@ -864,6 +864,41 @@ func TestCheckSequentialGate_AReplicaWithoutAParentGenerationAnnotationReadsInFl
 	}
 }
 
+// A replica the service names through spec.replicaRefs carries no
+// parent-generation annotation, because the service projects nothing onto
+// it. The gate reads it on its status alone: settled, it lets the next
+// member in the Order go; rolling, it holds that member.
+func TestCheckSequentialGate_AReferencedReplicaIsReadOnItsStatus(t *testing.T) {
+	t.Parallel()
+	isvc := mkSequentialFixture("seq-isvc", 0)
+	isvc.Generation = 3
+	isvc.Spec.Decoder, isvc.Spec.Engine = nil, nil
+	isvc.Spec.ReplicaRefs = &v1beta1.ReplicaRefs{Engine: []string{"pool-a"}, Decoder: []string{"pool-d"}}
+	referenced := func(name string, c v1beta1.ComponentType, currentHash, updateHash string) *v1beta1.InferenceReplica {
+		ir := seqReadyIR(isvc.Name, c, currentHash, updateHash, currentHash, 2, 3)
+		ir.Name = name
+		ir.Annotations = nil
+		return ir
+	}
+	engine := referenced("pool-a", v1beta1.EngineComponent, "rev1", "rev1")
+
+	settled := referenced("pool-d", v1beta1.DecoderComponent, "rev1", "rev1")
+	reads := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(settled, engine).Build()
+	if allowed, reason := CheckSequentialGate(context.Background(), reads, isvc, v1beta1.EngineComponent); !allowed {
+		t.Fatalf("the engine must go once the referenced decoder is settled: %s", reason)
+	}
+
+	rolling := referenced("pool-d", v1beta1.DecoderComponent, "rev1", "rev2")
+	reads = fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(rolling, engine).Build()
+	allowed, reason := CheckSequentialGate(context.Background(), reads, isvc, v1beta1.EngineComponent)
+	if allowed {
+		t.Fatalf("the engine must wait on a referenced decoder that is rolling: %s", reason)
+	}
+	if !strings.Contains(reason, "waiting on decoder") {
+		t.Fatalf("reason = %q, want the gate waiting on the decoder", reason)
+	}
+}
+
 func TestCheckSequentialGate_GenerationCaughtUpAndIdleBypasses(t *testing.T) {
 	t.Parallel()
 	// Once every Component's ObservedGeneration matches isvc.Generation

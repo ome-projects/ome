@@ -1,9 +1,9 @@
 {
   "recordedOn": {
-    "date": "2026-11-08",
-    "machine": "linux/amd64, 192 cores, go1.26.7"
+    "date": "2026-12-02",
+    "machine": "linux/amd64, 384 cores, go1.26.7"
   },
-  "reason": "The readySince columns: a decode of 4,000 rows at rest expands one base time, one index set and one offset list into one slice of times, 74 allocations where the 4,000 entries cost 20,066 (16,066 through the Decoder), and the writer's selection serializes three columns instead of 4,000 entries, 4,192 allocations and 1.7 MB where it cost 12,188 and 3.2 MB at 4,000 rows (1,167 and 422 KB where it cost 3,158 and 646 KB at 1,000); the selected encode falls from 16,185 to 4,194. What remains at readySince/4000 is the deep copy of the logical status before the selection, one allocation per pointer time. Every other count stands as recorded.",
+  "reason": "When all 4,000 instances have a ready time, selection takes 4,177 allocations and 1,506,200 bytes, down from 4,192 and 1,699,976. At 1,000 instances it takes 1,156 allocations and 387,672 bytes, down from 1,167 and 421,704. The writer counts populated times and reserves their space once. Encoding the selected status takes 4,179 allocations at 4,000 instances. The independent copy of the logical status still allocates once per populated time.",
   "tolerancePercent": 10,
   "budgets": {
     "decode/readySince/4000/columnarV2": 74,
@@ -16,15 +16,15 @@
     "decode/uniform/4000/columnarV2/fetched": 50,
     "decode/uniform/4000/denseV1": 8026,
     "encode/readySince/4000/denseV1": 8003,
-    "encode/readySince/4000/selected": 4194,
+    "encode/readySince/4000/selected": 4179,
     "encode/representative/4000/denseV1": 94,
     "encode/representative/4000/selected": 627,
     "encode/uniform/4000/denseV1": 3,
     "encode/uniform/4000/selected": 169,
-    "select/readySince/1000": 1167,
-    "select/readySince/1000/bytes": 421704,
-    "select/readySince/4000": 4192,
-    "select/readySince/4000/bytes": 1699976,
+    "select/readySince/1000": 1156,
+    "select/readySince/1000/bytes": 387672,
+    "select/readySince/4000": 4177,
+    "select/readySince/4000/bytes": 1506200,
     "select/representative/1000": 510,
     "select/representative/1000/bytes": 430344,
     "select/representative/4000": 574,

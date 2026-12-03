@@ -100,13 +100,7 @@ var rolloutControlFieldList = strings.Join(constants.InferenceReplicaComposedFie
 // is a user field.
 func withoutComposerFields(s v1beta1.InferenceReplicaSpec) v1beta1.InferenceReplicaSpec {
 	out := *s.DeepCopy()
-	out.Paused, out.PauseMode, out.PairingProtocol = false, "", nil
-	if out.Pacing != nil {
-		out.Pacing.Partition, out.Pacing.RollbackToRevision = nil, nil
-		if equality.Semantic.DeepEqual(*out.Pacing, v1beta1.InferenceReplicaPacing{}) {
-			out.Pacing = nil
-		}
-	}
+	out.ClearRolloutControl()
 	out.ParentRef, out.PlacementExecution, out.PlacementReplicaLimit = nil, nil, nil
 	return out
 }
@@ -116,6 +110,40 @@ func withoutComposerFields(s v1beta1.InferenceReplicaSpec) v1beta1.InferenceRepl
 // project.
 func userFieldsChanged(oldSpec, newSpec v1beta1.InferenceReplicaSpec) bool {
 	return !equality.Semantic.DeepEqual(withoutComposerFields(oldSpec), withoutComposerFields(newSpec))
+}
+
+// rolloutControl is the five rollout-control fields of a spec, the ones an
+// InferenceService holds on a replica it references.
+type rolloutControl struct {
+	Paused             bool
+	PauseMode          v1beta1.PauseMode
+	PairingProtocol    *string
+	Partition          *int32
+	RollbackToRevision *string
+}
+
+func rolloutControlOf(s v1beta1.InferenceReplicaSpec) rolloutControl {
+	out := rolloutControl{Paused: s.Paused, PauseMode: s.PauseMode, PairingProtocol: s.PairingProtocol}
+	if s.Pacing != nil {
+		out.Partition, out.RollbackToRevision = s.Pacing.Partition, s.Pacing.RollbackToRevision
+	}
+	return out
+}
+
+// rolloutControlChanged reports whether a spec change touches a
+// rollout-control field.
+func rolloutControlChanged(oldSpec, newSpec v1beta1.InferenceReplicaSpec) bool {
+	return !equality.Semantic.DeepEqual(rolloutControlOf(oldSpec), rolloutControlOf(newSpec))
+}
+
+// holderOf names the InferenceService whose composed-fields annotation on
+// the replica records it as holding the rollout-control fields; "" when none
+// does.
+func holderOf(ir *v1beta1.InferenceReplica) string {
+	if ir == nil {
+		return ""
+	}
+	return constants.InferenceReplicaComposedFieldsHolder(ir.Annotations)
 }
 
 // composedFieldsChanged reports whether newObj adds, changes or removes the

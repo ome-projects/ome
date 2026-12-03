@@ -3,6 +3,7 @@ package placement
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -268,6 +269,91 @@ func TestSingleProposalRejectsUnverifiedAuthority(t *testing.T) {
 				t.Fatalf("proposal mutated accepted state: %s", diff)
 			}
 		})
+	}
+}
+
+// TestSingleProposalSettlesAssignments holds what one proposal records:
+// only a nominee is matched, a member without a policy drains what it held,
+// a nominee that cannot resolve waits, and the chosen failure refuses.
+func TestSingleProposalSettlesAssignments(t *testing.T) {
+	type want struct {
+		matched, waiting, drain, hasDesired bool
+		current, desired                    int32
+	}
+	resolved := want{matched: true, hasDesired: true, current: 3, desired: 3}
+	for _, tt := range []struct {
+		name      string
+		setup     func(*testing.T, *backendFixture) *v1beta1.InferenceService
+		chosen    string
+		nominated []string
+		wantErr   string
+		want      map[string]want
+	}{
+		{
+			name:      "a member left out drains the policy it held",
+			setup:     func(t *testing.T, f *backendFixture) *v1beta1.InferenceService { return f.reconcile(t) },
+			nominated: []string{"member-a"},
+			want:      map[string]want{"member-a": resolved, "member-b": {drain: true}},
+		},
+		{
+			name:      "a member left out with nothing held does not drain",
+			setup:     func(_ *testing.T, f *backendFixture) *v1beta1.InferenceService { return f.source },
+			nominated: []string{"member-a"},
+			want:      map[string]want{"member-a": resolved, "member-b": {}},
+		},
+		{
+			name: "a nominee that cannot resolve waits for its inputs",
+			setup: func(_ *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				delete(f.connections.m, "member-b")
+				return f.source
+			},
+			nominated: []string{"member-a", "member-b"},
+			want:      map[string]want{"member-a": resolved, "member-b": {matched: true, waiting: true}},
+		},
+		{
+			name: "the chosen member's failure refuses the plan",
+			setup: func(_ *testing.T, f *backendFixture) *v1beta1.InferenceService {
+				delete(f.connections.m, "member-a")
+				return f.source
+			},
+			chosen:    "member-a",
+			nominated: []string{"member-a", "member-b"},
+			wantErr:   "policy is unresolved on member-a:",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := singleFixture(t, false)
+			source := tt.setup(t, f)
+			proposal, err := f.reconciler.singleProposal(t.Context(), source, f.clusters, tt.chosen, tt.nominated)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range tt.want {
+				got, ok := proposal.Assignments[name]
+				if !ok {
+					t.Fatalf("missing assignment for %s", name)
+				}
+				assertSingleAssignment(t, name, got, want.matched, want.waiting, want.drain, want.hasDesired, want.current, want.desired)
+			}
+		})
+	}
+}
+
+func assertSingleAssignment(t *testing.T, name string, got v1beta1.CandidateAllocationStatus, matched, waiting, drain, hasDesired bool, current, desired int32) {
+	t.Helper()
+	if got.Matched != matched || got.HomeInputsPending != waiting || got.DrainRequested != drain {
+		t.Errorf("%s matched=%v waiting=%v drain=%v, want %v/%v/%v",
+			name, got.Matched, got.HomeInputsPending, got.DrainRequested, matched, waiting, drain)
+	}
+	if (got.DesiredHome != nil) != hasDesired || got.CurrentReplicas != current || got.DesiredReplicas != desired {
+		t.Errorf("%s desired policy present=%v current=%d desired=%d, want %v/%d/%d",
+			name, got.DesiredHome != nil, got.CurrentReplicas, got.DesiredReplicas, hasDesired, current, desired)
 	}
 }
 

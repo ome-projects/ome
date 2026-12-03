@@ -245,11 +245,13 @@ func (r *Reconciler) buildReconcileInput(ctx context.Context, ir *v1beta1.Infere
 // spec field, which still names the rejected protocol until the rollback
 // completes. Wired after the roll target is resolved for that reason.
 //
-// The gates read the parent ISVC's rollout block and authoritative
-// per-Component IR status, so they only run when the parent is resolvable;
-// a nil parent means there is no coordination block to enforce and the
-// dispatcher's nil-gate fallback ("always allowed") is correct. A placement
-// execution policy wraps the coordination gate with its own holds.
+// The gates read the rollout block of the ISVC that steers the replica
+// (its parent, or the service naming a standalone replica) and the
+// authoritative per-Component IR status, so they only run when that
+// service is resolvable; nil means there is no coordination block to
+// enforce and the dispatcher's nil-gate fallback ("always allowed") is
+// correct. A placement execution policy wraps the coordination gate with
+// its own holds.
 func (r *Reconciler) wireCoordinationGates(ctx context.Context, input *workloadtypes.ReconcileInput, ir *v1beta1.InferenceReplica, parent *v1beta1.InferenceService, coordDefaults coordination.GroupDefaults, target *appsv1.ControllerRevision) {
 	if parent != nil {
 		// The gates read peer Component status, which must be live:

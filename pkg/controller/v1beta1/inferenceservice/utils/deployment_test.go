@@ -164,12 +164,16 @@ func TestDetermineDeploymentModes_SpecDeploymentModeField(t *testing.T) {
 		m := constants.RawDeployment
 		return &m
 	}
+	modePtr := func(m constants.DeploymentModeType) *constants.DeploymentModeType { return &m }
 	omeAnnot := map[string]string{
 		constants.DeploymentMode: string(constants.OMENative),
 	}
 	rawAnnot := map[string]string{
 		constants.DeploymentMode: string(constants.RawDeployment),
 	}
+	bogusAnnot := map[string]string{constants.DeploymentMode: "Bogus"}
+	pdAnnot := map[string]string{constants.DeploymentMode: string(constants.PDDisaggregated)}
+	zero := 0
 
 	tests := []struct {
 		name           string
@@ -251,6 +255,41 @@ func TestDetermineDeploymentModes_SpecDeploymentModeField(t *testing.T) {
 			wantDecoder:    constants.RawDeployment,
 			wantRouter:     constants.RawDeployment,
 		},
+		{
+			name:           "unreadable annotation falls through to the spec field",
+			engine:         &v1beta1.EngineSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{Annotations: bogusAnnot}},
+			specMode:       modePtr(constants.VirtualDeployment),
+			wantEngineMode: constants.VirtualDeployment,
+			wantDecoder:    constants.RawDeployment,
+			wantRouter:     constants.RawDeployment,
+		},
+		{
+			name: "PDDisaggregated annotation and spec field fall through to the leader shape",
+			engine: &v1beta1.EngineSpec{
+				ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{Annotations: pdAnnot},
+				Leader:                 &v1beta1.LeaderSpec{},
+			},
+			specMode:       modePtr(constants.PDDisaggregated),
+			wantEngineMode: constants.OMENative,
+			wantDecoder:    constants.RawDeployment,
+			wantRouter:     constants.RawDeployment,
+		},
+		{
+			name:           "unreadable spec field falls through to the leader shape",
+			engine:         &v1beta1.EngineSpec{Leader: &v1beta1.LeaderSpec{}},
+			specMode:       modePtr("Bogus"),
+			wantEngineMode: constants.OMENative,
+			wantDecoder:    constants.RawDeployment,
+			wantRouter:     constants.RawDeployment,
+		},
+		{
+			name:           "a worker of size zero still gives OMENative",
+			engine:         &v1beta1.EngineSpec{Worker: &v1beta1.WorkerSpec{Size: &zero}},
+			specMode:       nil,
+			wantEngineMode: constants.OMENative,
+			wantDecoder:    constants.RawDeployment,
+			wantRouter:     constants.RawDeployment,
+		},
 	}
 
 	for _, tt := range tests {
@@ -263,11 +302,18 @@ func TestDetermineDeploymentModes_SpecDeploymentModeField(t *testing.T) {
 			assert.Equal(t, tt.wantRouter, routerMode, "router mode mismatch")
 		})
 	}
+
+	// A role that is not declared gives RawDeployment, whatever the spec field says.
+	assert.Equal(t, constants.RawDeployment, RoleDeploymentMode(nil, omeNativePtr()))
 }
 
 func TestInferenceServiceDeploymentMode(t *testing.T) {
 	one := 1
+	zero := 0
 	omeNative := constants.OMENative
+	multiNode := constants.MultiNode
+	bogus := constants.DeploymentModeType("Bogus")
+	pdDisaggregated := constants.PDDisaggregated
 	withAnnotation := func(mode string) metav1.ObjectMeta {
 		return metav1.ObjectMeta{Annotations: map[string]string{constants.DeploymentMode: mode}}
 	}
@@ -336,6 +382,80 @@ func TestInferenceServiceDeploymentMode(t *testing.T) {
 			},
 			def:  constants.RawDeployment,
 			want: constants.RawDeployment,
+		},
+		{name: "nil object resolves to a VirtualDeployment default", isvc: nil, def: constants.VirtualDeployment, want: constants.VirtualDeployment},
+		{
+			name: "unreadable annotation falls through to the spec field",
+			isvc: &v1beta1.InferenceService{
+				ObjectMeta: withAnnotation("Bogus"),
+				Spec: v1beta1.InferenceServiceSpec{
+					DeploymentMode: &multiNode,
+					Engine:         &v1beta1.EngineSpec{},
+					Decoder:        &v1beta1.DecoderSpec{},
+				},
+			},
+			def:  constants.RawDeployment,
+			want: constants.MultiNode,
+		},
+		{
+			name: "PDDisaggregated annotation and spec field fall through to the empty default",
+			isvc: &v1beta1.InferenceService{
+				ObjectMeta: withAnnotation(string(constants.PDDisaggregated)),
+				Spec:       v1beta1.InferenceServiceSpec{DeploymentMode: &pdDisaggregated, Engine: &v1beta1.EngineSpec{}},
+			},
+			def:  "",
+			want: "",
+		},
+		{
+			name: "unreadable spec field falls through to engine plus decoder",
+			isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+				DeploymentMode: &bogus,
+				Engine:         &v1beta1.EngineSpec{},
+				Decoder:        &v1beta1.DecoderSpec{},
+			}},
+			def:  constants.RawDeployment,
+			want: constants.PDDisaggregated,
+		},
+		{
+			name: "engine plus decoder wins over leader plus worker",
+			isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+				Engine:  &v1beta1.EngineSpec{Leader: &v1beta1.LeaderSpec{}, Worker: &v1beta1.WorkerSpec{}},
+				Decoder: &v1beta1.DecoderSpec{},
+			}},
+			def:  constants.RawDeployment,
+			want: constants.PDDisaggregated,
+		},
+		{
+			name: "leader plus worker of size zero is OMENative",
+			isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+				Engine: &v1beta1.EngineSpec{Leader: &v1beta1.LeaderSpec{}, Worker: &v1beta1.WorkerSpec{Size: &zero}},
+			}},
+			def:  constants.RawDeployment,
+			want: constants.OMENative,
+		},
+		{
+			name: "leader without a worker falls to the operator default",
+			isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+				Engine: &v1beta1.EngineSpec{Leader: &v1beta1.LeaderSpec{}},
+			}},
+			def:  constants.MultiNode,
+			want: constants.MultiNode,
+		},
+		{
+			name: "worker without a leader falls to the operator default",
+			isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+				Engine: &v1beta1.EngineSpec{Worker: &v1beta1.WorkerSpec{}},
+			}},
+			def:  constants.MultiNode,
+			want: constants.MultiNode,
+		},
+		{
+			name: "decoder without an engine falls to the operator default",
+			isvc: &v1beta1.InferenceService{Spec: v1beta1.InferenceServiceSpec{
+				Decoder: &v1beta1.DecoderSpec{},
+			}},
+			def:  constants.MultiNode,
+			want: constants.MultiNode,
 		},
 	}
 	for _, tc := range tests {

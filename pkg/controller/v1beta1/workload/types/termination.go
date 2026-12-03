@@ -6,6 +6,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/ome/pkg/constants"
 )
 
 // DrainOverdueReason is the LastFailure.Reason that records an
@@ -27,6 +29,9 @@ const RunnerExitUnobservedReason = "RunnerExitUnobserved"
 // RunnerExitUnobservedMessage is the message that record carries.
 const RunnerExitUnobservedMessage = "the runner restarted after the Instance entered Ready; the kubelet showed no termination for the run that ended"
 
+// PodFailedReason identifies a failed pod whose container report is missing.
+const PodFailedReason = "PodFailed"
+
 // PodTermination prefers a nonzero exit, a terminal wait, any exit, then a failed pod's message.
 // Each container rule reads regular containers before init containers. Without a match it returns nil.
 // The recorded finish time takes precedence over the observation time.
@@ -45,6 +50,42 @@ func PodTermination(pod *corev1.Pod, now metav1.Time) *InstanceTermination {
 		return exit
 	}
 	return failedPodTermination(pod, now)
+}
+
+// RunnerWaitingTermination reports why the node is delaying the runner's restart.
+// A nonzero runner exit carries its own failure details.
+func RunnerWaitingTermination(pod *corev1.Pod, now metav1.Time) *InstanceTermination {
+	if pod == nil {
+		return nil
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == constants.MainContainerName && nonZeroTerminated(status) == nil {
+			return firstTerminalWait(pod, []corev1.ContainerStatus{status}, now)
+		}
+	}
+	return nil
+}
+
+// RunnerRestartTermination records a restart that the replica already observed after Ready.
+// An exit from another container cannot explain that restart.
+func RunnerRestartTermination(pod *corev1.Pod, readySince, now metav1.Time) *InstanceTermination {
+	for _, container := range pod.Status.ContainerStatuses {
+		if container.Name != constants.MainContainerName {
+			continue
+		}
+		for _, exit := range []*corev1.ContainerStateTerminated{container.State.Terminated, container.LastTerminationState.Terminated} {
+			if exit != nil && (exit.FinishedAt.IsZero() || exit.FinishedAt.After(readySince.Time)) {
+				return terminationFromTerminated(pod, container.Name, exit, now)
+			}
+		}
+	}
+	return &InstanceTermination{
+		PodName:       pod.Name,
+		ContainerName: constants.MainContainerName,
+		Reason:        RunnerExitUnobservedReason,
+		Message:       RunnerExitUnobservedMessage,
+		Time:          now,
+	}
 }
 
 // firstContainerCrash reports a nonzero exit even when the container is already waiting to restart.
@@ -93,7 +134,7 @@ func failedPodTermination(pod *corev1.Pod, now metav1.Time) *InstanceTermination
 	}
 	return &InstanceTermination{
 		PodName: pod.Name,
-		Reason:  "PodFailed",
+		Reason:  PodFailedReason,
 		Message: pod.Status.Message,
 		Time:    now,
 	}
@@ -194,7 +235,7 @@ func (t *InstanceTermination) ShortString() string {
 	switch {
 	case t.ExitCode != nil:
 		b += fmt.Sprintf(" failed (%s, exit %d)", reasonOrUnknown(t.Reason), *t.ExitCode)
-	case t.Reason == "PodFailed":
+	case t.Reason == PodFailedReason:
 		b += " failed (PodFailed)"
 	case t.Reason == RunnerExitUnobservedReason:
 		b += " restarted (exit unobserved)"

@@ -1719,3 +1719,19 @@ func TestAggregationAtRestStaysWithinBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyAFrontWithoutARolloutKeepsItsIngressReason(t *testing.T) {
+	g := gomega.NewWithT(t)
+	service := referencingService("front", "team-a", "engine-a", "", "")
+	route := knapis.Condition{Type: v1beta1.IngressReady, Status: corev1.ConditionFalse, Reason: "ComponentNotReady"}
+	service.Status.Conditions = append(service.Status.Conditions, route)
+	g.Expect(frontWaitsForRoute(service)).To(gomega.BeFalse())
+	ready := route
+	ready.Type = knapis.ConditionReady
+	service.Status.Conditions = append(service.Status.Conditions, ready)
+	g.Expect(frontWaitsForRoute(service)).To(gomega.BeTrue())
+	service.Spec.Rollout = &v1beta1.RolloutSpec{}
+	g.Expect(frontWaitsForRoute(service)).To(gomega.BeFalse())
+	service.Spec.Rollout, service.Spec.ReplicaRefs = nil, nil
+	g.Expect(frontWaitsForRoute(service)).To(gomega.BeFalse())
+}

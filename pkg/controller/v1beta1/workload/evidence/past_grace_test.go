@@ -164,6 +164,7 @@ func TestFirstStuckPodForInstance_SkipsDeletingPods(t *testing.T) {
 		mkPod("deleting", 10*time.Second, true, &terminal), // skipped (deletion)
 		mkPod("ok", 10*time.Second, false, nil),            // skipped (no Waiting)
 		mkPod("stuck", 10*time.Second, false, &terminal),   // first eligible
+		mkPod("later-waiting", 10*time.Second, false, &terminal),
 	}
 	got, reason := FirstStuckPodForInstanceSince(pods, now, 2*time.Second, time.Time{})
 	if got == nil || got.Name != "stuck" {
@@ -218,6 +219,11 @@ func TestFirstCrashLoopingPod_ReadsBothFacesOfTheLoop(t *testing.T) {
 		{"running, never restarted", podWith("f", corev1.ContainerStatus{Name: "main", State: running}), false},
 		{"waiting on an image pull", podWith("g", corev1.ContainerStatus{Name: "main",
 			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}), false},
+		{"running after one crash", podWith("j", corev1.ContainerStatus{Name: "main",
+			State: running, RestartCount: 1, LastTerminationState: corev1.ContainerState{Terminated: crashed}}), true},
+		{"creating again after a crash", podWith("k", corev1.ContainerStatus{Name: "main",
+			State:        corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+			RestartCount: 2, LastTerminationState: corev1.ContainerState{Terminated: crashed}}), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod, reason := FirstCrashLoopingPod([]*corev1.Pod{tc.pod}, "")
@@ -476,6 +482,8 @@ func TestPodUnreadyPastGrace(t *testing.T) {
 	grace := time.Minute
 	past := unreadyAfterServingPod("engine-0-default-0", tNow.Add(-2*time.Minute))
 	inside := unreadyAfterServingPod("engine-0-default-0", tNow.Add(-30*time.Second))
+	atGrace := unreadyAfterServingPod("engine-0-default-0", tNow.Add(-grace))
+	justInside := unreadyAfterServingPod("engine-0-default-0", tNow.Add(-(grace - time.Second)))
 	nodeLost := servingPod("engine-0-default-0")
 	for i := range nodeLost.Status.Conditions {
 		if nodeLost.Status.Conditions[i].Type == corev1.PodReady {
@@ -496,8 +504,11 @@ func TestPodUnreadyPastGrace(t *testing.T) {
 		want  bool
 	}{
 		{name: "unready past the grace", pod: past, grace: grace, want: true},
+		{name: "unready at the grace", pod: atGrace, grace: grace, want: true},
+		{name: "unready one second inside the grace", pod: justInside, grace: grace},
 		{name: "unready inside the grace", pod: inside, grace: grace},
 		{name: "no grace configured", pod: past},
+		{name: "negative grace", pod: past, grace: -grace},
 		{name: "never promoted", pod: runningNotReadyPod("engine-0-default-0", tNow.Add(-2*time.Minute)), grace: grace},
 		{name: "node stopped reporting", pod: nodeLost, grace: grace},
 		{name: "serving", pod: servingPod("engine-0-default-0"), grace: grace},
@@ -524,6 +535,8 @@ func TestUnreadyGraceLeft(t *testing.T) {
 		want time.Duration
 	}{
 		{name: "ten seconds into a minute", pod: unreadyAfterServingPod("engine-0-default-0", tNow.Add(-10*time.Second)), want: 50 * time.Second},
+		{name: "one second of the grace left", pod: unreadyAfterServingPod("engine-0-default-0", tNow.Add(-(grace - time.Second))), want: time.Second},
+		{name: "at the grace", pod: unreadyAfterServingPod("engine-0-default-0", tNow.Add(-grace))},
 		{name: "past the grace", pod: unreadyAfterServingPod("engine-0-default-0", tNow.Add(-2*time.Minute))},
 		{name: "never promoted", pod: runningNotReadyPod("engine-0-default-0", tNow.Add(-10*time.Second))},
 		{name: "serving", pod: servingPod("engine-0-default-0")},
@@ -580,11 +593,11 @@ func TestContainersUnreadyPastGrace(t *testing.T) {
 	}
 }
 
-// TestPodStuckInTerminalWaitingSince pins the floor: a waiting episode
-// older than the floor is measured from the floor, so a pod wedged long
-// before an attempt began acting on it is not stuck for that attempt until
-// the grace has run from the floor; an episode younger than the floor and
-// a zero floor measure from the episode alone.
+// TestPodStuckInTerminalWaitingSince checks the earliest start time: the
+// grace runs from the later of the waiting episode and that time. A pod
+// waiting long before an attempt began does not count for it until the
+// grace has run from that time. A zero earliest start time measures
+// from the episode alone.
 func TestPodStuckInTerminalWaitingSince(t *testing.T) {
 	now := time.Now()
 	const grace = time.Minute
@@ -598,25 +611,28 @@ func TestPodStuckInTerminalWaitingSince(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name      string
-		pod       *corev1.Pod
-		floor     time.Time
-		wantStuck bool
+		name              string
+		pod               *corev1.Pod
+		earliestStartTime time.Time
+		wantStuck         bool
 	}{
-		{name: "old episode, floor inside the grace: not stuck", pod: wedgedFor(10 * time.Minute), floor: now.Add(-5 * time.Second)},
-		{name: "old episode, floor past the grace: stuck", pod: wedgedFor(10 * time.Minute), floor: now.Add(-2 * time.Minute), wantStuck: true},
-		{name: "episode younger than the floor: measured from the episode", pod: wedgedFor(5 * time.Second), floor: now.Add(-time.Hour)},
-		{name: "zero floor: measured from the episode", pod: wedgedFor(10 * time.Minute), wantStuck: true},
+		{name: "old episode, earliest start time inside the grace: not stuck", pod: wedgedFor(10 * time.Minute), earliestStartTime: now.Add(-5 * time.Second)},
+		{name: "old episode, earliest start time past the grace: stuck", pod: wedgedFor(10 * time.Minute), earliestStartTime: now.Add(-2 * time.Minute), wantStuck: true},
+		{name: "episode after the earliest start time: measured from the episode", pod: wedgedFor(5 * time.Second), earliestStartTime: now.Add(-time.Hour)},
+		{name: "zero earliest start time: measured from the episode", pod: wedgedFor(10 * time.Minute), wantStuck: true},
+		{name: "old episode, earliest start time at the grace: counts", pod: wedgedFor(10 * time.Minute), earliestStartTime: now.Add(-grace), wantStuck: true},
+		{name: "old episode, earliest start time one second inside the grace: does not count", pod: wedgedFor(10 * time.Minute), earliestStartTime: now.Add(-(grace - time.Second))},
+		{name: "episode and earliest start time both at the grace: counts", pod: wedgedFor(grace), earliestStartTime: now.Add(-grace), wantStuck: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reason, stuck := podStuckInTerminalWaitingSince(tc.pod, now, grace, tc.floor)
+			reason, stuck := podStuckInTerminalWaitingSince(tc.pod, now, grace, tc.earliestStartTime)
 			if stuck != tc.wantStuck {
 				t.Fatalf("stuck: got %v (%q) want %v", stuck, reason, tc.wantStuck)
 			}
 			if stuck && reason != "CrashLoopBackOff" {
 				t.Errorf("reason: got %q want CrashLoopBackOff", reason)
 			}
-			if pod, _ := FirstStuckPodForInstanceSince([]*corev1.Pod{tc.pod}, now, grace, tc.floor); (pod != nil) != tc.wantStuck {
+			if pod, _ := FirstStuckPodForInstanceSince([]*corev1.Pod{tc.pod}, now, grace, tc.earliestStartTime); (pod != nil) != tc.wantStuck {
 				t.Errorf("FirstStuckPodForInstanceSince: got pod=%v want stuck=%v", pod != nil, tc.wantStuck)
 			}
 		})

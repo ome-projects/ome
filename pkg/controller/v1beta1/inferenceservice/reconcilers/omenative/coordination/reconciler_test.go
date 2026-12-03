@@ -2392,12 +2392,17 @@ func TestReconcile_ReferencedRoleKeysPerRevisionObjectsOnTheReplicaPrefix(t *tes
 	}
 	decoderIR := &v1beta1.InferenceReplica{
 		ObjectMeta: metav1.ObjectMeta{Name: "pool-d", Namespace: isvc.Namespace},
+		Spec:       v1beta1.InferenceReplicaSpec{Component: v1beta1.DecoderComponent},
 		Status: v1beta1.InferenceReplicaStatus{
 			UpdateRevision: "pool-d-decoder-hash1", Replicas: 1, UpdatedReplicas: 1,
 			InstanceStatuses: servingInstances("pool-d", v1beta1.DecoderComponent, "hash1"),
 		},
 	}
-	c := testClient(endpointsListed(isvc, referencedPod("pool-a", v1beta1.EngineComponent), referencedPod("pool-d", v1beta1.DecoderComponent), buildPod(isvc, v1beta1.RouterComponent, "hash1", 0), decoderIR, stale)...)
+	engineIR := &v1beta1.InferenceReplica{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-a", Namespace: isvc.Namespace},
+		Spec:       v1beta1.InferenceReplicaSpec{Component: v1beta1.EngineComponent},
+	}
+	c := testClient(endpointsListed(isvc, referencedPod("pool-a", v1beta1.EngineComponent), referencedPod("pool-d", v1beta1.DecoderComponent), buildPod(isvc, v1beta1.RouterComponent, "hash1", 0), isvc, engineIR, decoderIR, stale)...)
 	if _, err := Reconcile(context.Background(), ReconcileInputs{
 		ISVC: isvc, Client: c, Reader: c, Now: time.Now(),
 		ComponentDeploymentModes: testOMENativeModes(v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent),

@@ -1,71 +1,44 @@
-package fakeclient_test
+package fakeclient
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-
-	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
-func TestReplayReadsMatchStoredVersionsAndFieldOwners(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		showFields bool
-	}{{"field owners visible", true}, {"field owners hidden", false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			builder := fake.NewClientBuilder().WithScheme(fakeclient.Scheme(t))
-			if tc.showFields {
-				builder.WithReturnManagedFields()
-			}
-			reads := &fakeclient.ReplayReads{}
-			c := reads.OwnClient(builder.Build())
-			reads.CompareWithStore(t)
-			defer reads.BeginPass()()
-			comparePodWrites(t, c)
-		})
-	}
-}
+// A list reads the object that changed.
 
-func comparePodWrites(t *testing.T, c client.Client) {
-	t.Helper()
-	ctx := t.Context()
-	a, b, other := pod("a", "node-a"), pod("b", "node-b"), pod("a", "node-c")
-	other.Namespace = "other"
-	for _, p := range []*corev1.Pod{other, b, a} {
-		require.NoError(t, c.Create(ctx, p, client.FieldOwner("creator")))
-	}
-	check := func() {
-		t.Helper()
-		for _, options := range [][]client.ListOption{nil, {client.InNamespace(a.Namespace)}, {client.MatchingLabels{"version": "two"}}} {
-			list := &corev1.PodList{ListMeta: metav1.ListMeta{ResourceVersion: "incoming"}}
-			require.NoError(t, c.List(ctx, list, options...))
-			for i := range list.Items {
-				list.Items[i].Spec.NodeName = "caller-copy"
-			}
+func TestReplayListReadsOnlyTheWrittenObject(t *testing.T) {
+	lists, gets := CountingVerb(List), CountingVerb(Get)
+	object := func(name, value string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"},
+			Data:       map[string]string{"k": value},
 		}
-		got := &corev1.Pod{}
-		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(a), got))
-		got.Spec.NodeName = "caller-copy"
 	}
-	check()
-	first := a.DeepCopy()
-	a.Labels = map[string]string{"version": "two"}
-	require.NoError(t, c.Update(ctx, a, client.FieldOwner("editor")))
-	require.True(t, apierrors.IsConflict(c.Update(ctx, first)))
-	check()
-	a.Status.Phase = corev1.PodRunning
-	require.NoError(t, c.Status().Update(ctx, a))
-	check()
-	require.NoError(t, c.Delete(ctx, a))
-	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(a), &corev1.Pod{})))
-	a = pod(a.Name, "replacement")
-	a.UID = "second"
-	require.NoError(t, c.Create(ctx, a, client.FieldOwner("new-owner")))
-	check()
+	a, b, c := object("a", "one"), object("b", "two"), object("c", "three")
+	reads := &ReplayReads{}
+	cl := New(t, WithObjects(c, a, b), WithReplayReads(reads))
+	configured, ok := cl.(*replayReadClient)
+	require.True(t, ok, "the private store must supply the replay reader")
+	store := configured.WithWatch
+	configured.WithWatch = Wrap(t, store, lists, gets)
+	defer reads.BeginPass()()
+
+	list := &corev1.ConfigMapList{}
+	require.NoError(t, cl.List(t.Context(), list))
+	before := list.DeepCopy()
+	b = list.Items[1].DeepCopy()
+	b.Data["k"] = "changed"
+	require.NoError(t, cl.Update(t.Context(), b))
+	require.NoError(t, cl.List(t.Context(), list))
+	require.Equal(t, 1, lists.Count())
+	require.Equal(t, []client.ObjectKey{client.ObjectKeyFromObject(b)}, gets.Keys())
+	want := before.DeepCopy()
+	require.NoError(t, store.Get(t.Context(), client.ObjectKeyFromObject(b), &want.Items[1]))
+	require.Equal(t, want, list)
+	require.Equal(t, "two", before.Items[1].Data["k"])
 }

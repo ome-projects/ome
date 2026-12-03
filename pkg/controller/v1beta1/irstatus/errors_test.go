@@ -82,6 +82,45 @@ func TestCodecErrorExtractionRejectsOtherErrors(t *testing.T) {
 	}
 }
 
+func TestCodecErrorExtractionRejectsUnusableErrors(t *testing.T) {
+	t.Parallel()
+
+	var nilCodecError *codecError
+	unknown := newCodecError(ErrorReason("unexpected-index-data"))
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"nil error extracts to nothing", nil},
+		{"wrapped unknown reason extracts to nothing", fmt.Errorf("wrapped: %w", unknown)},
+		{"wrapped nil codec error extracts to nothing", fmt.Errorf("wrapped: %w", nilCodecError)},
+		{"empty reason extracts to nothing", newCodecError("")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if reason, ok := ErrorReasonOf(test.err); ok || reason != "" {
+				t.Fatalf("ErrorReasonOf() = (%q, %t), want (empty, false)", reason, ok)
+			}
+		})
+	}
+	if got := newCodecError("").Error(); got != "instance status codec failed" {
+		t.Fatalf("empty reason message = %q, want %q", got, "instance status codec failed")
+	}
+}
+
+func TestCodecErrorExtractionAcceptsDirectAndNestedErrors(t *testing.T) {
+	t.Parallel()
+
+	direct := newCodecError(ErrorReasonRangeOrder)
+	if got, ok := ErrorReasonOf(direct); !ok || got != ErrorReasonRangeOrder {
+		t.Fatalf("ErrorReasonOf(direct) = (%q, %t), want (%q, true)", got, ok, ErrorReasonRangeOrder)
+	}
+	nested := fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", newCodecError(ErrorReasonCoverage)))
+	if got, ok := ErrorReasonOf(nested); !ok || got != ErrorReasonCoverage {
+		t.Fatalf("ErrorReasonOf(nested) = (%q, %t), want (%q, true)", got, ok, ErrorReasonCoverage)
+	}
+}
+
 func assertCodecReason(t *testing.T, err error, want ErrorReason) {
 	t.Helper()
 	if err == nil {

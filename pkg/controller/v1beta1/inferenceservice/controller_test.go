@@ -3558,7 +3558,58 @@ func TestRunBoundaryFlushKeepsNewerLiveFieldsAtAClose(t *testing.T) {
 	g.Expect(engineGot.LatestRolledoutRevision).To(gomega.Equal("narrow-boundary-isvc-engine-rev-bbb"),
 		"the revision record the coordination step wrote outlives the write")
 	g.Expect(engineGot.PreviousRolledoutRevision).To(gomega.Equal("narrow-boundary-isvc-engine-rev-aaa"))
+	g.Expect(f.events).To(gomega.Receive(gomega.Equal("Normal RolloutRunClosed run run-1 closed: Completed")))
 	f.expectNoEvent(t)
+}
+
+func TestCloseKeepsTheServiceAndRunThatNowOwnTheWork(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readUID types.UID
+		liveRun string
+	}{
+		{"a service recreated at the same generation", "former-service", "run-a"},
+		{"a second rollout at the same generation", "service-a", "run-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := v1beta1.InferenceServiceSpec{
+				Engine: &v1beta1.EngineSpec{}, Decoder: &v1beta1.DecoderSpec{},
+				Rollout: &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+					Components:    []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+					RollingUpdate: &v1beta1.GroupRollingUpdate{},
+				}}},
+			}
+			live := &v1beta1.RolloutRun{RunID: tc.liveRun, OpenedAt: boundaryLiveAt, PinnedAt: boundaryLiveAt}
+			history := &v1beta1.RolloutStatus{ActiveRun: live}
+			if tc.liveRun != "run-a" {
+				history.LastRun = &v1beta1.RolloutRunRecord{
+					RunID: "run-a", Outcome: v1beta1.RolloutRunSuperseded, OpenedAt: &boundaryCopyAt, ClosedAt: &boundaryLiveAt,
+				}
+			}
+			f := newNarrowBoundaryFlush(t, spec, v1beta1.InferenceServiceStatus{Rollout: history})
+			service := f.persisted()
+			service.UID, service.Generation = "service-a", 2
+			f.g.Expect(f.live.Update(t.Context(), service)).To(gomega.Succeed())
+			working := f.persisted()
+			working.UID = tc.readUID
+			working.Status.Rollout = &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{RunID: "run-a", OpenedAt: boundaryCopyAt, PinnedAt: boundaryCopyAt}}
+			base := canary.NewBase(working)
+			working.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
+				RunID: "run-a", Outcome: v1beta1.RolloutRunCompleted, OpenedAt: &boundaryCopyAt, ClosedAt: &boundaryPassAt,
+			}}
+
+			next, err := runBoundaryStep(working, f.reconciler, base)
+			f.g.Expect(err).To(gomega.Succeed())
+			stored := f.persisted()
+			if got := v1beta1.ActiveRolloutRunID(stored); got != tc.liveRun || next {
+				t.Fatalf("closing run-a left %q open, want %q, pass continued = %t, last run = %+v, events = %d",
+					got, tc.liveRun, next, stored.Status.Rollout.LastRun, len(f.events))
+			}
+			f.g.Expect(working.Status.Rollout).To(gomega.Equal(stored.Status.Rollout))
+			f.g.Expect(equality.Semantic.DeepEqual(stored.Status.Rollout, service.Status.Rollout)).To(gomega.BeTrue())
+			f.expectNoEvent(t)
+		})
+	}
 }
 
 func TestRequeueAfterARunWriteKeepsTheAcceptedPolicy(t *testing.T) {
@@ -3870,13 +3921,11 @@ func TestRunWriteKeepsAComponentEntryAbsent(t *testing.T) {
 	f.g.Expect(f.persisted().Status.Components).NotTo(gomega.HaveKey(v1beta1.DecoderComponent))
 }
 
-// expectNoEvent fails the test when the flush fired an event: a boundary
-// write flips no readiness, so it fires none.
 func (f *narrowBoundaryFlush) expectNoEvent(t *testing.T) {
 	t.Helper()
 	select {
 	case ev := <-f.events:
-		t.Fatalf("the boundary write flips no readiness, so it fires no event, got %q", ev)
+		t.Fatalf("unexpected event after saving the run: %q", ev)
 	default:
 	}
 }

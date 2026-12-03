@@ -23,14 +23,21 @@ import (
 // the kubelet's reports of resources, mounts and user. A reader of a
 // dropped field reads the pod live.
 func PodCacheTransform() toolscache.TransformFunc {
+	return cacheTransformFor(trimCachedPod)
+}
+
+// cacheTransformFor strips managed fields from each cached object, then
+// trims the objects of one type. Objects of another type pass through with
+// only their managed fields stripped.
+func cacheTransformFor[T any, PT *T](trim func(PT)) toolscache.TransformFunc {
 	stripManagedFields := cache.TransformStripManagedFields()
 	return func(obj any) (any, error) {
 		obj, err := stripManagedFields(obj)
 		if err != nil {
 			return nil, err
 		}
-		if pod, ok := obj.(*corev1.Pod); ok {
-			trimCachedPod(pod)
+		if typed, ok := obj.(PT); ok {
+			trim(typed)
 		}
 		return obj, nil
 	}
@@ -55,7 +62,10 @@ func trimCachedPod(pod *corev1.Pod) {
 		}
 	}
 	for i := range pod.Spec.EphemeralContainers {
-		trimCachedEphemeralContainer(&pod.Spec.EphemeralContainers[i].EphemeralContainerCommon)
+		// A temporary container carries the same fields as a regular
+		// container, so its common part clears through the one routine.
+		common := &pod.Spec.EphemeralContainers[i].EphemeralContainerCommon
+		trimCachedContainer((*corev1.Container)(common))
 	}
 	for i := range pod.Status.InitContainerStatuses {
 		trimCachedContainerStatus(&pod.Status.InitContainerStatuses[i])
@@ -79,17 +89,10 @@ func cachedGangEnv(env []corev1.EnvVar) []corev1.EnvVar {
 	return nil
 }
 
+// trimCachedContainer drops the container fields the cache does not keep:
+// what the container asks of its node and how it is configured and probed.
+// The name, image and ports stay.
 func trimCachedContainer(c *corev1.Container) {
-	c.Resources = corev1.ResourceRequirements{}
-	c.Command, c.Args = nil, nil
-	c.Env, c.EnvFrom = nil, nil
-	c.VolumeMounts, c.VolumeDevices = nil, nil
-	c.LivenessProbe, c.ReadinessProbe, c.StartupProbe = nil, nil, nil
-	c.Lifecycle = nil
-	c.SecurityContext = nil
-}
-
-func trimCachedEphemeralContainer(c *corev1.EphemeralContainerCommon) {
 	c.Resources = corev1.ResourceRequirements{}
 	c.Command, c.Args = nil, nil
 	c.Env, c.EnvFrom = nil, nil

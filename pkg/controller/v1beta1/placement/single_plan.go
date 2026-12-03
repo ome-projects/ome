@@ -276,14 +276,30 @@ func (r *Reconciler) singleProposal(ctx context.Context, source *v1beta1.Inferen
 	if err != nil {
 		return out, err
 	}
+	if err := r.resolveSingleAssignments(ctx, source, desired, chosen, targets, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// resolveSingleAssignments settles every assignment in the proposal, one
+// member policy request per member, and stops at the first refusal.
+func (r *Reconciler) resolveSingleAssignments(ctx context.Context, source, desired *v1beta1.InferenceService, chosen string, targets map[string]types.UID, out *plan.Proposal) error {
 	for name, a := range out.Assignments {
-		a, err = r.resolveSingleAssignment(ctx, source, desired, name, chosen, a, targets, out.InputDigest)
+		request := memberPolicyRequest{
+			source:               source,
+			desired:              desired,
+			memberName:           name,
+			registrationIdentity: a.ClusterUID,
+			inputDigest:          out.InputDigest,
+		}
+		a, err := r.resolveSingleAssignment(ctx, request, chosen, a, targets)
 		if err != nil {
-			return out, err
+			return err
 		}
 		out.Assignments[name] = a
 	}
-	return out, nil
+	return nil
 }
 
 // singleRegistrations maps each cluster to its UID; a nameless, unidentified
@@ -354,7 +370,8 @@ func singleInputDigest(source *v1beta1.InferenceService, targets map[string]type
 // the policy resolved on its member, or waits for its inputs when the
 // resolution fails; the chosen cluster's failure refuses the plan. A cluster
 // left without a policy drains whatever it held.
-func (r *Reconciler) resolveSingleAssignment(ctx context.Context, source, desired *v1beta1.InferenceService, name, chosen string, a v1beta1.CandidateAllocationStatus, targets map[string]types.UID, digest string) (v1beta1.CandidateAllocationStatus, error) {
+func (r *Reconciler) resolveSingleAssignment(ctx context.Context, request memberPolicyRequest, chosen string, a v1beta1.CandidateAllocationStatus, targets map[string]types.UID) (v1beta1.CandidateAllocationStatus, error) {
+	name := request.memberName
 	a.Matched = targets[name] != ""
 	a.DesiredHome = nil
 	a.DesiredReplicas = 0
@@ -364,7 +381,7 @@ func (r *Reconciler) resolveSingleAssignment(ctx context.Context, source, desire
 	}
 	if targets[name] != "" {
 		var err error
-		if a, err = r.resolveSingleTarget(ctx, source, desired, name, chosen, a, digest); err != nil {
+		if a, err = r.resolveSingleTarget(ctx, request, chosen, a); err != nil {
 			return a, err
 		}
 	}
@@ -378,9 +395,10 @@ func (r *Reconciler) resolveSingleAssignment(ctx context.Context, source, desire
 // resolveSingleTarget resolves a nominee's policy on its member. A failure
 // refuses the plan when the nominee is the chosen cluster and leaves any
 // other nominee waiting for its inputs.
-func (r *Reconciler) resolveSingleTarget(ctx context.Context, source, desired *v1beta1.InferenceService, name, chosen string, a v1beta1.CandidateAllocationStatus, digest string) (v1beta1.CandidateAllocationStatus, error) {
+func (r *Reconciler) resolveSingleTarget(ctx context.Context, request memberPolicyRequest, chosen string, a v1beta1.CandidateAllocationStatus) (v1beta1.CandidateAllocationStatus, error) {
+	name := request.memberName
 	cctx, cancel := context.WithTimeout(ctx, r.placeTimeout())
-	member, err := r.resolveFullPolicy(cctx, source, desired, name, a.ClusterUID, digest)
+	member, err := r.resolveMemberPolicy(cctx, request)
 	cancel()
 	if err != nil {
 		if name == chosen {
