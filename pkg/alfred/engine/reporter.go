@@ -205,9 +205,15 @@ func (r *Reporter) ReportCycle(ctx context.Context, candidates []policy.Candidat
 }
 
 func (r *Reporter) reportAdvisory(c policy.Candidate) {
+	// An instance without GPUs, such as a TPU instance, has no GPU footprint
+	// to report.
+	footprint := ""
+	if c.FootprintGPUs > 0 {
+		footprint = fmt.Sprintf(", footprint %d GPUs", c.FootprintGPUs)
+	}
 	r.event(c, corev1.EventTypeNormal, producedEventReason(c),
-		"%s advisory for %s/%s: %s (from %s, footprint %d GPUs)",
-		c.Policy, c.Workload.String(), c.Component, c.AdvisoryReason, c.FromNode, c.FootprintGPUs)
+		"%s advisory for %s/%s: %s (from %s%s)",
+		c.Policy, c.Workload.String(), c.Component, c.AdvisoryReason, c.FromNode, footprint)
 	if c.AdvisoryReason == policy.AdvisoryLWSMigrationUnsupported {
 		r.Metrics.LWSRecommendations.WithLabelValues(c.Workload.String(), "MigrateToOMENative").Inc()
 	}
