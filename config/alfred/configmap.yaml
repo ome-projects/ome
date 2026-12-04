@@ -65,8 +65,10 @@ data:
           #   taint: {key: maintenance.example.com/patching, value: "true", effect: NoSchedule}
           # - name: patching-condition
           #   condition: {type: Patching, status: "True"}
-      # TPU partition defragmentation (OEP-0008.1). Execute mode also needs
-      # maintenanceWindows and the defragmentation-fence RBAC and flag.
+      # TPU partition defragmentation (OEP-0008.1). Drains open only in
+      # execute mode, inside a maintenance window, with the
+      # defragmentation-fence RBAC and flag; otherwise the policy only plans
+      # and reports them.
       tpuDefragmentation:
         enabled: false
         targetShapes: ["4x4x4", "2x2x4"]
@@ -102,7 +104,8 @@ data:
     maxMigrationsPerHour: 10
     emergencyPendingAgeMinutes: 10
 
-    # Weekly UTC windows gating defrag dispatch; empty means no window applies.
+    # Weekly UTC windows gating defrag dispatch; empty means no window applies,
+    # except that TPU defragmentation opens drains only inside a window.
     # Node-health evacuation deliberately overrides them.
     maintenanceWindows: []
     # maintenanceWindows:

@@ -191,7 +191,6 @@ func TestLoadRejectsInvalidConfigs(t *testing.T) {
 		{"bad TPU target shape", "schemaVersion: 1\npolicies:\n  tpuDefragmentation:\n    targetShapes: [4x4]", "invalid shape"},
 		{"duplicate TPU target shape", "schemaVersion: 1\npolicies:\n  tpuDefragmentation:\n    targetShapes: [2x2x4, 2x2x4]", "duplicate shape"},
 		{"negative TPU drain size", "schemaVersion: 1\npolicies:\n  tpuDefragmentation:\n    maxDrainPartitions: -1", "maxDrainPartitions must be positive"},
-		{"TPU defragmentation executes without windows", "schemaVersion: 1\nmode: execute\npolicies:\n  tpuDefragmentation:\n    enabled: true", "requires maintenanceWindows"},
 		{"bad TPU pod label", "schemaVersion: 1\ntpuSlicePartitions:\n  podLabel: 'bad label'", "podLabel is invalid"},
 		{"invalid scheduling profile", "schemaVersion: 1\nscheduling:\n  profiles:\n    custom-gang:\n      backend: simulator\n      schedulerVersion: ' v1'\n      configurationID: config", "schedulerVersion"},
 	}
@@ -295,6 +294,11 @@ func TestTPUDefragmentationDefaultsAndWindows(t *testing.T) {
 	if _, err := Load([]byte("schemaVersion: 1\nmode: execute\npolicies:\n  tpuDefragmentation:\n    enabled: true\nmaintenanceWindows:\n  - days: [Sat]\n    start: \"02:00\"\n    end: \"06:00\"")); err != nil {
 		t.Fatalf("execute with a window rejected: %v", err)
 	}
+	// The window gates only TPU drains, so a missing one must not reject the
+	// whole config and with it every other policy's settings.
+	if _, err := Load([]byte("schemaVersion: 1\nmode: execute\npolicies:\n  tpuDefragmentation:\n    enabled: true")); err != nil {
+		t.Fatalf("execute without a window rejected: %v", err)
+	}
 	if chips, ok := ShapeChips("4x4x8"); !ok || chips != 128 {
 		t.Fatalf("ShapeChips(4x4x8) = %d, %v", chips, ok)
 	}
@@ -307,5 +311,15 @@ func TestTPUDefragmentationDefaultsAndWindows(t *testing.T) {
 		if got := cfg.MaintenanceWindowOpen(at); got != want {
 			t.Errorf("MaintenanceWindowOpen(%v) = %v, want %v", at, got, want)
 		}
+		if got := cfg.TPUDrainWindowOpen(at); got != want {
+			t.Errorf("TPUDrainWindowOpen(%v) = %v, want %v", at, got, want)
+		}
+	}
+	// No window leaves GPU defragmentation unrestricted but opens no TPU drain.
+	cfg.MaintenanceWindows = nil
+	saturday := time.Date(2026, 11, 21, 3, 0, 0, 0, time.UTC)
+	if !cfg.MaintenanceWindowOpen(saturday) || cfg.TPUDrainWindowOpen(saturday) {
+		t.Errorf("with no window: MaintenanceWindowOpen = %v, TPUDrainWindowOpen = %v, want true, false",
+			cfg.MaintenanceWindowOpen(saturday), cfg.TPUDrainWindowOpen(saturday))
 	}
 }

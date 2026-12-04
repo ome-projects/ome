@@ -204,11 +204,15 @@ func TestFencerFencesTheProposedDrain(t *testing.T) {
 	}
 }
 
+// TestFencerFencesNothingOutsideExecuteOrWindow: a drain needs execute mode
+// and an open window; with no window configured there is none to open.
 func TestFencerFencesNothingOutsideExecuteOrWindow(t *testing.T) {
 	recommend := fenceConfig(config.ModeRecommendOnly)
 	closed := fenceConfig(config.ModeExecute)
 	closed.MaintenanceWindows = []config.MaintenanceWindow{{Days: []string{"Sun"}, Start: "00:00", End: "01:00"}}
-	for name, cfg := range map[string]*config.Config{"recommend-only": recommend, "window closed": closed} {
+	noWindow := fenceConfig(config.ModeExecute)
+	noWindow.MaintenanceWindows = nil
+	for name, cfg := range map[string]*config.Config{"recommend-only": recommend, "window closed": closed, "no window": noWindow} {
 		t.Run(name, func(t *testing.T) {
 			snap := drainable().build()
 			x := newFenceFixture(snap, nil)

@@ -282,6 +282,11 @@ func TestOpenDrainLifecycle(t *testing.T) {
 		cfg.MaintenanceWindows = []config.MaintenanceWindow{{Days: []string{"Thu"}, Start: "00:00", End: "12:30"}}
 		return cfg
 	}
+	noWindow := func() *config.Config {
+		cfg := executeConfig()
+		cfg.MaintenanceWindows = nil
+		return cfg
+	}
 	tests := []struct {
 		name  string
 		at    time.Time
@@ -291,6 +296,7 @@ func TestOpenDrainLifecycle(t *testing.T) {
 	}{
 		{"deadline", now.Add(time.Hour), executeConfig, nil, OutcomeDeadline},
 		{"window closed", now.Add(45 * time.Minute), shortWindow, nil, OutcomeWindowClosed},
+		{"no window configured", now, noWindow, nil, OutcomeWindowClosed},
 		{"recommend-only", now, testConfig, nil, OutcomeAborted},
 		{"slice landed on a free fenced host", now, executeConfig, func(c *cluster) { c.instance("prod/new", "B-1") }, OutcomeFenceNotHonored},
 	}

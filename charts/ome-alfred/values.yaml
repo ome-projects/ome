@@ -162,8 +162,9 @@ alfredConfig:
         #   condition: {type: Patching, status: "True"}
     # TPU partition defragmentation: empties sparsely used partitions of the
     # largest target shape so whole free ones exist for large slices. It needs
-    # tpuSliceMigrationEnabled, and in execute mode maintenanceWindows and
-    # defragmentationFence.enabled. See OEP-0008.1.
+    # tpuSliceMigrationEnabled. Drains open only in execute mode, inside a
+    # maintenance window, with defragmentationFence.enabled; otherwise the
+    # policy only plans and reports them. See OEP-0008.1.
     tpuDefragmentation:
       enabled: false
       targetShapes: ["4x4x4", "2x2x4"]
@@ -204,7 +205,8 @@ alfredConfig:
   emergencyPendingAgeMinutes: 10
 
   # Weekly UTC windows gating defrag dispatch; empty means no window
-  # applies. Node-health evacuation deliberately overrides them.
+  # applies, except that TPU defragmentation opens drains only inside a
+  # window. Node-health evacuation deliberately overrides them.
   # maintenanceWindows:
   #   - days: [Sat, Sun]
   #     start: "02:00"

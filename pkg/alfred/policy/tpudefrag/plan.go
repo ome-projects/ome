@@ -275,15 +275,17 @@ func openDrains(snap *snapshot.ClusterSnapshot, cfg *config.Config, l *layout, n
 // drainEnd returns the outcome that ends d now, or "", and for
 // fence_not_honored the hosts that show it. A drain stops when it can no
 // longer move anything: the policy is off, the mode is not execute, or no
-// migration API is configured. Its fence is not honored when a host free at
-// fence time now holds a slice, or when someone uncordoned a fenced host.
+// migration API is configured. It also stops at its deadline, and when the
+// window closes or no window is configured. Its fence is not honored when a
+// host free at fence time now holds a slice, or when someone uncordoned a
+// fenced host.
 func drainEnd(snap *snapshot.ClusterSnapshot, cfg *config.Config, l *layout, d *OpenDrain, now time.Time) (string, []string) {
 	switch {
 	case !Enabled(cfg) || cfg.Mode != config.ModeExecute || !snap.OMENativeExecutor.Available:
 		return OutcomeAborted, nil
 	case !now.Before(d.Deadline):
 		return OutcomeDeadline, nil
-	case !cfg.MaintenanceWindowOpen(now):
+	case !cfg.TPUDrainWindowOpen(now):
 		return OutcomeWindowClosed, nil
 	}
 	var unhonored []string

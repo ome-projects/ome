@@ -55,7 +55,7 @@ func (t *TPUDefragmentation) applyDefaults() {
 	defaultInt(&t.FenceFailureBackoffMinutes, 1440)
 }
 
-func (t *TPUDefragmentation) validate(c *Config) error {
+func (t *TPUDefragmentation) validate() error {
 	seen := map[string]bool{}
 	for _, shape := range t.TargetShapes {
 		if _, ok := ShapeChips(shape); !ok {
@@ -81,11 +81,6 @@ func (t *TPUDefragmentation) validate(c *Config) error {
 		if p.value <= 0 {
 			return fmt.Errorf("policies.tpuDefragmentation.%s must be positive, got %d", p.name, p.value)
 		}
-	}
-	// A drain hides free hosts from every scheduler while it runs, so in
-	// execute mode it may only run inside an operator-chosen window.
-	if *t.Enabled && c.Mode == ModeExecute && len(c.MaintenanceWindows) == 0 {
-		return fmt.Errorf("policies.tpuDefragmentation in execute mode requires maintenanceWindows")
 	}
 	return nil
 }
@@ -120,6 +115,14 @@ func ShapeChips(shape string) (int, bool) {
 		chips *= n
 	}
 	return chips, true
+}
+
+// TPUDrainWindowOpen reports whether a TPU drain may run now. A drain hides
+// free hosts from every scheduler while it runs, so it runs only inside an
+// operator-chosen window: with no windows configured it reports false, and
+// the policy only plans and reports drains.
+func (c *Config) TPUDrainWindowOpen(now time.Time) bool {
+	return len(c.MaintenanceWindows) > 0 && c.MaintenanceWindowOpen(now)
 }
 
 // MaintenanceWindowOpen reports whether now falls inside a configured weekly

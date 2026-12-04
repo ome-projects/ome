@@ -134,11 +134,11 @@ func (f *DefragmentationFencer) Reconcile(ctx context.Context, snap *snapshot.Cl
 	}
 }
 
-// mayFence reports whether the fencer may cordon hosts now. Without a
-// migration API no move can be submitted, so a fence would only hold
-// capacity.
+// mayFence reports whether the fencer may cordon hosts now: in execute mode,
+// inside a configured maintenance window, with a migration API. Without one
+// no move can be submitted, so a fence would only hold capacity.
 func (f *DefragmentationFencer) mayFence(snap *snapshot.ClusterSnapshot, cfg *config.Config, now time.Time) bool {
-	return cfg.Mode == config.ModeExecute && tpudefrag.Enabled(cfg) && cfg.MaintenanceWindowOpen(now) &&
+	return cfg.Mode == config.ModeExecute && tpudefrag.Enabled(cfg) && cfg.TPUDrainWindowOpen(now) &&
 		snap.OMENativeExecutor.Available
 }
 
