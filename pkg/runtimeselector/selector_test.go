@@ -905,6 +905,47 @@ func TestGetCompatibleRuntimes_ExcludeNoAutoSelect(t *testing.T) {
 	assert.Equal(t, "rt-auto", matches[0].Name)
 }
 
+func TestSelectRuntimeWithKVCachePool(t *testing.T) {
+	model := &v1beta1.BaseModelSpec{ModelFormat: v1beta1.ModelFormat{Name: "safetensors"}}
+	svc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}
+	standard := &v1beta1.ServingRuntime{
+		ObjectMeta: metav1.ObjectMeta{Name: "standard", Namespace: svc.Namespace},
+		Spec: v1beta1.ServingRuntimeSpec{SupportedModelFormats: []v1beta1.SupportedModelFormat{{
+			ModelFormat: &model.ModelFormat, AutoSelect: ptr(true), Priority: ptr(int32(2)),
+		}}},
+	}
+	cached := standard.DeepCopy()
+	cached.Name = "cached"
+	cached.Spec.SupportedModelFormats[0].Priority = ptr(int32(1))
+	cached.Spec.KVCacheConnectors = []v1beta1.KVCacheConnectorSpec{{
+		Provider:        v1beta1.KVCacheProviderLMCache,
+		DeploymentModes: []v1beta1.KVCachePoolDeploymentMode{v1beta1.KVCachePoolNodeLocal},
+		Components: v1beta1.KVCacheConnectorComponents{Engine: v1beta1.KVCacheEngineConnector{
+			ConnectorConfig: v1beta1.KVCacheConnectorConfig{ConnectorClass: "LMCacheMPConnector"},
+		}},
+	}}
+	selector := New(fakeclient.New(t, fakeclient.WithObjects(standard, cached)))
+	pick, err := selector.SelectRuntime(t.Context(), model, svc)
+	require.NoError(t, err)
+	require.Equal(t, standard.Name, pick.Name)
+
+	svc.Spec.KVCachePool = &v1beta1.KVCachePoolRef{Name: "shared"}
+	pick, err = selector.SelectRuntime(t.Context(), model, svc)
+	require.NoError(t, err)
+	assert.Equal(t, cached.Name, pick.Name)
+
+	// An explicit runtime is checked against its rendered revision at binding.
+	named := svc.DeepCopy()
+	named.Spec.Runtime = &v1beta1.ServingRuntimeRef{Name: standard.Name}
+	require.NoError(t, selector.ValidateRuntime(t.Context(), standard.Name, model, named))
+
+	selector = New(fakeclient.New(t, fakeclient.WithObjects(standard)))
+	_, err = selector.SelectRuntime(t.Context(), model, svc)
+	var noMatch *NoRuntimeFoundError
+	require.ErrorAs(t, err, &noMatch)
+	require.ErrorContains(t, noMatch.ExcludedRuntimes[standard.Name], "LMCacheMPConnector")
+}
+
 func TestSelectRuntime_NoRuntimeFoundError_Details(t *testing.T) {
 	fakeClient := fakeclient.New(t)
 	selector := New(fakeClient)

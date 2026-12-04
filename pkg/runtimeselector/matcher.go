@@ -8,6 +8,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/kvcache"
 	"sigs.k8s.io/ome/pkg/validation"
 )
 
@@ -26,11 +27,8 @@ func (m *DefaultRuntimeMatcher) GetCompatibilityDetails(runtime *v1beta1.Serving
 	return m.evaluate(runtime, model, isvc), nil
 }
 
-// evaluate is the one compatibility rule. The checks run in order and the
-// first failure ends the report: the runtime is enabled, it declares every
-// accelerator class the service asks for, its engine and decoder deployment
-// modes agree with the service's, one of its supported formats fits the
-// model, and the model's size lies in its size range.
+// evaluate checks the runtime's service requirements before model format and
+// size. The first incompatibility supplies the candidate's exclusion reason.
 func (m *DefaultRuntimeMatcher) evaluate(runtime *v1beta1.ServingRuntimeSpec, model *v1beta1.BaseModelSpec, isvc *v1beta1.InferenceService) *CompatibilityReport {
 	report := &CompatibilityReport{IncompatibilityReasons: []string{}}
 
@@ -42,6 +40,12 @@ func (m *DefaultRuntimeMatcher) evaluate(runtime *v1beta1.ServingRuntimeSpec, mo
 	}
 	if ok, reason := m.compareDeploymentMode(runtime, isvc); !ok {
 		return report.incompatible(deploymentModeMismatch, reason)
+	}
+	if isvc != nil && isvc.Spec.KVCachePool != nil {
+		// An explicitly named runtime is checked when rendering its selected revision.
+		if (isvc.Spec.Runtime == nil || isvc.Spec.Runtime.Name == "") && !kvcache.SupportsLMCacheNodeLocal(runtime) {
+			return report.incompatible(kvCacheConnectorMissing, "runtime does not declare LMCacheMPConnector for NodeLocal")
+		}
 	}
 
 	if format, mismatches := m.firstSupportedFormat(runtime, model); format == nil {
