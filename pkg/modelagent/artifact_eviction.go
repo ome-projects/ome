@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -120,11 +121,13 @@ func (s *Gopher) validateArtifactDownloadOnNode(ctx context.Context, task *Gophe
 	if !reflect.DeepEqual(downloadOverrideInputsFromSpec(taskModelSpec(task)), downloadOverrideInputsFromSpec(taskModelSpec(current))) {
 		return &artifactRestoreSnapshotChanged{current: current, node: node}
 	}
+	var expectedMeta, currentMeta *metav1.ObjectMeta
 	if task.BaseModel != nil {
-		if !reflect.DeepEqual(task.BaseModel.Labels, current.BaseModel.Labels) || !reflect.DeepEqual(task.BaseModel.Annotations, current.BaseModel.Annotations) {
-			return &artifactRestoreSnapshotChanged{current: current, node: node}
-		}
-	} else if !reflect.DeepEqual(task.ClusterBaseModel.Labels, current.ClusterBaseModel.Labels) || !reflect.DeepEqual(task.ClusterBaseModel.Annotations, current.ClusterBaseModel.Annotations) {
+		expectedMeta, currentMeta = &task.BaseModel.ObjectMeta, &current.BaseModel.ObjectMeta
+	} else {
+		expectedMeta, currentMeta = &task.ClusterBaseModel.ObjectMeta, &current.ClusterBaseModel.ObjectMeta
+	}
+	if !reflect.DeepEqual(expectedMeta.Labels, currentMeta.Labels) || !sameRestoreAnnotations(expectedMeta.Annotations, currentMeta.Annotations) {
 		return &artifactRestoreSnapshotChanged{current: current, node: node}
 	}
 
@@ -144,6 +147,15 @@ func (s *Gopher) validateArtifactDownloadOnNode(ctx context.Context, task *Gophe
 		}
 	}
 	return nil
+}
+
+// The restore request ID is checked separately. Keep the residency intent, HF
+// identity and repair signals pinned while other annotations can change.
+func sameRestoreAnnotations(expected, current map[string]string) bool {
+	return expected[artifactResidencyAnnotation] == current[artifactResidencyAnnotation] &&
+		expected[hfModelIDAnnotationKey] == current[hfModelIDAnnotationKey] &&
+		expected[hfSHAAnnotationKey] == current[hfSHAAnnotationKey] &&
+		maps.Equal(repairAnnotations(expected), repairAnnotations(current))
 }
 
 // Shared repair/recovery and cache reconstruction also publish child Ready
@@ -235,6 +247,10 @@ func (g *artifactCleanupGuard) validateOnNode(ctx context.Context, node *corev1.
 	s, task := g.gopher, g.task
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// Pending cleanup resumed by a restore follows that request's live checks.
+	if (task.TaskType == Download || task.TaskType == DownloadOverride) && artifactRehydrationID(task) != "" {
+		return s.validateArtifactDownloadOnNode(ctx, task, true, node)
 	}
 	current, err := liveArtifactModel(ctx, s.omeClient, task)
 	if apierrors.IsNotFound(err) && task.TaskType == Delete {

@@ -25,7 +25,7 @@ func TestSharedRestoreRefreshesMetadataSnapshotAndCompletes(t *testing.T) {
 			task.BaseModel.Spec.Storage.StorageUri = ptr("hf://" + input.Parent.Identity.ModelID)
 			current := task.BaseModel.DeepCopy()
 			if stage == "queued" {
-				current.Annotations["description"] = "updated"
+				current.Annotations["ome.io/repair-request"] = "updated"
 			}
 			_, err := s.omeClient.OmeV1beta1().BaseModels(current.Namespace).Update(context.Background(), current, metav1.UpdateOptions{})
 			require.NoError(t, err)
@@ -35,20 +35,20 @@ func TestSharedRestoreRefreshesMetadataSnapshotAndCompletes(t *testing.T) {
 				calls++
 				if stage == "publication" && calls == 1 {
 					current = current.DeepCopy()
-					current.Annotations["description"] = "updated"
+					current.Annotations["ome.io/repair-request"] = "updated"
 					_, err := s.omeClient.OmeV1beta1().BaseModels(current.Namespace).Update(ctx, current, metav1.UpdateOptions{})
 					require.NoError(t, err)
 					return false, s.validateArtifactDownload(ctx, attempt)
 				}
-				_, err := s.runHfArtifactDownload(ctx, attempt, input, true, nil, nil)
+				_, err := s.runHfArtifactDownload(ctx, attempt, input, true, func(string) (bool, error) { return true, nil }, nil)
 				return false, err
 			}
 			require.NoError(t, s.processTaskWithSourceAdapters(task, true, adapter, nil))
 			refreshed := receiveDirectRetry(t, s)
 			require.NotSame(t, task, refreshed)
-			require.Equal(t, "updated", refreshed.BaseModel.Annotations["description"])
+			require.Equal(t, "updated", refreshed.BaseModel.Annotations["ome.io/repair-request"])
 			require.Equal(t, task.Sequence, refreshed.Sequence, "metadata refresh retains the logical request ordering")
-			require.Equal(t, "", task.BaseModel.Annotations["description"], "do not mutate the original snapshot")
+			require.Equal(t, "", task.BaseModel.Annotations["ome.io/repair-request"], "do not mutate the original snapshot")
 			require.NoError(t, s.processTaskWithSourceAdapters(refreshed, true, adapter, nil))
 			cm, err := s.configMapReconciler.getConfigMap(context.Background())
 			require.NoError(t, err)
@@ -107,7 +107,7 @@ func TestSharedRestoreMetadataRefreshHasBoundedWait(t *testing.T) {
 	task.SamePathWaitStartedAt = time.Time{}
 	for i := 0; i < 2; i++ {
 		current := task.BaseModel.DeepCopy()
-		current.Annotations["description"] = fmt.Sprint(i)
+		current.Annotations["ome.io/repair-request"] = fmt.Sprint(i)
 		_, err := s.omeClient.OmeV1beta1().BaseModels(current.Namespace).Update(context.Background(), current, metav1.UpdateOptions{})
 		require.NoError(t, err)
 		if i == 0 {
@@ -195,7 +195,7 @@ func TestSharedRestoreMetadataRefreshUsesIndependentBudget(t *testing.T) {
 	expiredFileWait := time.Now().Add(-time.Minute)
 	task.SamePathWaitStartedAt = expiredFileWait
 	current := &GopherTask{BaseModel: task.BaseModel.DeepCopy()}
-	current.BaseModel.Annotations["description"] = "updated"
+	current.BaseModel.Annotations["ome.io/repair-request"] = "updated"
 	updateRestoreRefreshModel(t, s, current)
 	require.NoError(t, s.processTask(task))
 	refreshed := receiveDirectRetry(t, s)
@@ -250,7 +250,7 @@ func TestSharedRestoreRefreshedIneligibleSourceStopsBeforeFiles(t *testing.T) {
 	task.BaseModel.Spec.Storage.DownloadPolicy = &policy
 	task.BaseModel.Spec.Storage.StorageUri = ptr("local://" + *task.BaseModel.Spec.Storage.Path)
 	current := &GopherTask{BaseModel: task.BaseModel.DeepCopy()}
-	current.BaseModel.Annotations["description"] = "updated"
+	current.BaseModel.Annotations["ome.io/repair-request"] = "updated"
 	updateRestoreRefreshModel(t, s, current)
 	require.NoError(t, s.processTask(task))
 	refreshed := receiveDirectRetry(t, s)
@@ -259,4 +259,18 @@ func TestSharedRestoreRefreshedIneligibleSourceStopsBeforeFiles(t *testing.T) {
 		t.Fatal("active restore with an ineligible source cannot touch files")
 		return false, nil
 	}, nil), "eligible HF or OCI source")
+}
+
+func TestRestorePendingCleanupAllowsOrdinaryAnnotationChange(t *testing.T) {
+	s, task, _ := newSharedRestoreFixture(t)
+	current := &GopherTask{BaseModel: task.BaseModel.DeepCopy()}
+	current.BaseModel.Annotations["description"] = "updated"
+	updateRestoreRefreshModel(t, s, current)
+	guard := &artifactCleanupGuard{gopher: s, task: task}
+	require.NoError(t, guard.validate(context.Background()))
+
+	current.BaseModel.Annotations[hfModelIDAnnotationKey] = "other/model"
+	updateRestoreRefreshModel(t, s, current)
+	var changed *artifactRestoreSnapshotChanged
+	require.ErrorAs(t, guard.validate(context.Background()), &changed)
 }
