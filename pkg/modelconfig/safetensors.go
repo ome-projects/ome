@@ -32,6 +32,28 @@ type SafetensorsFileInput struct {
 	Data []byte
 }
 
+// SafetensorsWeights summarizes the logical weights found across shard headers.
+type SafetensorsWeights struct {
+	ParameterCount int64
+	excludedParams int64
+	storedBytes    int64 // Excluded weights and quantization metadata.
+}
+
+// EstimateSizeBytes adds the stored bytes of excluded weights and quantization
+// metadata to the estimated size of the quantized weights.
+func (w SafetensorsWeights) EstimateSizeBytes(dtype string, quantConfig *HFQuantConfig) int64 {
+	remainingBytes := EstimateModelSizeBytesWithQuantConfig(w.ParameterCount-w.excludedParams, dtype, quantConfig)
+	if remainingBytes < 0 || remainingBytes > math.MaxInt64-w.storedBytes {
+		return 0
+	}
+	return w.storedBytes + remainingBytes
+}
+
+type safetensorsCounter struct {
+	quantConfig *HFQuantConfig
+	weights     *SafetensorsWeights
+}
+
 // FindAndParseSafetensors looks for a safetensors file in the same directory as the config file
 // and parses it to count the total number of parameters. Naive count — see
 // FindAndParseSafetensorsWithQuantConfig for the packed-quant-aware variant.
@@ -46,6 +68,22 @@ func FindAndParseSafetensors(configPath string) (int64, error) {
 // model.safetensors.index.json over scanning *.safetensors files
 // because the index gives us deterministic shard ordering.
 func FindAndParseSafetensorsWithQuantConfig(configPath string, quantConfig *HFQuantConfig) (int64, error) {
+	return safetensorsCounter{quantConfig: quantConfig}.countDirectory(configPath)
+}
+
+// ReadSafetensorsWeights reads the parameter count and weight sizes in one header scan.
+func ReadSafetensorsWeights(configPath string, quantConfig *HFQuantConfig) (SafetensorsWeights, error) {
+	var weights SafetensorsWeights
+	counter := safetensorsCounter{quantConfig: quantConfig, weights: &weights}
+	count, err := counter.countDirectory(configPath)
+	if err != nil {
+		return SafetensorsWeights{}, err
+	}
+	weights.ParameterCount = count
+	return weights, nil
+}
+
+func (c safetensorsCounter) countDirectory(configPath string) (int64, error) {
 	if configPath == "" {
 		return 0, fmt.Errorf("config path cannot be empty")
 	}
@@ -54,7 +92,7 @@ func FindAndParseSafetensorsWithQuantConfig(configPath string, quantConfig *HFQu
 
 	indexPath := filepath.Join(dir, SafetensorsIndexFileName)
 	if _, err := os.Stat(indexPath); err == nil {
-		count, err := parseSafetensorsIndexFile(indexPath, quantConfig)
+		count, err := c.countIndexFile(indexPath)
 		if err != nil {
 			return 0, fmt.Errorf("parse safetensors index %s: %w", indexPath, err)
 		}
@@ -73,7 +111,7 @@ func FindAndParseSafetensorsWithQuantConfig(configPath string, quantConfig *HFQu
 			continue
 		}
 		fullPath := filepath.Join(dir, f.Name())
-		params, err := parseSafetensorsFile(fullPath, quantConfig)
+		params, err := c.countFile(fullPath)
 		if err != nil {
 			return 0, fmt.Errorf("parse safetensors file %s: %w", fullPath, err)
 		}
@@ -100,6 +138,22 @@ func FindAndParseSafetensorsFiles(files []SafetensorsFileInput) (int64, error) {
 // FindAndParseSafetensorsFilesWithQuantConfig is the quant-aware
 // variant. See FindAndParseSafetensorsWithQuantConfig.
 func FindAndParseSafetensorsFilesWithQuantConfig(files []SafetensorsFileInput, quantConfig *HFQuantConfig) (int64, error) {
+	return safetensorsCounter{quantConfig: quantConfig}.countFiles(files)
+}
+
+// ReadSafetensorsWeightsFromFiles is the in-memory counterpart of ReadSafetensorsWeights.
+func ReadSafetensorsWeightsFromFiles(files []SafetensorsFileInput, quantConfig *HFQuantConfig) (SafetensorsWeights, error) {
+	var weights SafetensorsWeights
+	counter := safetensorsCounter{quantConfig: quantConfig, weights: &weights}
+	count, err := counter.countFiles(files)
+	if err != nil {
+		return SafetensorsWeights{}, err
+	}
+	weights.ParameterCount = count
+	return weights, nil
+}
+
+func (c safetensorsCounter) countFiles(files []SafetensorsFileInput) (int64, error) {
 	if len(files) == 0 {
 		return 0, fmt.Errorf("safetensors file input set is empty")
 	}
@@ -139,7 +193,7 @@ func FindAndParseSafetensorsFilesWithQuantConfig(files []SafetensorsFileInput, q
 			if !ok {
 				return 0, fmt.Errorf("shard '%s' referenced in index '%s' was not provided", shardPath, indexPath)
 			}
-			return ParseSafetensorsBytesWithQuantConfig(data, shardPath, quantConfig)
+			return c.countReader(bytes.NewReader(data), shardPath)
 		})
 	}
 
@@ -150,7 +204,7 @@ func FindAndParseSafetensorsFilesWithQuantConfig(files []SafetensorsFileInput, q
 
 	var totalParams int64
 	for _, safetensorsPath := range safetensorsPaths {
-		params, err := ParseSafetensorsBytesWithQuantConfig(byPath[safetensorsPath], safetensorsPath, quantConfig)
+		params, err := c.countReader(bytes.NewReader(byPath[safetensorsPath]), safetensorsPath)
 		if err != nil {
 			return 0, fmt.Errorf("failed to parse safetensors file '%s': %w", safetensorsPath, err)
 		}
@@ -164,10 +218,10 @@ func FindAndParseSafetensorsFilesWithQuantConfig(files []SafetensorsFileInput, q
 
 // ParseSafetensors parses a single safetensors file (naive count).
 func ParseSafetensors(path string) (int64, error) {
-	return parseSafetensorsFile(path, nil)
+	return safetensorsCounter{}.countFile(path)
 }
 
-func parseSafetensorsFile(path string, quantConfig *HFQuantConfig) (int64, error) {
+func (c safetensorsCounter) countFile(path string) (int64, error) {
 	if path == "" {
 		return 0, fmt.Errorf("safetensors file path cannot be empty")
 	}
@@ -178,7 +232,7 @@ func parseSafetensorsFile(path string, quantConfig *HFQuantConfig) (int64, error
 	}
 	defer file.Close()
 
-	return parseSafetensorsReader(file, path, quantConfig)
+	return c.countReader(file, path)
 }
 
 // ParseSafetensorsBytes parses metadata from bytes containing the
@@ -189,15 +243,15 @@ func ParseSafetensorsBytes(data []byte, label string) (int64, error) {
 
 // ParseSafetensorsBytesWithQuantConfig is the quant-aware variant.
 func ParseSafetensorsBytesWithQuantConfig(data []byte, label string, quantConfig *HFQuantConfig) (int64, error) {
-	return parseSafetensorsReader(bytes.NewReader(data), label, quantConfig)
+	return safetensorsCounter{quantConfig: quantConfig}.countReader(bytes.NewReader(data), label)
 }
 
 // ParseSafetensorsReader parses metadata from a reader (naive count).
 func ParseSafetensorsReader(reader io.Reader, label string) (int64, error) {
-	return parseSafetensorsReader(reader, label, nil)
+	return safetensorsCounter{}.countReader(reader, label)
 }
 
-func parseSafetensorsReader(reader io.Reader, label string, quantConfig *HFQuantConfig) (int64, error) {
+func (c safetensorsCounter) countReader(reader io.Reader, label string) (int64, error) {
 	if label == "" {
 		label = "safetensors input"
 	}
@@ -219,7 +273,7 @@ func parseSafetensorsReader(reader io.Reader, label string, quantConfig *HFQuant
 	if _, err := io.ReadFull(reader, headerBytes); err != nil {
 		return 0, fmt.Errorf("read JSON header from %s: %w", label, err)
 	}
-	return ParseSafetensorsHeaderQuantAware(headerBytes, label, quantConfig)
+	return c.countHeader(headerBytes, label)
 }
 
 // ParseSafetensorsHeader counts parameters naively (sum of shape
@@ -230,18 +284,21 @@ func ParseSafetensorsHeader(headerBytes []byte, label string) (int64, error) {
 	return ParseSafetensorsHeaderQuantAware(headerBytes, label, nil)
 }
 
-// ParseSafetensorsHeaderQuantAware counts logical parameters per
-// tensor via CountTensorParams. Nil quantConfig matches the legacy
-// naive sum.
+// ParseSafetensorsHeaderQuantAware counts logical parameters per tensor.
+// Nil quantConfig matches the legacy naive sum.
 func ParseSafetensorsHeaderQuantAware(headerBytes []byte, label string, quantConfig *HFQuantConfig) (int64, error) {
+	return safetensorsCounter{quantConfig: quantConfig}.countHeader(headerBytes, label)
+}
+
+func (c safetensorsCounter) countHeader(headerBytes []byte, label string) (int64, error) {
 	if label == "" {
 		label = "safetensors input"
 	}
 
 	var raw map[string]struct {
-		Shape       []int64  `json:"shape"`
-		Dtype       string   `json:"dtype"`
-		DataOffsets [2]int64 `json:"data_offsets"`
+		Shape       []int64         `json:"shape"`
+		Dtype       string          `json:"dtype"`
+		DataOffsets json.RawMessage `json:"data_offsets"`
 	}
 
 	if err := json.Unmarshal(headerBytes, &raw); err != nil {
@@ -253,10 +310,8 @@ func ParseSafetensorsHeaderQuantAware(headerBytes []byte, label string, quantCon
 		if tensorName == "__metadata__" {
 			continue
 		}
-		// Up-front overflow guard on the shape product so the error
-		// message can blame the specific tensor — CountTensorParams's
-		// own guards return 0 silently.
-		if len(tensor.Shape) == 0 {
+		// Validate the storage shape before applying any packing factor.
+		if tensor.Shape == nil {
 			continue
 		}
 		var dimProduct int64 = 1
@@ -272,26 +327,68 @@ func ParseSafetensorsHeaderQuantAware(headerBytes []byte, label string, quantCon
 			dimProduct *= dim
 		}
 
-		count := CountTensorParams(tensorName, tensor.Shape, tensor.Dtype, quantConfig)
-		if count == 0 {
-			continue
+		count, useStoredSize := classifyTensorParams(tensorName, dimProduct, tensor.Dtype, c.quantConfig)
+		if len(tensor.Shape) == 0 {
+			// Keep the existing logical count for scalars. A scalar scale still stores one element.
+			count = 0
 		}
 		if total > math.MaxInt64-count {
 			return 0, fmt.Errorf("parameter count overflow in '%s': total would exceed maximum value", label)
 		}
 		total += count
+		if c.weights == nil || !useStoredSize {
+			continue
+		}
+		size, ok := tensorStorageBytes(dimProduct, tensor.Dtype, tensor.DataOffsets)
+		if !ok || c.weights.storedBytes > math.MaxInt64-size {
+			return 0, fmt.Errorf("stored tensor size overflow for %q in %s", tensorName, label)
+		}
+		c.weights.storedBytes += size
+		c.weights.excludedParams += count
 	}
 
 	return total, nil
 }
 
+// A known storage dtype and shape determine the payload size even if the
+// offsets are missing or inconsistent. For newer dtypes use the recorded span.
+func tensorStorageBytes(elements int64, dtype string, rawOffsets json.RawMessage) (int64, bool) {
+	var bytesPerElement int64
+	switch strings.ToUpper(dtype) {
+	case "F4":
+		return elements/2 + elements%2, true
+	case "F6_E2M3", "F6_E3M2":
+		// Four 6-bit elements occupy three bytes. Round up a partial group.
+		return elements/4*3 + (elements%4*6+7)/8, true
+	case "BOOL", "U8", "I8", "F8_E4M3", "F8_E5M2", "F8_E8M0", "F8_E4M3FNUZ", "F8_E5M2FNUZ":
+		bytesPerElement = 1
+	case "BF16", "F16", "I16", "U16":
+		bytesPerElement = 2
+	case "F32", "I32", "U32":
+		bytesPerElement = 4
+	case "F64", "C64", "I64", "U64":
+		bytesPerElement = 8
+	default:
+		var offsets []int64
+		if json.Unmarshal(rawOffsets, &offsets) == nil && len(offsets) == 2 && offsets[0] >= 0 && offsets[1] > offsets[0] {
+			return offsets[1] - offsets[0], true
+		}
+		size := EstimateModelSizeBytes(elements, dtype)
+		return size, size >= 0
+	}
+	if elements > math.MaxInt64/bytesPerElement {
+		return 0, false
+	}
+	return elements * bytesPerElement, true
+}
+
 // ParseSafetensorsIndex parses model.safetensors.index.json for
 // sharded models (naive count).
 func ParseSafetensorsIndex(indexPath string) (int64, error) {
-	return parseSafetensorsIndexFile(indexPath, nil)
+	return safetensorsCounter{}.countIndexFile(indexPath)
 }
 
-func parseSafetensorsIndexFile(indexPath string, quantConfig *HFQuantConfig) (int64, error) {
+func (c safetensorsCounter) countIndexFile(indexPath string) (int64, error) {
 	if indexPath == "" {
 		return 0, fmt.Errorf("index path cannot be empty")
 	}
@@ -304,7 +401,7 @@ func parseSafetensorsIndexFile(indexPath string, quantConfig *HFQuantConfig) (in
 	dir := filepath.Dir(indexPath)
 	return parseSafetensorsIndexData(data, indexPath, func(shard string) (int64, error) {
 		shardPath := filepath.Join(dir, shard)
-		return parseSafetensorsFile(shardPath, quantConfig)
+		return c.countFile(shardPath)
 	})
 }
 

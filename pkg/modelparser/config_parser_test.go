@@ -230,10 +230,11 @@ func TestExtractModelMetadataFromHF(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			metadata := parser.extractModelMetadata(tc.mockModel, nil)
+			quantConfig := syntheticQuantConfig(tc.mockModel.quantizationType)
+			metadata := parser.extractModelMetadata(tc.mockModel, quantConfig, nil)
 			// extractModelMetadata leaves Quantization to
 			// applyQuantizationFromConfig, as the parse entry points do.
-			applyQuantizationFromConfig(&metadata, syntheticQuantConfig(tc.mockModel.quantizationType), parser.logger)
+			applyQuantizationFromConfig(&metadata, quantConfig, parser.logger)
 
 			if !tc.expectedMetadata(metadata) {
 				t.Errorf("Metadata does not match expected values for test case %s", tc.name)
@@ -559,11 +560,39 @@ func safetensorsHeaderBytesForTest(t *testing.T, tensors map[string]map[string]a
 	return out
 }
 
+func TestParseModelConfigFP8WeightSize(t *testing.T) {
+	parser := NewModelConfigParser(zap.NewNop().Sugar())
+	files := []ModelConfigFileInput{
+		{Path: DefaultConfigFileName, Data: []byte(`{
+			"model_type":"glm_moe_dsa", "dtype":"bfloat16",
+			"quantization_config":{"quant_method":"fp8"}
+		}`)},
+		{Path: "model.safetensors", Data: safetensorsHeaderBytesForTest(t, map[string]map[string]any{
+			"proj.weight": {"shape": []int64{32, 64}, "dtype": "F8_E4M3", "data_offsets": []int64{0, 2048}},
+		})},
+	}
+	dir := t.TempDir()
+	for _, file := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file.Path), file.Data, 0o600))
+	}
+	fromDir, err := parser.ParseModelConfig(dir, nil, nil)
+	require.NoError(t, err)
+	fromFiles, err := parser.ParseModelConfigFromFiles(context.Background(), files, nil, nil)
+	require.NoError(t, err)
+	for _, metadata := range []*ModelMetadata{fromDir, fromFiles} {
+		var snapshot modelConfigurationSnapshot
+		require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
+		assert.Equal(t, "bfloat16", snapshot.TorchDtype)
+		assert.Equal(t, int64(2048), snapshot.ModelSizeBytes)
+		assert.Equal(t, v1beta1.ModelQuantizationFP8, metadata.Quantization)
+	}
+}
+
 func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
 	// End-to-end through ParseModelConfigFromFiles: config.json (no
 	// quantization_config) + hf_quant_config.json (NVFP4) + a synthetic
 	// safetensors file with one packed U8 tensor + one excluded F16
-	// tensor + one scale. Verify the resulting metadata.ModelParameterSize
+	// tensor + block and scalar scales. Verify the resulting metadata.ModelParameterSize
 	// reflects the quant-aware count, not the legacy naive sum.
 	logger := zap.NewNop().Sugar()
 	parser := &ModelConfigParser{
@@ -574,17 +603,20 @@ func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
 	// Tensors:
 	//   layers.0.self_attn.k_proj.weight: F16 [4, 8] = 32 params, EXCLUDED → naive
 	//   layers.30.mlp.gate_proj.weight:   U8  [8, 8] = 64 storage, NVFP4 → ×2 = 128 logical
-	//   layers.30.mlp.gate_proj.weight_scale: F32 [8] = scale, SKIPPED
+	//   The F32 block scales and scalar scale occupy 36 bytes together.
 	// Quant-aware total: 32 + 128 = 160. Legacy naive: 32 + 64 + 8 = 104.
 	safetensorsBytes := safetensorsHeaderBytesForTest(t, map[string]map[string]any{
 		"model.layers.0.self_attn.k_proj.weight": {
 			"shape": []int64{4, 8}, "dtype": "F16", "data_offsets": []int64{0, 64},
 		},
 		"model.layers.30.mlp.gate_proj.weight": {
-			"shape": []int64{8, 8}, "dtype": "U8", "data_offsets": []int64{0, 64},
+			"shape": []int64{8, 8}, "dtype": "U8", "data_offsets": []int64{64, 128},
 		},
 		"model.layers.30.mlp.gate_proj.weight_scale": {
-			"shape": []int64{8}, "dtype": "F32", "data_offsets": []int64{0, 32},
+			"shape": []int64{8}, "dtype": "F32", "data_offsets": []int64{128, 160},
+		},
+		"model.layers.30.mlp.gate_proj.weight_scale_2": {
+			"shape": []int64{}, "dtype": "F32", "data_offsets": []int64{160, 164},
 		},
 	})
 
@@ -610,6 +642,43 @@ func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
 		"hf_quant_config.json + NVFP4 + excluded module + scale tensor must yield quant-aware count, not naive sum")
 	assert.Equal(t, v1beta1.ModelQuantizationNVFP4, metadata.Quantization,
 		"sanity: spec.Quantization should also be set from the same hf_quant_config.json")
+	var snapshot modelConfigurationSnapshot
+	require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
+	assert.Equal(t, int64(164), snapshot.ModelSizeBytes) // 64 F16 bytes + 64 NVFP4 bytes + 36 scale bytes.
+}
+
+func TestParseModelConfigMixedPrecisionWeightSize(t *testing.T) {
+	parser := NewModelConfigParser(zap.NewNop().Sugar())
+	files := []ModelConfigFileInput{
+		{Path: DefaultConfigFileName, Data: []byte(`{"model_type":"llama","dtype":"float32",
+			"quantization_config":{"quant_method":"gptq","bits":8,"modules_to_not_convert":["lm_head"]}}`)},
+		{Path: modelconfig.SafetensorsIndexFileName, Data: []byte(`{"weight_map":{
+			"proj.qweight":"a.safetensors","lm_head.weight":"b.safetensors"}}`)},
+		{Path: "a.safetensors", Data: safetensorsHeaderBytesForTest(t, map[string]map[string]any{
+			"proj.qweight": {"shape": []int64{25}, "dtype": "I32", "data_offsets": []int64{0, 100}},
+		})},
+		{Path: "b.safetensors", Data: safetensorsHeaderBytesForTest(t, map[string]map[string]any{
+			"lm_head.weight": {"shape": []int64{100}, "dtype": "BF16", "data_offsets": []int64{0, 200}},
+		})},
+	}
+	dir := t.TempDir()
+	for _, file := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file.Path), file.Data, 0o600))
+	}
+	model, err := modelconfig.LoadModelConfig(filepath.Join(dir, DefaultConfigFileName))
+	require.NoError(t, err)
+	assert.Equal(t, int64(300), model.GetModelSizeBytes())
+
+	fromDir, err := parser.ParseModelConfig(dir, nil, nil)
+	require.NoError(t, err)
+	fromFiles, err := parser.ParseModelConfigFromFiles(context.Background(), files, nil, nil)
+	require.NoError(t, err)
+	for _, metadata := range []*ModelMetadata{fromDir, fromFiles} {
+		var snapshot modelConfigurationSnapshot
+		require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
+		assert.Equal(t, "200", metadata.ModelParameterSize)
+		assert.Equal(t, int64(300), snapshot.ModelSizeBytes) // 100 packed INT8 + 100 excluded BF16.
+	}
 }
 
 func TestParseModelConfigDir_HFQuantConfigFallbackFromDisk(t *testing.T) {
@@ -689,6 +758,7 @@ func TestParseModelConfigFromFiles_StandaloneHFQuantConfigWinsOverEmbedded(t *te
 		"model_type":"llama",
 		"architectures":["LlamaForCausalLM"],
 		"max_position_embeddings":4096,
+		"hidden_size":2, "num_hidden_layers":1,
 		"quantization_config":{"quant_method":"fp8"}
 	}`)
 	hfQuantJSON := []byte(`{"quant_method":"modelopt","quantization":{"quant_algo":"NVFP4"}}`)
@@ -703,6 +773,9 @@ func TestParseModelConfigFromFiles_StandaloneHFQuantConfigWinsOverEmbedded(t *te
 	if assert.NotNil(t, metadata) {
 		assert.Equal(t, v1beta1.ModelQuantizationNVFP4, metadata.Quantization,
 			"standalone hf_quant_config.json must win — same source as parameter counting, no spec/count divergence")
+		var snapshot modelConfigurationSnapshot
+		require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
+		assert.Equal(t, int64(24), snapshot.ModelSizeBytes) // 48 architecture-estimated parameters at 4 bits.
 	}
 }
 

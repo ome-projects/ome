@@ -305,6 +305,40 @@ func TestQuantPackingFactor(t *testing.T) {
 
 // ─── CountTensorParams ───────────────────────────────────────────────
 
+func TestQuantizedWeightSizeWithAuxiliaryAndExcludedTensors(t *testing.T) {
+	quant := (&QuantizationConfig{QuantMethod: "gptq", Bits: 8, ModulesToNotConvert: []string{"lm_head"}}).ToHFQuantConfig()
+	for _, tc := range []struct {
+		name    string
+		dtype   string
+		offsets any
+	}{
+		{"missing", "BF16", nil},
+		{"negative start", "F16", []int64{-1, 7}},
+		{"reversed", "BF16", []int64{8, 4}},
+		{"wrong length", "F16", []int64{0, 8, 16}},
+		{"wrong byte count", "BF16", []int64{0, 4}},
+		{"malformed offsets", "BF16", "unavailable"},
+		{"unrecognized dtype with valid offsets", "FUTURE", []int64{0, 8}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head := map[string]any{"dtype": tc.dtype, "shape": []int64{4}}
+			if tc.offsets != nil {
+				head["data_offsets"] = tc.offsets
+			}
+			header := safetensorsHeaderForTest(t, map[string]map[string]any{
+				"lm_head.weight": head,
+				"proj.qweight":   {"dtype": "I32", "shape": []int64{2}, "data_offsets": []int64{8, 16}},
+				"proj.qzeros":    {"dtype": "I32", "shape": []int64{1}, "data_offsets": []int64{16, 20}},
+				"proj.g_idx":     {"dtype": "I32", "shape": []int64{2}, "data_offsets": []int64{20, 28}},
+			})
+			weights, err := ReadSafetensorsWeightsFromFiles([]SafetensorsFileInput{{Path: "model.safetensors", Data: header}}, quant)
+			require.NoError(t, err)
+			require.Equal(t, int64(12), weights.ParameterCount)
+			require.Equal(t, int64(28), weights.EstimateSizeBytes("float32", quant)) // 8 excluded + 8 packed + 12 auxiliary bytes.
+		})
+	}
+}
+
 func TestCountTensorParams_OverflowProtection(t *testing.T) {
 	// Defensive: a corrupted shape with a bad dim should produce 0
 	// (skipped) rather than a panic or wraparound.
