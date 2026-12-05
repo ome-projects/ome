@@ -55,6 +55,11 @@ var scaleExactBasenames = map[string]struct{}{
 	"zeros":                   {},
 	"qzeros":                  {},
 	"g_idx":                   {},
+	// compressed-tensors pack-quantized metadata next to each
+	// weight_packed tensor: the act-order permutation and the
+	// unpacked shape.
+	"weight_g_idx": {},
+	"weight_shape": {},
 }
 
 // "_blocks" is intentionally NOT here — mxfp4 uses "*_blocks" for the
@@ -170,6 +175,20 @@ func QuantPackingFactor(quantAlgo, dtype string) int64 {
 	return 1
 }
 
+// int32PackingFactor returns how many bits-wide integer weights one
+// 32-bit storage element holds, as compressed-tensors packs them
+// (8 for 4-bit, 4 for 8-bit). 1 for any other dtype or width.
+func int32PackingFactor(bits int, dtype string) int64 {
+	if bits <= 0 || bits >= 32 || 32%bits != 0 {
+		return 1
+	}
+	switch strings.ToUpper(strings.TrimSpace(dtype)) {
+	case "I32", "U32", "INT32", "UINT32":
+		return int64(32 / bits)
+	}
+	return 1
+}
+
 // CountTensorParams returns the logical parameter count for one tensor.
 //
 // nil quantConfig preserves backward-compat: returns the naive shape
@@ -204,6 +223,9 @@ func CountTensorParams(name string, shape []int64, dtype string, quantConfig *HF
 		return count
 	}
 	factor := QuantPackingFactor(quantConfig.Quantization.QuantAlgo, dtype)
+	if factor == 1 {
+		factor = int32PackingFactor(quantConfig.Quantization.PackedWeightBits, dtype)
+	}
 	if factor > 1 && count > math.MaxInt64/factor {
 		return 0
 	}
