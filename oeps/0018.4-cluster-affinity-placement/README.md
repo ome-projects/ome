@@ -133,7 +133,7 @@ and 7 hold under both contracts.
    accelerators on Ready, uncordoned nodes by flavor; it neither subtracts pod
    requests nor proves a workload's topology fits. Its result is not free
    capacity for an ISVC.
-7. The TrafficMap routing contract and
+7. OEP-0025 and
    [`placement/routing`](../../pkg/controller/v1beta1/placement/routing)
    own traffic weights. Their reported serving capacity measures already
    deployed service capacity; it cannot size a placement on an empty cluster.
@@ -804,7 +804,7 @@ home cannot cover a missing share on another. For targets `6,6,6` and admissions
 `12,2,6`, the floor shortfall is four even though total admission is 20. If a
 required observation is unknown, satisfaction is Unknown rather than True.
 
-Keep `spec.routing` and the TrafficMap routing contract. Allocation weight 3
+Keep `spec.routing` and the OEP-0025 TrafficMap contract. Allocation weight 3
 means three shares of replicas, not HTTPRoute weight 3. Routing continues to use
 admitted/ready/optional reported serving capacity, configured capacity factors,
 and health policy. `SplitByCapacity` must propagate through TrafficMap's mode
@@ -1051,7 +1051,7 @@ Implementation tests must verify behavior rather than only mirror the allocator:
   derived adoption, bounded transition, and rollback without field loss.
 - Routing regression: the new mode survives schema/projection; only ready,
   admitted, health-qualified serving capacity receives traffic; placement weights
-  never bypass the TrafficMap routing contract.
+  never bypass the OEP-0025 routing contract.
 
 Tests on real Kubernetes clusters, such as KIND, must run member OME
 controllers, Kueue, and the OME scheduler with synthetic accelerator resources

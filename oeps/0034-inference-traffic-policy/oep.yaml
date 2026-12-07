@@ -1,0 +1,59 @@
+title: InferenceService Backend Traffic Policy
+oep-number: "0034"
+authors:
+  - "@slin1237"
+status: implemented
+# state: backend traffic policy: traffic_types.go, traffic_status_types.go, BackendTrafficPolicy translators. Beta ome_traffic_* metrics not built
+creation-date: 2026-05-15
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/oeps/0007-omenative-workload-strategy"
+  - "/oeps/0007.1-omenative-coordinated-rollout"  # cross-Component rollout coordination, under spec.rollout
+  - "/oeps/0015-unified-rollout"                   # spec.rollout, where progressive rollout is configured
+
+# The target maturity stage in the current dev cycle for this OEP.
+stage: alpha
+
+# The alpha milestone covers backend traffic policy: the typed
+# spec.traffic core, the ome.io/* annotation contract, the
+# Envoy/Istio/noop translator factory, the BackendTrafficPolicy builder,
+# and the TrafficStatus surface. See Implementation in the README.
+latest-milestone: "alpha"
+
+milestone:
+  # The alpha mark is the day the API (TrafficSpec/TrafficStatus +
+  # annotation constants), the translators, the reconciler and the
+  # integration tests were all in place.
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# No Kubernetes feature gate. Opt-in is per-ISVC by setting any
+# spec.traffic field or any ome.io/* traffic annotation; absence
+# preserves today's behavior (gateway-default load balancing, no
+# emitted policy).
+feature-gates: []
+disable-supported: true
+
+metrics:
+  # Backend traffic policy. RESERVED — NOT YET IMPLEMENTED.
+  # Today observability is via TrafficStatus conditions
+  # (BackendPolicyReady + BackendPolicyUnsupportedFields), not metrics.
+  # Listed here as the planned set; the controller registers none of
+  # these names.
+  - ome_traffic_policy_translated_total
+  - ome_traffic_policy_translation_failures_total
+  - ome_traffic_annotation_used_total
+  - ome_traffic_passthrough_field_total
+  - ome_traffic_unsupported_field_total
+  - ome_traffic_per_component_fallback_total
+  - ome_backend_policy_accepted_total
+  - ome_backend_policy_rejected_total
+  # This OEP defines no rollout metrics. Cross-Component coordination
+  # (OEP-0007.1) emits its own ome_omenative_rollout_group_* /
+  # ome_omenative_* metrics from the omenative/coordination package, and
+  # the omenative/rolloutrun package emits the ome_rollout_* names.

@@ -1,0 +1,46 @@
+title: "Encoder-prefill-decode (EPD) disaggregation"
+oep-number: "0028"
+authors:
+  - "@slin1237"
+status: implementable
+# state: alpha implemented: pkg/apis/ome/v1beta1/roles.go (the role table) + spec.encoder and encoderConfig in pkg/apis/ome/v1beta1 + pkg/validation/encoder.go + pkg/render/encoder.go + pkg/controller/v1beta1/inferenceservice/components/paired_role.go; beta (Implementation Plan step 3) open; no runtime in the tree runs EPD (Open Question 1).
+creation-date: 2026-09-22
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# A separate encoder stage (vision, audio) in front of prefill for multimodal
+# models: spec.encoder on the InferenceService, encoderConfig on the
+# ServingRuntime, encoder as a fourth ComponentType, accepted by the
+# InferenceReplica's spec.component. Wired to prefill as prefill is wired to
+# decode: per-revision peer env, one opaque pairing token, rollout groups. The
+# embedding transfer stays the runtime's protocol. Chooses a fixed fourth role
+# (A) over a general stage list (B), and puts the role set in one table in
+# pkg/apis so (B) is later a change to that table. Alpha is single-cluster and
+# single-pod, needs rollout groups and OMENative for every role, keeps the PD
+# pair gate unchanged, and lets the pairing token only stay the same or be
+# cleared while an encoder is declared; a per-edge gate is unsafe for a chain,
+# so beta adds a chain rule with a model test.
+see-also:
+  - "/oeps/0007-omenative-workload-strategy"   # per-role pod sets and peer DNS
+  - "/oeps/0007.1-omenative-coordinated-rollout" # per-revision Services and OME_<PEER>_*ENDPOINT
+  - "/oeps/0017-unified-rollout-v2"            # groups over roles; sequencing by list order
+  - "/oeps/0026-inferencereplica-public-api"   # roles and pieces; spec.component picks the piece
+  - "/oeps/0027-rollout-extensions"            # Proposal 1: the paired cohort a three-role paired waits for
+  - "/oeps/0013-autoscaling"                   # per-role autoscaling and proportional scaling
+  - "/oeps/0018-multi-cluster-placement"       # placement, refused beside an encoder in alpha
+
+replaces: []
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+feature-gates: []
+disable-supported: true

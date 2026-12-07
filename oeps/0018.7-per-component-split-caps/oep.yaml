@@ -15,6 +15,7 @@ approvers:
 see-also:
   - "/oeps/0018.6-component-cluster-affinity" # per-component weights; divided routers
   - "/oeps/0018.4-cluster-affinity-placement" # the Split contract these caps bound
+  - "/oeps/0013.1-autoscaler-policy"          # policies render against the member caps
   - "/oeps/0018.8-per-cluster-replica-ratios" # per-cluster max ratios that replace these caps in Split
 
 replaces: []

@@ -1,0 +1,62 @@
+title: "RL generation fleets"
+oep-number: "0032"
+authors:
+  - "@fanyang-real"
+status: provisional
+# state: design only; no code. No OME code calls an engine weight-update, pause or version route, ServingRuntimeSpec has no weight-version block, components have no weight-version block, the ome-serving chart sets no deployment mode, and no OME controller or core chart renders a NetworkPolicy.
+creation-date: 2026-11-09
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# OME becomes the fleet layer under an RL framework, not an RL framework.
+# The framework keeps the trainer, the algorithm, the weight-version numbers
+# and the transport of weights into engines. OME keeps the engine fleets:
+# quota, placement, repair and scaling. Part 1 is a chart profile whose probes
+# survive a weight update and whose settings stop the disruptions OME can
+# avoid in the middle of a run. Part 2 documents the pod facts an outside
+# controller may rely on. Part 3 reads the weight version each engine serves
+# from a runtime-declared endpoint into pod annotations, status and metrics,
+# so a repaired engine on its starting weights shows as stale. Holding such an
+# engine out of OME-managed routing until a refit is OEP-0032.1, which waits
+# for a framework that can refit a held engine. Notice before OME drains an
+# engine is OEP-0032.2.
+see-also:
+  - "/oeps/0029-inference-signals"                         # the runtime-declared pattern Part 3 follows
+  - "/oeps/0007-omenative-workload-strategy"               # Instances, the serving gate and repair
+  - "/oeps/0007.1-omenative-coordinated-rollout"           # prefill and decode moving together; OEP-0032.1 interplay
+  - "/oeps/0008-alfred-gpu-cluster-caretaker"                      # the migration requests the profile turns away
+  - "/oeps/0014-runtime-revisions"                         # autoSync, the runtime pin the profile sets
+  - "/oeps/0015-unified-rollout"                           # deployment rollouts, one meaning of "rollout"
+  - "/oeps/0017-unified-rollout-v2"                        # deployment rollout groups
+  - "/oeps/0018-multi-cluster-placement"                   # hub and member; each member observes its own pods
+  - "/oeps/0018.4-cluster-affinity-placement"              # a Single placement can still move the whole service
+  - "/oeps/0026-inferencereplica-public-api"               # standalone replicas; the replica carries the target
+  - "/oeps/0030-tpu-slice-provisioning"                    # lost-slice rebuilds, a disruption the profile cannot stop
+  - "/oeps/0030.1-slices-with-slice-scheduler-and-kueue"   # the preemption parts reclaimable capacity needs
+
+replaces: []
+
+stage: alpha
+
+latest-milestone: "TBD"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# No feature gate. Part 1 is chart values that render nothing unless a model
+# sets them. Part 3 does nothing until the cluster sets the weightTracking
+# block of inferenceservice-config and a component sets
+# spec.<component>.weightVersion.tracking.
+feature-gates: []
+disable-supported: true
+
+metrics:
+  - ome_omenative_weight_instances
+  - ome_omenative_weight_lag_versions
+  - ome_omenative_weight_convergence_seconds
+  - ome_omenative_weight_poll_total
+  - ome_omenative_weight_poll_duration_seconds

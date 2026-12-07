@@ -12,6 +12,7 @@ approvers:
 see-also:
   - "/oeps/0018.2-multi-cluster-performance"
   - "/oeps/0018.4-cluster-affinity-placement"
+  - "/oeps/0025-multi-cluster-routing"
 stage: alpha
 latest-milestone: "alpha"
 milestone:

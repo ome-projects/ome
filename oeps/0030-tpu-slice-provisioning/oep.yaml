@@ -1,0 +1,45 @@
+title: Slice provisioning for OME TPU workloads
+oep-number: "0030"
+authors:
+  - "Fan Yang"
+status: implemented
+# state: pkg/controller/v1beta1/sliceprovision provisions and releases slices for ISVCs that opt in with ome.io/tpu-slice-provisioning (lifecycle, wired into the InferenceReplica engine), on pkg/tpuslice shape derivation and the GKE slice client; multi-host shapes with gang placement, unusable-host reprovisioning, lost and moved slice rebuilds and slice lifecycle metrics. Beta's week-long zero-leak measurement is not done
+# A 4-chip OME pod requires a matching 2x2x1 partition. Recommends Option 1
+# (ome-controller provisions, ome-scheduler places): slice creation is a slow
+# control-plane call and must stay out of the pod-binding path. Open Question 1
+# is the only fact that would move it to Option 2.
+creation-date: 2026-09-25
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/oeps/0022-ome-scheduler"  # topology-aware placement ONTO existing slices; this OEP is about creating them
+
+# Alpha would be one shape (2x2x1), single-host, opt-in per ISVC on a test cluster.
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# Opt-in per ISVC during alpha; absence of PROVISION_ONLY on the candidate nodes
+# short-circuits all slice work, so static pools are unaffected by construction.
+feature-gates: []
+disable-supported: true
+
+# Slice lifecycle is the thing that can leak hardware, so it is the thing that
+# must be counted. A slice deleted or moved from outside while its pods run counts
+# as lost; a release held back while another workload's pods hold chips on its
+# hosts counts as deferred.
+metrics:
+  - ome_tpu_slice_created_total
+  - ome_tpu_slice_released_total
+  - ome_tpu_slice_create_failures_total
+  - ome_tpu_slice_release_deferred_total
+  - ome_tpu_slice_lost_total
+  - ome_tpu_slice_provision_duration_seconds

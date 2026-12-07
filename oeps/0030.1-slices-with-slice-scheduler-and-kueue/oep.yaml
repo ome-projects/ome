@@ -1,0 +1,38 @@
+title: TPU slices with the provider's slice scheduler and Kueue
+oep-number: "0030.1"
+authors:
+  - "@fanyang-real"
+status: provisional
+# state: Parts 1, 2 and 4 are built: lost and moved slice rebuilds and pod annotation copies in pkg/controller/v1beta1/sliceprovision/provision.go, one Kueue pod group per Instance in pkg/controller/v1beta1/inferencereplica/kueue_podgroups.go. Part 3 is built in pkg/controller/v1beta1/sliceadmission and inferencereplica/slice_admission.go, and stays off until its config keys are set. Not built: Part 5 and Part 6's rebuild on an eviction mark or failed state. The provider's slice scheduler assigns a preempted slice's partitions to the preemptor in the same pass it marks the victim, and preempts only lower-priority slices
+# Follow-up to OEP-0030: provisioned slices meet the provider's slice
+# scheduler, which moves and preempts slices, and Kueue, which gates pods on
+# quota. Proposes provisioning a queued Instance's slice as a Kueue admission
+# check, after quota is reserved.
+creation-date: 2026-10-04
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/oeps/0030-tpu-slice-provisioning"
+  - "/oeps/0018-multi-cluster-placement"  # Open Question: Kueue pod groups for a Size>1 Instance
+  - "/oeps/0024-quota"  # the fixed WorkloadPriorityClass name
+
+stage: alpha
+
+latest-milestone: "TBD"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# Part 3 is opt-in per ClusterQueue, by listing the admission check.
+feature-gates: []
+disable-supported: true
+
+metrics:
+  - ome_tpu_slice_lost_total
+  - ome_tpu_slice_admission_answers_total
+  - ome_tpu_slice_admission_ready_seconds

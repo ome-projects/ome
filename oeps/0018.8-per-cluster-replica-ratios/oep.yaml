@@ -18,6 +18,8 @@ see-also:
   - "/oeps/0018.6-component-cluster-affinity" # per-component weights whose lookup order the ratios reuse
   - "/oeps/0018.7-per-component-split-caps"   # the per-component caps the max ratios replace in Split
   - "/oeps/0018.4-cluster-affinity-placement" # the Split contract and the matched set
+  - "/oeps/0025-multi-cluster-routing"        # TrafficMap weights read the per-cluster counts
+  - "/oeps/0013.2-scaling-coordinator"        # member bounds feed the follower rounding
 
 replaces: []
 

@@ -1,0 +1,43 @@
+title: "Cross-Component Scaling Coordinator"
+oep-number: "0013.2"
+authors:
+  - "@slin1237"
+status: implemented
+# state: Proportional mode in pkg/controller/v1beta1/inferenceservice/reconcilers/scaling and pkg/validation/scalingpolicy.go; Pinned is rejected at admission
+creation-date: 2026-09-21
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Follow-up to OEP-0013, which added spec.scalingPolicy on InferenceService
+# and the runtime-level default on ServingRuntime, and sketched a coordinator.
+# This OEP weighs the three answers (build it, reject the modes, or remove the
+# field) and specifies the coordinator: ISVC policy over runtime default,
+# anchor desired count drives follower InferenceReplicas, round-up rule,
+# followers may not carry their own autoscaler, one status block, Pinned
+# removed. Sibling of OEP-0013.1 (AutoscalerPolicy CRD), not related to it.
+see-also:
+  - "/oeps/0013-autoscaling"
+  - "/oeps/0013.1-autoscaler-policy"
+  - "/oeps/0026-inferencereplica-public-api"   # ownership rule must name the follower write on referenced IRs
+  - "/oeps/0007-omenative-workload-strategy"
+
+stage: alpha
+
+latest-milestone: "TBD"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# No feature gate and no config toggle. Admission accepts Proportional only
+# in a build that carries the coordinator. Pinned stays rejected and leaves
+# the enum in Beta.
+feature-gates: []
+disable-supported: false
+
+# The design names this metric; the manager does not emit it.
+metrics:
+  - ome_scaling_policy_coordination_total   # labels: outcome (applied|noop|clamped|conflict|error)

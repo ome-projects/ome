@@ -1,0 +1,36 @@
+title: "InferenceReplica as a public API, InferenceService as composition"
+oep-number: "0026"
+authors:
+  - "@slin1237"
+status: implementable
+# state: Phase 1 implemented: pkg/webhook/admission/inferencereplica + pkg/controller/v1beta1/controllerconfig/inferencereplica.go + charts/ome-resources/templates/ome-controller/webhooks/inferencereplicavalidator.yaml; Phase 2 implemented: pkg/render + pkg/controller/v1beta1/inferencereplica/render.go; Phase 3a implemented: pkg/validation/replica_refs.go + pkg/webhook/admission/isvc/replica_refs.go + pkg/controller/v1beta1/inferenceservice/replica_refs.go + config/samples/replica-refs; Phase 3b implemented: pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector/compose.go + replica_ref_index.go + pkg/controller/v1beta1/inferenceservice/replica_refs.go + pkg/controller/v1beta1/inferencereplica (composer resolution, peers and gates); envtests and KIND tests cover each phase; Phase 4 open.
+creation-date: 2026-09-21
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# InferenceReplica (IR) already has its own controller, status, scale subresource,
+# revisions, update strategies, pause and its Instance state machine. Three
+# things keep it internal: only the InferenceService creates one,
+# parentRef/component assume a parent, and the InferenceService controller is the
+# writer of its spec. This OEP removes those three things and turns the
+# InferenceService into the composition layer over pod sets: traffic, router
+# wiring, per-revision Services, prefill/decode pairing, group rollouts and canary
+# across sets, multi-cluster placement, status aggregation. Every role has two
+# forms: inline (today's path, byte-for-byte) and referenced (bring your own IR).
+see-also:
+  - "/oeps/0007-omenative-workload-strategy"   # the IR and the engine it fronts; its "no new user-visible CRDs" line is what this OEP revises
+  - "/oeps/0017-unified-rollout-v2"            # groups[] and the canary|blueGreen|rollingUpdate progressions that must name refs
+  - "/oeps/0017.2-per-component-canary"        # canary units; the partition/rollback fields this OEP classifies as rollout-control
+  - "/oeps/0018-multi-cluster-placement"       # derived ISVCs; placement stays a composition concern
+  - "/oeps/0025-multi-cluster-routing"         # TrafficMap, the actuator for traffic across refs
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

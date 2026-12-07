@@ -18,6 +18,9 @@ see-also:
   - "/oeps/0018.4-cluster-affinity-placement" # the ClusterAffinity contract whose terms this weights per component
   - "/oeps/0018.3-placement-modes"            # Single, All, Split cardinality
   - "/oeps/0018.1-multicluster-scaleout"      # whole-gang placement
+  - "/oeps/0025-multi-cluster-routing"        # TrafficMap weights read the per-cluster counts
+  - "/oeps/0013.2-scaling-coordinator"        # follower rounding must agree with placement bounds
+  - "/oeps/0028-epd-disaggregation"           # a fourth component weights must admit
   - "/oeps/0018.7-per-component-split-caps"   # a cap per component, keyed like weights
   - "/oeps/0018.8-per-cluster-replica-ratios" # min and max ratios per cluster beside the weights
 

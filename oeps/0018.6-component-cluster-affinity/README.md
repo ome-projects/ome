@@ -177,7 +177,7 @@ the API change. One rule closes each gap, and this OEP relies on both rules.
   [OEP-0018.7](../0018.7-per-component-split-caps/README.md) adds a cap per
   component, `split.maxPerCluster`, which replaces
   `split.maxReplicasPerCluster`.
-- Weights for an `encoder` component. A service that declares
+- Weights for an `encoder` component (OEP-0028). A service that declares
   `spec.encoder` cannot set `spec.placement`, so `weights` has no `encoder`
   field.
 
@@ -741,7 +741,7 @@ stay together, and adds per-role weights.
 
 ## Open Questions
 
-1. **Follower bounds in the scaling coordinator. Resolved: placement's bounds win.** The scaling coordinator
+1. **OEP-0013.2. Resolved: placement's bounds win.** The scaling coordinator
    clamps each follower to that component's `[minReplicas, maxReplicas]`, and
    a Split cluster sets `minReplicas = maxReplicas`, so the minimums placement
    writes stand. A cluster whose share differs from the policy ratio reports
@@ -756,7 +756,7 @@ stay together, and adds per-role weights.
    into 8 of 9. It changes traffic weights for every prefill/decode service, so
    it needs its own rollout plan. Owner: the OEP's authors.
 4. **Components on different clusters.** A cross-cluster data path, most
-   plausibly for encoders, would let components select different
+   plausibly for OEP-0028 encoders, would let components select different
    clusters. That needs its own OEP and its own field. Owner: the OEP's
    authors.
 5. **A scalar `weight` beside `weights`. Resolved: a term has none.**

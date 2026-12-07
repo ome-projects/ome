@@ -1,0 +1,19 @@
+title: "Static routing weights"
+oep-number: "0025.3"
+authors:
+  - "OME contributors"
+status: implemented
+# state: routing.capacity.mode StaticWeights in placement/routing (weight.go, controller.go) and placement/member_guaranteed.go; TrafficMap capacity.guaranteedReplicas.
+creation-date: 2026-11-20
+reviewers: [TBD]
+approvers: [TBD]
+see-also:
+  - "/oeps/0025-multi-cluster-routing"
+  - "/oeps/0025.2-reported-routing-capacity"
+replaces: []
+stage: alpha
+latest-milestone: alpha
+milestone:
+  alpha: TBD
+  beta: TBD
+  stable: TBD
