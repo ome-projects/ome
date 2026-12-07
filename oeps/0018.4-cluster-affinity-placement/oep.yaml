@@ -1,0 +1,29 @@
+title: "Cluster affinity and replica allocation for placement"
+oep-number: "0018.4"
+authors:
+  - "@Huang-Wei"
+status: implemented
+# state: placement policy, capacity allocation, persisted plans, bounded transitions, and zero-floor member and source contracts are implemented; operational graduation remains open.
+creation-date: 2026-09-24
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Proposed partial supersession: candidate selection and Split allocation.
+# Single retains the admission race; transport, ownership, and routing remain
+# governed by their existing OEPs. Earlier OEPs retain their implemented status.
+see-also:
+  - "/oeps/0018-multi-cluster-placement"
+  - "/oeps/0018.1-multicluster-scaleout"
+  - "/oeps/0018.2-multi-cluster-performance"
+  - "/oeps/0018.3-placement-modes"
+  - "/oeps/0024-quota"
+  - "/oeps/0018.6-component-cluster-affinity" # proposed per-component affinity terms and weights
+
+stage: alpha
+latest-milestone: "alpha"
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

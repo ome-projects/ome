@@ -1,0 +1,33 @@
+title: "Per-component weights for placement"
+oep-number: "0018.6"
+authors:
+  - "@Huang-Wei"
+status: implemented
+# state: each clusterAffinity term carries a weights block with one weight per component (ClusterAffinityWeights in pkg/apis/ome/v1beta1/cluster_affinity_types.go); term weights and router division in pkg/placement/affinity/selector.go, the Split plan in pkg/controller/v1beta1/placement/split_plan.go. A term weighs components only through weights, and a Split source without weights divides its routers.
+creation-date: 2026-10-04
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Follow-up to OEP-0018.4. Adds per-component Split weights on each affinity
+# term, and so a divided Router, on top of the ratio minimums and derived move
+# allowance that OEP-0018.4 defines. Matching semantics, Single's admission race,
+# transport, ownership and routing stay with their OEPs.
+see-also:
+  - "/oeps/0018.4-cluster-affinity-placement" # the ClusterAffinity contract whose terms this weights per component
+  - "/oeps/0018.3-placement-modes"            # Single, All, Split cardinality
+  - "/oeps/0018.1-multicluster-scaleout"      # whole-gang placement
+  - "/oeps/0018.7-per-component-split-caps"   # a cap per component, keyed like weights
+  - "/oeps/0018.8-per-cluster-replica-ratios" # min and max ratios per cluster beside the weights
+
+replaces: []
+
+stage: alpha
+
+latest-milestone: "TBD"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

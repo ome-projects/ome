@@ -1,0 +1,24 @@
+title: "OME Multi-Cluster Support: placement by fan-out + race"
+oep-number: "0018"
+authors:
+  - "@slin1237"
+status: implemented
+# state: workloadcluster_types.go + pkg/controller/v1beta1/{workloadcluster,placement}; registry in workloadcluster/controller.go, exec-credential in workloadcluster/connection.go
+creation-date: 2026-06-21
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Related surfaces:
+see-also:
+  - "/oeps/0018.4-cluster-affinity-placement" # proposed affinity API; retains Single's admission race
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

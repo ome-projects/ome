@@ -1,0 +1,31 @@
+title: "Fleet Quota: global GPU/TPU capacity budgets"
+oep-number: "0024"
+authors:
+  - "@fanyang-real"
+  - "@Huang-Wei"
+status: implemented
+# state: acceleratorquota_types.go + pkg/controller/v1beta1/acceleratorquota + cmd/ome-quota-manager + charts/ome-quota-manager; Kueue v1beta2 API in acceleratorquota/capacity.go
+creation-date: 2026-08-10
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# One new control-plane object (AcceleratorQuota) is the source of truth. Fleet Quota
+# is an opt-in OME feature; when enabled, the v1 backend materializes budgets to
+# stock Kueue, leaning on OME's existing per-cluster Kueue admission and the
+# WorkloadCluster connection subsystem. It adds no admin surface: budgets are edited
+# declaratively, through the AcceleratorQuota objects.
+see-also:
+  - "/oeps/0018-multi-cluster-placement"  # per-cluster Kueue admission + WorkloadCluster connection this builds on
+  - "/oeps/0022-ome-scheduler"            # Kueue admits (quota) vs scheduler places; quota is the "hold flag"
+  - "/oeps/0018.3-placement-modes"        # Split apportions minReplicas across clusters; quota must cover the floor
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

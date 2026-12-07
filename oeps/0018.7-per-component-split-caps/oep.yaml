@@ -1,0 +1,29 @@
+title: "Per-component split caps"
+oep-number: "0018.7"
+authors:
+  - "@Huang-Wei"
+status: implemented
+# state: split.maxPerCluster caps each component on one cluster (SplitSpec.Ceiling in pkg/apis/ome/v1beta1/placement_types.go; splitMinimums.ceilings in pkg/controller/v1beta1/placement). It is the only per-cluster cap: the API has no split.maxReplicasPerCluster.
+creation-date: 2026-10-26
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Follow-up to OEP-0018.6, which weighs each component and listed per-component
+# split fields as a later OEP. Shares, weights and movement stay with their OEPs.
+see-also:
+  - "/oeps/0018.6-component-cluster-affinity" # per-component weights; divided routers
+  - "/oeps/0018.4-cluster-affinity-placement" # the Split contract these caps bound
+  - "/oeps/0018.8-per-cluster-replica-ratios" # per-cluster max ratios that replace these caps in Split
+
+replaces: []
+
+stage: beta
+
+latest-milestone: "TBD"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

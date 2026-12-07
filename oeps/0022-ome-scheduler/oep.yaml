@@ -1,0 +1,28 @@
+title: "ome-scheduler: topology-aware gang placement for accelerator fleets"
+oep-number: "0022"
+authors:
+  - "@slin1237"
+status: implemented
+# state: scheduler/ module (cmd/ome-scheduler, plugins/gangpack, topology) + charts/ome-scheduler; spreading in pkg/controller/v1beta1/workload/ops/render.go; gang preemption, the scheduler half of Phase C, in plugins/gangpack and preemption, off by default. The rest of Phase C and Phase D (backfill) are not built
+creation-date: 2026-07-06
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# ome-scheduler is the official kube-scheduler framework built as a library with an
+# OME placement plugin, deployed as a second scheduler that only pods opting in via
+# schedulerName use. It owns topology-aware gang placement and bin-packing the default
+# scheduler cannot do; Kueue is adopted for quota (Phase B); topology-aware preemption
+# is built on the same core (Phase C); batch backfill is mostly Kueue config (Phase D).
+see-also:
+  - "/oeps/0018-multi-cluster-placement"      # the hub: the multi-cluster control plane picks a cluster, ome-scheduler places within it
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

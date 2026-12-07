@@ -1,0 +1,27 @@
+title: "Multi-cluster performance hardening + endpoint publisher"
+oep-number: "0018.2"
+authors:
+  - "@slin1237"
+status: implemented
+# state: placement/dispatcher.go + placement/endpoint + controllerconfig/multicluster.go; gateway backends in placement/endpoint/gatewayapi_backends.go
+creation-date: 2026-06-26
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Follows OEP-0018 (the placement/fan-out alpha). Modeled on Kueue
+# MultiKueue's connection layer.
+see-also:
+  - "/oeps/0018.4-cluster-affinity-placement" # proposed affinity/allocation API reusing this transport
+  - "/oeps/0018-multi-cluster-placement" # the alpha this hardens for large fleets
+  - "/oeps/0018.1-multicluster-scaleout" # sibling 0018 follow-up (fractional admission); complementary axis
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
