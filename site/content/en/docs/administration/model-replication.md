@@ -282,7 +282,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: replica
-          image: ghcr.io/moirai-internal/ome-agent:v1.2.2
+          image: ghcr.io/moirai-internal/ome-agent:v1.3.0
           args: ["replica", "--config", "/config/ome-agent.yaml"]
           env:
             - name: OME_AGENT_HF_TOKEN

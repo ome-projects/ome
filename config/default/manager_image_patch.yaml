@@ -8,4 +8,4 @@ spec:
     spec:
       containers:
         - name: manager
-          image: ghcr.io/moirai-internal/ome-manager:v1.2.2
+          image: ghcr.io/moirai-internal/ome-manager:v1.3.0
