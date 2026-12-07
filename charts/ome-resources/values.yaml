@@ -8,7 +8,7 @@ global:
   imagePullSecrets: []
 
 ome:
-  version: &defaultVersion v1.2.2
+  version: &defaultVersion v1.3.0
   # metricsaggregator is the pod webhook's metrics wiring. The two switches
   # are the pod defaults for ome.io/enable-metric-aggregation and
   # ome.io/enable-prometheus-scraping. containerPort and path are where the

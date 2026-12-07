@@ -36,13 +36,13 @@ chart's `ome.imageWithHub` helper joins them with `global.hub`:
   hub is ignored and the image renders as `<repository>:<tag>`.
 
 `global.hub` defaults to `ghcr.io/moirai-internal`. The images it governs, with
-their current defaults (`ome.version: v1.2.2`):
+their current defaults (`ome.version: v1.3.0`):
 
 | Image (default) | Runs as | Values keys |
 | --- | --- | --- |
-| `ghcr.io/moirai-internal/ome-manager:v1.2.2` | controller Deployment | `ome.controller.image`, `ome.controller.tag` |
-| `ghcr.io/moirai-internal/model-agent:v1.2.2` | model-agent DaemonSet (when `modelAgent.enabled=true`) | `modelAgent.image.repository`, `modelAgent.image.tag` |
-| `ghcr.io/moirai-internal/ome-agent:v1.2.2` | model-init init container, fine-tuned-adapter serving sidecar, and model metadata Job | `ome.omeAgent.image`, `ome.omeAgent.tag` |
+| `ghcr.io/moirai-internal/ome-manager:v1.3.0` | controller Deployment | `ome.controller.image`, `ome.controller.tag` |
+| `ghcr.io/moirai-internal/model-agent:v1.3.0` | model-agent DaemonSet (when `modelAgent.enabled=true`) | `modelAgent.image.repository`, `modelAgent.image.tag` |
+| `ghcr.io/moirai-internal/ome-agent:v1.3.0` | model-init init container, fine-tuned-adapter serving sidecar, and model metadata Job | `ome.omeAgent.image`, `ome.omeAgent.tag` |
 | `ghcr.io/moirai-internal/genai-bench:0.1.113` | BenchmarkJob pods | `ome.benchmarkJob.image`, `ome.benchmarkJob.tag` |
 
 The controller and model-agent images land directly in their Deployment and
@@ -57,7 +57,7 @@ Jobs — so changing `global.hub` reroutes those runtime-created pods too.
 `global.hub` does not touch it: override its repository with a fully qualified
 path, or set `prometheus.enabled=false` if you run your own Prometheus.
 
-The default tags above track `ome.version` (`v1.2.2`) except genai-bench and
+The default tags above track `ome.version` (`v1.3.0`) except genai-bench and
 Prometheus; check the `values.yaml` of the chart version you install.
 
 ## Point everything at a mirror
@@ -84,9 +84,9 @@ helm upgrade --install ome charts/ome-resources \
 
 For an air-gapped install, the complete set to mirror at the defaults is:
 
-- `ghcr.io/moirai-internal/ome-manager:v1.2.2`
-- `ghcr.io/moirai-internal/model-agent:v1.2.2`
-- `ghcr.io/moirai-internal/ome-agent:v1.2.2`
+- `ghcr.io/moirai-internal/ome-manager:v1.3.0`
+- `ghcr.io/moirai-internal/model-agent:v1.3.0`
+- `ghcr.io/moirai-internal/ome-agent:v1.3.0`
 - `ghcr.io/moirai-internal/genai-bench:0.1.113`
 - `docker.io/prom/prometheus:v3.0.1`
 
@@ -102,7 +102,7 @@ fully qualified per-image value opts that one image out of `global.hub`:
 ome:
   controller:
     image: registry.example.com/custom/ome-manager
-    tag: v1.2.2-patched
+    tag: v1.3.0-patched
 ```
 
 The model agent additionally accepts a per-image hub: a non-empty

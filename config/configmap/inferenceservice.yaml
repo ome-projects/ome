@@ -554,7 +554,7 @@ data:
 
   modelInit: |-
     {
-        "image" : "ghcr.io/moirai-internal/ome-agent:v1.2.2",
+        "image" : "ghcr.io/moirai-internal/ome-agent:v1.3.0",
         "memoryRequest": "320Gi",
         "memoryLimit": "320Gi",
         "cpuRequest": "15",
@@ -573,7 +573,7 @@ data:
 
   omeAgent: |-
     {
-      "image": "ghcr.io/moirai-internal/ome-agent:v1.2.2",
+      "image": "ghcr.io/moirai-internal/ome-agent:v1.3.0",
       "serviceAccount": "ome-model-metadata",
       "cpuRequest": "100m",
       "memoryRequest": "256Mi",

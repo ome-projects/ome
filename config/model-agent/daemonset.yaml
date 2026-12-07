@@ -38,7 +38,7 @@ spec:
           type: DirectoryOrCreate
       containers:
       - name: model-agent
-        image: ghcr.io/moirai-internal/model-agent:v1.2.2
+        image: ghcr.io/moirai-internal/model-agent:v1.3.0
         imagePullPolicy: Always
         ports:
         - name: metrics

@@ -160,7 +160,7 @@ context:
 
 ```yaml
 # fleet.yaml
-managerImage: ghcr.io/moirai-internal/ome-manager:v1.2.2
+managerImage: ghcr.io/moirai-internal/ome-manager:v1.3.0
 omenativeStatus:
   instanceStatusEncoding: ColumnarV2
   maxDecodedInstances: 20000

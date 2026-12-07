@@ -36,7 +36,7 @@ spec:
           - "--leader-elect"
           - "--webhook"
           - "--zap-encoder=console"
-        image: ghcr.io/moirai-internal/ome-manager:v1.2.2
+        image: ghcr.io/moirai-internal/ome-manager:v1.3.0
         imagePullPolicy: Always
         name: manager
         securityContext:
