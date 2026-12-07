@@ -1,0 +1,31 @@
+title: "Per-cluster replica ratios for placement"
+oep-number: "0018.8"
+authors:
+  - "OME contributors"
+status: implementable
+# state: Phase 1 implemented: ratio form on the weight keys in pkg/apis/ome/v1beta1/cluster_affinity_types.go, with the Split-only CRD rule in pkg/apis/ome/v1beta1/placement_types.go; resolver pkg/placement/affinity/selector.go; planner and member bounds pkg/controller/v1beta1/placement/split_plan.go and ratio_bounds.go; Go validation in pkg/validation/placement.go and the warning in pkg/validation/isvc.go. Phase 2 open: refusing, then removing, the integer form for Split.
+creation-date: 2026-10-29
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Follow-up to OEP-0018.6 and OEP-0018.7. Gives each component its own share of
+# the source's minReplicas and maxReplicas on each cluster, through ratios on the
+# clusterAffinity terms, and retires split.replicas and split.maxPerCluster for
+# Split. Matching, movement, routing and SplitByCapacity stay with their OEPs.
+see-also:
+  - "/oeps/0018.6-component-cluster-affinity" # per-component weights whose lookup order the ratios reuse
+  - "/oeps/0018.7-per-component-split-caps"   # the per-component caps the max ratios replace in Split
+  - "/oeps/0018.4-cluster-affinity-placement" # the Split contract and the matched set
+
+replaces: []
+
+stage: alpha
+
+latest-milestone: "TBD"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

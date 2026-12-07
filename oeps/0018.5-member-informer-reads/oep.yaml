@@ -1,0 +1,20 @@
+title: "Member informer reads for placement"
+oep-number: "0018.5"
+authors:
+  - "@Huang-Wei"
+status: implementable
+# state: design accepted for implementation.
+creation-date: 2026-10-12
+reviewers:
+  - TBD
+approvers:
+  - TBD
+see-also:
+  - "/oeps/0018.2-multi-cluster-performance"
+  - "/oeps/0018.4-cluster-affinity-placement"
+stage: alpha
+latest-milestone: "alpha"
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
