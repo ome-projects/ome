@@ -137,14 +137,14 @@ type CompatibilityReport struct {
 }
 
 // compatibilityCheck names the check an incompatible report stopped at. The
-// zero value means no check failed. The checks run in this order: the first
-// three compare the runtime with the service, the last two with the model.
+// zero value means no check failed. Service requirements precede model checks.
 type compatibilityCheck int
 
 const (
 	runtimeDisabled compatibilityCheck = iota + 1
 	acceleratorClassNotServed
 	deploymentModeMismatch
+	kvCacheConnectorMissing
 	modelFormatNotSupported
 	modelSizeOutOfRange
 )

@@ -55,7 +55,8 @@ go run k8s.io/kube-openapi/cmd/openapi-gen \
     "./pkg/apis/ome/v1beta1" 2>&1
 
 # Hack, the name is required in openAPI specification even if set "+optional" for v1.Container in RunnerSpec.
-sed -i'.bak' -e 's/Required: \[\]string{\"name\"},//g' $OPENAPI_SPEC_FILE && rm -rf $OPENAPI_SPEC_FILE.bak
+# Keep the legacy relaxation for existing schemas. A KVCachePoolRef always names a pool.
+sed -i'.bak' -e '/^func schema_pkg_apis_ome_v1beta1_KVCachePoolRef(/,/^}/!s/Required: \[\]string{\"name\"},//g' $OPENAPI_SPEC_FILE && rm -rf $OPENAPI_SPEC_FILE.bak
 sed -i'.bak' -e 's/Required: \[\]string{\"modelFormat\", \"name\"},/Required: \[\]string{\"modelFormat\"},/g' $OPENAPI_SPEC_FILE && rm -rf $OPENAPI_SPEC_FILE.bak
 
 # kube-openapi's templates emit whitespace-only lines inside struct literals
