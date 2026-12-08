@@ -23,25 +23,40 @@ import (
 // size. The count is zero when any scaled component is guaranteed none in the
 // cluster, because the cluster cannot serve without it.
 func MemberGuaranteedReplicas(source *v1beta1.InferenceService, member v1beta1.CandidatePlacement) (int32, error) {
-	components := placementScaleComponents(source)
-	if len(components) == 0 {
-		// Nothing declares a size, so there is no guaranteed count to weigh; the
-		// caller keeps the cluster's replica-based weight rather than zeroing it.
-		return 0, fmt.Errorf("%s declares no scaled component to read a guaranteed count from", source.Name)
-	}
-	guarantees, err := memberGuarantees(source, member, components)
+	guarantees, err := MemberGuaranteedComponentReplicas(source, member)
 	if err != nil {
 		return 0, err
 	}
 	var total int64
-	for _, component := range components {
-		count := guarantees[component]
+	for _, count := range guarantees {
 		if count <= 0 {
 			return 0, nil
 		}
 		total += int64(count)
 	}
 	return int32(min(total, math.MaxInt32)), nil
+}
+
+// MemberGuaranteedComponentReplicas is the guaranteed replica count of each
+// scaled component in the member's cluster, by the rules of
+// MemberGuaranteedReplicas. A caller that weighs components differently, for
+// example by the accelerators each replica uses, sums them itself.
+func MemberGuaranteedComponentReplicas(source *v1beta1.InferenceService, member v1beta1.CandidatePlacement) (map[v1beta1.ComponentType]int32, error) {
+	components := placementScaleComponents(source)
+	if len(components) == 0 {
+		// Nothing declares a size, so there is no guaranteed count to weigh; the
+		// caller keeps the cluster's replica-based weight rather than zeroing it.
+		return nil, fmt.Errorf("%s declares no scaled component to read a guaranteed count from", source.Name)
+	}
+	guarantees, err := memberGuarantees(source, member, components)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[v1beta1.ComponentType]int32, len(components))
+	for _, component := range components {
+		out[component] = guarantees[component]
+	}
+	return out, nil
 }
 
 // memberGuarantees is each scaled component's guaranteed replica count in the

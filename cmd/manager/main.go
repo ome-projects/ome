@@ -191,6 +191,8 @@ func splitAndTrim(csv string) []string {
 // Options defines the program-configurable options that may be passed on the command line.
 type Options struct {
 	webhookOnly             bool
+	strictSplitPlans        bool
+	checkSources            bool
 	webhookCertDir          string
 	metricsAddr             string
 	secureMetrics           bool
@@ -288,6 +290,8 @@ func GetOptions() Options {
 	leaderelection.BindReleaseOnCancel(flag.CommandLine, &opts.leaderElectionReleaseOnCancel)
 	flag.BoolVar(&opts.enableWebhook, "webhook", opts.enableWebhook, "Enable the webhook server.")
 	flag.BoolVar(&opts.webhookOnly, "webhook-only", opts.webhookOnly, "Serve admission webhooks without registering controllers. Requires --webhook and disabled leader election.")
+	flag.BoolVar(&opts.strictSplitPlans, "strict-split-plans", opts.strictSplitPlans, "Refuse every Split plan the placement planner would not fully place, including unassigned replicas and unchanged services. Requires --webhook-only.")
+	flag.BoolVar(&opts.checkSources, "validate-control-plane-sources", opts.checkSources, "Check each InferenceService on the control plane with the InferenceService validator's rules that need no model or runtime catalog. Requires --webhook-only and the control-plane role.")
 	flag.StringVar(&opts.webhookCertDir, "webhook-cert-dir", opts.webhookCertDir, "Directory containing webhook tls.crt and tls.key; empty uses controller-runtime's certificate directory.")
 	flag.StringVar(&opts.probeAddr, "health-probe-addr", opts.probeAddr,
 		"Address for the health and readiness probes. Set it to 0 to disable probes.")
@@ -546,6 +550,13 @@ func (s *startup) requireFlags() bool {
 	if float32(s.options.kubeAPIQPS) > 0 && s.options.kubeAPIBurst <= 0 {
 		burst := errors.New("set --kube-api-burst to a positive value when --kube-api-qps is positive")
 		return stop(errors.Join(missing, burst), "Check the manager startup flags")
+	}
+	if s.options.strictSplitPlans && !s.options.webhookOnly {
+		return stop(errors.Join(missing, errors.New("--strict-split-plans requires --webhook-only")), "Check the manager startup flags")
+	}
+	if s.options.checkSources && (!s.options.webhookOnly || s.options.multiClusterRole != multiClusterRoleControlPlane) {
+		sources := errors.New("--validate-control-plane-sources requires --webhook-only and --multicluster-role=control-plane")
+		return stop(errors.Join(missing, sources), "Check the manager startup flags")
 	}
 	if missing != nil {
 		return stop(missing, "The manager cannot serve without these flags; the chart passes them")
@@ -1430,15 +1441,22 @@ func (s *startup) registerPolicyWebhooks() bool {
 // the workload clusters' own webhooks validate the copies placement sends
 // them, so the control plane skips it. The control plane serves the Split
 // plan validator instead, since only it holds the WorkloadCluster
-// registrations a Split plan divides replicas across.
+// registrations a Split plan divides replicas across. With
+// --validate-control-plane-sources, that validator first applies the
+// InferenceService rules that need no catalog.
 func (s *startup) registerInferenceServiceWebhook() bool {
 	if !s.options.enableWebhook {
 		return true
 	}
 	if s.isControlPlane {
-		setupLog.Info("control-plane role: InferenceService validator webhook disabled (runtime selection runs on workload clusters); registering the Split plan validator")
+		setupLog.Info("control-plane role: InferenceService validator webhook disabled (runtime selection runs on workload clusters); registering the Split plan validator",
+			"sourceChecks", s.options.checkSources)
+		validator := &splitplan.Validator{Reader: s.mgr.GetAPIReader(), Strict: s.options.strictSplitPlans}
+		if s.options.checkSources {
+			validator.Source = s.sourceValidator()
+		}
 		s.mgr.GetWebhookServer().Register(splitplan.ValidatorPath,
-			admission.WithValidator[*v1beta1.InferenceService](s.mgr.GetScheme(), &splitplan.Validator{Reader: s.mgr.GetAPIReader()}))
+			admission.WithValidator[*v1beta1.InferenceService](s.mgr.GetScheme(), validator))
 		return true
 	}
 	if err := ctrl.NewWebhookManagedBy(s.mgr, &v1beta1.InferenceService{}).
@@ -1447,6 +1465,19 @@ func (s *startup) registerInferenceServiceWebhook() bool {
 		return stop(err, "Failed to create InferenceService webhook", "webhook", "v1beta1")
 	}
 	return true
+}
+
+// sourceValidator is the InferenceService validator for services stored on
+// the control plane. It keeps only the control plane's policy settings and
+// skips catalog lookups, live replica reads, and cluster-local ingress,
+// traffic-translator, and rollout-default gates.
+func (s *startup) sourceValidator() *isvc.InferenceServiceValidator {
+	return &isvc.InferenceServiceValidator{
+		ControlPlaneOnly:        true,
+		AutoscalerPolicyEnabled: s.autoscalerPolicyFound,
+		RolloutPolicyEnabled:    s.rolloutPolicyFound,
+		RolloutMaxPlanBytes:     s.rolloutMaxPlanBytes,
+	}
 }
 
 // inferenceServiceValidator is the InferenceService validator, fed the same

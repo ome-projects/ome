@@ -100,6 +100,23 @@ func TestValidate(t *testing.T) {
 		cohort("org", rootName, budget("100")),
 		leaf("team-a", "org", budget("60")),
 	}
+	negativeLending := func(b v1beta1.AcceleratorBudget) v1beta1.AcceleratorBudget {
+		lend := resource.MustParse("-1")
+		b.LendingLimit = &lend
+		return b
+	}
+	negativeClusterLimit := func(b v1beta1.AcceleratorBudget) v1beta1.AcceleratorBudget {
+		limit := resource.MustParse("-1")
+		b.PerCluster = []v1beta1.AcceleratorClusterShare{
+			{Cluster: "member-a", Nominal: b.Nominal, BorrowingLimit: &limit},
+		}
+		return b
+	}
+	negativeLendingLive := []client.Object{
+		cohort(rootName, "", budget("128")),
+		cohort("org", rootName, budget("100")),
+		leaf("team-a", "org", negativeLending(budget("60"))),
+	}
 
 	tests := []struct {
 		name        string
@@ -159,6 +176,33 @@ func TestValidate(t *testing.T) {
 			obj:         leaf("bad", "org", budget("99"), gpuBudget("40")),
 			wantAllowed: false,
 			wantMessage: "nvidia.com/gpu on gb300",
+		},
+		{
+			// Kueue rejects a negative limit on every member, so the hub
+			// refuses it while the admin can still fix it.
+			name:        "a negative per-cluster borrowing limit is denied",
+			live:        healthyLive,
+			op:          admissionv1.Update,
+			obj:         leaf("team-a", "org", negativeClusterLimit(budget("60"))),
+			wantAllowed: false,
+			wantMessage: "borrowingLimit for cluster member-a to -1",
+		},
+		{
+			// Each negative field is its own violation, so a budget that is
+			// already broken cannot take on a second negative limit.
+			name:        "a second negative limit on an already broken budget is denied",
+			live:        negativeLendingLive,
+			op:          admissionv1.Update,
+			obj:         leaf("team-a", "org", negativeClusterLimit(negativeLending(budget("60")))),
+			wantAllowed: false,
+			wantMessage: "borrowingLimit for cluster member-a to -1",
+		},
+		{
+			name:        "repairing a negative limit is admitted",
+			live:        negativeLendingLive,
+			op:          admissionv1.Update,
+			obj:         leaf("team-a", "org", budget("60")),
+			wantAllowed: true,
 		},
 		{
 			// Deleting a grouping orphans everything under it, and that damage

@@ -11,6 +11,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -3404,6 +3405,257 @@ func TestACloseOnAPartitionRestRecordsTheRevisionMostInstancesRun(t *testing.T) 
 				t.Fatalf("the record moved after the close: %+v -> %+v", recorded, got)
 			}
 		})
+	}
+}
+
+func TestFinalTrafficNamesTheComponentService(t *testing.T) {
+	engine := "service-engine-rev-new"
+	previous := v1beta1.ComponentTrafficTarget{RevisionName: "service-engine-rev-old"}
+	for _, tc := range []struct {
+		name   string
+		shares []v1beta1.ComponentTrafficTarget
+		ready  bool
+	}{
+		{"all on the engine", []v1beta1.ComponentTrafficTarget{{RevisionName: engine, Percent: 100}, previous}, true},
+		{"the decoder has the same revision", []v1beta1.ComponentTrafficTarget{{RevisionName: "service-decoder-rev-new", Percent: 100}}, false},
+		{"two versions serve", []v1beta1.ComponentTrafficTarget{{RevisionName: engine, Percent: 60}, {RevisionName: previous.RevisionName, Percent: 40}}, false},
+		{"a partial table", []v1beta1.ComponentTrafficTarget{{RevisionName: engine, Percent: 60}}, false},
+		{"no shares published", nil, false},
+	} {
+		if got := allTrafficOnService(tc.shares, engine); got != tc.ready {
+			t.Errorf("%s: shares %v ready = %t, want %t", tc.name, tc.shares, got, tc.ready)
+		}
+	}
+}
+
+func createRevisionServices(t *testing.T, in Inputs, component v1beta1.ComponentType, revision string, ports []corev1.ContainerPort) coordination.PerRevisionService {
+	t.Helper()
+	for _, add := range []func(*runtime.Scheme) error{appsv1.AddToScheme, discoveryv1.AddToScheme} {
+		if err := add(in.Client.Scheme()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	services, err := coordination.EnsurePerRevisionServices(t.Context(), in.Client, in.ISVC, component,
+		hashOf(t, revision), coordination.RevisionRoutingSelector{}, ports, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return services
+}
+
+func TestFirstDecoderShareWaitsForItsEndpoint(t *testing.T) {
+	engine := v1beta1.EngineComponent
+	isvc := isvcFixture(pdRollingGroup())
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
+	prefill := irFixture(newRev, newRev)
+	prefill.Status.Replicas, prefill.Status.UpdatedReplicas, prefill.Status.ServingReplicas = 1, 1, 1
+	if !pass(t, isvc, prefill, decoderIR(decoderRev, decoderNewRev, 1, 0)).Opened {
+		t.Fatal("the decoder rollout did not start")
+	}
+	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{engine: {Traffic: []v1beta1.ComponentTrafficTarget{{
+		RevisionName: coordination.PerRevisionServiceName(isvc.Name, engine, hashOf(t, newRev)), Percent: 100,
+	}}}}
+	completeAfterDecoderEndpoint(t, isvc, engine, prefill, decoderIR(decoderNewRev, decoderNewRev, 1, 1))
+}
+
+func finishedRouterWithDecoder(t *testing.T) *v1beta1.InferenceService {
+	t.Helper()
+	router, decoder := v1beta1.RouterComponent, v1beta1.DecoderComponent
+	canaryGroup := v1beta1.RolloutGroup{Components: []v1beta1.ComponentType{router}, Canary: canaryBody(10, 100)}
+	isvc := finishedCanaryRun(t, canaryGroup, router, routerNewRev,
+		v1beta1.RolloutRunTarget{Component: router, Revision: hashOf(t, routerNewRev), StableRevision: hashOf(t, routerOldRev)},
+		v1beta1.RolloutRunTarget{Component: decoder, Revision: hashOf(t, decoderNewRev), StableRevision: hashOf(t, decoderRev)})
+	group := v1beta1.RolloutGroup{Components: []v1beta1.ComponentType{decoder}, BlueGreen: &v1beta1.GroupBlueGreen{}}
+	isvc.Spec.Router = &v1beta1.RouterSpec{}
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
+	isvc.Spec.DeploymentMode = ptr.To(constants.OMENative)
+	isvc.Spec.Rollout.GroupOrdering = ptr.To(v1beta1.RolloutGroupOrderingConcurrent)
+	isvc.Spec.Rollout.Groups = append(isvc.Spec.Rollout.Groups, group)
+	if err := validation.ValidateCanary(&isvc.Spec); err != nil {
+		t.Fatal(err)
+	}
+	run := requirePinned(t, isvc)
+	run.Plan.Groups = append(run.Plan.Groups, v1beta1.RolloutRunGroup{Group: group})
+	isvc.Status.Components[decoder] = v1beta1.ComponentStatusSpec{Traffic: []v1beta1.ComponentTrafficTarget{{
+		RevisionName: coordination.PerRevisionServiceName(isvc.Name, decoder, hashOf(t, decoderRev)), Percent: 100,
+	}}}
+	return isvc
+}
+
+func TestFinishedCanaryWaitsForTheDecodersEndpoint(t *testing.T) {
+	isvc := finishedRouterWithDecoder(t)
+	run := requirePinned(t, isvc)
+	router := v1beta1.RouterComponent
+	nextRouter := isvc.Name + "-router-33333333"
+	nextDecoder := isvc.Name + "-decoder-ffffffff"
+	for _, tc := range []struct {
+		name, routerTarget, decoderTarget string
+		updatedDecoders                   int32
+	}{
+		{"new router", nextRouter, decoderNewRev, 1},
+		{"new decoder", routerNewRev, nextDecoder, 0},
+		{"new router and decoder", nextRouter, nextDecoder, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readyDecoder := decoderIR(decoderNewRev, tc.decoderTarget, 1, tc.updatedDecoders)
+			readyDecoder.Spec.Replicas = ptr.To[int32](1)
+			readyDecoder.Status.ReadyReplicas, readyDecoder.Status.ServingReplicas = 1, 1
+			out := completeAfterDecoderEndpoint(t, isvc.DeepCopy(), router, routerIR(routerNewRev, tc.routerTarget), readyDecoder)
+			if out.FinishedCanary == nil || out.FinishedCanary.RunID != run.RunID || out.RequeueAfter != shortRequeue || len(out.FinalTraffic) != 1 {
+				t.Fatalf("want the finished router canary, the decoder's shares and a retry for the next push, got %+v", out)
+			}
+		})
+	}
+}
+
+func TestFinishedCanaryKeepsTheDecodersNextTraffic(t *testing.T) {
+	isvc := finishedRouterWithDecoder(t)
+	router, decoder := v1beta1.RouterComponent, v1beta1.DecoderComponent
+	next := isvc.Name + "-decoder-ffffffff"
+	replica := decoderIR(decoderNewRev, next, 2, 1)
+	replica.Spec.Replicas = ptr.To[int32](2)
+	replica.Status.ReadyReplicas, replica.Status.ServingReplicas = 2, 2
+	currentPod := servingProtocolPod(isvc, decoder, "0", decoderNewRev, "")
+	nextPod := servingProtocolPod(isvc, decoder, "1", next, "")
+	currentPod.Status.Phase, currentPod.UID, currentPod.Status.PodIP = corev1.PodRunning, "current-pod", "192.0.2.1"
+	nextPod.Status.Phase, nextPod.UID, nextPod.Status.PodIP = corev1.PodRunning, "next-pod", "192.0.2.2"
+	in := testInputs(t, isvc, routerIR(routerNewRev, routerNewRev), replica, currentPod, nextPod)
+	in.ComponentDeploymentModes = map[v1beta1.ComponentType]constants.DeploymentModeType{router: constants.OMENative, decoder: constants.OMENative}
+	ports := []corev1.ContainerPort{{Name: "http", ContainerPort: 8000}}
+	in.ComponentRunnerPorts = map[v1beta1.ComponentType][]corev1.ContainerPort{decoder: ports}
+	currentService := createRevisionServices(t, in, decoder, decoderNewRev, ports).RoutingName
+	nextService := createRevisionServices(t, in, decoder, next, ports).RoutingName
+	listDecoderPod(t, in, currentService, currentPod, currentPod.Status.PodIP)
+	listDecoderPod(t, in, nextService, nextPod, nextPod.Status.PodIP)
+	checkNewDecoderShares(t, in, currentService, nextService)
+}
+
+func checkNewDecoderShares(t *testing.T, in Inputs, currentService, nextService string) {
+	t.Helper()
+	decoder := v1beta1.DecoderComponent
+	for _, saved := range []bool{false, true} {
+		service := in.ISVC.DeepCopy()
+		runID := requirePinned(t, service).RunID
+		split := []v1beta1.ComponentTrafficTarget{{RevisionName: currentService, Percent: 60}, {RevisionName: nextService, Percent: 40}}
+		if saved {
+			service.Status.Components[decoder] = v1beta1.ComponentStatusSpec{Traffic: split}
+		}
+		pass := in
+		pass.ISVC = service
+		out, err := Reconcile(t.Context(), pass)
+		if err != nil || !out.StateChanged || out.FinishedCanary == nil || len(out.FinalTraffic) != 1 {
+			t.Fatalf("two listed decoders, saved split %t: outcome %+v, error %v", saved, out, err)
+		}
+		traffic := out.FinalTraffic[0]
+		if traffic.Component != decoder || traffic.AlreadyPublished != saved || len(traffic.Targets) != 2 {
+			t.Fatalf("saved split %t: decoder traffic %+v", saved, traffic)
+		}
+		if saved && !reflect.DeepEqual(traffic.Targets, split) {
+			t.Fatalf("decoder traffic %+v, want the published split %+v", traffic.Targets, split)
+		}
+		if !saved && (traffic.ReadTargets == nil || !reflect.DeepEqual(*traffic.ReadTargets, in.ISVC.Status.Components[decoder].Traffic)) {
+			t.Fatal("the new decoder shares must name the table they can replace")
+		}
+		matches, err := CompletionTrafficMatchesPods(t.Context(), in.Client, in.Reader, in.ISVC, service.Status.Rollout.LastRun, out.FinalTraffic)
+		if err != nil || !matches {
+			t.Fatalf("an unrelated service write must let the same two listed decoders finish, got %t, error %v", matches, err)
+		}
+		if !saved {
+			weights := map[string]int32{}
+			for _, target := range traffic.Targets {
+				weights[target.RevisionName] = target.Percent
+			}
+			if weights[currentService] != 50 || weights[nextService] != 50 {
+				t.Fatalf("one listed decoder per version, want 50 percent each, got %+v", traffic.Targets)
+			}
+		}
+		if got := requireClosed(t, service, v1beta1.RolloutRunCompleted).RunID; got != runID {
+			t.Fatalf("completed run %s, want %s", got, runID)
+		}
+	}
+}
+
+func listDecoderPod(t *testing.T, in Inputs, service string, pod *corev1.Pod, address string) {
+	t.Helper()
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: pod.Name + "-endpoints", Namespace: pod.Namespace,
+			Labels: map[string]string{discoveryv1.LabelServiceName: service}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{address},
+			Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true)},
+			TargetRef:  &corev1.ObjectReference{Kind: "Pod", Name: pod.Name, Namespace: pod.Namespace, UID: pod.UID}}},
+	}
+	if err := in.Client.Create(t.Context(), slice); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func completeAfterDecoderEndpoint(t *testing.T, isvc *v1beta1.InferenceService, peer v1beta1.ComponentType, peerReplica, decoderReplica *v1beta1.InferenceReplica) Outcome {
+	t.Helper()
+	decoder := v1beta1.DecoderComponent
+	runID := requirePinned(t, isvc).RunID
+	read := isvc.Status.Components[decoder].Traffic
+	pod := servingProtocolPod(isvc, decoder, "0", decoderNewRev, "")
+	pod.Status.Phase, pod.UID = corev1.PodRunning, "decoder-pod"
+	in := testInputs(t, isvc, peerReplica, decoderReplica, pod)
+	in.ComponentDeploymentModes = map[v1beta1.ComponentType]constants.DeploymentModeType{peer: constants.OMENative, decoder: constants.OMENative}
+	ports := []corev1.ContainerPort{{Name: "http", ContainerPort: 8000}}
+	in.ComponentRunnerPorts = map[v1beta1.ComponentType][]corev1.ContainerPort{peer: ports, decoder: ports}
+	services := createRevisionServices(t, in, decoder, decoderNewRev, ports)
+	if services.RoutingName == "" {
+		t.Fatal("the decoder has no routing Service")
+	}
+	out, err := Reconcile(t.Context(), in)
+	if err != nil || out.StateChanged || out.FinishedCanary != nil || len(out.FinalTraffic) != 0 || v1beta1.ActiveRolloutRunID(isvc) != runID {
+		t.Fatalf("decoder endpoint is absent: last run = %+v, traffic = %+v, outcome = %+v, err = %v",
+			isvc.Status.Rollout.LastRun, isvc.Status.Components[decoder].Traffic, out, err)
+	}
+	listDecoderPod(t, in, services.RoutingName, pod, "192.0.2.1")
+	out, err = Reconcile(t.Context(), in)
+	if err != nil || !out.StateChanged {
+		t.Fatalf("decoder endpoint is listed: outcome = %+v, err = %v", out, err)
+	}
+	if got := requireClosed(t, isvc, v1beta1.RolloutRunCompleted).RunID; got != runID {
+		t.Fatalf("completed run %s, want %s", got, runID)
+	}
+	for _, share := range out.FinalTraffic {
+		if share.Component == decoder && len(share.Targets) == 1 && share.Targets[0].Percent == 100 && share.Targets[0].RevisionName == services.RoutingName {
+			if share.ReadTargets == nil || !reflect.DeepEqual(*share.ReadTargets, read) {
+				t.Fatal("saving the decoder's final shares must check the table this pass read")
+			}
+			return out
+		}
+	}
+	t.Fatalf("completed without sending 100%% of decoder traffic to %s: %+v", services.RoutingName, out.FinalTraffic)
+	return out
+}
+
+func TestRunCompletesWithOnlyAHeadlessService(t *testing.T) {
+	isvc := isvcFixture(inlineBlueGreen())
+	if !pass(t, isvc, divergedIR(oldRev, newRev)).Opened {
+		t.Fatal("the engine rollout did not start")
+	}
+	ir := irFixture(newRev, newRev)
+	ir.Spec.Replicas = ptr.To[int32](1)
+	ir.Status.Replicas, ir.Status.UpdatedReplicas = 1, 1
+	ir.Status.ReadyReplicas, ir.Status.ServingReplicas = 1, 1
+	engine := v1beta1.EngineComponent
+	pod := servingProtocolPod(isvc, engine, "0", newRev, "")
+	pod.Status.Phase = corev1.PodRunning
+	in := testInputs(t, isvc, ir, pod)
+	in.ComponentDeploymentModes = map[v1beta1.ComponentType]constants.DeploymentModeType{engine: constants.OMENative}
+	services := createRevisionServices(t, in, engine, newRev, nil)
+	if services.RoutingName != "" || services.HeadlessName == "" {
+		t.Fatalf("revision Services = %+v, want only peer discovery", services)
+	}
+	for range 2 {
+		if _, err := Reconcile(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := isvc.Status.Rollout
+	if run.ActiveRun != nil || run.LastRun == nil || run.LastRun.Outcome != v1beta1.RolloutRunCompleted {
+		t.Fatal("one serving engine with no declared port still has an open rollout after two passes")
 	}
 }
 

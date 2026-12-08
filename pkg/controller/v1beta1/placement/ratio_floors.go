@@ -157,29 +157,74 @@ func routerDivided(source *v1beta1.InferenceService) bool {
 		affinity.DividesRouters(source.Spec.Placement.ClusterAffinity)
 }
 
-// memberShare apportions every secondary component's minimum over the
-// members' current primary targets, in the fleet ratio of whatever those targets
-// sum to, and returns the named member's floors. The member's own allocation is
-// authoritative for its target.
+// memberShare uses current primary targets to apportion the member's floors.
+// When the same clusters are growing, routers use the desired targets so the
+// growing engine count cannot temporarily cut the router floor.
 func (m splitMinimums) memberShare(source *v1beta1.InferenceService, candidates []v1beta1.CandidatePlacement, member v1beta1.CandidatePlacement) ([]v1beta1.PlacementComponentFloor, error) {
 	if member.Cluster == "" || member.Allocation == nil {
 		return nil, fmt.Errorf("split home floors require an identified allocation")
 	}
-	targets := map[string]int32{}
-	allocations := map[string]v1beta1.CandidateAllocationStatus{}
-	for _, candidate := range candidates {
-		if candidate.Allocation != nil && candidate.Cluster != "" {
-			targets[candidate.Cluster] = candidate.Allocation.CurrentReplicas
-			allocations[candidate.Cluster] = *candidate.Allocation
+	floors, err := m.apportionCurrentFloors(source, allocationsByCluster(candidates, member))
+	return floors[member.Cluster], err
+}
+
+// apportionCurrentFloors is shared by admission and the placement controller
+// so both check the same initial allocation.
+func (m splitMinimums) apportionCurrentFloors(source *v1beta1.InferenceService, allocations map[string]v1beta1.CandidateAllocationStatus) (map[string][]v1beta1.PlacementComponentFloor, error) {
+	targets := make(map[string]int32, len(allocations))
+	for name, allocation := range allocations {
+		targets[name] = allocation.CurrentReplicas
+	}
+	weights := splitWeightsOf(source, allocations)
+	if _, divided := m.floors[v1beta1.RouterComponent]; divided {
+		if desired := sameMemberGrowthTargets(allocations); desired != nil {
+			return m.withDesiredRouterFloors(targets, desired, weights)
 		}
 	}
-	targets[member.Cluster] = member.Allocation.CurrentReplicas
-	allocations[member.Cluster] = *member.Allocation
-	floors, err := apportionSplitFloors(m, targets, splitWeightsOf(source, allocations))
+	return apportionSplitFloors(m, targets, weights)
+}
+
+// sameMemberGrowthTargets returns the desired targets for growth that keeps
+// the same clusters and does not shrink or drain any of them.
+func sameMemberGrowthTargets(allocations map[string]v1beta1.CandidateAllocationStatus) map[string]int32 {
+	desired := make(map[string]int32, len(allocations))
+	grows := false
+	for name, allocation := range allocations {
+		current, next := allocation.CurrentReplicas, allocation.DesiredReplicas
+		if allocation.DrainRequested || current < 0 || next < current || (current == 0 && next > 0) {
+			return nil
+		}
+		grows = grows || next > current
+		desired[name] = next
+	}
+	if !grows {
+		return nil
+	}
+	return desired
+}
+
+func (m splitMinimums) withDesiredRouterFloors(current, desired map[string]int32, weights splitWeights) (map[string][]v1beta1.PlacementComponentFloor, error) {
+	routers := splitMinimums{primary: m.primary, floors: map[v1beta1.ComponentType]int32{
+		m.primary: m.floors[m.primary], v1beta1.RouterComponent: m.floors[v1beta1.RouterComponent],
+	}}
+	final, err := apportionSplitFloors(routers, desired, weights)
 	if err != nil {
 		return nil, err
 	}
-	return floors[member.Cluster], nil
+	m.floors = maps.Clone(m.floors)
+	delete(m.floors, v1beta1.RouterComponent)
+	floors, err := apportionSplitFloors(m, current, weights)
+	if err != nil {
+		return nil, err
+	}
+	for name, shares := range final {
+		for _, floor := range shares {
+			if floor.Component == v1beta1.RouterComponent {
+				floors[name] = append(floors[name], floor)
+			}
+		}
+	}
+	return floors, nil
 }
 
 // memberShares returns the named member's minimums twice: trimmed, as
@@ -187,9 +232,9 @@ func (m splitMinimums) memberShare(source *v1beta1.InferenceService, candidates 
 // them.
 //
 // While primaries above the minimum are still in flight, the secondary total
-// follows them upward. A member whose primary target is not falling gets none
-// of that extra: each of its secondary minimums is at most the larger of what
-// its copy holds and its share at every member's desired target. Otherwise it
+// follows them upward. No member gets any of that extra, a shrinking one
+// included: each of its secondary minimums is at most the larger of what its
+// copy holds and its share at every member's desired target. Otherwise it
 // would start replicas that the move removes once the extra primaries are
 // gone. held is nil when the copy was not read, which trims nothing; a copy
 // that does not exist yet holds nothing.
@@ -208,7 +253,7 @@ func (m splitMinimums) memberShares(source *v1beta1.InferenceService, candidates
 			allocations[candidate.Cluster] = *candidate.Allocation
 		}
 	}
-	if held == nil || member.Allocation.CurrentReplicas > member.Allocation.DesiredReplicas || current <= int64(m.floors[m.primary]) {
+	if held == nil || current <= int64(m.floors[m.primary]) {
 		return inFlight, inFlight, nil
 	}
 	// The desired targets passed the plan's own check. Should they fail here,

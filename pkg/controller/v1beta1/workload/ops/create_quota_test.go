@@ -566,3 +566,138 @@ func TestQuotaRoomForSet_LeavesUnreadableQuotasToAdmission(t *testing.T) {
 		t.Fatal("apiserver outage: got nil error want the read's failure")
 	}
 }
+
+// TestScopeMatchesPod_EveryScopeAndOperator holds each scope and each
+// priority class operator on both sides of its test. A scope or operator
+// the reading does not know is not evaluated, so admission still decides.
+func TestScopeMatchesPod_EveryScopeAndOperator(t *testing.T) {
+	deadline := int64(60)
+	zeroDeadline := int64(0)
+	negativeDeadline := int64(-60)
+	plain := &corev1.Pod{}
+	withDeadline := &corev1.Pod{Spec: corev1.PodSpec{ActiveDeadlineSeconds: &deadline}}
+	withZeroDeadline := &corev1.Pod{Spec: corev1.PodSpec{ActiveDeadlineSeconds: &zeroDeadline}}
+	withNegativeDeadline := &corev1.Pod{Spec: corev1.PodSpec{ActiveDeadlineSeconds: &negativeDeadline}}
+	withRequests := podWithRequests(corev1.ResourceList{corev1.ResourceCPU: quantity("1")})
+	crossNamespace := &corev1.Pod{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{PodAffinity: &corev1.PodAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{Namespaces: []string{"other"}}},
+	}}}}
+	high := &corev1.Pod{Spec: corev1.PodSpec{PriorityClassName: "high"}}
+	low := &corev1.Pod{Spec: corev1.PodSpec{PriorityClassName: "low"}}
+	scope := func(name corev1.ResourceQuotaScope) corev1.ScopedResourceSelectorRequirement {
+		return corev1.ScopedResourceSelectorRequirement{ScopeName: name, Operator: corev1.ScopeSelectorOpExists}
+	}
+	priority := func(operator corev1.ScopeSelectorOperator, values ...string) corev1.ScopedResourceSelectorRequirement {
+		return corev1.ScopedResourceSelectorRequirement{
+			ScopeName: corev1.ResourceQuotaScopePriorityClass, Operator: operator, Values: values}
+	}
+	for _, tt := range []struct {
+		name        string
+		requirement corev1.ScopedResourceSelectorRequirement
+		pod         *corev1.Pod
+		matches     bool
+		evaluated   bool
+	}{
+		{"terminating matches a pod with a deadline", scope(corev1.ResourceQuotaScopeTerminating), withDeadline, true, true},
+		{"terminating matches a pod whose deadline is zero seconds", scope(corev1.ResourceQuotaScopeTerminating), withZeroDeadline, true, true},
+		{"terminating matches a pod whose deadline is below zero", scope(corev1.ResourceQuotaScopeTerminating), withNegativeDeadline, true, true},
+		{"terminating leaves a pod without a deadline out", scope(corev1.ResourceQuotaScopeTerminating), plain, false, true},
+		{"not terminating matches a pod without a deadline", scope(corev1.ResourceQuotaScopeNotTerminating), plain, true, true},
+		{"not terminating leaves a pod with a deadline out", scope(corev1.ResourceQuotaScopeNotTerminating), withDeadline, false, true},
+		{"not terminating leaves a pod whose deadline is zero seconds out", scope(corev1.ResourceQuotaScopeNotTerminating), withZeroDeadline, false, true},
+		{"best-effort matches a pod with no requests", scope(corev1.ResourceQuotaScopeBestEffort), plain, true, true},
+		{"best-effort leaves a pod with requests out", scope(corev1.ResourceQuotaScopeBestEffort), withRequests, false, true},
+		{"not best-effort matches a pod with requests", scope(corev1.ResourceQuotaScopeNotBestEffort), withRequests, true, true},
+		{"not best-effort leaves a pod with no requests out", scope(corev1.ResourceQuotaScopeNotBestEffort), plain, false, true},
+		{"cross-namespace affinity matches a pod reaching into another namespace", scope(corev1.ResourceQuotaScopeCrossNamespacePodAffinity), crossNamespace, true, true},
+		{"cross-namespace affinity leaves a pod with no affinity out", scope(corev1.ResourceQuotaScopeCrossNamespacePodAffinity), plain, false, true},
+		{"a scope other than priority class reads no operator", corev1.ScopedResourceSelectorRequirement{
+			ScopeName: corev1.ResourceQuotaScopeTerminating, Operator: corev1.ScopeSelectorOpDoesNotExist}, withDeadline, true, true},
+		{"priority class exists matches a pod naming a class", priority(corev1.ScopeSelectorOpExists, "low"), high, true, true},
+		{"priority class exists leaves a pod naming no class out", priority(corev1.ScopeSelectorOpExists), plain, false, true},
+		{"priority class does not exist matches a pod naming no class", priority(corev1.ScopeSelectorOpDoesNotExist, "high"), plain, true, true},
+		{"priority class does not exist leaves a pod naming a class out", priority(corev1.ScopeSelectorOpDoesNotExist), high, false, true},
+		{"priority class in matches a listed class", priority(corev1.ScopeSelectorOpIn, "low", "high"), high, true, true},
+		{"priority class in leaves an unlisted class out", priority(corev1.ScopeSelectorOpIn, "high"), low, false, true},
+		{"priority class in leaves a class listed with different capital letters out", priority(corev1.ScopeSelectorOpIn, "High"), high, false, true},
+		{"priority class in leaves a pod naming no class out even when the empty name is listed", priority(corev1.ScopeSelectorOpIn, ""), plain, false, true},
+		{"priority class not in matches an unlisted class", priority(corev1.ScopeSelectorOpNotIn, "high"), low, true, true},
+		{"priority class not in matches a class listed with different capital letters", priority(corev1.ScopeSelectorOpNotIn, "High"), high, true, true},
+		{"priority class not in leaves a listed class out", priority(corev1.ScopeSelectorOpNotIn, "high"), high, false, true},
+		{"priority class not in leaves a pod naming no class out", priority(corev1.ScopeSelectorOpNotIn, "high"), plain, false, true},
+		{"an unknown scope is not evaluated", scope("VolumeAttributesClass"), plain, false, false},
+		{"an unknown priority class operator is not evaluated", priority("Between", "high"), high, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			matches, evaluated := scopeMatchesPod(tt.requirement, tt.pod)
+			if matches != tt.matches || evaluated != tt.evaluated {
+				t.Fatalf("got matches=%v evaluated=%v, want matches=%v evaluated=%v",
+					matches, evaluated, tt.matches, tt.evaluated)
+			}
+		})
+	}
+}
+
+// TestQuotaAppliesToPod_ScopeOrder holds the order a quota's scopes are
+// read in: no scope applies to every pod, and the first scope that does
+// not match or cannot be read ends the reading.
+func TestQuotaAppliesToPod_ScopeOrder(t *testing.T) {
+	plain := &corev1.Pod{}
+	high := &corev1.Pod{Spec: corev1.PodSpec{PriorityClassName: "high"}}
+	requirement := func(name corev1.ResourceQuotaScope, operator corev1.ScopeSelectorOperator,
+		values ...string) corev1.ScopedResourceSelectorRequirement {
+		return corev1.ScopedResourceSelectorRequirement{ScopeName: name, Operator: operator, Values: values}
+	}
+	quota := func(scopes []corev1.ResourceQuotaScope,
+		expressions ...corev1.ScopedResourceSelectorRequirement) *corev1.ResourceQuota {
+		q := &corev1.ResourceQuota{Spec: corev1.ResourceQuotaSpec{Scopes: scopes}}
+		if expressions != nil {
+			q.Spec.ScopeSelector = &corev1.ScopeSelector{MatchExpressions: expressions}
+		}
+		return q
+	}
+	emptySelector := quota(nil)
+	emptySelector.Spec.ScopeSelector = &corev1.ScopeSelector{}
+	unknown := corev1.ResourceQuotaScope("VolumeAttributesClass")
+	inHigh := requirement(corev1.ResourceQuotaScopePriorityClass, corev1.ScopeSelectorOpIn, "high")
+	unknownOperator := requirement(corev1.ResourceQuotaScopePriorityClass, "Between", "high")
+	for _, tt := range []struct {
+		name    string
+		quota   *corev1.ResourceQuota
+		pod     *corev1.Pod
+		applies bool
+		known   bool
+	}{
+		{"a quota with no scope applies to every pod", quota(nil), plain, true, true},
+		{"a quota with an empty scope selector applies to every pod", emptySelector, plain, true, true},
+		{"a priority class scope applies to a pod naming a class", quota([]corev1.ResourceQuotaScope{corev1.ResourceQuotaScopePriorityClass}), high, true, true},
+		{"a priority class scope leaves a pod naming no class out", quota([]corev1.ResourceQuotaScope{corev1.ResourceQuotaScopePriorityClass}), plain, false, true},
+		{"every matching scope and expression applies", quota(
+			[]corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeNotTerminating, corev1.ResourceQuotaScopeBestEffort},
+			requirement(corev1.ResourceQuotaScopePriorityClass, corev1.ScopeSelectorOpDoesNotExist)), plain, true, true},
+		{"a scope that does not match ends the reading before an unknown scope", quota(
+			[]corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeTerminating, unknown}), plain, false, true},
+		{"an unknown scope ends the reading before a scope that does not match", quota(
+			[]corev1.ResourceQuotaScope{unknown, corev1.ResourceQuotaScopeTerminating}), plain, false, false},
+		{"an unknown scope after a matching scope is not evaluated", quota(
+			[]corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeNotTerminating, unknown}), plain, false, false},
+		{"a matching scope selector expression applies", quota(nil, inHigh), high, true, true},
+		{"a scope that does not match ends the reading before the scope selector", quota(
+			[]corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeTerminating}, unknownOperator), high, false, true},
+		{"an unknown scope ends the reading before the scope selector", quota(
+			[]corev1.ResourceQuotaScope{unknown}, inHigh), plain, false, false},
+		{"a scope selector expression that does not match ends the reading before an unknown operator",
+			quota(nil, inHigh, unknownOperator), plain, false, true},
+		{"an unknown operator ends the reading before an expression that does not match",
+			quota(nil, unknownOperator, inHigh), plain, false, false},
+		{"a matching scope still reads the scope selector", quota(
+			[]corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeNotTerminating}, inHigh), plain, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			applies, known := quotaAppliesToPod(tt.quota, tt.pod)
+			if applies != tt.applies || known != tt.known {
+				t.Fatalf("got applies=%v known=%v, want applies=%v known=%v", applies, known, tt.applies, tt.known)
+			}
+		})
+	}
+}

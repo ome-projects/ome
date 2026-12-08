@@ -975,7 +975,13 @@ func (r *Reconciler) deleteDerivedOn(ctx context.Context, cluster string, isvc *
 // case (e.g. a fake/source without a server-assigned UID) requires the marker to
 // be present and non-empty, never matches a blank.
 func isOurDerived(derived, src *v1beta1.InferenceService) bool {
-	want := string(src.UID)
+	return IsDerivedFrom(derived, src.UID)
+}
+
+// IsDerivedFrom reports whether derived is the member copy placement made of
+// the source InferenceService with that UID.
+func IsDerivedFrom(derived *v1beta1.InferenceService, source types.UID) bool {
+	want := string(source)
 	if want == "" {
 		return false
 	}

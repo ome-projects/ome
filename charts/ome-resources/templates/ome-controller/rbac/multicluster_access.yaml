@@ -67,10 +67,12 @@ rules:
   - inferenceservice-config
   verbs:
   - get
-# Capacity normalization reads hardware reports, flavor labels and pod overhead.
+# Capacity normalization reads hardware reports, accelerator classes, flavor
+# labels and pod overhead.
 - apiGroups:
   - ome.io
   resources:
+  - acceleratorclasses
   - acceleratorquotas
   verbs:
   - get

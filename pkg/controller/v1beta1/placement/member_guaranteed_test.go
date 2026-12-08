@@ -160,3 +160,29 @@ func TestMemberGuaranteedReplicas_WithoutACountToRead_Errors(t *testing.T) {
 		}
 	})
 }
+
+func TestMemberGuaranteedComponentReplicas_SplitMemberReportsEachComponent(t *testing.T) {
+	// The plan of TestMemberGuaranteedReplicas_SplitMemberSumsItsMaxShares:
+	// member-a is guaranteed 16 engines and 6 decoders, member-b 8 and 3.
+	source := ratioSplitSource(12, ptr.To(6))
+	source.Spec.Engine.MaxReplicas = 24
+	source.Spec.Decoder.MaxReplicas = 9
+	source.Spec.Placement.ClusterAffinity = ratioTerms(
+		map[string]*v1beta1.ReplicaRatio{"member-a": ratio(2, 2), "member-b": ratio(1, 1)},
+		map[string]*v1beta1.ReplicaRatio{"member-a": ratio(1, 2), "member-b": ratio(1, 1)},
+	)
+	source = placedOn(source, settledOn(t, source, twoMembers()))
+	want := map[string]map[v1beta1.ComponentType]int32{
+		"member-a": {v1beta1.EngineComponent: 16, v1beta1.DecoderComponent: 6},
+		"member-b": {v1beta1.EngineComponent: 8, v1beta1.DecoderComponent: 3},
+	}
+	for _, candidate := range source.Status.Placement.Candidates {
+		got, err := MemberGuaranteedComponentReplicas(source, candidate)
+		if err != nil {
+			t.Fatalf("%s: %v", candidate.Cluster, err)
+		}
+		if diff := cmp.Diff(want[candidate.Cluster], got); diff != "" {
+			t.Fatalf("%s: per-component guarantees mismatch (-want +got):\n%s", candidate.Cluster, diff)
+		}
+	}
+}

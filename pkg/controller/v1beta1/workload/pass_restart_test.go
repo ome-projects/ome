@@ -5535,7 +5535,7 @@ func (w *crashLoopWorld) runUntilRepairEvent(n *crashNode, h *recoveryHarness, r
 // crashLoopLockConfigs are the reference shapes for the lock tests, all
 // under RecreatePod: two gangs of two under policy None with the runner
 // coming back between crashes, two gangs of two rebuilt by the policy
-// with the runner staying down, and the single-pod twins of both.
+// with the runner staying down, and the single-pod variants of both.
 func crashLoopLockConfigs() []crashLoopConfig {
 	chart := repairKnobs{deadlines: "chart", tries: 3}
 	none, recreate := v1beta1.InstanceRestartPolicyNone, v1beta1.InstanceRestartPolicyRecreateInstance
@@ -5847,10 +5847,10 @@ func TestRepair_OperatorActionsBesideAFaultEndServingOrNamed(t *testing.T) {
 // node lost the image after a container restart) and the start grace
 // passes. The row is written Failed with no operation, no retry
 // record names version 2, no repair opens, and the roll's hold names the
-// Instance for good. A fix flips the three middle checks: the repair
-// opens, or the failure counts on version 2's retry record so the
-// Instance is rebuilt on the retry schedule and the revision is held once
-// the retries are spent.
+// Instance for good. A change of behaviour flips the three middle checks:
+// the repair opens, or the failure counts on version 2's retry record so
+// the Instance is rebuilt on the retry schedule and the revision is held
+// once the retries are spent.
 func TestRepair_ACanaryInstanceWhosePodCannotStartAfterPromotionIsFailedWithoutARepair(t *testing.T) {
 	cfg := repairConfig{shape: repairShape{8, 1}, policy: v1beta1.InstanceRestartPolicyRecreateInstance,
 		knobs: repairKnobs{deadlines: "chart", tries: 3}, story: storyWaiting, moment: momentCanary, strategy: workloadtypes.UpdateStrategyRecreatePod}

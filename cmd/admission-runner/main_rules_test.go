@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -314,6 +315,9 @@ func TestRunReportsAManagerThatExitsBeforeItListens(t *testing.T) {
 	if err != nil || len(directories) != 0 {
 		t.Fatalf("manager exit left workspace directories %v (read error %v)", directories, err)
 	}
+	keys, err := filepath.Glob(filepath.Join(workspace, "*", "tls.key"))
+	require.NoError(t, err)
+	require.Empty(t, keys, "webhook keys left after the manager exited")
 }
 
 // TestRunAcceptsOnlyRequiredKindsItProbes holds the first rule of run: every

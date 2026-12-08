@@ -8383,7 +8383,7 @@ type moveRequestFacts struct {
 	// rollCouldTake says the roll could take the source when the request
 	// was filed; rollCouldTakeAtStart says the same at the pass the move
 	// allocated its replacement in, after any wait under a pause. The
-	// decided revision of the replacement follows the start.
+	// revision of the replacement follows the start.
 	rollCouldTake        bool
 	rollCouldTakeAtStart bool
 	// sourceRevAtStart is the revision the source ran at the pass that
@@ -9298,7 +9298,7 @@ func (w *moveWorld) pick(s *scaleSide, target moveTarget) (int32, bool) {
 // s from where it stands: a target the Instance does not run, the side
 // not paused, the target's retry record not Held, and neither the
 // partition nor the canary step's count holding the Instance. The
-// decided rule for a move's replacement.
+// rule for a move's replacement.
 func (w *moveWorld) rollCouldTake(s *scaleSide, idx int32) bool {
 	row := s.h.instance(idx)
 	if row == nil || row.RunningRevision == "" || row.RunningRevision == s.h.target.Name || s.paused || s.h.heldOn(s.h.target.Name) {
@@ -9554,7 +9554,7 @@ func (w *moveWorld) factsOf(uuid string) *moveRequestFacts {
 }
 
 // readRequestEnd reads every record this probe filed: terminal with the
-// replacement built once on the decided revision, or a wait it names.
+// replacement built once on the expected revision, or a wait it names.
 func (w *moveWorld) readRequestEnd() {
 	for _, req := range w.filed {
 		w.readOneRequestEnd(req)
@@ -10031,7 +10031,7 @@ func playOneProbeFromTheMoment[P fmt.Stringer](t *testing.T, w *moveWorld, model
 }
 
 // moveExpectedClasses are the readings a probe may end with that are not
-// findings: the decided behaviour, the roll's own ends, and the waits the
+// findings: the intended behaviour, the roll's own ends, and the waits the
 // operator asked for.
 var moveExpectedClasses = map[string]bool{
 	"held": true, "ends-paused": true,
@@ -11059,8 +11059,8 @@ func (s scaleShape) String() string {
 // scaleSettings are the operator's rollout settings for one configuration.
 type scaleSettings struct {
 	prefill, decode workloadtypes.UpdateStrategyType
-	// maintainRatio turns the group's ratio rule on at the production
-	// tolerance.
+	// maintainRatio turns the group's ratio rule on at the model's
+	// tolerance, scaleRollTolerance.
 	maintainRatio bool
 	// keepRatio plans both sides' batches together.
 	keepRatio bool
@@ -13326,8 +13326,8 @@ const (
 // names its exits.
 var scaleExpectedEnds = map[string]bool{"held": true, "ends-paused": true, "held-by-the-partition": true}
 
-// knownScaleFindingClasses are the finding classes the model shows on
-// main today, each with the picture behind it. A finding in a known class
+// knownScaleFindingClasses are the finding classes the model shows, each
+// with the picture behind it. A finding in a known class
 // is reported and does not fail the run; a change of behaviour removes its entry and the
 // lock test that holds the picture.
 var knownScaleFindingClasses = map[string]string{

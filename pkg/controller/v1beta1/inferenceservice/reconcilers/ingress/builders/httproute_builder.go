@@ -315,14 +315,7 @@ func (b *HTTPRouteBuilder) buildEngineHTTPRoute(ctx context.Context, isvc *v1bet
 		return nil, &interfaces.ComponentNotReadyError{Component: v1beta1.EngineComponent}
 	}
 
-	// The engine HTTPRoute is always named "<isvc>-engine", distinct from the
-	// top-level "<isvc>" HTTPRoute. The legacy engine route was named via
-	// PredictorServiceName which returns "<isvc>" — colliding with the
-	// top-level route's name and pointing at a backend Service that no longer
-	// exists (the engine Service is named "<isvc>-engine"). Using
-	// EngineServiceName for both the route name and the backend fixes both
-	// bugs and makes the engine externally addressable on its own subdomain
-	// even when a router is present.
+	// On a shared hostname the engine's path and Service both use the engine name.
 	engineName := constants.EngineServiceName(isvc.Name)
 	prefix := b.pathPrefix(isvc, engineName)
 	filters := b.componentFilters(isvc)
@@ -345,7 +338,7 @@ func (b *HTTPRouteBuilder) buildEngineHTTPRoute(ctx context.Context, isvc *v1bet
 }
 
 func (b *HTTPRouteBuilder) buildRouterHTTPRoute(ctx context.Context, isvc *v1beta1.InferenceService) (*gatewayapiv1.HTTPRoute, error) {
-	if !componentCanBackRoute(isvc, v1beta1.RouterComponent, v1beta1.RouterReady) {
+	if !RouterCanBackRoute(isvc) {
 		return nil, &interfaces.ComponentNotReadyError{Component: v1beta1.RouterComponent}
 	}
 

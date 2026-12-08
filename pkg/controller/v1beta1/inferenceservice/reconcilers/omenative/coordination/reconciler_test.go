@@ -3971,6 +3971,155 @@ func TestReconcile_TrafficWaitsForTheReplacementToBeListed(t *testing.T) {
 	}
 }
 
+func TestCompletedTrafficReadsThePodsBehindTheListedEndpoints(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	role := v1beta1.DecoderComponent
+	current := instancePod(isvc, role, "v2", 0, 0)
+	next := instancePod(isvc, role, "v3", 1, 0)
+	current.UID, next.UID = "current-pod", "next-pod"
+	split := []v1beta1.ComponentTrafficTarget{
+		{RevisionName: PerRevisionServiceName(isvc.Name, role, "v2"), Percent: 60},
+		{RevisionName: PerRevisionServiceName(isvc.Name, role, "v3"), Percent: 40},
+	}
+	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{role: {Traffic: split}}
+	for _, tc := range []struct {
+		name        string
+		cachedReady bool
+		liveReady   bool
+	}{
+		{"the replacement serves before the cache sees it", false, true},
+		{"the pod stops serving before the cache sees it", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cachedNext, liveNext := next.DeepCopy(), next.DeepCopy()
+			if !tc.cachedReady {
+				cachedNext.UID = "earlier-pod"
+			}
+			if !tc.liveReady {
+				liveNext.Status.Phase = corev1.PodFailed
+			}
+			cache := testClient(current.DeepCopy(), cachedNext)
+			currentSlice, nextSlice := listedEndpoints(isvc, role, "v2", current), listedEndpoints(isvc, role, "v3", next)
+			currentSlice.Endpoints[0].TargetRef.UID, nextSlice.Endpoints[0].TargetRef.UID = current.UID, next.UID
+			live := testClient(current, liveNext, currentSlice, nextSlice)
+			shares, saved, err := TrafficForCompletedRun(t.Context(), cache, live, isvc, role, "v2", "v3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.liveReady {
+				if !saved || !reflect.DeepEqual(shares, split) {
+					t.Fatalf("two listed serving pods: want the published 60/40 split, got %+v", shares)
+				}
+			} else if saved || len(shares) != 1 || shares[0].RevisionName != split[0].RevisionName || shares[0].Percent != 100 {
+				t.Fatalf("only version 2 serves: want 100 percent on its pod, got %+v", shares)
+			}
+		})
+	}
+}
+
+type firstPodList struct {
+	client.Reader
+	first client.Reader
+}
+
+func (r *firstPodList) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, pods := list.(*corev1.PodList); pods && r.first != nil {
+		first := r.first
+		r.first = nil
+		return first.List(ctx, list, opts...)
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func TestCompletedTrafficDuringPodReplacement(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	role := v1beta1.DecoderComponent
+	current := instancePod(isvc, role, "v2", 0, 0)
+	previous := instancePod(isvc, role, "v3", 1, 0)
+	current.UID, previous.UID = "current", "previous"
+	split := []v1beta1.ComponentTrafficTarget{
+		{RevisionName: PerRevisionServiceName(isvc.Name, role, "v2"), Percent: 60},
+		{RevisionName: PerRevisionServiceName(isvc.Name, role, "v3"), Percent: 40},
+	}
+	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{role: {Traffic: split}}
+	for _, tc := range []struct {
+		name    string
+		newName bool
+		missing bool
+	}{
+		{name: "the new pod has another name", newName: true},
+		{name: "the new pod has the same name"},
+		{name: "the endpoint names a missing pod", missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := previous.DeepCopy()
+			next.UID = "replacement"
+			if tc.newName {
+				next.Name += "-new"
+			}
+			currentSlice := listedEndpoints(isvc, role, "v2", current)
+			nextSlice := listedEndpoints(isvc, role, "v3", next)
+			nextSlice.Endpoints[0].TargetRef.UID = next.UID
+			livePod := next
+			if tc.missing {
+				livePod = previous
+			}
+			reader := &firstPodList{first: testClient(current.DeepCopy(), previous.DeepCopy()),
+				Reader: testClient(current.DeepCopy(), livePod.DeepCopy(), currentSlice, nextSlice)}
+			shares, _, err := TrafficForCompletedRun(t.Context(), nil, reader, isvc, role, "v2", "v3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.missing {
+				if len(shares) != 1 || shares[0].RevisionName != split[0].RevisionName || shares[0].Percent != 100 {
+					t.Fatalf("only the version 2 endpoint has a serving pod, got %+v", shares)
+				}
+				return
+			}
+			if len(shares) > 0 && !reflect.DeepEqual(shares, split) {
+				t.Fatalf("the replacement serves version 3 alongside version 2, got %+v", shares)
+			}
+			shares, saved, err := TrafficForCompletedRun(t.Context(), nil, reader, isvc, role, "v2", "v3")
+			if err != nil || !saved || !reflect.DeepEqual(shares, split) {
+				t.Fatalf("after the replacement want the saved 60/40 split, got %+v, saved %t, error %v", shares, saved, err)
+			}
+		})
+	}
+}
+
+func TestTrafficOnRevisionChecksTheRoutedPodIdentity(t *testing.T) {
+	t.Parallel()
+	isvc := testOMENativeISVC()
+	engine := v1beta1.EngineComponent
+	pod := instancePod(isvc, engine, "new", 0, 0)
+	pod.UID, pod.Status.PodIP = "replacement", "192.0.2.1"
+	for _, tc := range []struct {
+		name, uid, address string
+		routed             bool
+	}{
+		{"previous pod with the same name", "previous", pod.Status.PodIP, false},
+		{"current pod", string(pod.UID), pod.Status.PodIP, true},
+		{"previous address without a UID", "", "192.0.2.2", false},
+		{"current address without a UID", "", pod.Status.PodIP, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slice := listedEndpoints(isvc, engine, "new", pod)
+			slice.Endpoints[0].TargetRef.UID = types.UID(tc.uid)
+			slice.Endpoints[0].Addresses = []string{tc.address}
+			c := testClient(pod, slice)
+			shares, err := TrafficOnRevision(t.Context(), c, c, isvc, engine, "new")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(shares) > 0) != tc.routed {
+				t.Fatalf("pod %s at %s, endpoint UID %q at %s: shares = %+v", pod.UID, pod.Status.PodIP, tc.uid, tc.address, shares)
+			}
+		})
+	}
+}
+
 // TestReconcile_TrafficCountsNothingBeforeTheFirstEndpoint: a fresh
 // revision whose only pod is Ready but not yet a Ready endpoint of its
 // routed Service carries no weight, and the status names the wait with

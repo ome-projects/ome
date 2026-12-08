@@ -28,7 +28,7 @@ func (v *InferenceServiceValidator) validateReplicaRefs(ctx context.Context, old
 	if oldIsvc != nil {
 		return validation.ValidateReplicaRefsUpdate(&oldIsvc.Spec, &isvc.Spec)
 	}
-	if isvc.Spec.ReplicaRefs == nil || v.Reader == nil {
+	if isvc.Spec.ReplicaRefs == nil || v.ControlPlaneOnly || v.Reader == nil {
 		return nil
 	}
 	referrers, err := v.replicaReferrers(ctx, isvc)

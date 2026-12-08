@@ -2,6 +2,7 @@ package replica
 
 import (
 	"testing"
+	"time"
 
 	"sigs.k8s.io/ome/internal/ome-agent/replica/common"
 	"sigs.k8s.io/ome/internal/ome-agent/replica/replicator"
@@ -106,4 +107,31 @@ func TestDependenciesFromCarriesTheTransferTuning(t *testing.T) {
 	config, err := newConfig(transferSettings(), replicaParams{})
 	require.NoError(t, err)
 	require.Equal(t, testTransfer(), dependenciesFrom(*config).Transfer)
+}
+
+func TestDependenciesFromCarriesTheDownloadSettings(t *testing.T) {
+	v := transferSettings()
+	v.Set("hf_download_timeout", "2h")
+	v.Set("hf_download_stale_progress_timeout", "10m")
+	v.Set("hf_download_progress_log_interval", "45s")
+	config, err := newConfig(v, replicaParams{})
+	require.NoError(t, err)
+
+	dependencies := dependenciesFrom(*config)
+	require.Equal(t, 2*time.Hour, dependencies.DownloadTimeout)
+	require.Equal(t, 10*time.Minute, dependencies.StaleProgressTimeout)
+	require.Equal(t, 45*time.Second, dependencies.ProgressLogInterval)
+}
+
+// A configuration that names no download setting keeps the two default
+// timeouts and logs no progress.
+func TestDependenciesFromLeavesAnUnsetProgressLogIntervalOff(t *testing.T) {
+	config, err := newConfig(transferSettings(), replicaParams{})
+	require.NoError(t, err)
+
+	dependencies := dependenciesFrom(*config)
+	defaults := defaultConfig()
+	require.Equal(t, defaults.HFDownloadTimeout, dependencies.DownloadTimeout)
+	require.Equal(t, defaults.HFDownloadStaleProgressTimeout, dependencies.StaleProgressTimeout)
+	require.Zero(t, dependencies.ProgressLogInterval)
 }

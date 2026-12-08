@@ -426,7 +426,7 @@ func checkNodeKind(t *Tree) Violations {
 }
 
 // checkClusterQueueNode reports the violations of a ClusterQueue node, which
-// takes no children and carries at least one budget.
+// takes no children, carries at least one budget and sets no negative limit.
 func checkClusterQueueNode(n *Node) Violations {
 	var vs Violations
 	// The violation belongs to the child that attached itself, not to the leaf
@@ -440,6 +440,31 @@ func checkClusterQueueNode(n *Node) Violations {
 	if len(n.Quota.Spec.Budgets) == 0 {
 		vs = append(vs, violation(n.Name(), v1beta1.AcceleratorQuotaReasonNodeKindInvalid, "",
 			"a ClusterQueue node must carry at least one budget"))
+	}
+	for _, b := range n.Quota.Spec.Budgets {
+		vs = append(vs, negativeLimits(n.Name(), b)...)
+	}
+	return vs
+}
+
+// negativeLimits reports each negative limit on a leaf budget. It also runs
+// when the installed CRD omits structural validation: Kueue rejects a
+// ClusterQueue with a negative limit, so the leaf could not materialize.
+func negativeLimits(node string, b v1beta1.AcceleratorBudget) Violations {
+	var vs Violations
+	pair := pairOf(b)
+	check := func(field, described string, limit *resource.Quantity) {
+		if limit != nil && limit.Sign() < 0 {
+			vs = append(vs, violation(node, v1beta1.AcceleratorQuotaReasonNodeKindInvalid,
+				"budgets["+pair.String()+"]."+field,
+				"budget %s sets %s to %s; a limit must not be negative", pair, described, limit.String()))
+		}
+	}
+	check("borrowingLimit", "borrowingLimit", b.BorrowingLimit)
+	check("lendingLimit", "lendingLimit", b.LendingLimit)
+	for _, share := range b.PerCluster {
+		check("perCluster["+share.Cluster+"].borrowingLimit", "borrowingLimit for cluster "+share.Cluster,
+			share.BorrowingLimit)
 	}
 	return vs
 }

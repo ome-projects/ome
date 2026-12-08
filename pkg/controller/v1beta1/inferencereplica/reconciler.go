@@ -1119,7 +1119,7 @@ func (p *replicaPass) provisionSlices(ctx context.Context) (bool, error) {
 // runEngine runs the engine once over the input and the plan toward the
 // roll target, and records what it returned.
 func (p *replicaPass) runEngine(ctx context.Context) (bool, error) {
-	p.result, p.err = workload.Reconcile(ctx, p.deps, p.input, p.plan, p.rollTarget)
+	p.result, p.err = workload.ReconcileOperations(ctx, p.deps, p.input, p.plan, p.rollTarget)
 	return true, nil
 }
 
@@ -1132,6 +1132,7 @@ func (p *replicaPass) runEngine(ctx context.Context) (bool, error) {
 // the answers' failure comes last, so recovery and the sweep still run.
 func (p *replicaPass) tendSlices(ctx context.Context) (bool, error) {
 	engineFailed := p.err != nil
+	p.result, p.err = workload.RetryContendedDrain(p.result, p.err)
 	answers, answerErr := p.answerSliceChecks(ctx)
 	if !engineFailed {
 		if err := p.reconciler.recoverLostSlices(ctx, p.deps.Client, p.ir, p.input, p.slices); err != nil {
@@ -1150,7 +1151,7 @@ func (p *replicaPass) tendSlices(ctx context.Context) (bool, error) {
 		p.log.V(1).Error(answerErr, "Answering TPU slice admission checks also failed; primary error preserved")
 	case answers.requeue && p.err == nil && p.result.IsZero():
 		p.result = ctrl.Result{Requeue: true}
-	case answers.deadline > 0 && p.err == nil:
+	case answers.deadline > 0 && !engineFailed && p.err == nil:
 		p.result = workloadtypes.EarliestWake(p.result, answers.deadline)
 	}
 	return true, nil

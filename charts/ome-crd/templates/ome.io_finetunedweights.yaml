@@ -71,7 +71,7 @@ spec:
               modelType:
                 type: string
               storage:
-{{- include "ome-crd.schema.10810099e6d4" . | nindent 16 }}
+{{- include "ome-crd.schema.702d0b8601fd" . | nindent 16 }}
               trainingJobRef:
                 properties:
                   name:

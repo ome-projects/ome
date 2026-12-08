@@ -104,6 +104,31 @@ type gateWrite struct {
 	drained bool
 }
 
+type drainConflict struct{ error }
+
+func (e drainConflict) Unwrap() error { return e.error }
+
+// OnlyDrainConflicts reports whether every failure came from another writer changing
+// a pod before its drain patch landed. A pass can also carry failures from other pods.
+func OnlyDrainConflicts(err error) bool {
+	switch cause := err.(type) {
+	case drainConflict:
+		return true
+	case interface{ Unwrap() []error }:
+		causes := cause.Unwrap()
+		for _, child := range causes {
+			if !OnlyDrainConflicts(child) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	case interface{ Unwrap() error }:
+		return OnlyDrainConflicts(cause.Unwrap())
+	default:
+		return false
+	}
+}
+
 func addNotReadyKeyWithChange(ctx context.Context, c client.Client, reader client.Reader, pod *corev1.Pod, msg Message) (gateWrite, error) {
 	if pod == nil {
 		return gateWrite{}, fmt.Errorf("AddNotReadyKey: nil pod")
@@ -120,6 +145,9 @@ func addNotReadyKeyWithChange(ctx context.Context, c client.Client, reader clien
 		serving := fresh.DeletionTimestamp == nil && ReadyAndServing(fresh)
 		written, err := addNotReadyKey(ctx, c, fresh, gate, msg)
 		change = gateWrite{written: written, drained: written && serving}
+		if apierrors.IsConflict(err) {
+			return drainConflict{err}
+		}
 		return err
 	})
 	return change, err

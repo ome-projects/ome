@@ -192,8 +192,11 @@ type placed struct {
 
 // onItsClusters keeps a leaf's allowances on the clusters it belongs on.
 //
-// A leaf is on a cluster when it was apportioned something there, or when a
-// Proportional budget's flavor is installed there. A zero share on a cluster
+// A leaf is on a cluster when it was apportioned something there, when a
+// Proportional budget's flavor is installed there, or when the cluster's own
+// Explicit entry gives it a positive borrowing limit to run on borrowed quota
+// alone. A budget-level borrowing limit applies to every cluster alike and
+// never adds a cluster whose share is zero. A zero share on a cluster
 // that never had the flavor would create a queue that can admit nothing and a
 // tenant wondering why. A zero share on a cluster whose nodes are all cordoned
 // or NotReady is different: the queue there still holds the tenant's pending
@@ -203,7 +206,8 @@ type placed struct {
 func onItsClusters(resolved []placed) []placed {
 	keep := map[string]bool{}
 	for _, a := range resolved {
-		if a.installed || !a.Nominal.IsZero() {
+		borrows := a.BorrowingLimit != nil && a.BorrowingLimit.Sign() > 0
+		if a.installed || borrows || !a.Nominal.IsZero() {
 			keep[a.cluster] = true
 		}
 	}
@@ -258,7 +262,8 @@ func effectivePolicy(q *v1beta1.AcceleratorQuota, b v1beta1.AcceleratorBudget,
 	return opts.DefaultPolicy
 }
 
-// explicit takes the admin's split verbatim, once it adds up.
+// explicit takes the admin's split verbatim, once it adds up. Each allowance
+// carries its cluster's own borrowing limit when the entry sets one.
 //
 // The sum is checked here rather than trusted from admission, because a hub
 // re-splits on every pass and a source can be edited between them. A split that
@@ -272,6 +277,7 @@ func explicit(node string, b v1beta1.AcceleratorBudget) ([]placed, string) {
 	}
 	split := make([]shares.Share, 0, len(b.PerCluster))
 	seen := map[string]struct{}{}
+	limits := map[string]*resource.Quantity{}
 	for _, p := range b.PerCluster {
 		if _, dup := seen[p.Cluster]; dup {
 			return nil, fmt.Sprintf("budget %s/%s names cluster %s twice",
@@ -279,13 +285,20 @@ func explicit(node string, b v1beta1.AcceleratorBudget) ([]placed, string) {
 		}
 		seen[p.Cluster] = struct{}{}
 		split = append(split, shares.Share{Cluster: p.Cluster, Nominal: p.Nominal})
+		if p.BorrowingLimit != nil {
+			limits[p.Cluster] = p.BorrowingLimit
+		}
 	}
 	if sum := shares.Sum(split); sum.Cmp(b.Nominal) != 0 {
 		return nil, fmt.Sprintf("budget %s/%s is %s but its per-cluster shares sum to %s",
 			b.ResourceName, b.ResourceFlavor, b.Nominal.String(), sum.String())
 	}
 	sort.Slice(split, func(i, j int) bool { return split[i].Cluster < split[j].Cluster })
-	return attach(node, b, split, nil), ""
+	out := attach(node, b, split, nil)
+	for i := range out {
+		out[i].BorrowingLimit = copyQuantity(limits[out[i].cluster])
+	}
+	return out, ""
 }
 
 // proportional splits the budget over the members in proportion to the

@@ -48,9 +48,10 @@ const (
 	TrafficMapPublisherFinalizer = placementcontroller.TrafficMapPublisherFinalizer
 )
 
+// Reasons of the Published condition.
 const (
 	trafficMapPublisherReasonPublished          = "Published"
-	trafficMapPublisherReasonWithdrawn          = "Withdrawn"
+	TrafficMapPublisherReasonWithdrawn          = "Withdrawn"
 	trafficMapPublisherReasonInvalidOwner       = "InvalidOwner"
 	trafficMapPublisherReasonInvalidOptions     = "InvalidOptions"
 	trafficMapPublisherReasonInvalidPlan        = "InvalidPlan"
@@ -160,6 +161,13 @@ type TrafficMapPublisher interface {
 // persisted but before any drain or apply mutation.
 type trafficMapPublisherPreflighter interface {
 	Preflight(context.Context, TrafficMapPublishPlan) error
+}
+
+// trafficMapPublisherReplayCarrier is an optional hook for publishers whose
+// current plan holds work a replay must still do: the replayed plan is
+// applied in its place, so the publisher carries that work into it.
+type trafficMapPublisherReplayCarrier interface {
+	CarryIntoReplay(current, replayed TrafficMapPublishPlan) TrafficMapPublishPlan
 }
 
 // TrafficMapPublisherReconciler owns the Kubernetes lifecycle around one
@@ -608,6 +616,9 @@ func (p *publisherPass) replayRetainedPlan(ctx context.Context) (bool, error) {
 	}
 	replayed, err := p.replayedPlan()
 	if err == nil {
+		if carrier, ok := p.reconciler.Publisher.(trafficMapPublisherReplayCarrier); ok {
+			replayed = carrier.CarryIntoReplay(p.plan, replayed)
+		}
 		p.applyPlan = replayed
 		return true, nil
 	}
@@ -2011,14 +2022,14 @@ func (r *TrafficMapPublisherReconciler) markPublicationApplied(
 		}
 		if result.Withdrawn {
 			condition.Status = metav1.ConditionFalse
-			condition.Reason = trafficMapPublisherReasonWithdrawn
+			condition.Reason = TrafficMapPublisherReasonWithdrawn
 			condition.Message = fmt.Sprintf("TrafficMap publication is withdrawn by publisher %q", r.Publisher.Name())
 		}
 		apimeta.SetStatusCondition(&status.Conditions, condition)
 		fallbackReason := trafficMapPublisherReasonCurrentPlan
 		fallbackMessage := "The current TrafficMap publication plan is applied"
 		if result.Withdrawn {
-			fallbackReason = trafficMapPublisherReasonWithdrawn
+			fallbackReason = TrafficMapPublisherReasonWithdrawn
 			fallbackMessage = "TrafficMap publication is withdrawn"
 		} else if _, capable := r.Publisher.(TrafficMapPublisherFallback); !capable {
 			fallbackReason = trafficMapPublisherReasonUnsupported

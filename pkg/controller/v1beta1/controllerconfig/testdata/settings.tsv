@@ -74,6 +74,8 @@ podMonitor.metricRelabelings[].action	-	-	""	""	""	Leaves the sample rule's acti
 --leader-elect-release-on-cancel	-	true	false	false	false	True releases the lease on shutdown. False leaves it to expire.
 --webhook	-	true	false	false	false	False disables admission webhooks.
 --webhook-only	-	-	false	false	false	False starts the controllers.
+--strict-split-plans	-	-	false	false	false	False keeps the live Split plan allowances. True requires --webhook-only.
+--validate-control-plane-sources	-	-	false	false	false	False checks only the Split plan of a control-plane InferenceService. True requires --webhook-only and the control-plane role.
 --webhook-cert-dir	-	-	""	""	""	Empty uses the webhook server's certificate directory.
 --health-probe-addr	-	:8081	""	stop: flags not set: --health-probe-addr	stop: flags not set: --health-probe-addr	Address serving health and readiness checks. The string 0 disables the endpoint.
 --pprof-bind-address	-	-	""	""	""	Empty disables the profiling endpoint.

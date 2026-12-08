@@ -198,6 +198,7 @@ spec:
                   schemaPath:
                     type: string
                   storageUri:
+                    minLength: 1
                     type: string
                 required:
                 - storageUri

@@ -2,9 +2,12 @@ package podreadiness
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -583,6 +586,57 @@ func TestAddNotReadyKey_ConflictRetryPreservesConcurrentWriter(t *testing.T) {
 	if !seen[ours] || !seen[competitor] {
 		t.Errorf("stale-base patch dropped a concurrent writer's hold: %v", list)
 	}
+}
+
+func TestMarkPodNotServingChecksTheSelectedPodOnRetry(t *testing.T) {
+	for _, change := range []string{"gone", "replaced"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			pod := newReadinessTestPod("worker")
+			pod.UID = "selected"
+			pod.Status.Conditions = []corev1.PodCondition{{Type: ConditionType, Status: corev1.ConditionTrue}}
+			live := fakeclient.New(t, fakeclient.WithObjects(pod))
+			attempts := 0
+			writer := interceptor.NewClient(live, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					attempts++
+					require.Equal(t, 1, attempts, "only the selected pod may receive a drain patch")
+					require.NoError(t, c.Delete(ctx, pod))
+					if change == "replaced" {
+						replacement := pod.DeepCopy()
+						replacement.UID = "replacement"
+						replacement.ResourceVersion = ""
+						require.NoError(t, c.Create(ctx, replacement))
+					}
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			drained, err := MarkPodNotServingAndReportDrain(ctx, writer, live, pod, WriterRestartDrain, "restart")
+			require.False(t, drained)
+			require.False(t, OnlyDrainConflicts(err))
+			if change == "gone" {
+				require.True(t, apierrors.IsNotFound(err), "got %v", err)
+				return
+			}
+			require.ErrorIs(t, err, ErrPodIdentityChanged)
+			replacement := &corev1.Pod{}
+			require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(pod), replacement))
+			require.Equal(t, "replacement", string(replacement.UID))
+			require.True(t, IsServing(replacement))
+		})
+	}
+}
+
+func TestOnlyDrainConflictsKeepsIndependentErrors(t *testing.T) {
+	conflict := apierrors.NewConflict(corev1.Resource("pods"), "worker", errors.New("pod changed"))
+	drain := fmt.Errorf("take worker out of service: %w", drainConflict{conflict})
+	require.True(t, apierrors.IsConflict(drain))
+	require.True(t, OnlyDrainConflicts(fmt.Errorf("restart workers: %w", errors.Join(drain, drain))))
+	require.False(t, OnlyDrainConflicts(nil))
+	require.False(t, OnlyDrainConflicts(conflict))
+	require.False(t, OnlyDrainConflicts(errors.Join(drain, conflict)))
+	require.False(t, OnlyDrainConflicts(errors.Join(ErrPodIdentityChanged, drain)))
 }
 
 func TestPatchCondition_StaleBaseRejected(t *testing.T) {

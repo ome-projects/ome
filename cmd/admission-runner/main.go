@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	admissionapi "k8s.io/api/admission/v1"
@@ -522,7 +524,28 @@ func managerIdentity(ctx context.Context, api client.Client, cfg *rest.Config, d
 	return path, nil
 }
 
-func startProxy(options envtest.WebhookInstallOptions, targetPort int, calls *trace, headerTimeout time.Duration, quotaHook *admission.Webhook) (*http.Server, error) {
+// listenForProxy keeps the webhook address in use while the private API server and manager start.
+func listenForProxy(options *envtest.WebhookInstallOptions, listen func(string, string) (net.Listener, error)) (net.Listener, error) {
+	deadline := time.Now().Add(options.MaxTime)
+	for {
+		// Envtest reserves ports for servers that have yet to bind. An empty list of hooks
+		// lets it choose an address without editing the hooks the runner will install.
+		candidate := envtest.WebhookInstallOptions{LocalServingHost: options.LocalServingHost, LocalServingPort: options.LocalServingPort}
+		if err := candidate.ModifyWebhookDefinitions(); err != nil {
+			return nil, err
+		}
+		listener, err := listen("tcp", net.JoinHostPort(candidate.LocalServingHost, strconv.Itoa(candidate.LocalServingPort)))
+		if err == nil {
+			options.LocalServingPort = candidate.LocalServingPort
+			return listener, nil
+		}
+		if options.LocalServingPort != 0 || !errors.Is(err, syscall.EADDRINUSE) || !time.Now().Before(deadline) {
+			return nil, err
+		}
+	}
+}
+
+func startProxy(listener net.Listener, options envtest.WebhookInstallOptions, targetPort int, calls *trace, headerTimeout time.Duration, quotaHook *admission.Webhook) (*http.Server, error) {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(options.LocalServingCAData) {
 		return nil, fmt.Errorf("missing webhook CA")
@@ -558,11 +581,7 @@ func startProxy(options envtest.WebhookInstallOptions, targetPort int, calls *tr
 		}
 		proxy.ServeHTTP(w, r)
 	})
-	server := &http.Server{Addr: net.JoinHostPort(options.LocalServingHost, strconv.Itoa(options.LocalServingPort)), Handler: handler, ReadHeaderTimeout: headerTimeout}
-	listener, err := net.Listen("tcp", server.Addr)
-	if err != nil {
-		return nil, err
-	}
+	server := &http.Server{Addr: listener.Addr().String(), Handler: handler, ReadHeaderTimeout: headerTimeout}
 	go func() {
 		_ = server.ServeTLS(listener, filepath.Join(options.LocalServingCertDir, "tls.crt"), filepath.Join(options.LocalServingCertDir, "tls.key"))
 	}()
@@ -713,11 +732,13 @@ func freeLoopbackPort(host string) (int, error) {
 
 // managerArguments is the command line of the prebuilt manager: webhook-only
 // on the given port with the private serving certificates, and the
-// control-plane role without exec credentials.
+// control-plane role without exec credentials. The control plane plans Split
+// services strictly and checks each service's own rules, since the runner
+// checks proposed manifests, not live writes.
 func managerArguments(f runnerFlags, role, certDir string, port int) []string {
 	args := []string{"--webhook", "--webhook-only", "--webhook-cert-dir=" + certDir, "--webhook-port=" + strconv.Itoa(port), "--metrics-bind-address=" + f.metricsAddress, "--health-probe-addr=" + f.healthAddress, "--zap-encoder=json"}
 	if role == "control-plane" {
-		args = append(args, "--multicluster-role=control-plane", "--allow-exec-credentials=false")
+		args = append(args, "--multicluster-role=control-plane", "--allow-exec-credentials=false", "--strict-split-plans", "--validate-control-plane-sources")
 	}
 	return args
 }
@@ -876,9 +897,6 @@ func failedProbe(results []result) error {
 // install once the manager serves them.
 func startControlPlane(env *envtest.Environment) (*rest.Config, webhookConfigurations, error) {
 	hooks := webhookConfigurations{mutating: env.WebhookInstallOptions.MutatingWebhooks, validating: env.WebhookInstallOptions.ValidatingWebhooks}
-	if err := env.WebhookInstallOptions.PrepWithoutInstalling(); err != nil {
-		return nil, hooks, err
-	}
 	env.WebhookInstallOptions.ValidatingWebhooks = nil
 	env.WebhookInstallOptions.MutatingWebhooks = nil
 	fmt.Println("Starting private API server with canonical CRDs and webhook configuration")
@@ -932,7 +950,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	return probeAdmissionWebhooks(flags, plan, image)
+	return probeAdmissionWebhooks(flags, plan, image, startControlPlane)
 }
 
 // readRunnerPlan checks the requested kinds and revision before opening the plan.
@@ -994,13 +1012,20 @@ func loadProbeEnvironment(flags runnerFlags, plan clusterPlan) (*envtest.Environ
 
 // probeAdmissionWebhooks records startup time until the webhooks are installed.
 // The manager keeps answering while the runner sends the probes.
-func probeAdmissionWebhooks(flags runnerFlags, plan clusterPlan, image string) error {
+func probeAdmissionWebhooks(flags runnerFlags, plan clusterPlan, image string,
+	start func(*envtest.Environment) (*rest.Config, webhookConfigurations, error),
+) error {
 	environment, err := loadProbeEnvironment(flags, plan)
 	if err != nil {
 		return err
 	}
 	startup := time.Now()
-	connection, hooks, err := startControlPlane(environment)
+	listener, err := listenForProxy(&environment.WebhookInstallOptions, net.Listen)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	connection, hooks, err := start(environment)
 	defer func() { _ = environment.Stop() }()
 	if err != nil {
 		return err
@@ -1020,7 +1045,7 @@ func probeAdmissionWebhooks(flags runnerFlags, plan clusterPlan, image string) e
 	if err != nil {
 		return err
 	}
-	calls, proxy, err := traceWebhooks(environment, manager.port, flags.headerTimeout, plan.QuotaValidation, manager.kubeconfig)
+	calls, proxy, err := traceWebhooks(listener, environment, manager.port, flags.headerTimeout, plan.QuotaValidation, manager.kubeconfig)
 	if err != nil {
 		return err
 	}
@@ -1079,13 +1104,13 @@ func (manager *managerSession) start(requestContext context.Context, clusterClie
 
 // traceWebhooks serves the selected quota validator beside the trace proxy
 // that records every admission call the private API server sends.
-func traceWebhooks(env *envtest.Environment, port int, headerTimeout time.Duration, options *quotaValidationOptions, kubeconfig string) (*trace, *http.Server, error) {
+func traceWebhooks(listener net.Listener, env *envtest.Environment, port int, headerTimeout time.Duration, options *quotaValidationOptions, kubeconfig string) (*trace, *http.Server, error) {
 	calls := &trace{}
 	quotaHook, err := quotaWebhook(options, kubeconfig)
 	if err != nil {
 		return nil, nil, err
 	}
-	proxy, err := startProxy(env.WebhookInstallOptions, port, calls, headerTimeout, quotaHook)
+	proxy, err := startProxy(listener, env.WebhookInstallOptions, port, calls, headerTimeout, quotaHook)
 	if err != nil {
 		return nil, nil, err
 	}

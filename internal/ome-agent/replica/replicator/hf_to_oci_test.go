@@ -94,6 +94,22 @@ func TestHFToOCIReplicator_Replicate_Failure(t *testing.T) {
 	assert.Equal(t, []string{"target-prefix/config.json"}, transfer.uploaded(), "the upload should be attempted")
 }
 
+func TestDownloadFromHFLogsProgressAtTheConfiguredInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger := newInfoLineLogger()
+		hub := &fakeHubClient{download: func(context.Context, *xet.SnapshotRequest) (string, error) {
+			time.Sleep(25 * time.Second)
+			return "/tmp/model", nil
+		}}
+
+		path, err := downloadFromHF(common.ReplicationInput{}, Dependencies{HubClient: hub, ProgressLogInterval: 10 * time.Second}, "", logger)
+
+		require.NoError(t, err)
+		require.Equal(t, "/tmp/model", path)
+		require.Len(t, logger.progressLines(), 2, "a 25-second download logs progress at 10 and 20 seconds")
+	})
+}
+
 // Directory uploads preserve file names and wait for all workers.
 
 type fileUploadCall struct {

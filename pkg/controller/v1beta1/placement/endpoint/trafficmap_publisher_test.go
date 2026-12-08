@@ -479,7 +479,7 @@ func TestTrafficMapPublisher_ApplyReportsRemoval_ClearsPublishedStateKeepsClaims
 	published := apimeta.FindStatusCondition(current.Status.Conditions, v1beta1.TrafficMapPublished)
 	require.NotNil(t, published)
 	assert.Equal(t, metav1.ConditionFalse, published.Status)
-	assert.Equal(t, trafficMapPublisherReasonWithdrawn, published.Reason)
+	assert.Equal(t, TrafficMapPublisherReasonWithdrawn, published.Reason)
 	assert.Equal(t, trafficMap.Generation, published.ObservedGeneration)
 }
 
@@ -2810,7 +2810,7 @@ func TestTrafficMapPublisher_PlanIsARemoval_ClearsLastPositiveBeforeEffects(t *t
 	fallback := apimeta.FindStatusCondition(current.Status.Conditions, v1beta1.TrafficMapPublicationFallback)
 	require.NotNil(t, fallback)
 	assert.Equal(t, metav1.ConditionFalse, fallback.Status)
-	assert.Equal(t, trafficMapPublisherReasonWithdrawn, fallback.Reason)
+	assert.Equal(t, TrafficMapPublisherReasonWithdrawn, fallback.Reason)
 }
 
 // Deleting a traffic map releases its published resources.

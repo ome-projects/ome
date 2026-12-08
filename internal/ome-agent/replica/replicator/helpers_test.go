@@ -2,8 +2,10 @@ package replicator
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +37,31 @@ func (f *fakeHubClient) SetProgressHandler(handler xet.ProgressHandler, _ time.D
 
 func (f *fakeHubClient) DisableProgress() error {
 	return nil
+}
+
+// infoLineLogger keeps every formatted info line and discards the other levels.
+type infoLineLogger struct {
+	logging.Interface
+	lines []string
+}
+
+func newInfoLineLogger() *infoLineLogger {
+	return &infoLineLogger{Interface: logging.Discard()}
+}
+
+func (l *infoLineLogger) Infof(format string, args ...interface{}) {
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+// progressLines returns the periodic download progress lines, in the order they were logged.
+func (l *infoLineLogger) progressLines() []string {
+	var progress []string
+	for _, line := range l.lines {
+		if strings.Contains(line, "download progress:") {
+			progress = append(progress, line)
+		}
+	}
+	return progress
 }
 
 // fakeTransfer records the objects downloaded and uploaded, and fails the ones a test names.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -486,6 +487,111 @@ func listObservedPods(ctx context.Context, reads client.Reader, isvc *v1beta1.In
 	return query.ListOMENativePodsByName(ctx, reads, isvc.Namespace, prefixFor(isvc, c), component, false)
 }
 
+// TrafficOnRevision returns the final shares when only the requested version has routed pods.
+// A run can finish replacing its pods before the endpoints controller lists their leader.
+func TrafficOnRevision(ctx context.Context, cached, endpoints client.Reader, isvc *v1beta1.InferenceService, c v1beta1.ComponentType, revision string) ([]v1beta1.ComponentTrafficTarget, error) {
+	traffic, _, err := TrafficForCompletedRun(ctx, cached, endpoints, isvc, c, revision, revision)
+	return traffic, err
+}
+
+// TrafficForCompletedRun counts routed pods of the completed version and the next requested version.
+// It returns true when the next version already serves a published split the status write must keep.
+func TrafficForCompletedRun(ctx context.Context, cached, live client.Reader, isvc *v1beta1.InferenceService, c v1beta1.ComponentType, revision, requested string) ([]v1beta1.ComponentTrafficTarget, bool, error) {
+	counts, err := listedPodsForCompletion(ctx, live, isvc, c)
+	if err != nil {
+		return nil, false, err
+	}
+	var total int32
+	for hash, count := range counts {
+		if hash != revision && hash != requested {
+			return nil, false, nil
+		}
+		total += count
+	}
+	if total == 0 {
+		return nil, false, nil
+	}
+	published := isvc.Status.Components[c].Traffic
+	if requested != revision && counts[requested] > 0 && servesPublishedSplit(prefixFor(isvc, c), c, revision, requested, counts, published) {
+		return published, true, nil
+	}
+	weights := ComputeWeightsFromPods(counts, total, requested)
+	if cached == nil {
+		cached = live
+	}
+	traffic, err := routingTargets(ctx, cached, isvc, c, weights)
+	return traffic, false, err
+}
+
+func listedPodsForCompletion(ctx context.Context, live client.Reader, isvc *v1beta1.InferenceService, c v1beta1.ComponentType) (map[string]int32, error) {
+	pods, err := listObservedPods(ctx, live, isvc, c, false)
+	if err != nil {
+		return nil, err
+	}
+	listed, waits, err := servingPodsListedByRevision(ctx, drain.NewBatcher(live, isvc.Namespace), isvc,
+		[]v1beta1.ComponentType{c}, map[v1beta1.ComponentType][]*corev1.Pod{c: pods})
+	if err != nil || len(waits) == 0 || len(listed[c]) == 0 {
+		return listed[c], err
+	}
+	// A missing endpoint can belong to a pod that was replaced during the reads.
+	// A partial count can set the shares only while the same pods can serve.
+	current, err := listObservedPods(ctx, live, isvc, c, false)
+	if err != nil || !maps.EqualFunc(servingPodsByName(pods), servingPodsByName(current), sameTrafficPod) {
+		return nil, err
+	}
+	return listed[c], nil
+}
+
+func servingPodsByName(pods []*corev1.Pod) map[string]*corev1.Pod {
+	serving := make(map[string]*corev1.Pod, len(pods))
+	for _, pod := range pods {
+		if servingRevision(pod) != "" {
+			serving[pod.Name] = pod
+		}
+	}
+	return serving
+}
+
+// The version and instance identify the capacity counted for traffic.
+// An endpoint identifies a routed pod by UID or, when absent, by address.
+func sameTrafficPod(a, b *corev1.Pod) bool {
+	return a.UID == b.UID && query.RoutedRunner(a) == query.RoutedRunner(b) &&
+		servingInstanceOf(a, a.Labels[query.LabelRevisionHash]) == servingInstanceOf(b, b.Labels[query.LabelRevisionHash]) &&
+		a.Status.PodIP == b.Status.PodIP && slices.Equal(a.Status.PodIPs, b.Status.PodIPs)
+}
+
+// Keep a later push's shares once its Service receives traffic and each Service receiving traffic has a serving pod.
+func servesPublishedSplit(prefix string, c v1beta1.ComponentType, revision, requested string, counts map[string]int32, published []v1beta1.ComponentTrafficTarget) bool {
+	completedService := PerRevisionServiceName(prefix, c, revision)
+	nextService := PerRevisionServiceName(prefix, c, requested)
+	var total, next int32
+	for _, share := range published {
+		if share.Percent == 0 {
+			continue
+		}
+		switch share.RevisionName {
+		case nextService:
+			next += share.Percent
+		case completedService:
+			if counts[revision] == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+		total += share.Percent
+	}
+	return next > 0 && total == 100
+}
+
+func routingTargets(ctx context.Context, reads client.Reader, isvc *v1beta1.InferenceService, c v1beta1.ComponentType, weights []RevisionWeight) ([]v1beta1.ComponentTrafficTarget, error) {
+	prefix := prefixFor(isvc, c)
+	if err := AttachPairingProtocols(ctx, reads, isvc.Namespace, prefix, c, weights); err != nil {
+		return nil, err
+	}
+	return BuildTrafficTargets(prefix, c, weights), nil
+}
+
 // podReadyAndServing reports whether a pod is currently serving traffic: Running,
 // not being deleted, not held out of rotation by the controller's serving gate,
 // and reporting the PodReady condition True. Pods without a readiness probe are
@@ -628,10 +734,10 @@ func updateTrafficStatus(ctx context.Context, reads client.Reader, isvc *v1beta1
 		}
 		weights := ComputeWeightsFromPods(hashes, total, latestHash)
 		prefix := prefixFor(isvc, c)
-		if err := AttachPairingProtocols(ctx, reads, isvc.Namespace, prefix, c, weights); err != nil {
+		traffic, err := routingTargets(ctx, reads, isvc, c, weights)
+		if err != nil {
 			return err
 		}
-		traffic := BuildTrafficTargets(prefix, c, weights)
 		cs := isvc.Status.Components[c]
 		changed := false
 		// The deadband suppresses pod-count jitter without suppressing

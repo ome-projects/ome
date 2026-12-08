@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -25,9 +26,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -265,6 +268,73 @@ func TestReconcile_ScaleDownExtra_DrivesDelete(t *testing.T) {
 	if !result.Requeue || store.writes != 1 {
 		t.Fatalf("scale-down admission result/writes = %+v/%d, want immediate requeue/1", result, store.writes)
 	}
+}
+
+// A pod that changes on every drain attempt stays in rotation until a later pass can close its gate.
+func TestReconcileRetriesTheDrainOfAChangingPod(t *testing.T) {
+	for _, reader := range []string{"lagging", "live"} {
+		for _, teardown := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/teardown=%t", reader, teardown), func(t *testing.T) {
+				checkDrainOfChangingPod(t, reader, teardown)
+			})
+		}
+	}
+}
+
+func checkDrainOfChangingPod(t *testing.T, reader string, teardown bool) {
+	ctx := t.Context()
+	input := minimalInput(t)
+	input.Teardown = teardown
+	input.ObservedState.InstanceStatuses = []workloadtypes.InstanceStatus{{
+		Index: 2, Incarnation: 1, Phase: workloadtypes.InstancePhaseDeleting,
+		Operation: &workloadtypes.InstanceOperation{ID: "scale-down", Type: workloadtypes.InstanceOperationDelete},
+	}}
+	store := installTestAtomicMutationStore(&input)
+	pod := servingEnginePod(2)
+	pod.Finalizers = []string{"example.com/retain"}
+	live := fakeclient.New(t, fakeclient.WithObjects(pod),
+		fakeclient.WithIndex(&corev1.Pod{}, query.OMENativePodIndexField, query.OMENativePodIndexExtractor))
+	key := client.ObjectKeyFromObject(pod)
+	require.NoError(t, live.Get(ctx, key, pod))
+	var versions []string
+	writer := interceptor.NewClient(live, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			versions = append(versions, obj.GetResourceVersion())
+			current := &corev1.Pod{}
+			require.NoError(t, c.Get(ctx, key, current))
+			current.Status.Message = current.ResourceVersion
+			require.NoError(t, c.Status().Update(ctx, current))
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	cache := fakeclient.Wrap(t, writer, fakeclient.StaleRead(pod))
+	deps := workloadtypes.Deps{Client: cache, Expectations: workloadtypes.NewExpectations()}
+	if reader == "live" {
+		deps.APIReader = live
+	}
+
+	result, err := workload.Reconcile(ctx, deps, input, minimalPlan(), nil)
+	t.Logf("pod versions used for the gate write: %v", versions)
+	require.Greater(t, len(versions), 1)
+	require.Len(t, versions, retry.DefaultRetry.Steps)
+	wantVersions := len(versions)
+	if reader == "lagging" {
+		wantVersions = 1
+	}
+	require.Len(t, sets.New(versions...), wantVersions)
+	require.NoError(t, err)
+	require.Equal(t, workloadtypes.RequeueNow(), result)
+	require.NoError(t, live.Get(ctx, key, pod))
+	require.True(t, podreadiness.IsServing(pod))
+	require.Nil(t, pod.DeletionTimestamp)
+	require.Zero(t, store.writes)
+
+	deps.Client, deps.APIReader = live, live
+	_, err = workload.Reconcile(ctx, deps, input, minimalPlan(), nil)
+	require.NoError(t, err)
+	require.NoError(t, live.Get(ctx, key, pod))
+	require.True(t, podreadiness.HeldNotServingBy(pod, podreadiness.WriterDeleteDrain))
+	require.NotNil(t, pod.DeletionTimestamp)
 }
 
 // TestReconcile_ScaleDownRetiresTheReadyRowOnAHeldRevisionFirst pins the
@@ -15072,8 +15142,8 @@ func TestRetryRecord_HeldRecordStandsWhileAnInstanceIsStillOffTheTarget(t *testi
 
 // The retry record is one per revision for the whole Component, and it
 // decides when the next attempt at that revision may start. The tests in
-// this file lock two of its readings. Both are decided behaviour: a change
-// to either needs an explicit decision first, not a quieter test.
+// this file lock two of its readings. Both are intended behaviour: a change
+// to either is a change of the rule, not a quieter test.
 //
 //   - Another Instance promoting at the revision removes the record. An
 //     attempt the escalation stopped behind that record starts again on
@@ -15251,7 +15321,7 @@ func TestReconcile_ASiblingsPromoteRemovesTheRecordAndTheStoppedAttemptStartsAga
 	}
 	if !restarted() || !h.clk.Now().Before(record.NextRetryAt.Time) {
 		h.dumpState("after the promote")
-		t.Fatalf("Instance %d should start again within a pass of the promote (decided behaviour: a sibling's promote removes the record a stopped attempt waits behind); after %d pass(es) at %s the row is %+v and the record was due at %s",
+		t.Fatalf("Instance %d should start again within a pass of the promote (intended behaviour: a sibling's promote removes the record a stopped attempt waits behind); after %d pass(es) at %s the row is %+v and the record was due at %s",
 			stopped, passes, h.clk.Now(), h.instance(stopped), record.NextRetryAt.Time)
 	}
 	if !h.run(120, func() bool { return h.settledOn(h.revFixed, 3) }) {
@@ -15307,7 +15377,7 @@ func TestReconcile_TheDueRecordOpensTheRollsStartAndAScaleUpsCreateInOnePass(t *
 		t.Fatalf("the roll should start Instance %d's attempt again in the due pass; row %+v", stopped, row)
 	case created == nil || created.Phase != workloadtypes.InstancePhaseCreating || created.Operation == nil ||
 		created.Operation.Type != workloadtypes.InstanceOperationCreate || created.Operation.TargetRevision != rev || len(h.podsOf(3)) != 1:
-		t.Fatalf("the Create pass should open Instance 3's first attempt at version 2 in the same pass (decided behaviour: the due record admits one attempt per owner, the Create pass reading it as it stood before the roll's start flipped it); row %+v pods %d",
+		t.Fatalf("the Create pass should open Instance 3's first attempt at version 2 in the same pass (intended behaviour: the due record admits one attempt per owner, the Create pass reading it as it stood before the roll's start flipped it); row %+v pods %d",
 			created, len(h.podsOf(3)))
 	case b == nil || b.State != workloadtypes.RetryBlockRetryInProgress || b.AttemptsStarted != 1:
 		t.Fatalf("record after the due pass = %+v, want RetryInProgress with the one counted attempt", b)
@@ -16463,8 +16533,8 @@ func (m *heldModel) explore(seed int64) {
 	}
 }
 
-// The known picture of this model: reported, not failed, until a fix
-// removes its entry and the lock test that holds it.
+// The known picture of this model: reported, not failed, until a change
+// of behaviour removes its entry and the lock test that holds it.
 const knownHeldFailedAttemptNamed = "known-held-failed-attempt-named-by-the-hold"
 
 // knownHeldExitClasses are the finding classes this model shows on the
@@ -17708,8 +17778,8 @@ func TestScaleBesideARoll_ScalingFromZeroWaitsForTheDecoder(t *testing.T) {
 //
 // Every configuration (a reference shape, pods per Instance, a strategy
 // per side at ten percent, the sides in one rolling group or in none, the
-// kubelet stopping a deleted pod at once or two passes later as the slower
-// scheduler twin does) is pushed from version 1 to the broken revision
+// kubelet stopping a deleted pod at once or two passes later, as a slow
+// kubelet does) is pushed from version 1 to the broken revision
 // three ways: both sides to an image no pod can pull, both sides to a
 // runner that crashes on start, and the decoder alone to the unpullable
 // image beside a sound version 2 on the prefill side. The moments of that
@@ -17740,7 +17810,7 @@ const (
 	brokenPushFullEnv = "OME_BROKEN_PUSH_SCALE_HUNT"
 	brokenPushOnlyEnv = "OME_BROKEN_PUSH_SCALE_HUNT_ONLY"
 	// brokenPushStopLag is how many kubelet passes a deleted pod keeps
-	// running on the slower scheduler twin before the kubelet reports it
+	// running before a slow kubelet reports it
 	// stopped, so the rows the wave is deleting outlive the scale's settle
 	// by a few passes.
 	brokenPushStopLag = 2
@@ -18639,8 +18709,7 @@ func (m *brokenPushModel) randomRuns(idle *scaleSnapshot, seed int64) {
 // the reference shape of three and three with a router under both
 // strategies, the reference shapes under their reference settings,
 // the sides in one rolling group and in none, the gangs on the smallest
-// shape, an engine-only service, and the slower stop of the second
-// scheduler twin.
+// shape, an engine-only service, and the kubelet's slower stop.
 func brokenPushReferenceConfigs() []brokenPushConfig {
 	recreate, surge := workloadtypes.UpdateStrategyRecreatePod, workloadtypes.UpdateStrategySurgeThenDrain
 	return []brokenPushConfig{
@@ -18781,7 +18850,7 @@ const knownPartitionHoldsFailedInstance = "known-partition-holds-the-failed-inst
 // reported and does not fail the run; a change of behaviour removes its entry and the
 // lock test that holds the picture.
 var knownBrokenPushClasses = map[string]string{
-	knownPartitionHoldsFailedInstance: "a scale to one under a partition of two keeps the one Instance the partition holds, whose replacement failed before the image came back; the roll never retries it while the partition holds it, and the hold names the Instance and the two ways out, lowering the partition or pushing another revision (the held-exits model's known class, an open question; held by TestScaleDownBrokenPush_AScaleToOneUnderAPartitionKeepsTheFailedInstanceAfterTheCorrection)",
+	knownPartitionHoldsFailedInstance: "a scale to one under a partition of two keeps the one Instance the partition holds, whose replacement failed before the image came back; the roll never retries it while the partition holds it, and the hold names the Instance and the two ways out, lowering the partition or pushing another revision (the held-exits model's known class; held by TestScaleDownBrokenPush_AScaleToOneUnderAPartitionKeepsTheFailedInstanceAfterTheCorrection)",
 }
 
 // brokenPushResult is what one configuration's exploration found.

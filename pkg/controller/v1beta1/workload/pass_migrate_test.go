@@ -5197,7 +5197,7 @@ func moveExplore(t *testing.T, keep func(moveConfig) bool) {
 // TestMove_EveryMoveEndsBuiltOnceOrNamed explores every configuration: a
 // move request, a node lost or an Instance's pods lost at every moment of
 // a roll, under a pause, a partition, a canary step, a scale-up and a
-// scale-down, leaves the Instance built once on the decided revision, the
+// scale-down, leaves the Instance built once on the expected revision, the
 // record closed or naming its wait, the roll finished or holding for a
 // reason it names, with no hold or record text opening and closing on
 // alternate passes and nothing past its deadline unnamed.
@@ -5294,9 +5294,10 @@ func buildRevisions(builds []moveBuild) string {
 // Terminating; then version 2 is pushed. Every Instance has a node of its
 // own, so the lost kubelet takes nothing but the source with it. The move
 // waits on its source teardown for good. The wait ends every pass
-// of the Component, so no other Instance is pushed; the decided picture
-// rolls every other Instance to version 2 around the waiting move. Either
-// passes; a roll that started and stopped part way fails.
+// of the Component, so no other Instance is pushed; the other picture
+// this test accepts rolls every other Instance to version 2 around the
+// waiting move. Either passes; a roll that started and stopped part way
+// fails.
 func TestMove_AMoveWaitingOnALostKubeletHoldsOrFreesTheRestOfTheRoll(t *testing.T) {
 	cfg := moveConfig{scaleConfig: scaleConfig{shape: scaleShape{16, 0, 1}, settings: scaleSettings{prefill: workloadtypes.UpdateStrategyRecreatePod}}, forceDeleteOff: true}
 	w := newMoveWorld(t, cfg)
@@ -5328,9 +5329,9 @@ func TestMove_AMoveWaitingOnALostKubeletHoldsOrFreesTheRestOfTheRoll(t *testing.
 	case onTarget == 0 && open == 0:
 		t.Logf("current picture: none of the other %d Instances was pushed while the move waits on its source teardown", others)
 	case onTarget == others && open == 0:
-		t.Logf("the decided picture: all other %d Instances rolled to version 2 around the waiting move", others)
+		t.Logf("rolled picture: all other %d Instances rolled to version 2 around the waiting move", others)
 	default:
-		t.Errorf("the other %d Instances should all stand on version 1 (today) or all on version 2 (decided); %d are on version 2 and %d have an attempt open; picture: %s", others, onTarget, open, w.picture())
+		t.Errorf("the other %d Instances should all stand on version 1 (none pushed around the waiting move) or all on version 2 (all rolled around it); %d are on version 2 and %d have an attempt open; picture: %s", others, onTarget, open, w.picture())
 	}
 }
 
@@ -5343,8 +5344,8 @@ func TestMove_AMoveWaitingOnALostKubeletHoldsOrFreesTheRestOfTheRoll(t *testing.
 // the hold passes over the replacement and lands on the next Instance
 // still on version 1, and the roll rebuilds the replacement on version 2.
 // The operator ends with two Instances on version 1 neither of which they
-// picked, and the moved Instance built twice. A fix flips the last two
-// checks: the replacement inherits the hold and is built once.
+// picked, and the moved Instance built twice. A change of behaviour flips
+// the last two checks: the replacement inherits the hold and is built once.
 func TestMove_AMoveOfAHeldInstanceHandsItsHoldToTheNextInstance(t *testing.T) {
 	cfg := moveConfig{scaleConfig: scaleConfig{shape: scaleShape{12, 0, 1}, settings: scaleSettings{prefill: workloadtypes.UpdateStrategyRecreatePod, partition: 2}}}
 	w := newMoveWorld(t, cfg)
@@ -5575,8 +5576,8 @@ func TestMove_ALostMemberOfAnOldGangIsRebuiltWhileTheGroupGateHoldsTheSide(t *te
 }
 
 // TestMove_ALostMemberOfAnOldGangIsTheRollsLastAttemptOnAnImageNoPodCanPull
-// holds the twin where the engine's own target is broken too: 16 engine
-// gangs of two under SurgeThenDrain beside 8 decode gangs of two under
+// holds the sibling case where the engine's own target is broken too: 16
+// engine gangs of two under SurgeThenDrain beside 8 decode gangs of two under
 // RecreatePod, the batches planned together with the decoder first, at ten
 // percent. Both sides are pushed to an image no pod can pull; the decoder's
 // record ends Held while the engine's waits out its delay after two failed

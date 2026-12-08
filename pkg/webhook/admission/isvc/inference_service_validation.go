@@ -132,6 +132,13 @@ type InferenceServiceValidator struct {
 	// without a type rolls as SurgeThenDrain, the rollout's reading of an
 	// unset strategy.
 	DefaultUpdateStrategy *controllerconfig.UpdateStrategyDefaultsConfig
+
+	// ControlPlaneOnly checks a service as the control plane stores it, before
+	// placement sends it to workload clusters. It skips the model and runtime
+	// lookups, live InferenceReplica reads, and per-cluster ratio drain
+	// feasibility, which depend on workload-cluster state or post-split replica
+	// counts.
+	ControlPlaneOnly bool
 }
 
 // +kubebuilder:webhook:verbs=create;update,path=/validate-ome-io-v1beta1-inferenceservice,mutating=false,failurePolicy=fail,groups=ome.io,resources=inferenceservices,versions=v1beta1,name=inferenceservice.ome-webhook-server.validator
@@ -289,7 +296,7 @@ func (v *InferenceServiceValidator) routeCapabilities(isvc *v1beta1.InferenceSer
 // failed lookup is an internal error (500), as on the replica webhook. A
 // validator without a Reader skips the check.
 func (v *InferenceServiceValidator) validateNoStandaloneReplicaCollision(ctx context.Context, isvc *v1beta1.InferenceService) error {
-	if v.Reader == nil {
+	if v.ControlPlaneOnly || v.Reader == nil {
 		return nil
 	}
 	candidates := []string{isvc.Name}
@@ -542,9 +549,7 @@ func (v *InferenceServiceValidator) validateInferenceService(ctx context.Context
 	if err := validation.ValidateCoordination(&isvc.Spec); err != nil {
 		return allWarnings, err
 	}
-	if err := validation.ValidateRatioDrainFeasibility(&isvc.Spec, validation.RatioDrainDefaults{
-		TolerancePercent: v.DefaultRatioTolerancePercent, MinReplicas: v.DefaultMinReplicas,
-		UpdateStrategyTypes: configuredUpdateStrategyTypes(v.DefaultUpdateStrategy)}); err != nil {
+	if err := v.validateRatioDrainFeasibility(&isvc.Spec); err != nil {
 		return allWarnings, err
 	}
 	if warning := validation.CoordinationRatioToleranceWarning(&isvc.Spec); warning != "" {
@@ -579,6 +584,9 @@ func (v *InferenceServiceValidator) validateInferenceService(ctx context.Context
 
 	if err := validateRuntimePin(isvc); err != nil {
 		return allWarnings, err
+	}
+	if v.ControlPlaneOnly {
+		return allWarnings, v.validateOverlays(isvc)
 	}
 	if err := v.validateModelExists(isvc); err != nil {
 		return allWarnings, err
@@ -938,6 +946,21 @@ func hasFullRunnerConfig(engine *v1beta1.EngineSpec) bool {
 		return leaderHasRunner && workerHasRunner
 	}
 	return false
+}
+
+// validateRatioDrainFeasibility checks whether a maintainRatio group's
+// drain-first member can take its first rollout step on this cluster.
+// ControlPlaneOnly skips it because a control-plane source has not been split
+// into per-cluster replica counts yet.
+func (v *InferenceServiceValidator) validateRatioDrainFeasibility(spec *v1beta1.InferenceServiceSpec) error {
+	if v.ControlPlaneOnly {
+		return nil
+	}
+	return validation.ValidateRatioDrainFeasibility(spec, validation.RatioDrainDefaults{
+		TolerancePercent:    v.DefaultRatioTolerancePercent,
+		MinReplicas:         v.DefaultMinReplicas,
+		UpdateStrategyTypes: configuredUpdateStrategyTypes(v.DefaultUpdateStrategy),
+	})
 }
 
 // configuredUpdateStrategyTypes is the strategy type the operator's deploy

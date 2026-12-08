@@ -1928,8 +1928,8 @@ func (f runFinding) words() string {
 // runKnownClasses are the readings the explorer reports without failing,
 // each in words: the engine's designed behaviour, the behaviour not decided
 // yet, and the defects the tests below record as the current behaviour.
-// A fix removes its line here; the class then fails the test if it comes
-// back.
+// A change of behaviour removes its line here; the class then fails the
+// test if it comes back.
 var runKnownClasses = map[string]string{
 	"known-run-open-while-a-partition-holds-a-whole-side":            "a member whose partition holds every one of its Instances (the partition at or above its count, no Instance on the new version) keeps the run open for good: the group machine reads a member with no new-revision pod as Surging and never Staged, and the run's close reads a member off the target only through a Staged group; the operator asked for exactly this shape, nothing is held by a gate, and only the next push replaces the run (a gap)",
 	"known-group-reads-surging-while-a-partition-holds-a-whole-side": "the same reading once the run has closed another way (a push back or a new target replacing it with nothing left to open): the member whose partition holds every Instance keeps the group at Surging for good (a gap, the status half of the class above)",
@@ -2785,7 +2785,7 @@ func (m runMember) readyOn(rev int8) int32 {
 // close reads a member off the target only through a Staged group. A
 // further push replaces the run with a newer one and the new run stays open
 // the same way; clearing the partition rolls the decoder and closes the
-// run Completed. The invariant a fix restores: a run closes once every member
+// run Completed. A change of behaviour closes a run once every member
 // rests at the shape its spec asks for, partition included.
 func TestRunLayer_APartitionHoldingAWholeSideKeepsTheRunOpen(t *testing.T) {
 	recreate := v1beta1.UpdateStrategyRecreatePod

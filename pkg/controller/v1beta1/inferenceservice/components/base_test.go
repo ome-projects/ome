@@ -524,10 +524,10 @@ func TestProcessComponentAnnotationsReservesInPlaceImageTransition(t *testing.T)
 
 // TestUpdateComponentStatusLeanModel verifies that UpdateComponentStatus does
 // NOT touch isvc.Status.ModelStatus when spec.model is nil — the "lean"
-// runtime-only ISVC shape supported by the webhook. Prior to the fix, the
-// model status writer would stamp transitionStatus=InProgress and
+// runtime-only ISVC shape supported by the webhook. A model status written
+// for it would read transitionStatus=InProgress and
 // modelRevisionStates.{activeModelState,targetModelState}=Pending — values
-// that never advanced because no model load was in progress, lying to
+// that never advance because no model load is in progress, which misleads
 // operators inspecting status.
 //
 // Regression matrix: spec.model present → modelStatus IS populated (pods

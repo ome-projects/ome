@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -17,12 +19,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,6 +39,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/runtimeselector"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 	"sigs.k8s.io/ome/pkg/validation"
 )
@@ -5002,9 +5007,9 @@ func admissionModelAllConfigs() []admissionModelConfiguration {
 // reported and does not fail the run; a change of behaviour removes its entry and the test
 // that holds the behaviour.
 var admissionModelKnownClasses = map[string]string{
-	"refused-drain-the-band-admits":                    "the drain feasibility rule refuses a drain-first member whose first drain lies outside twice the tolerance and says the rollout would stop for good; the engine's band admits that first drain from a fully serving group and raises the outside-tolerance warning event instead (open question; held by TestAdmission_TheDrainFeasibilityRuleRefusesAFirstDrainTheBandAdmits)",
-	"verb-refused-after-a-config-change":               "the drain feasibility rule reads the whole stored spec on every write, so once the configured tolerance narrows under a stored object every write to it is refused, the pause and the roll back included, until one write also changes the tolerance or a strategy (open question; held by TestAdmission_AStoredObjectRefusesItsPauseOnceTheToleranceNarrows)",
-	"verb-refused-on-an-object-stored-before-its-rule": "the same rule on an object an older manager admitted: every write is refused until one also changes the tolerance or a strategy (the same open question)",
+	"refused-drain-the-band-admits":                    "the drain feasibility rule refuses a drain-first member whose first drain lies outside twice the tolerance and says the rollout would stop for good; the engine's band admits that first drain from a fully serving group and raises the outside-tolerance warning event instead (held by TestAdmission_TheDrainFeasibilityRuleRefusesAFirstDrainTheBandAdmits)",
+	"verb-refused-after-a-config-change":               "the drain feasibility rule reads the whole stored spec on every write, so once the configured tolerance narrows under a stored object every write to it is refused, the pause and the roll back included, until one write also changes the tolerance or a strategy (held by TestAdmission_AStoredObjectRefusesItsPauseOnceTheToleranceNarrows)",
+	"verb-refused-on-an-object-stored-before-its-rule": "the same rule on an object an older manager admitted: every write is refused until one also changes the tolerance or a strategy",
 	"refusal-without-a-reason":                         "the scaling policy, readyPolicy and backend refusals carry no reason token",
 }
 
@@ -6085,4 +6090,308 @@ func TestInferenceService_ScalingPolicyRejectsFollowerAutoscalerPolicyRef(t *tes
 	require.ErrorContains(t, err, "decoder follower cannot reference AutoscalerPolicy \"decoder-keda\"")
 	_, err = v.ValidateUpdate(context.Background(), old, withRef)
 	require.ErrorContains(t, err, "decoder follower cannot reference AutoscalerPolicy \"decoder-keda\"")
+}
+
+// Each sample covers one handler call, from the raw object to the completed response.
+// The fake clients serve reads in memory. HTTP and TLS run outside the handler.
+
+var updateAdmissionAllocations = flag.Bool("update", false, "re-record testdata/admission_allocations.json from this run")
+
+// admissionCostShape is one size of the measured service: the prefill
+// (engine) and decode (decoder) Instance counts, in the ratio of three to
+// two, so the two shapes total 1,000 and 4,000 Instances.
+type admissionCostShape struct {
+	prefill, decode int
+}
+
+func (s admissionCostShape) name() string {
+	return fmt.Sprintf("prefill-%d-decode-%d", s.prefill, s.decode)
+}
+
+func admissionCostShapes() []admissionCostShape {
+	return []admissionCostShape{{prefill: 600, decode: 400}, {prefill: 2400, decode: 1600}}
+}
+
+// The model and runtime come from the cache. A create also checks live replica names.
+// A weighted route provider admits the canary at both sizes.
+type admissionCostFixture struct {
+	handler *admission.Webhook
+	ops     *fakeclient.Operations
+}
+
+func newAdmissionCostFixture(tb testing.TB) *admissionCostFixture {
+	tb.Helper()
+	model := &v1beta1.ClusterBaseModel{
+		ObjectMeta: metav1.ObjectMeta{Name: "example-model"},
+		Spec: v1beta1.BaseModelSpec{
+			ModelArchitecture: stringPtr("example-architecture"),
+			ModelFormat:       v1beta1.ModelFormat{Name: "example-format", Version: stringPtr("1")},
+		},
+	}
+	runtimeObject := &v1beta1.ClusterServingRuntime{
+		ObjectMeta: metav1.ObjectMeta{Name: "example-runtime"},
+		Spec: v1beta1.ServingRuntimeSpec{
+			SupportedModelFormats: []v1beta1.SupportedModelFormat{{
+				ModelFormat:       &v1beta1.ModelFormat{Name: "example-format", Version: stringPtr("1")},
+				ModelArchitecture: stringPtr("example-architecture"),
+			}},
+		},
+	}
+	base := fakeclient.New(tb, fakeclient.WithObjects(model, runtimeObject))
+	ops := fakeclient.NewOperations()
+	cached := fakeclient.Cached(tb, base, ops)
+	selectorConfig := runtimeselector.NewConfig(cached)
+	selectorConfig.InheritMaxDepth = 5
+	validator := &InferenceServiceValidator{
+		Client:          cached,
+		Reader:          fakeclient.CountingReader(base, ops),
+		RuntimeSelector: runtimeselector.NewWithConfig(selectorConfig),
+		KnownPassthroughPrefixes: []string{
+			constants.PassthroughEnvoyGatewayPrefix,
+		},
+		SupportedTrafficFields: []string{
+			constants.TrafficCapabilityAlgorithm,
+			constants.TrafficCapabilityEndpointOverrideHeader,
+			constants.TrafficCapabilityHashCookie,
+			constants.TrafficCapabilityHashHeader,
+			constants.TrafficCapabilityHashMultipleHeaders,
+			constants.TrafficCapabilityHashSourceIP,
+		},
+		IngressConfig:                gatewayAPICluster(),
+		RolloutPolicyEnabled:         true,
+		RolloutMaxPlanBytes:          16384,
+		ForceCompleteConfigured:      true,
+		AutoscalerPolicyEnabled:      true,
+		DefaultRatioTolerancePercent: ptr.To[int32](5),
+		DefaultMinReplicas:           ptr.To(1),
+		DefaultUpdateStrategy:        admissionModelSurgeFills(),
+	}
+	return &admissionCostFixture{
+		handler: admission.WithValidator[*v1beta1.InferenceService](base.Scheme(), validator),
+		ops:     ops,
+	}
+}
+
+// Each side runs one pod per Instance. Both share a three-step canary and use
+// SurgeThenDrain at ten percent. The API server supplies the reference kinds.
+func admissionCostService(shape admissionCostShape, image string) *v1beta1.InferenceService {
+	mode := constants.OMENative
+	return &v1beta1.InferenceService{
+		TypeMeta:   metav1.TypeMeta{APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: "InferenceService"},
+		ObjectMeta: metav1.ObjectMeta{Name: "example-service", Namespace: "team-a", Generation: 1},
+		Spec: v1beta1.InferenceServiceSpec{
+			DeploymentMode: &mode,
+			Model: &v1beta1.ModelRef{
+				Name: "example-model", Kind: stringPtr("ClusterBaseModel"), APIGroup: stringPtr("ome.io"),
+			},
+			Runtime: &v1beta1.ServingRuntimeRef{
+				Name: "example-runtime", Kind: stringPtr("ClusterServingRuntime"),
+				APIGroup: stringPtr("ome.io"), AutoSync: ptr.To(true),
+			},
+			Engine: &v1beta1.EngineSpec{
+				ComponentExtensionSpec: admissionModelExtension(shape.prefill, v1beta1.UpdateStrategySurgeThenDrain),
+				Runner:                 admissionModelRunner(image),
+			},
+			Decoder: &v1beta1.DecoderSpec{
+				ComponentExtensionSpec: admissionModelExtension(shape.decode, v1beta1.UpdateStrategySurgeThenDrain),
+				Runner:                 admissionModelRunner(image),
+			},
+			Rollout: &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+				Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+				Canary:     admissionModelCanaryPlan(),
+			}}},
+		},
+	}
+}
+
+// A create submits version 1. An update changes the image on both sides.
+func admissionCostRequest(tb testing.TB, shape admissionCostShape, update bool) admission.Request {
+	tb.Helper()
+	raw := func(isvc *v1beta1.InferenceService) runtime.RawExtension {
+		data, err := json.Marshal(isvc)
+		if err != nil {
+			tb.Fatalf("marshal the service: %v", err)
+		}
+		return runtime.RawExtension{Raw: data}
+	}
+	request := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		UID:       types.UID("admission-cost-request"),
+		Kind:      metav1.GroupVersionKind{Group: "ome.io", Version: "v1beta1", Kind: "InferenceService"},
+		Resource:  metav1.GroupVersionResource{Group: "ome.io", Version: "v1beta1", Resource: "inferenceservices"},
+		Name:      "example-service",
+		Namespace: "team-a",
+		Operation: admissionv1.Create,
+		Object:    raw(admissionCostService(shape, admissionModelImageV1)),
+	}}
+	if update {
+		stored := admissionCostService(shape, admissionModelImageV1)
+		stored.ResourceVersion = "1000"
+		next := admissionCostService(shape, admissionModelImageV2)
+		next.ResourceVersion = stored.ResourceVersion
+		next.Generation = stored.Generation + 1
+		request.Operation = admissionv1.Update
+		request.OldObject = raw(stored)
+		request.Object = raw(next)
+	}
+	return request
+}
+
+// A refusal or warning would measure a different path through the rules.
+func (f *admissionCostFixture) admit(tb testing.TB, request admission.Request) {
+	tb.Helper()
+	response := f.handler.Handle(context.Background(), request)
+	if !response.Allowed {
+		tb.Fatalf("the service was refused: %v", response.Result)
+	}
+	if len(response.Warnings) != 0 {
+		tb.Fatalf("the service was admitted with warnings %q", response.Warnings)
+	}
+}
+
+// reads runs one request and counts the reads admission made: the reads
+// the cache served and the live reads the apiserver served.
+func (f *admissionCostFixture) reads(tb testing.TB, request admission.Request) (cacheReads, liveReads int) {
+	tb.Helper()
+	f.ops.Reset()
+	f.admit(tb, request)
+	for _, count := range f.ops.Cache() {
+		cacheReads += count
+	}
+	for _, count := range f.ops.APIServer() {
+		liveReads += count
+	}
+	return cacheReads, liveReads
+}
+
+// admissionCostWrites lists the two writes measured at each shape.
+func admissionCostWrites() []struct {
+	name   string
+	update bool
+} {
+	return []struct {
+		name   string
+		update bool
+	}{{"create", false}, {"update", true}}
+}
+
+// BenchmarkInferenceServiceAdmission measures creates and updates at both service sizes.
+func BenchmarkInferenceServiceAdmission(b *testing.B) {
+	for _, write := range admissionCostWrites() {
+		for _, shape := range admissionCostShapes() {
+			b.Run(write.name+"/"+shape.name(), func(b *testing.B) {
+				fixture := newAdmissionCostFixture(b)
+				request := admissionCostRequest(b, shape, write.update)
+				cacheReads, liveReads := fixture.reads(b, request)
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					fixture.admit(b, request)
+				}
+				b.StopTimer()
+				b.ReportMetric(float64(cacheReads), "cache-reads/op")
+				b.ReportMetric(float64(liveReads), "live-reads/op")
+			})
+		}
+	}
+}
+
+// Both sizes exercise the same fields. Building an object per Instance adds cost at each size.
+func TestInferenceServiceAdmissionStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "admission_allocations.json"), *updateAdmissionAllocations)
+	defer golden.Close()
+	fixture := newAdmissionCostFixture(t)
+	for _, write := range admissionCostWrites() {
+		for _, shape := range admissionCostShapes() {
+			name := write.name + "/" + shape.name()
+			request := admissionCostRequest(t, shape, write.update)
+			golden.Check(name+"/allocations", func() { fixture.admit(t, request) })
+			golden.CheckBytes(name+"/bytes", func() { fixture.admit(t, request) })
+			cacheReads, liveReads := fixture.reads(t, request)
+			golden.CheckExactCount(name+"/cache-reads", int64(cacheReads))
+			golden.CheckExactCount(name+"/live-reads", int64(liveReads))
+		}
+	}
+}
+
+// A control-plane-only validator reads no catalog and makes no live API reads:
+// it admits a service whose model, runtime or referenced replicas exist only
+// on workload clusters, and still applies the rules that read the spec alone.
+func TestControlPlaneOnlyValidatorReadsNoCatalog(t *testing.T) {
+	failReads := fakeclient.New(t, fakeclient.WithInterceptors(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("unexpected API get")
+		},
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("unexpected API list")
+		},
+	}))
+	v := &InferenceServiceValidator{
+		Client:           failReads,
+		Reader:           failReads,
+		RuntimeSelector:  runtimeselector.New(failReads),
+		ControlPlaneOnly: true,
+	}
+	source := func(mutate func(isvc *v1beta1.InferenceService)) *v1beta1.InferenceService {
+		return componentExtISVC(func(isvc *v1beta1.InferenceService) {
+			isvc.Spec.Model = &v1beta1.ModelRef{Name: "model-on-members"}
+			isvc.Spec.Runtime = &v1beta1.ServingRuntimeRef{Name: "runtime-on-members"}
+			isvc.Spec.Engine.Runner = nil
+			if mutate != nil {
+				mutate(isvc)
+			}
+		})
+	}
+	ctx := context.Background()
+
+	_, err := v.ValidateCreate(ctx, source(nil))
+	require.NoError(t, err, "the model and runtime are looked up on workload clusters")
+	_, err = v.ValidateUpdate(ctx, source(nil), source(nil))
+	require.NoError(t, err)
+
+	referenced := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "fronted", Namespace: "default"},
+		Spec:       v1beta1.InferenceServiceSpec{ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{"standalone-engine"}}},
+	}
+	_, err = v.ValidateCreate(ctx, referenced)
+	require.NoError(t, err, "live InferenceReplica reads stay on workload clusters")
+
+	_, err = v.ValidateCreate(ctx, source(func(isvc *v1beta1.InferenceService) {
+		isvc.Spec.Engine.MinReplicas = intPtr(5)
+		isvc.Spec.Engine.MaxReplicas = 2
+	}))
+	require.ErrorContains(t, err, "spec.engine.minReplicas (5) must be <= maxReplicas (2)")
+
+	_, err = v.ValidateCreate(ctx, source(func(isvc *v1beta1.InferenceService) {
+		isvc.Spec.Model.Overlays = []v1beta1.ModelOverlayRef{{Name: "adapter"}, {Name: "adapter"}}
+	}))
+	require.ErrorContains(t, err, `overlay "adapter" is declared more than once`)
+}
+
+// A control-plane-only validator skips per-cluster ratio drain feasibility:
+// placement splits replicas before workload clusters check whether a drain can
+// start.
+func TestControlPlaneOnlyValidatorSkipsPerClusterRatioDrain(t *testing.T) {
+	mode := constants.OMENative
+	split := componentExtISVC(func(isvc *v1beta1.InferenceService) {
+		isvc.Spec.DeploymentMode = &mode
+		isvc.Spec.Placement = &v1beta1.PlacementSpec{
+			Policy: v1beta1.PlacementPolicyClusterAffinity, Mode: v1beta1.PlacementModeSplit,
+			Split: &v1beta1.SplitSpec{Replicas: ptr.To[int32](20)},
+			ClusterAffinity: []v1beta1.ClusterAffinityTerm{{
+				MatchFields: []v1beta1.ClusterSelectorRequirement{{Key: "metadata.name", Operator: v1.NodeSelectorOpIn, Values: []string{"member-a"}}},
+			}},
+		}
+		isvc.Spec.Engine.Lifecycle = &v1beta1.LifecycleSpec{UpdateStrategy: &v1beta1.UpdateStrategy{Type: v1beta1.UpdateStrategyRecreatePod}}
+		isvc.Spec.Router = &v1beta1.RouterSpec{ComponentExtensionSpec: v1beta1.ComponentExtensionSpec{
+			MinReplicas: intPtr(4),
+			Lifecycle:   &v1beta1.LifecycleSpec{UpdateStrategy: &v1beta1.UpdateStrategy{Type: v1beta1.UpdateStrategyInPlaceIfPossible}},
+		}}
+		isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+			Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.RouterComponent}, RollingUpdate: &v1beta1.GroupRollingUpdate{},
+			MaintainRatio: &v1beta1.MaintainRatio{Tolerance: ptr.To[int32](10)},
+		}}}
+	})
+	require.ErrorContains(t, (&InferenceServiceValidator{}).validateRatioDrainFeasibility(&split.Spec), validation.ReasonRatioDrainInfeasible)
+	_, err := (&InferenceServiceValidator{ControlPlaneOnly: true}).ValidateCreate(context.Background(), split)
+	require.NoError(t, err)
 }

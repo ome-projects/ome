@@ -2,16 +2,20 @@ package strategies
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -714,55 +718,314 @@ func TestGatewayAPIStrategy_Reconcile_AlreadyExistsCacheLagNotReady(t *testing.T
 		"an unobserved route must not count toward IngressReady=True")
 }
 
-// TestGatewayAPIStrategy_RoutesCreatedInOnePass_TopLevelRouteFirst checks the
-// creation order when every component is Ready before any route exists. Under
-// per-ISVC subdomains the four routes match the same host at "/", and Gateway
-// API gives that tie to the oldest route, so the top-level route comes first.
-func TestGatewayAPIStrategy_RoutesCreatedInOnePass_TopLevelRouteFirst(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, v1beta1.AddToScheme(scheme))
-	require.NoError(t, gatewayapiv1.Install(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
-
-	isvc := createTestInferenceServiceWithRouterGateway("test-isvc", "default")
-	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
-	setComponentStatusReadyGateway(isvc)
-
-	var created []string
-	fakeClient := fakeclient.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(backendServices(isvc)...).
-		WithObjects(isvc).
-		WithStatusSubresource(&gatewayapiv1.HTTPRoute{}).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if _, ok := obj.(*gatewayapiv1.HTTPRoute); ok {
-					created = append(created, obj.GetName())
-				}
-				return c.Create(ctx, obj, opts...)
-			},
-		}).
-		Build()
-	ingressConfig := gatewayTestIngressConfig()
-	ingressConfig.PerISVCSubdomain = true
-	strategy := NewGatewayAPIStrategy(interfaces.ReconcilerOptions{
-		Client:        fakeClient,
-		Scheme:        scheme,
-		IngressConfig: ingressConfig,
-		IsvcConfig:    &controllerconfig.InferenceServicesConfig{},
-	}, services.NewDomainService(), services.NewPathService())
-
-	require.NoError(t, strategy.Reconcile(context.Background(), isvc))
-
-	assert.Equal(t, []string{"test-isvc", "test-isvc-engine", "test-isvc-router", "test-isvc-decoder"}, created)
-	routes := &gatewayapiv1.HTTPRouteList{}
-	require.NoError(t, fakeClient.List(context.Background(), routes, client.InNamespace("default")))
-	require.Len(t, routes.Items, 4)
-	for _, route := range routes.Items {
-		assert.Equal(t, []gatewayapiv1.Hostname{"test-isvc.default.example.com"}, route.Spec.Hostnames, route.Name)
-		require.NotEmpty(t, route.Spec.Rules, route.Name)
-		assert.Equal(t, "/", *route.Spec.Rules[0].Matches[0].Path.Value, route.Name)
+func TestSubdomainPublishesOnlyTheEntrypoint(t *testing.T) {
+	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{
+		{Components: []v1beta1.ComponentType{v1beta1.EngineComponent}},
+		{Components: []v1beta1.ComponentType{v1beta1.RouterComponent}},
+	}}
+	cfg := gatewayTestIngressConfig()
+	cfg.PerISVCSubdomain = true
+	g := gatewayStrategyWithConfig(t, cfg)
+	for _, svc := range backendServices(isvc) {
+		require.NoError(t, g.client.Create(t.Context(), svc))
 	}
+	isvc.Status.SetCondition(v1beta1.EngineReady, &apis.Condition{Type: v1beta1.EngineReady, Status: corev1.ConditionTrue})
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	routes := &gatewayapiv1.HTTPRouteList{}
+	require.NoError(t, g.client.List(t.Context(), routes))
+	require.Empty(t, routes.Items, "an independently ready engine must not claim the model hostname")
+
+	setComponentStatusReadyGateway(isvc)
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.NoError(t, g.client.List(t.Context(), routes))
+	require.Len(t, routes.Items, 1)
+	route := routes.Items[0]
+	assert.Equal(t, isvc.Name, route.Name)
+	assert.Equal(t, []gatewayapiv1.Hostname{"model.team-a.example.com"}, route.Spec.Hostnames)
+	assert.Equal(t, "/", *route.Spec.Rules[0].Matches[0].Path.Value)
+	assert.Equal(t, constants.RouterServiceName(isvc.Name), string(route.Spec.Rules[0].BackendRefs[0].Name))
+}
+
+func TestSubdomainWaitsForTheRouterAfterPublishingItsRoute(t *testing.T) {
+	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+	isvc.UID = "model-uid"
+	cfg := gatewayTestIngressConfig()
+	cfg.PerISVCSubdomain = true
+	g := gatewayStrategyWithConfig(t, cfg)
+	for _, svc := range backendServices(isvc) {
+		require.NoError(t, g.client.Create(t.Context(), svc))
+	}
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(isvc), route))
+	markHTTPRouteAccepted(route)
+	require.NoError(t, g.client.Status().Update(t.Context(), route))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.False(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+
+	setComponentStatusReadyGateway(isvc)
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+}
+
+func TestSubdomainKeepsAnotherServicesRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		sameSpec    bool
+		engineReady bool
+	}{
+		{name: "different hostname", engineReady: true},
+		{name: "same route spec", sameSpec: true, engineReady: true},
+		{name: "second service has no serving engine"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc := createTestInferenceServiceGateway("model-engine", "team-a")
+			isvc.UID = "second-service"
+			setComponentStatusReadyGateway(isvc)
+			cfg := gatewayTestIngressConfig()
+			cfg.PerISVCSubdomain = true
+			g := gatewayStrategyWithConfig(t, cfg)
+			route := createReadyHTTPRoute(isvc.Name, isvc.Namespace)
+			makeHTTPRouteSpecsCurrent(t, isvc, cfg, []client.Object{route})
+			if !tc.sameSpec {
+				route.Spec.Hostnames = []gatewayapiv1.Hostname{"model.team-a.example.com"}
+			}
+			if !tc.engineReady {
+				isvc.Status.SetCondition(v1beta1.EngineReady, &apis.Condition{Type: v1beta1.EngineReady, Status: corev1.ConditionFalse})
+			}
+			owner := createTestInferenceServiceGateway("model", isvc.Namespace)
+			owner.UID = "first-service"
+			route.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(owner, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))}
+			for _, obj := range append(backendServices(isvc), route) {
+				require.NoError(t, g.client.Create(t.Context(), obj))
+			}
+			require.Error(t, g.Reconcile(t.Context(), isvc), "the second service must retry until its route name is free")
+			stored := &gatewayapiv1.HTTPRoute{}
+			require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(route), stored))
+			require.True(t, metav1.IsControlledBy(stored, owner))
+			require.Equal(t, route.Spec, stored.Spec)
+			require.False(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+			policy := &unstructured.Unstructured{}
+			policy.SetGroupVersionKind(builders.BackendTrafficPolicyGVK)
+			require.True(t, apierr.IsNotFound(g.client.Get(t.Context(), client.ObjectKeyFromObject(isvc), policy)))
+		})
+	}
+}
+
+func TestSubdomainRetiresOwnedRoutesAfterTheEntrypointCanServe(t *testing.T) {
+	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+	isvc.UID = "model-uid"
+	setComponentStatusReadyGateway(isvc)
+	cfg := gatewayTestIngressConfig()
+	cfg.PerISVCSubdomain = true
+	g := gatewayStrategyWithConfig(t, cfg)
+	top := createReadyHTTPRoute(isvc.Name, isvc.Namespace)
+	engine := createReadyHTTPRoute(constants.EngineServiceName(isvc.Name), isvc.Namespace)
+	other := createReadyHTTPRoute(constants.RouterServiceName(isvc.Name), isvc.Namespace)
+	makeHTTPRouteSpecsCurrent(t, isvc, cfg, []client.Object{top, engine, other})
+	owner := *metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))
+	top.OwnerReferences, engine.OwnerReferences = []metav1.OwnerReference{owner}, []metav1.OwnerReference{owner}
+	owner.UID = "other-service"
+	other.OwnerReferences = []metav1.OwnerReference{owner}
+	for _, obj := range append(backendServices(isvc), top, engine, other) {
+		require.NoError(t, g.client.Create(t.Context(), obj))
+	}
+	engineExists := func() bool {
+		t.Helper()
+		err := g.client.Get(t.Context(), client.ObjectKeyFromObject(engine), &gatewayapiv1.HTTPRoute{})
+		require.NoError(t, client.IgnoreNotFound(err))
+		return err == nil
+	}
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, engineExists(), "keep the previous route until the gateway resolves the entrypoint")
+	require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(top), top))
+	top.Status.Parents[0].Conditions = append(top.Status.Parents[0].Conditions, metav1.Condition{
+		Type: string(gatewayapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue, ObservedGeneration: top.Generation,
+	})
+	require.NoError(t, g.client.Status().Update(t.Context(), top))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, engineExists(), "the router Service has no ready endpoint yet")
+	require.NoError(t, g.client.Create(t.Context(), &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: "serving", Namespace: isvc.Namespace,
+			Labels: map[string]string{discoveryv1.LabelServiceName: constants.RouterServiceName(isvc.Name)}},
+		Ports:     []discoveryv1.EndpointPort{{Port: ptr.To(int32(8080))}},
+		Endpoints: []discoveryv1.Endpoint{{TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: "router-0"}}},
+	}))
+	for range 2 {
+		require.NoError(t, g.Reconcile(t.Context(), isvc))
+		assert.False(t, engineExists())
+		require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(other), &gatewayapiv1.HTTPRoute{}))
+	}
+	assert.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+}
+
+func TestSubdomainKeepsEngineRouteUntilRouterServesInference(t *testing.T) {
+	testEngineRouteWhileRouterStarts(t, false, nil)
+	t.Run("router keeps publishing starting pods", func(t *testing.T) {
+		testEngineRouteWhileRouterStarts(t, true, ptr.To(true))
+	})
+}
+
+func testEngineRouteWhileRouterStarts(t *testing.T, publishNotReady bool, serving *bool) {
+	t.Helper()
+	ctx := t.Context()
+	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+	isvc.UID = "model-uid"
+	isvc.Spec.Router.CapacityEndpoint = &v1beta1.RouterCapacityEndpoint{Path: "/capacity", Port: 9090}
+	setComponentStatusReadyGateway(isvc)
+	cfg := gatewayTestIngressConfig()
+	cfg.PerISVCSubdomain = true
+	g := gatewayStrategyWithConfig(t, cfg)
+	router := targetServiceRaw(isvc, 8080)
+	router.Spec.PublishNotReadyAddresses = publishNotReady
+	router.Spec.Selector = map[string]string{"app": router.Name}
+	router.Spec.Ports = []corev1.ServicePort{
+		{Name: "inference", Port: 8080, TargetPort: intstr.FromString("http"), Protocol: corev1.ProtocolTCP},
+		{Name: "capacity", Port: 9090, TargetPort: intstr.FromString("capacity"), Protocol: corev1.ProtocolTCP},
+	}
+	engine := testServingService(isvc.Namespace, constants.EngineServiceName(isvc.Name), 8080)
+	require.NoError(t, g.client.Create(ctx, engine))
+	require.NoError(t, g.client.Create(ctx, router))
+	engineRoute := createResolvedRoute(t, g, isvc, builders.EngineComponent, metav1.Unix(1, 0))
+	top := createResolvedRoute(t, g, isvc, builders.TopLevelComponent, metav1.Unix(2, 0))
+	require.Len(t, top.Spec.Rules, 2)
+	require.Len(t, engineRoute.Spec.Rules, 1)
+	require.Equal(t, top.Spec.ParentRefs, engineRoute.Spec.ParentRefs)
+	require.Equal(t, top.Spec.Hostnames, engineRoute.Spec.Hostnames)
+	require.Equal(t, top.Spec.Rules[0].Matches, engineRoute.Spec.Rules[0].Matches)
+	require.True(t, engineRoute.CreationTimestamp.Before(&top.CreationTimestamp), "the older engine route receives inference requests")
+	require.EqualValues(t, 8080, *top.Spec.Rules[0].BackendRefs[0].Port)
+	require.EqualValues(t, 9090, *top.Spec.Rules[1].BackendRefs[0].Port)
+	createRouteSlice(t, g, engine, engine.Name, "192.0.2.1", discoveryv1.EndpointPort{Port: ptr.To(int32(8080))})
+	slice := createRouteSlice(t, g, router, router.Name, "192.0.2.2", discoveryv1.EndpointPort{Name: ptr.To("capacity"), Port: ptr.To(int32(9090))})
+	engineKey := client.ObjectKeyFromObject(engine)
+	t.Run("capacity only", func(t *testing.T) {
+		for range 2 {
+			require.NoError(t, g.Reconcile(ctx, isvc))
+			assert.NoError(t, g.client.Get(ctx, engineKey, &gatewayapiv1.HTTPRoute{}), "keep the engine route while inference has zero endpoints")
+			assert.Equal(t, corev1.ConditionFalse, isvc.Status.GetCondition(v1beta1.IngressReady).Status)
+		}
+	})
+
+	t.Run("inference address published while its pod starts", func(t *testing.T) {
+		router.Spec.PublishNotReadyAddresses = true
+		require.NoError(t, g.client.Update(ctx, router))
+		t.Cleanup(func() {
+			router.Spec.PublishNotReadyAddresses = publishNotReady
+			require.NoError(t, g.client.Update(ctx, router))
+		})
+		port := discoveryv1.EndpointPort{Name: ptr.To("inference"), Port: ptr.To(int32(8181))}
+		warming := createRouteSlice(t, g, router, "warming", "192.0.2.3", port)
+		warming.Endpoints[0].Conditions.Serving = ptr.To(false)
+		require.NoError(t, g.client.Update(ctx, warming))
+		for range 2 {
+			require.NoError(t, g.Reconcile(ctx, isvc))
+			assert.NoError(t, g.client.Get(ctx, engineKey, &gatewayapiv1.HTTPRoute{}), "keep the engine route until an inference pod can serve")
+			assert.Equal(t, corev1.ConditionFalse, isvc.Status.GetCondition(v1beta1.IngressReady).Status)
+		}
+	})
+
+	slice.Ports = append(slice.Ports, discoveryv1.EndpointPort{Name: ptr.To("inference"), Port: ptr.To(int32(8181))})
+	slice.Endpoints[0].Conditions.Serving = serving
+	require.NoError(t, g.client.Update(ctx, slice))
+	t.Run("same endpoint serves inference", func(t *testing.T) {
+		require.NoError(t, g.Reconcile(ctx, isvc))
+		assert.True(t, apierr.IsNotFound(g.client.Get(ctx, engineKey, &gatewayapiv1.HTTPRoute{})))
+		require.NoError(t, g.Reconcile(ctx, isvc))
+		assert.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+	})
+}
+
+func TestEntrypointWaitsForEveryBackendToServeItsPort(t *testing.T) {
+	isvc := createTestInferenceServiceGateway("model", "team-a")
+	isvc.UID = "model-uid"
+	setComponentStatusReadyGateway(isvc)
+	g := gatewayStrategyWithConfig(t, gatewayTestIngressConfig())
+	stable := testServingService(isvc.Namespace, "model-stable", 8080)
+	canary := testServingService(isvc.Namespace, "model-canary", 8081)
+	canary.Spec.Ports = []corev1.ServicePort{
+		{Name: "inference", Port: 8081, TargetPort: intstr.FromInt32(8181), Protocol: corev1.ProtocolTCP},
+		{Name: "capacity", Port: 9090, TargetPort: intstr.FromInt32(8181), Protocol: corev1.ProtocolTCP},
+	}
+	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+		v1beta1.EngineComponent: {Traffic: []v1beta1.ComponentTrafficTarget{
+			{RevisionName: stable.Name, Percent: 90}, {RevisionName: canary.Name, Percent: 10},
+		}},
+	}
+	require.NoError(t, g.client.Create(t.Context(), stable))
+	require.NoError(t, g.client.Create(t.Context(), canary))
+	top := createResolvedRoute(t, g, isvc, builders.TopLevelComponent, metav1.Unix(1, 0))
+	require.Len(t, top.Spec.Rules[0].BackendRefs, 2)
+	stableSlice := createRouteSlice(t, g, stable, stable.Name, "192.0.2.1", discoveryv1.EndpointPort{Port: ptr.To(int32(8080))})
+	createRouteSlice(t, g, canary, "capacity", "192.0.2.2", discoveryv1.EndpointPort{Name: ptr.To("capacity"), Port: ptr.To(int32(8181))})
+	inference := discoveryv1.EndpointPort{Name: ptr.To("inference"), Port: ptr.To(int32(8181))}
+	slice := createRouteSlice(t, g, canary, "inference", "192.0.2.3", inference)
+	for _, tc := range []struct {
+		name           string
+		port           discoveryv1.EndpointPort
+		conditions     discoveryv1.EndpointConditions
+		stableUnready  bool
+		stableProtocol corev1.Protocol
+		stableKind     *string
+		canServe       bool
+	}{
+		{name: "only the smaller share can serve", port: inference, stableUnready: true},
+		{name: "larger share uses a UDP Service port", port: inference, stableProtocol: corev1.ProtocolUDP},
+		{name: "larger share has no pod endpoint", port: inference, stableKind: ptr.To("Node")},
+		{name: "only capacity is ready", port: inference, conditions: discoveryv1.EndpointConditions{Ready: ptr.To(false)}},
+		{name: "inference pod is terminating", port: inference, conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true), Terminating: ptr.To(true)}},
+		{name: "wrong target number", port: discoveryv1.EndpointPort{Name: inference.Name, Port: ptr.To(int32(8081))}},
+		{name: "missing target number", port: discoveryv1.EndpointPort{Name: inference.Name}},
+		{name: "wrong protocol", port: discoveryv1.EndpointPort{Name: inference.Name, Port: inference.Port, Protocol: ptr.To(corev1.ProtocolUDP)}},
+		{name: "both backends serve inference", port: inference, canServe: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stable.Spec.Ports[0].Protocol = tc.stableProtocol
+			require.NoError(t, g.client.Update(t.Context(), stable))
+			stableSlice.Endpoints[0].Conditions.Ready = ptr.To(!tc.stableUnready)
+			stableSlice.Endpoints[0].TargetRef.Kind = ptr.Deref(tc.stableKind, "Pod")
+			require.NoError(t, g.client.Update(t.Context(), stableSlice))
+			slice.Ports[0] = tc.port
+			slice.Endpoints[0].Conditions = tc.conditions
+			require.NoError(t, g.client.Update(t.Context(), slice))
+			ready, err := g.entrypointCanTakeTraffic(t.Context(), isvc)
+			require.NoError(t, err)
+			assert.Equal(t, tc.canServe, ready)
+		})
+	}
+}
+
+func createResolvedRoute(t *testing.T, g *GatewayAPIStrategy, isvc *v1beta1.InferenceService, component string, created metav1.Time) *gatewayapiv1.HTTPRoute {
+	t.Helper()
+	obj, err := g.httpRouteBuilder.BuildHTTPRoute(t.Context(), isvc, component)
+	require.NoError(t, err)
+	route := obj.(*gatewayapiv1.HTTPRoute)
+	route.CreationTimestamp = created
+	route.Generation = 1
+	route.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))}
+	markHTTPRouteAccepted(route)
+	route.Status.Parents[0].Conditions = append(route.Status.Parents[0].Conditions, metav1.Condition{
+		Type: string(gatewayapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue, ObservedGeneration: route.Generation,
+	})
+	require.NoError(t, g.client.Create(t.Context(), route))
+	return route
+}
+
+func createRouteSlice(t *testing.T, g *GatewayAPIStrategy, svc *corev1.Service, name, address string, port discoveryv1.EndpointPort) *discoveryv1.EndpointSlice {
+	t.Helper()
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Name: name, Namespace: svc.Namespace, Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Ports:       []discoveryv1.EndpointPort{port},
+		Endpoints: []discoveryv1.Endpoint{{
+			Addresses:  []string{address},
+			TargetRef:  &corev1.ObjectReference{Kind: "Pod", Name: name + "-0"},
+			Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true)},
+		}},
+	}
+	require.NoError(t, g.client.Create(t.Context(), slice))
+	return slice
 }
 
 // gatewayStrategyWithConfig builds a GatewayAPIStrategy over an explicit
@@ -772,7 +1035,8 @@ func gatewayStrategyWithConfig(t *testing.T, cfg *controllerconfig.IngressConfig
 	require.NoError(t, v1beta1.AddToScheme(scheme))
 	require.NoError(t, gatewayapiv1.Install(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
-	fakeClient := fakeclient.NewClientBuilder().WithScheme(scheme).Build()
+	require.NoError(t, discoveryv1.AddToScheme(scheme))
+	fakeClient := fakeclient.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&gatewayapiv1.HTTPRoute{}).Build()
 	opts := interfaces.ReconcilerOptions{
 		Client:        fakeClient,
 		Scheme:        scheme,
@@ -1568,6 +1832,79 @@ func checkRoutesDuringDecoderPortWait(t *testing.T, grouped bool) {
 	require.Equal(t, "engine-v2", backend(isvc.Name))
 	require.Equal(t, "engine-v2", backend(engine))
 	require.Equal(t, "decoder-v2", backend(decoder))
+}
+
+func TestTrafficSplitKeepsRouteOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		configMaps      []string
+		controllerIndex int
+	}{
+		{"service and ConfigMap", []string{"model"}, 0},
+		{"service alone", nil, 0},
+		{"service between two ConfigMaps", []string{"model", "settings"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			blockOwnerDeletion := true
+			isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+			isvc.UID = "model-uid"
+			setComponentStatusReadyGateway(isvc)
+			cfg := gatewayTestIngressConfig()
+			cfg.PerISVCSubdomain = true
+			g := gatewayStrategyWithConfig(t, cfg)
+			for _, obj := range append(backendServices(isvc), isvc) {
+				require.NoError(t, g.client.Create(ctx, obj))
+			}
+			reconcileRoute := func() *gatewayapiv1.HTTPRoute {
+				t.Helper()
+				require.NoError(t, g.Reconcile(ctx, isvc))
+				route := &gatewayapiv1.HTTPRoute{}
+				require.NoError(t, g.client.Get(ctx, client.ObjectKeyFromObject(isvc), route))
+				return route
+			}
+			route := reconcileRoute()
+			require.Len(t, route.OwnerReferences, 1)
+			require.True(t, metav1.IsControlledBy(route, isvc))
+			var wantOwners []metav1.OwnerReference
+			for _, name := range tc.configMaps {
+				other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+					Name: name, Namespace: isvc.Namespace, UID: types.UID(name + "-config-uid"),
+				}}
+				require.NoError(t, g.client.Create(ctx, other))
+				wantOwners = append(wantOwners, metav1.OwnerReference{
+					APIVersion: "v1", Kind: "ConfigMap", Name: other.Name, UID: other.UID, BlockOwnerDeletion: &blockOwnerDeletion,
+				})
+			}
+			wantOwners = slices.Insert(wantOwners, tc.controllerIndex, route.OwnerReferences...)
+			if len(tc.configMaps) > 0 {
+				route.OwnerReferences = wantOwners
+				require.NoError(t, g.client.Update(ctx, route))
+			}
+			before := reconcileRoute()
+			require.Equal(t, route.ResourceVersion, before.ResourceVersion, "an unchanged route should keep its resource version")
+			require.Equal(t, wantOwners, before.OwnerReferences)
+
+			targets := []v1beta1.ComponentTrafficTarget{{RevisionName: "router-v1", Percent: 90}, {RevisionName: "router-v2", Percent: 10}}
+			port := before.Spec.Rules[0].BackendRefs[0].Port
+			require.NotNil(t, port)
+			for _, target := range targets {
+				require.NoError(t, g.client.Create(ctx, testServingService(isvc.Namespace, target.RevisionName, int32(*port))))
+			}
+			isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{v1beta1.RouterComponent: {Traffic: targets}}
+			after := reconcileRoute()
+			refs := after.Spec.Rules[0].BackendRefs
+			require.Len(t, refs, len(targets))
+			for i, target := range targets {
+				require.Equal(t, gatewayapiv1.ObjectName(target.RevisionName), refs[i].Name)
+				require.Equal(t, &target.Percent, refs[i].Weight)
+			}
+			t.Logf("Owner counts for the 90/10 split were %d before the write and %d after.", len(before.OwnerReferences), len(after.OwnerReferences))
+			require.True(t, metav1.IsControlledBy(after, isvc))
+			require.ElementsMatch(t, wantOwners, after.OwnerReferences)
+			require.Equal(t, after.ResourceVersion, reconcileRoute().ResourceVersion, "the same split should keep the route's resource version")
+		})
+	}
 }
 
 // The InferenceService owns the routes it creates.

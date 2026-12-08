@@ -19,9 +19,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic/status"
 )
 
@@ -281,8 +283,55 @@ func describeController(obj client.Object) string {
 	return fmt.Sprintf("controller=%s/%s", ctrl.Kind, ctrl.Name)
 }
 
-// ComputeTargetHTTPRoutes returns the OME-managed HTTPRoute names the
-// backend policy should target for the given InferenceService. Always
+// PublishedHTTPRoutes lists the routes OME publishes for this hostname.
+func PublishedHTTPRoutes(isvc *v1beta1.InferenceService, config *controllerconfig.IngressConfig, hasDecoder, hasRouter bool) []string {
+	if config.EnableGatewayAPI && config.PerISVCSubdomain {
+		return []string{isvc.Name}
+	}
+	return ComputeTargetHTTPRoutes(isvc, hasDecoder, hasRouter)
+}
+
+// PolicyHTTPRoutes keeps a service's policy on its old component routes until
+// they disappear. Once ingress is ready, the model route owns the hostname.
+func PolicyHTTPRoutes(ctx context.Context, reader client.Reader, isvc *v1beta1.InferenceService, config *controllerconfig.IngressConfig, hasDecoder, hasRouter bool) ([]string, error) {
+	if config.DisableIngressCreation || !config.EnableGatewayAPI || !config.PerISVCSubdomain {
+		return ComputeTargetHTTPRoutes(isvc, hasDecoder, hasRouter), nil
+	}
+	names := []string{isvc.Name}
+	if isvc.Status.IsConditionReady(v1beta1.IngressReady) || !Resolve(isvc).HasIntent() {
+		return names, nil
+	}
+	routes, err := OwnedComponentHTTPRoutes(ctx, reader, isvc)
+	if err != nil {
+		return nil, err
+	}
+	for _, route := range routes {
+		names = append(names, route.Name)
+	}
+	return names, nil
+}
+
+// OwnedComponentHTTPRoutes finds previous routes even if a service no longer declares the role.
+func OwnedComponentHTTPRoutes(ctx context.Context, reader client.Reader, isvc *v1beta1.InferenceService) ([]*gatewayapiv1.HTTPRoute, error) {
+	var routes []*gatewayapiv1.HTTPRoute
+	for _, name := range []string{constants.EngineServiceName(isvc.Name), constants.DecoderServiceName(isvc.Name), constants.RouterServiceName(isvc.Name)} {
+		route := &gatewayapiv1.HTTPRoute{}
+		err := reader.Get(ctx, client.ObjectKey{Namespace: isvc.Namespace, Name: name}, route)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if metav1.IsControlledBy(route, isvc) {
+			routes = append(routes, route)
+		}
+	}
+	return routes, nil
+}
+
+// ComputeTargetHTTPRoutes returns the OME-managed HTTPRoute names for
+// the shared-host scheme. Always
 // includes the top-level route (isvc.Name) and the engine route; adds
 // the decoder route when hasDecoder is true and the router route when
 // hasRouter is true.

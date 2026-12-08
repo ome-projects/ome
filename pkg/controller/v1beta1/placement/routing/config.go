@@ -5,6 +5,9 @@ import (
 	"slices"
 	"time"
 
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
 
@@ -241,6 +244,26 @@ type PublisherConfig struct {
 
 	// Options are interpreted and validated only by the named publisher.
 	Options map[string]string
+
+	// Members reaches the connected member clusters by WorkloadCluster name,
+	// for a publisher that reads what a member renders. Nil when the manager
+	// connects no member.
+	Members MemberClients
+
+	// MemberOperatorNamespace locates each member's operator configuration
+	// and runtime revisions.
+	MemberOperatorNamespace string
+
+	// Events records events on TrafficMaps, for a publisher that reports a
+	// failure the pass does not fail on. Nil when the manager records none.
+	Events record.EventRecorder
+}
+
+// MemberClients reaches a connected member cluster's API server.
+type MemberClients interface {
+	// ClientFor returns the client of the named WorkloadCluster, and false
+	// while it is not connected.
+	ClientFor(name string) (client.Client, bool)
 }
 
 // IsEnabled reports whether a TrafficMap publisher was explicitly selected.

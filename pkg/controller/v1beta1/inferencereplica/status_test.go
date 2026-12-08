@@ -937,7 +937,7 @@ func TestAggregateStatus_RecreatePath_OldPodCountsReadyDuringDrain(t *testing.T)
 		types.NamespacedName{Name: ir.Name, Namespace: ir.Namespace},
 		got)).To(gomega.Succeed())
 	// Critical: ReadyReplicas stays 1 throughout drain even though
-	// Phase=Updating. Without the fix this read as 0, breaking
+	// Phase=Updating. A count of 0 here would break
 	// SurgeThenDrain's "serving >= 1" continuity promise.
 	g.Expect(got.Status.ReadyReplicas).To(gomega.Equal(int32(1)),
 		"the still-serving canonical pod must count Ready during drain (Phase=Updating)")

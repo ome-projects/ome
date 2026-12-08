@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -679,7 +680,7 @@ func ValidateAutoscalerAnnotationConflict(isvc *v1beta1.InferenceService) error 
 // caller's primary validation will surface the parse failure) and when
 // no legacy fields are populated on any Component.
 func ValidateLegacyAutoscalerFieldsRaw(rawObj []byte) error {
-	if len(rawObj) == 0 {
+	if !mayNameLegacyAutoscalerField(rawObj) {
 		return nil
 	}
 	// Every role's block, on a service (keyed by the role) or a runtime
@@ -716,6 +717,20 @@ func ValidateLegacyAutoscalerFieldsRaw(rawObj []byte) error {
 		}
 	}
 	return nil
+}
+
+// An escaped JSON key needs the decoder. Every unescaped key lies between
+// quotes, and the decoder matches struct field names ignoring case.
+func mayNameLegacyAutoscalerField(raw []byte) bool {
+	if bytes.IndexByte(raw, '\\') >= 0 {
+		return true
+	}
+	for part := range bytes.SplitSeq(raw, []byte{'"'}) {
+		if bytes.EqualFold(part, []byte("scaleTarget")) || bytes.EqualFold(part, []byte("scaleMetric")) {
+			return true
+		}
+	}
+	return false
 }
 
 // legacyAutoscalerFieldOn checks a Component's raw JSON for the deleted

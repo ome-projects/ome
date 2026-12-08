@@ -37,7 +37,7 @@ spec:
                   type: string
                 type: object
               dataset:
-{{- include "ome-crd.schema.10810099e6d4" . | nindent 16 }}
+{{- include "ome-crd.schema.702d0b8601fd" . | nindent 16 }}
               endpoint:
                 properties:
                   endpoint:
@@ -85,7 +85,7 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
               outputLocation:
-{{- include "ome-crd.schema.10810099e6d4" . | nindent 16 }}
+{{- include "ome-crd.schema.702d0b8601fd" . | nindent 16 }}
               podOverride:
                 properties:
                   affinity:

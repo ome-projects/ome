@@ -73,6 +73,7 @@ func (d *driver) runPass(ctx context.Context) error {
 			FeatureEnabled:           d.cfg.RolloutPolicyEnabled,
 			BoundProviders:           d.boundProviders(),
 			ComponentDeploymentModes: modes,
+			ComponentRunnerPorts:     d.runnerPorts(),
 		})
 		if err != nil || !tracesCompletionAtWrite(out, isvc.Status.Rollout) {
 			d.traceRun(isvc, out, err)
@@ -97,7 +98,7 @@ func (d *driver) runPass(ctx context.Context) error {
 			}
 		}
 		if out.StateChanged {
-			if err := d.flush(ctx, reconciler, isvc, &out, nil, base); err != nil {
+			if err := d.flush(ctx, reconciler, isvc, &out, nil, base, out.FinalTraffic...); err != nil {
 				return d.endPass(ctrl.Result{}, err)
 			}
 			if base.Stale() {
@@ -186,6 +187,10 @@ func (d *driver) runPass(ctx context.Context) error {
 
 	d.stage = "aggregate"
 	if err := irprojector.AggregateIRStatus(ctx, cached, live, isvc, modes); err != nil {
+		if apierrors.IsConflict(err) {
+			// An earlier replica update failure still needs to reach the operator.
+			return d.endPass(ctrl.Result{Requeue: projectionErr == nil}, projectionErr)
+		}
 		return d.endPass(ctrl.Result{}, err)
 	}
 
@@ -298,7 +303,7 @@ func (d *driver) partitionFor(isvc *v1beta1.InferenceService, policies rollout.P
 // short-circuit against the cached copy, the write, a rebase, a pin the
 // live object kept, the group fields it copied over the live entry, and
 // the canary record it kept live. consume names the verbs the pass applied.
-func (d *driver) flush(ctx context.Context, r *inferenceservice.InferenceServiceReconciler, isvc *v1beta1.InferenceService, boundary *rolloutrun.Outcome, consume []string, base *canary.Base) error {
+func (d *driver) flush(ctx context.Context, r *inferenceservice.InferenceServiceReconciler, isvc *v1beta1.InferenceService, boundary *rolloutrun.Outcome, consume []string, base *canary.Base, traffic ...rolloutrun.ComponentTraffic) error {
 	liveBefore, err := d.liveService(ctx)
 	if err != nil {
 		return err
@@ -317,7 +322,7 @@ func (d *driver) flush(ctx context.Context, r *inferenceservice.InferenceService
 	d.stage = "flush:" + which
 	var ferr error
 	if boundary != nil {
-		ferr = r.FlushRunBoundary(isvc, constants.OMENative, base)
+		ferr = r.FlushRunBoundary(isvc, constants.OMENative, base, traffic...)
 		if tracesCompletionAtWrite(*boundary, desired.Rollout) {
 			d.traceRun(&v1beta1.InferenceService{Status: *desired}, *boundary, nil)
 		}

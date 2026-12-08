@@ -318,15 +318,15 @@ data:
         }{{- end }}{{- with .Values.ome.multicluster.config.routing.capacity }},
         "capacity": {
           "mode": {{ .mode | default "" | quote }},
-          "path": {{ .path | quote }},
-          "method": {{ .method | quote }},
+          "path": {{ .path | default "" | quote }},
+          "method": {{ .method | default "" | quote }},
           "format": {{ .format | default "" | quote }},
           "options": {{ .options | default dict | toJson }},
           "samples": {{ .samples | default 0 }},
           "quorum": {{ .quorum | default 0 }},
-          "period": {{ .period | quote }},
-          "timeout": {{ .timeout | quote }},
-          "maxAge": {{ .maxAge | quote }}
+          "period": {{ .period | default "" | quote }},
+          "timeout": {{ .timeout | default "" | quote }},
+          "maxAge": {{ .maxAge | default "" | quote }}
         }{{- end }},
         "publisher": {
           "name": {{ $routingPublisher.name | default "" | quote }},

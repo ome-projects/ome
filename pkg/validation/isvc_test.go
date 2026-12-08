@@ -1195,6 +1195,28 @@ func TestValidateAutoscalerTargetUtilizationPercentage_Values_OneToHundredOnly(t
 	}
 }
 
+func TestLegacyAutoscalerFieldNames(t *testing.T) {
+	for _, raw := range []string{
+		`{"spec":{"engine":{"SCALETARGET":7}}}`,
+		`{"spec":{"engine":{"\u0073caleTarget":7}}}`,
+		`{"spec":{"engine":{"ſcaleTarget":7}}}`,
+	} {
+		err := ValidateLegacyAutoscalerFieldsRaw([]byte(raw))
+		if err == nil || !strings.Contains(err.Error(), "spec.engine.scaleTarget") {
+			t.Errorf("validate %s: got %v, want a refusal naming spec.engine.scaleTarget", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"spec":{"engine":{"image":"scaleTarget"}}}`,
+		`{"spec":{"engine":{"SCALEMETRIC":null}}}`,
+		`{"spec":{"engine":{"\u0073caleMetric":`,
+	} {
+		if err := ValidateLegacyAutoscalerFieldsRaw([]byte(raw)); err != nil {
+			t.Errorf("validate %s: %v", raw, err)
+		}
+	}
+}
+
 // TestValidateLegacyAutoscalerFieldsRaw_RawJson_RejectsScaleTargetOrMetric exercises the
 // defense-in-depth check that rejects requests carrying the deleted
 // scaleTarget / scaleMetric fields with a friendly migration message.

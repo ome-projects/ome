@@ -181,9 +181,12 @@ func (ctx GateContext) pairingStartAnswer(fromRevision string, strategy workload
 		return byRows
 	}
 	ctx.podsOverRows = true
-	if byPods := ctx.pairingVerdict(fromRevision, strategy, inFlightSurge, inFlightUnavail); !byPods.allowed {
+	byPods := ctx.pairingVerdict(fromRevision, strategy, inFlightSurge, inFlightUnavail)
+	if !byPods.allowed {
 		return byPods
 	}
+	// The other side can have enough partners to move before status counts them.
+	byRows.peerHeldStill = byRows.peerHeldStill && byPods.peerHeldStill
 	return byRows
 }
 

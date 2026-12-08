@@ -1,12 +1,15 @@
 package replay
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -15,6 +18,61 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
+
+func TestServiceRequeuesWhenReplicaStatusWritesKeepConflicting(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		refuseUpdate bool
+	}{
+		{"only the status write fails", false},
+		{"a replica update also fails", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trace := replayReplicaStatusConflict(t, tc.refuseUpdate)
+			require.Equal(t, retry.DefaultRetry.Steps, strings.Count(trace, "tick=2 isvc status-conflict name=svc-a stage=aggregate write=1"))
+			require.NotContains(t, trace, "tick=2 flush ")
+			require.Contains(t, trace, "tick=3 pass result=none\n")
+			if tc.refuseUpdate {
+				require.Regexp(t, `(?m)^tick=2 pass result=none err:[^\n]*replica update denied$`, trace)
+				return
+			}
+			require.Contains(t, trace, "tick=2 pass result=requeue\n")
+		})
+	}
+}
+
+func replayReplicaStatusConflict(t *testing.T, refuseUpdate bool) string {
+	t.Helper()
+	const scenario = `scenario: service-status-conflict
+cells: ["run/example-cell"]
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: "runner:v1"}
+timeline:
+  - tick: 1
+  - tick: 2
+    events:
+      - spec.revision[new]: {component: engine, image: "runner:v2"}
+      - api.conflict: {write: 1, count: %d}
+  - tick: 3
+    events:
+      - ctrl.resync
+`
+	s, err := Parse([]byte(fmt.Sprintf(scenario, retry.DefaultRetry.Steps)), Vocabulary{})
+	require.NoError(t, err)
+	ctx := t.Context()
+	d, err := newDriver(ctx, s, Options{})
+	require.NoError(t, err)
+	require.NoError(t, d.runTick(ctx, s.Timeline[0]))
+	if refuseUpdate {
+		d.cluster.armRejection("patch", "inferencereplicas", 1, errors.New("replica update denied"), "replica update")
+	}
+	for _, tick := range s.Timeline[1:] {
+		require.NoError(t, d.runTick(ctx, tick))
+	}
+	return d.trace.String()
+}
 
 const decoderWorkerLossWalk = `scenario: one-worker-out
 cells: ["run/example-cell"]

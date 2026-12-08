@@ -98,7 +98,8 @@ func ExpireMigrations(ctx context.Context, deps workload.Deps, input workload.Re
 		if input.MutateMigration == nil {
 			return expired, fmt.Errorf("ExpireMigrations: MutateMigration not wired (uuid=%s)", rec.RequestUUID)
 		}
-		terminal, err := expireMigrationRecord(ctx, deps, input, plan, rec)
+		move := migrationExpiry{dependencies: deps, input: input, plan: plan, record: rec}
+		terminal, err := expireMigrationRecord(ctx, move)
 		if err != nil {
 			return expired, fmt.Errorf("ExpireMigrations: expire uuid=%s: %w", rec.RequestUUID, err)
 		}
@@ -138,52 +139,60 @@ func HasExpiredMigrationCandidate(records []workload.MigrationRecord, statuses [
 	return false
 }
 
+// migrationExpiry is one move at its deadline, with everything expiry needs to close it or leave it open.
+// The record points at the caller's record, so restarting a deadline updates that record too.
+type migrationExpiry struct {
+	dependencies workload.Deps
+	input        workload.ReconcileInput
+	plan         workload.ComponentPlan
+	record       *workload.MigrationRecord
+}
+
 // expireMigrationRecord reports whether a move past its deadline closed. A move that waited
 // for a roll can restart its deadline, and a move that finished draining can still complete.
-func expireMigrationRecord(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, record *workload.MigrationRecord) (bool, error) {
-	request := record.RequestUUID
-	source := input.ObservedState.Instance(record.SourceInstance)
-	allocated := record.SurgeAllocated()
+func expireMigrationRecord(ctx context.Context, move migrationExpiry) (bool, error) {
+	request := move.record.RequestUUID
+	source := move.input.ObservedState.Instance(move.record.SourceInstance)
+	allocated := move.record.SurgeAllocated()
 	if allocated {
-		replacement := input.ObservedState.Instance(*record.SurgeInstance)
+		replacement := move.input.ObservedState.Instance(*move.record.SurgeInstance)
 		if source == nil && replacement != nil && replacement.Phase == workload.InstancePhaseReady {
-			return completeMigrationAtExpiry(ctx, deps, input, plan, record, replacement)
+			return completeMigrationAtExpiry(ctx, move, replacement)
 		}
-	} else if migrationWaitedForRoll(record) {
-		return false, startMigrationDeadlineAfterRoll(ctx, input, record, plan.InstanceReadyTimeout)
+	} else if migrationWaitedForRoll(move.record) {
+		return false, startMigrationDeadlineAfterRoll(ctx, move.input, move.record, move.plan.InstanceReadyTimeout)
 	}
 
-	if allocated && record.Phase == workload.MigrationPhaseDraining {
-		ready, err := migrationTailReady(ctx, deps, input, plan, record.SourceInstance, *record.SurgeInstance)
+	if allocated && move.record.Phase == workload.MigrationPhaseDraining {
+		ready, err := migrationTailReady(ctx, move.dependencies, move.input, move.plan, move.record.SourceInstance, *move.record.SurgeInstance)
 		if err != nil || ready {
 			return false, err
 		}
 	}
-	return failExpiredMigration(ctx, deps, input, plan, record, request, allocated)
+	return failExpiredMigration(ctx, move, request, allocated)
 }
 
 // completeMigrationAtExpiry records a completed move after source cleanup. OME never returns to a
 // closed request, so it removes the source's leftover resources before it closes the request. The audit
 // write precedes the status write so an interrupted pass can retry before publishing the event.
 func completeMigrationAtExpiry(
-	ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan,
-	record *workload.MigrationRecord, replacement *workload.InstanceStatus,
+	ctx context.Context, move migrationExpiry, replacement *workload.InstanceStatus,
 ) (bool, error) {
-	request := record.RequestUUID
-	confirmed, err := finalizeCompletedMigrationSource(ctx, deps, input, record, replacement)
+	request := move.record.RequestUUID
+	confirmed, err := finalizeCompletedMigrationSource(ctx, move.dependencies, move.input, move.record, replacement)
 	if err != nil || !confirmed {
 		return false, err
 	}
-	message := fmt.Sprintf("migrated to instance=%d", *record.SurgeInstance)
-	if err := mirrorTerminalMigrationLedger(ctx, deps, input, plan, record, audit.PhaseCompleted, "migrated"); err != nil {
+	message := fmt.Sprintf("migrated to instance=%d", *move.record.SurgeInstance)
+	if err := mirrorTerminalMigrationLedger(ctx, move, audit.PhaseCompleted, "migrated"); err != nil {
 		return false, err
 	}
-	if err := closeMigrationRecord(ctx, input, request, workload.MigrationPhaseCompleted, message); err != nil {
+	if err := closeMigrationRecord(ctx, move.input, request, workload.MigrationPhaseCompleted, message); err != nil {
 		return false, err
 	}
-	workload.RecordNormal(deps.Recorder, workload.EventTarget(input), workload.EventReasonMigrationCompleted,
+	workload.RecordNormal(move.dependencies.Recorder, workload.EventTarget(move.input), workload.EventReasonMigrationCompleted,
 		"OMENative migration uuid=%s complete: %s -> instance=%d (record closed at expiry after the completion tail)",
-		request, workload.InstanceKey(plan.Component, record.SourceInstance), *record.SurgeInstance)
+		request, workload.InstanceKey(move.plan.Component, move.record.SourceInstance), *move.record.SurgeInstance)
 	return true, nil
 }
 
@@ -217,29 +226,28 @@ func finalizeCompletedMigrationSource(
 // failExpiredMigration records the cause before warning that the move expired.
 // The warning names the replacement to remove when the move allocated one.
 func failExpiredMigration(
-	ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan,
-	record *workload.MigrationRecord, request string, allocated bool,
+	ctx context.Context, move migrationExpiry, request string, allocated bool,
 ) (bool, error) {
-	blocker := migrationExpiryBlocker(ctx, deps, input, plan, record)
-	if err := failMigrationThroughRecord(ctx, deps, input, plan, record, blocker,
+	blocker := migrationExpiryBlocker(ctx, move)
+	if err := failMoveThroughRecord(ctx, move, blocker,
 		migrationExpiredReason, "migration expired; source pods unhealthy"); err != nil {
 		return false, err
 	}
 	if allocated {
 		message := "OMENative migration uuid=%s expired: %s; tearing down surge instance=%d"
-		if record.Phase == workload.MigrationPhaseSurgePending {
+		if move.record.Phase == workload.MigrationPhaseSurgePending {
 			message = "OMENative migration uuid=%s expired: %s. OME will remove replacement instance %d. Check its pod events before requesting another move."
 		}
-		workload.RecordWarning(deps.Recorder, workload.EventTarget(input), workload.EventReasonMigrationExpired,
-			message, request, blocker, *record.SurgeInstance)
+		workload.RecordWarning(move.dependencies.Recorder, workload.EventTarget(move.input), workload.EventReasonMigrationExpired,
+			message, request, blocker, *move.record.SurgeInstance)
 	} else {
-		workload.RecordWarning(deps.Recorder, workload.EventTarget(input), workload.EventReasonMigrationExpired,
+		workload.RecordWarning(move.dependencies.Recorder, workload.EventTarget(move.input), workload.EventReasonMigrationExpired,
 			"OMENative migration uuid=%s expired: %s", request, blocker)
 	}
 	return true, nil
 }
 
-// failMigrationThroughRecord closes rec Failed THROUGH THE RECORD, the
+// failMoveThroughRecord closes a move Failed THROUGH THE RECORD, the
 // single terminal-failure path for a migration whose pair is already
 // stamped:
 //
@@ -257,35 +265,57 @@ func failExpiredMigration(
 // when observation finds it unhealthy. An Accepted record with no
 // allocated surge has no pair to unwind, so only the ledger and the
 // record are written.
+func failMoveThroughRecord(
+	ctx context.Context,
+	move migrationExpiry,
+	blocker, sourceFailureReason, sourceFailureMessage string,
+) error {
+	uuid := move.record.RequestUUID
+	if move.record.SurgeAllocated() {
+		if err := clearReplacementAndRestoreSource(ctx, move, uuid, sourceFailureReason, sourceFailureMessage); err != nil {
+			return err
+		}
+	}
+	// The shared history must fit in a ConfigMap even after many large groups expire.
+	outcome := blocker
+	if sourceFailureReason == migrationExpiredReason && move.record.Phase == workload.MigrationPhaseSurgePending {
+		outcome = "move expired while waiting for the replacement"
+	}
+	if err := mirrorTerminalMigrationLedger(ctx, move, audit.PhaseFailed, outcome); err != nil {
+		return err
+	}
+	return closeMigrationRecord(ctx, move.input, uuid, workload.MigrationPhaseFailed, blocker)
+}
+
+// clearReplacementAndRestoreSource clears the replacement first, then restores a source that still exists.
+func clearReplacementAndRestoreSource(
+	ctx context.Context, move migrationExpiry, uuid, sourceFailureReason, sourceFailureMessage string,
+) error {
+	if err := status.ClearMigrationPin(ctx, move.input, *move.record.SurgeInstance, uuid); err != nil {
+		return fmt.Errorf("clear surge Migrate op (instance=%d): %w", *move.record.SurgeInstance, err)
+	}
+	if move.input.ObservedState.Instance(move.record.SourceInstance) == nil {
+		return nil
+	}
+	if err := restoreSourceFromObservation(ctx, move.dependencies, move.input, move.plan, move.record.SourceInstance, uuid,
+		sourceFailureReason, sourceFailureMessage); err != nil {
+		return fmt.Errorf("restore source (instance=%d): %w", move.record.SourceInstance, err)
+	}
+	return nil
+}
+
+// failMigrationThroughRecord closes a failed move for a caller outside the expiry pass.
+// It uses the same closing steps as expiry, in the same order.
 func failMigrationThroughRecord(
 	ctx context.Context,
 	deps workload.Deps,
 	input workload.ReconcileInput,
 	plan workload.ComponentPlan,
-	rec *workload.MigrationRecord,
+	record *workload.MigrationRecord,
 	blocker, sourceFailureReason, sourceFailureMessage string,
 ) error {
-	uuid := rec.RequestUUID
-	if rec.SurgeAllocated() {
-		if err := status.ClearMigrationPin(ctx, input, *rec.SurgeInstance, uuid); err != nil {
-			return fmt.Errorf("clear surge Migrate op (instance=%d): %w", *rec.SurgeInstance, err)
-		}
-		if input.ObservedState.Instance(rec.SourceInstance) != nil {
-			if err := restoreSourceFromObservation(ctx, deps, input, plan, rec.SourceInstance, uuid,
-				sourceFailureReason, sourceFailureMessage); err != nil {
-				return fmt.Errorf("restore source (instance=%d): %w", rec.SourceInstance, err)
-			}
-		}
-	}
-	// The shared history must fit in a ConfigMap even after many large groups expire.
-	outcome := blocker
-	if sourceFailureReason == migrationExpiredReason && rec.Phase == workload.MigrationPhaseSurgePending {
-		outcome = "move expired while waiting for the replacement"
-	}
-	if err := mirrorTerminalMigrationLedger(ctx, deps, input, plan, rec, audit.PhaseFailed, outcome); err != nil {
-		return err
-	}
-	return closeMigrationRecord(ctx, input, uuid, workload.MigrationPhaseFailed, blocker)
+	move := migrationExpiry{dependencies: deps, input: input, plan: plan, record: record}
+	return failMoveThroughRecord(ctx, move, blocker, sourceFailureReason, sourceFailureMessage)
 }
 
 // sourcePodPastSlack reports whether a source pod stands Terminating past
@@ -415,30 +445,30 @@ func closeMigrationRecord(ctx context.Context, input workload.ReconcileInput, uu
 	})
 }
 
-// mirrorTerminalMigrationLedger upserts the terminal audit row for rec.
+// mirrorTerminalMigrationLedger upserts the terminal audit row for a move.
 // A HARD step on the expiry path: callers return the error BEFORE the
 // record's terminal write, so the still-non-terminal record simply
 // retries next pass until the mirror lands (the crash-anchor ordering
 // makes re-entry idempotent — same discipline as the drive path's
 // terminal ledger writes). The row is what blocks the trim + upgrade
 // import from resurrecting the UUID after the status entry ages out.
-func mirrorTerminalMigrationLedger(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, rec *workload.MigrationRecord, phase, outcome string) error {
-	owner, ownerGVK := input.AuditOwner()
-	ledger, err := audit.LoadLedgerForOwner(ctx, deps.Reader(), owner)
+func mirrorTerminalMigrationLedger(ctx context.Context, move migrationExpiry, phase, outcome string) error {
+	owner, ownerGVK := move.input.AuditOwner()
+	ledger, err := audit.LoadLedgerForOwner(ctx, move.dependencies.Reader(), owner)
 	if err != nil {
-		return fmt.Errorf("load ledger for terminal mirror (uuid=%s): %w", rec.RequestUUID, err)
+		return fmt.Errorf("load ledger for terminal mirror (uuid=%s): %w", move.record.RequestUUID, err)
 	}
-	req := &audit.MigrationRequest{
+	request := &audit.MigrationRequest{
 		SchemaVersion:   audit.SchemaV1,
-		Component:       string(plan.Component),
-		Instance:        rec.SourceInstance,
-		FromNode:        rec.FromNode,
-		HintTargetNodes: append([]string(nil), rec.HintTargetNodes...),
-		Reason:          rec.Reason,
+		Component:       string(move.plan.Component),
+		Instance:        move.record.SourceInstance,
+		FromNode:        move.record.FromNode,
+		HintTargetNodes: append([]string(nil), move.record.HintTargetNodes...),
+		Reason:          move.record.Reason,
 	}
-	ledger.UpsertEntry(audit.NewTerminalEntry(*ledger.InFlightEntryOrSeed(rec.RequestUUID, req, ledgerSurgeIndex(rec)), phase, outcome))
-	if err := audit.PersistLedgerForOwner(ctx, deps.Client, owner, ownerGVK, ledger); err != nil {
-		return fmt.Errorf("persist terminal ledger mirror (uuid=%s): %w", rec.RequestUUID, err)
+	ledger.UpsertEntry(audit.NewTerminalEntry(*ledger.InFlightEntryOrSeed(move.record.RequestUUID, request, ledgerSurgeIndex(move.record)), phase, outcome))
+	if err := audit.PersistLedgerForOwner(ctx, move.dependencies.Client, owner, ownerGVK, ledger); err != nil {
+		return fmt.Errorf("persist terminal ledger mirror (uuid=%s): %w", move.record.RequestUUID, err)
 	}
 	return nil
 }
@@ -454,16 +484,16 @@ func ledgerSurgeIndex(rec *workload.MigrationRecord) int32 {
 }
 
 // migrationExpiryBlocker describes the phase and the last wait OME can identify.
-func migrationExpiryBlocker(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, rec *workload.MigrationRecord) string {
-	switch p := rec.Phase; p {
+func migrationExpiryBlocker(ctx context.Context, move migrationExpiry) string {
+	switch phase := move.record.Phase; phase {
 	case workload.MigrationPhaseAccepted:
-		if rec.Message != "" {
-			return "deadline exceeded in phase Accepted while " + rec.Message
+		if move.record.Message != "" {
+			return "deadline exceeded in phase Accepted while " + move.record.Message
 		}
 		return "deadline exceeded in phase Accepted: surge never allocated"
 	case workload.MigrationPhaseSurgePending:
-		if rec.SurgeAllocated() {
-			clause, ok := surgePendingExpiryClause(ctx, deps, input, plan, rec)
+		if move.record.SurgeAllocated() {
+			clause, ok := surgePendingExpiryClause(ctx, move)
 			if ok {
 				return "deadline exceeded in phase SurgePending: " + clause
 			}
@@ -474,16 +504,16 @@ func migrationExpiryBlocker(ctx context.Context, deps workload.Deps, input workl
 	case workload.MigrationPhaseDraining:
 		return "deadline exceeded in phase Draining: source drain incomplete"
 	default:
-		return fmt.Sprintf("deadline exceeded in phase %s", p)
+		return fmt.Sprintf("deadline exceeded in phase %s", phase)
 	}
 }
 
 // The replacement list explains the deadline. Only the reads needed to restore the source can delay expiry.
-func surgePendingExpiryClause(ctx context.Context, deps workload.Deps, input workload.ReconcileInput, plan workload.ComponentPlan, rec *workload.MigrationRecord) (string, bool) {
-	surgePods, err := query.LiveListPodsForInstance(ctx, deps.Reader(), input.Key.Namespace, input.Key.OwnerName, plan.Component, *rec.SurgeInstance)
+func surgePendingExpiryClause(ctx context.Context, move migrationExpiry) (string, bool) {
+	surgePods, err := query.LiveListPodsForInstance(ctx, move.dependencies.Reader(), move.input.Key.Namespace, move.input.Key.OwnerName, move.plan.Component, *move.record.SurgeInstance)
 	if err != nil {
-		return fmt.Sprintf("OME could not read the replacement pods. Check the pod events for instance %d", *rec.SurgeInstance), true
+		return fmt.Sprintf("OME could not read the replacement pods. Check the pod events for instance %d", *move.record.SurgeInstance), true
 	}
-	publishedPods, publishedAvailable := workload.AdapterPublished(input.ObservedState.Instance(*rec.SurgeInstance))
-	return migrationSurgeWaitMessage(publishedPods, publishedAvailable, surgePods, plan.MinReadySeconds, input.Now())
+	publishedPods, publishedAvailable := workload.AdapterPublished(move.input.ObservedState.Instance(*move.record.SurgeInstance))
+	return migrationSurgeWaitMessage(publishedPods, publishedAvailable, surgePods, move.plan.MinReadySeconds, move.input.Now())
 }

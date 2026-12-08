@@ -1,0 +1,18 @@
+{
+  "recordedOn": {
+    "date": "2026-12-06",
+    "machine": "linux/amd64, 384 cores, go1.26.7"
+  },
+  "reason": "Each row measures one completed webhook call for a namespaced pod. With the shipped ConfigMap the pod receives metrics, shared memory and runtime profiles. The serving-pod row also uses the fixture RDMA table. The fake client serves both configurations in memory.",
+  "tolerancePercent": 9,
+  "budgets": {
+    "serving-pod/allocations": 1890,
+    "serving-pod/bytes": 111528,
+    "serving-pod/cache-reads": 0,
+    "serving-pod/configmap-reads": 1,
+    "shipped-pod/allocations": 1712,
+    "shipped-pod/bytes": 99192,
+    "shipped-pod/cache-reads": 0,
+    "shipped-pod/configmap-reads": 1
+  }
+}

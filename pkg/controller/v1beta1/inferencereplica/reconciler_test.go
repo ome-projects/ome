@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -1090,6 +1091,103 @@ func TestReconcile_ScaleDown_DeletesExcessInstances(t *testing.T) {
 		if p.Name == pod1.Name && p.DeletionTimestamp == nil {
 			t.Errorf("expected pod %s to be deleted, but it still exists with no DeletionTimestamp", p.Name)
 		}
+	}
+}
+
+// Losing a slice while a drain write is being retried must leave the serving pod for the next pass.
+func TestContestedDrainDefersLostSliceRecovery(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := t.Context()
+	ir := optedInIR("model-engine", "example", 1)
+	ir.Status.InstanceStatuses = []v1beta1.OMENativeInstanceStatus{
+		{Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, PodCount: 1, ReadyPodCount: 1, ServingPodCount: 1},
+		{Index: 1, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady, PodCount: 1, ReadyPodCount: 1, ServingPodCount: 1},
+	}
+	r, c := newSliceReconciler(t, ir)
+	var target *corev1.Pod
+	for index := range int32(2) {
+		name := seedSlice(t, r, c, ir, sliceprovision.Slot{Instance: index}, sliceStateReady)
+		pod := podForIR(ir, index, string(v1beta1.RunnerNameDefault), 0, true, true)
+		pod.Spec.NodeSelector = map[string]string{sliceKeySlice: name}
+		pod.Finalizers = []string{"example.com/retain"}
+		g.Expect(c.Create(ctx, pod)).To(gomega.Succeed())
+		target = pod
+	}
+
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ir)}
+	_, err := r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(c.Delete(ctx, getSlice(t, c, target.Spec.NodeSelector[sliceKeySlice]))).To(gomega.Succeed())
+	attempts := 0
+	r.Client = interceptor.NewClient(c, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, writer client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && obj.GetUID() == target.UID && sub == "status" {
+				attempts++
+				return apierrors.NewConflict(corev1.Resource("pods"), target.Name, errors.New("pod changed"))
+			}
+			return writer.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+
+	result, err := r.Reconcile(ctx, req)
+	g.Expect(attempts).To(gomega.BeNumerically(">", 1))
+	key := client.ObjectKeyFromObject(target)
+	g.Expect(c.Get(ctx, key, target)).To(gomega.Succeed())
+	t.Logf("after %d rejected writes: serving=%t, deletion requested=%t, result=%+v, error=%v",
+		attempts, podreadiness.IsServing(target), target.DeletionTimestamp != nil, result, err)
+	g.Expect(podreadiness.IsServing(target)).To(gomega.BeTrue())
+	g.Expect(target.DeletionTimestamp).To(gomega.BeNil(), "slice recovery requested deletion while the pod's serving gate was open")
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(result).To(gomega.Equal(workloadtypes.RequeueNow()))
+
+	r.Client = c
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(c.Get(ctx, key, target)).To(gomega.Succeed())
+	g.Expect(podreadiness.HeldNotServingBy(target, podreadiness.WriterDeleteDrain)).To(gomega.BeTrue())
+	g.Expect(target.DeletionTimestamp).NotTo(gomega.BeNil())
+}
+
+func TestContestedDrainKeepsItsRetryWhileAnotherPodWaitsForASlice(t *testing.T) {
+	applyErr := errors.New("slice check write refused")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"pending slice", nil}, {"refused slice check", applyErr}} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			ctx := t.Context()
+			now := time.Unix(1000, 0).UTC()
+			waiting := gatedPod("waiting", "slice-a", true)
+			group := checkWorkload("group", true, kueue.CheckStatePending, waiting)
+			group.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-40 * time.Second))
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{
+				sliceKeyAccelerator: "tpu-a", sliceKeyProvision: sliceValueProvision,
+			}}}
+			draining := replicaPod("draining", "model-engine")
+			f := newAnswerFixture(t, tc.err, group, node, draining)
+			f.useProvisionedPods(now, waiting)
+			f.takenPods(waiting)
+			f.pass.deps.Client = f.c
+			f.pass.slices.placer = sliceprovision.NewPlacer(f.pass.slices.p, f.c, f.pass.reconciler.componentPods(f.pass.ir), nil)
+			writer := interceptor.NewClient(f.c.(client.WithWatch), interceptor.Funcs{
+				SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+					return apierrors.NewConflict(corev1.Resource("pods"), draining.Name, errors.New("pod changed"))
+				},
+			})
+			f.pass.err = podreadiness.MarkPodNotServing(ctx, writer, f.c, draining, podreadiness.WriterDeleteDrain, "scale-down")
+			g.Expect(podreadiness.OnlyDrainConflicts(f.pass.err)).To(gomega.BeTrue())
+
+			_, err := f.pass.tendSlices(ctx)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(*f.applies).To(gomega.Equal(1))
+			if tc.err != nil {
+				g.Expect(errors.Is(f.pass.err, tc.err)).To(gomega.BeTrue())
+				return
+			}
+			g.Expect(f.pass.err).NotTo(gomega.HaveOccurred())
+			g.Expect(f.pass.result).To(gomega.Equal(workloadtypes.RequeueNow()))
+		})
 	}
 }
 

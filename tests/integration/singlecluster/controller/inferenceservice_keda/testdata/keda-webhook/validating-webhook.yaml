@@ -1,0 +1,34 @@
+# KEDA's ScaledObject validating webhook, pointed at the webhook server this
+# suite runs in process with KEDA's own handler from the
+# github.com/kedacore/keda/v2 module. It is KEDA's ScaledObject entry from
+# config/webhooks/validation_webhooks.yaml with one change: failurePolicy is
+# Fail instead of Ignore, so a webhook that is not serving fails the suite
+# instead of admitting every ScaledObject unchecked. envtest rewrites the
+# service reference to the local server.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: keda-admission
+webhooks:
+  - name: vscaledobject.kb.io
+    admissionReviewVersions:
+      - v1
+    clientConfig:
+      service:
+        name: keda-admission-webhooks
+        namespace: keda
+        path: /validate-keda-sh-v1alpha1-scaledobject
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    rules:
+      - apiGroups:
+          - keda.sh
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - scaledobjects
+    sideEffects: None
+    timeoutSeconds: 10

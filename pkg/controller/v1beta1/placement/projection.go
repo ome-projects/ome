@@ -66,6 +66,28 @@ func ProjectSplitReplicas(source *v1beta1.InferenceService, clusters []v1beta1.W
 	return snapshot, nil
 }
 
+// ValidateSplitTransition checks the floors the controller would use before
+// it can move any replicas. The stored object supplies the current allocation;
+// the proposed object supplies only the new intent. A service without a stored
+// allocation has no transition to check.
+func ValidateSplitTransition(stored, proposed *v1beta1.InferenceService, clusters []v1beta1.WorkloadCluster) error {
+	if stored == nil || stored.Status.Placement == nil || stored.Status.Placement.Plan == nil || len(stored.Status.Placement.Candidates) == 0 {
+		return nil
+	}
+	snapshot := proposed.DeepCopy()
+	stored.Status.DeepCopyInto(&snapshot.Status)
+	proposal, err := desiredSplitPlanFromSnapshot(snapshot, clusters, nil, false)
+	if err != nil || proposal.UnassignedReplicas != 0 {
+		return err
+	}
+	minimums, err := splitComponentMinimums(snapshot)
+	if err != nil {
+		return err
+	}
+	_, err = minimums.apportionCurrentFloors(snapshot, proposal.Assignments)
+	return err
+}
+
 // UnassignedReplicasError reports replicas the planner gave no member because
 // no registration in the inputs matches the source. Registering a matching
 // cluster clears it, so the source itself may be sound.

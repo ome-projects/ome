@@ -56,6 +56,7 @@ func dependenciesFrom(config Config) replicator.Dependencies {
 		Checksum:             config.Target.ChecksumConfig,
 		DownloadTimeout:      config.HFDownloadTimeout,
 		StaleProgressTimeout: config.HFDownloadStaleProgressTimeout,
+		ProgressLogInterval:  config.HFDownloadProgressLogInterval,
 		SourceStore:          config.Source.OCIOSDataStore,
 		TargetStore:          config.Target.OCIOSDataStore,
 		SourceFiles:          config.Source.PVCFileSystem,

@@ -359,14 +359,23 @@ func matchesPodAddress(pod *corev1.Pod, addresses []string) bool {
 }
 
 func availableEndpoints(slices []discoveryv1.EndpointSlice) map[endpointPod][]string {
-	pods := make(map[endpointPod][]string)
+	size := 0
+	for i := range slices {
+		size += len(slices[i].Endpoints)
+	}
+	pods := make(map[endpointPod][]string, size)
 	for i := range slices {
 		for j := range slices[i].Endpoints {
 			ep := &slices[i].Endpoints[j]
 			ref := ep.TargetRef
 			if isPodReference(ref) && EndpointAvailable(*ep) {
 				key := endpointPod{ref.Namespace, ref.Name, ref.UID}
-				pods[key] = append(pods[key], ep.Addresses...)
+				if previous, ok := pods[key]; ok {
+					pods[key] = append(previous, ep.Addresses...)
+				} else {
+					// A later slice can add an address without writing into the cached slice.
+					pods[key] = ep.Addresses[:len(ep.Addresses):len(ep.Addresses)]
+				}
 			}
 		}
 	}

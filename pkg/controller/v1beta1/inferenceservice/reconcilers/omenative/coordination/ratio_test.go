@@ -3265,7 +3265,7 @@ var ratioModelKnown = map[string]string{
 	"ratio-promise-after-scale":                             "a scale re-plans the planned batches from the new counts",
 	"ratio-promise-in-protocol-change":                      "the pairing waiver lets a side run ahead of the planned batches by design",
 	"budget-after-scale":                                    "attempts open above a budget a scale-down lowered finish before anything more opens",
-	"waits-on-held-peer":                                    "where a spent retry schedule leaves the other side is an open question",
+	"waits-on-held-peer":                                    "the other side waits on a peer held on its spent retries",
 	"held":                                                  "every side with Instances left is held on its spent retries, or with the named side's Held record",
 	"stranded-replacement-after-scale":                      "a side scaled up builds its new Instances on the new cohort with no old pod to keep",
 	"starts-before-the-named-side-in-protocol-change":       "the pairing waiver lets the other side go first by design",

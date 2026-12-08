@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/quota/tree"
@@ -44,6 +45,23 @@ func allow(node, nominal string) Allowance {
 	return Allowance{Node: node, ResourceName: tpu, ResourceFlavor: flavor, Nominal: qty(nominal)}
 }
 
+// allowBorrowing is an allowance whose cluster sets its own borrowing limit.
+func allowBorrowing(node, nominal, limit string) Allowance {
+	a := allow(node, nominal)
+	a.BorrowingLimit = qtyPtr(limit)
+	return a
+}
+
+// otherFlavor is the second flavor of a leaf with two budgets.
+const otherFlavor = "flavor-b"
+
+// allowOn is an allowance on a flavor other than the default one.
+func allowOn(f, node, nominal string) Allowance {
+	a := allow(node, nominal)
+	a.ResourceFlavor = f
+	return a
+}
+
 // oneLeaf is root -> team, the smallest tree that resolves a split.
 func oneLeaf(t *testing.T, budgets ...v1beta1.AcceleratorBudget) *tree.Tree {
 	t.Helper()
@@ -68,6 +86,17 @@ func withPerCluster(pairs ...[2]string) func(*v1beta1.AcceleratorBudget) {
 			b.PerCluster = append(b.PerCluster, v1beta1.AcceleratorClusterShare{
 				Cluster: p[0], Nominal: qty(p[1]),
 			})
+		}
+	}
+}
+
+// withClusterBorrowing sets one listed cluster's own borrowing limit.
+func withClusterBorrowing(cluster, limit string) func(*v1beta1.AcceleratorBudget) {
+	return func(b *v1beta1.AcceleratorBudget) {
+		for i := range b.PerCluster {
+			if b.PerCluster[i].Cluster == cluster {
+				b.PerCluster[i].BorrowingLimit = qtyPtr(limit)
+			}
 		}
 	}
 }
@@ -148,6 +177,75 @@ func TestResolve(t *testing.T) {
 				"member-a": {allow("team", "100")},
 			},
 		},
+		{
+			// The leaf has no guaranteed share there but may borrow, so it
+			// needs a queue there to borrow into.
+			name: "an explicit zero share with its own borrowing limit keeps its cluster",
+			budgets: []v1beta1.AcceleratorBudget{budget("100",
+				withPolicy(v1beta1.AcceleratorQuotaDistributionExplicit),
+				withPerCluster([2]string{"member-a", "100"}, [2]string{"member-b", "0"}),
+				withClusterBorrowing("member-b", "64"))},
+			want: map[string][]Allowance{
+				"member-a": {allow("team", "100")},
+				"member-b": {allowBorrowing("team", "0", "64")},
+			},
+		},
+		{
+			name: "an explicit zero share with its own zero borrowing limit is left out",
+			budgets: []v1beta1.AcceleratorBudget{budget("100",
+				withPolicy(v1beta1.AcceleratorQuotaDistributionExplicit),
+				withPerCluster([2]string{"member-a", "100"}, [2]string{"member-b", "0"}),
+				withClusterBorrowing("member-b", "0"))},
+			want: map[string][]Allowance{
+				"member-a": {allow("team", "100")},
+			},
+		},
+		{
+			// The budget's limit applies to every cluster alike, so it gives no
+			// cluster a queue its share does not.
+			name: "a budget-level borrowing limit keeps no explicit zero share",
+			budgets: []v1beta1.AcceleratorBudget{budget("100",
+				withPolicy(v1beta1.AcceleratorQuotaDistributionExplicit),
+				withPerCluster([2]string{"member-a", "100"}, [2]string{"member-b", "0"}),
+				func(b *v1beta1.AcceleratorBudget) { b.BorrowingLimit = qtyPtr("64") })},
+			want: map[string][]Allowance{
+				"member-a": {allow("team", "100")},
+			},
+		},
+		{
+			// A leaf that declares no policy can carry perCluster entries the
+			// fleet default then ignores. Their limits are ignored with them,
+			// so a Proportional split never reads perCluster.
+			name: "a fleet-default proportional split ignores per-cluster limits",
+			budgets: []v1beta1.AcceleratorBudget{budget("100",
+				withPerCluster([2]string{"member-a", "60"}, [2]string{"member-b", "40"}),
+				withClusterBorrowing("member-a", "50"))},
+			capacity: []Capacity{cap3("member-a", "3"), cap3("member-b", "1")},
+			opts:     ResolveOptions{DefaultPolicy: v1beta1.AcceleratorQuotaDistributionProportional},
+			want: map[string][]Allowance{
+				"member-a": {allow("team", "75")},
+				"member-b": {allow("team", "25")},
+			},
+		},
+		{
+			// A copy carries every budget or none, so the cluster one budget
+			// borrows on also gets the leaf's other budgets, at their shares.
+			name: "a cluster one budget borrows on keeps the leaf's other budgets",
+			budgets: []v1beta1.AcceleratorBudget{
+				budget("100",
+					withPolicy(v1beta1.AcceleratorQuotaDistributionExplicit),
+					withPerCluster([2]string{"member-a", "100"}, [2]string{"member-b", "0"}),
+					withClusterBorrowing("member-b", "64")),
+				budget("50",
+					withPolicy(v1beta1.AcceleratorQuotaDistributionExplicit),
+					withPerCluster([2]string{"member-a", "50"}, [2]string{"member-b", "0"}),
+					func(b *v1beta1.AcceleratorBudget) { b.ResourceFlavor = otherFlavor }),
+			},
+			want: map[string][]Allowance{
+				"member-a": {allowOn(otherFlavor, "team", "50"), allow("team", "100")},
+				"member-b": {allowOn(otherFlavor, "team", "0"), allowBorrowing("team", "0", "64")},
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -158,6 +256,91 @@ func TestResolve(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want, got.ByCluster, cmpQuantity); diff != "" {
 				t.Errorf("Resolve() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// The policy decides where a copy's borrowing limit comes from. A leaf that
+// declares no policy can carry perCluster entries; when the fleet default
+// splits it Proportional, the split ignores the entries, so every copy takes
+// the budget's limit and none takes a cluster's own.
+func TestProportionalCopiesTakeTheBudgetLimit(t *testing.T) {
+	leaf := oneLeaf(t, budget("100", withLimits("20", "10"),
+		withPerCluster([2]string{"member-a", "60"}, [2]string{"member-b", "40"}),
+		withClusterBorrowing("member-a", "50")))
+	resolved := Resolve(leaf, whole([]Capacity{cap3("member-a", "3"), cap3("member-b", "1")}),
+		ResolveOptions{DefaultPolicy: v1beta1.AcceleratorQuotaDistributionProportional})
+	if len(resolved.Unresolved) != 0 {
+		t.Fatalf("Resolve() left nodes unresolved: %v", resolved.Unresolved)
+	}
+
+	got, err := For(leaf, "member-a", resolved.ByCluster["member-a"], Options{Origin: origin})
+	if err != nil {
+		t.Fatalf("For() error = %v", err)
+	}
+	team := find(got, "team")
+	if team == nil {
+		t.Fatal("team was not projected")
+	}
+	if diff := cmp.Diff(qtyPtr("20"), team.Spec.Budgets[0].BorrowingLimit, cmpQuantity); diff != "" {
+		t.Errorf("borrowingLimit mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// A leaf's queue on a cluster carries every budget. When one budget's own limit
+// keeps a cluster where the leaf's shares are all zero, the leaf's other
+// budgets there take their own entry's limit, else their budget's limit.
+func TestOtherBudgetsOnAKeptClusterTakeTheirOwnLimits(t *testing.T) {
+	keepsMemberB := budget("100",
+		withPolicy(v1beta1.AcceleratorQuotaDistributionExplicit),
+		withPerCluster([2]string{"member-a", "100"}, [2]string{"member-b", "0"}),
+		withClusterBorrowing("member-b", "64"))
+	other := func(opts ...func(*v1beta1.AcceleratorBudget)) v1beta1.AcceleratorBudget {
+		return budget("50", append([]func(*v1beta1.AcceleratorBudget){
+			withPolicy(v1beta1.AcceleratorQuotaDistributionExplicit),
+			withPerCluster([2]string{"member-a", "50"}, [2]string{"member-b", "0"}),
+			func(b *v1beta1.AcceleratorBudget) {
+				b.ResourceFlavor = otherFlavor
+				b.BorrowingLimit = qtyPtr("100")
+			},
+		}, opts...)...)
+	}
+	tests := []struct {
+		name  string
+		other v1beta1.AcceleratorBudget
+		want  *resource.Quantity
+	}{
+		{name: "the other budget borrows up to its budget's limit", other: other(), want: qtyPtr("100")},
+		{
+			name:  "the other budget's own zero entry stops it borrowing there",
+			other: other(withClusterBorrowing("member-b", "0")),
+			want:  qtyPtr("0"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			leaf := oneLeaf(t, keepsMemberB, tc.other)
+			resolved := Resolve(leaf, whole(nil), ResolveOptions{})
+			if len(resolved.Unresolved) != 0 {
+				t.Fatalf("Resolve() left nodes unresolved: %v", resolved.Unresolved)
+			}
+			got, err := For(leaf, "member-b", resolved.ByCluster["member-b"], Options{Origin: origin})
+			if err != nil {
+				t.Fatalf("For() error = %v", err)
+			}
+			team := find(got, "team")
+			if team == nil {
+				t.Fatal("team was not projected to member-b")
+			}
+			limits := map[string]*resource.Quantity{}
+			for _, b := range team.Spec.Budgets {
+				limits[b.ResourceFlavor] = b.BorrowingLimit
+			}
+			want := map[string]*resource.Quantity{flavor: qtyPtr("64"), otherFlavor: tc.want}
+			if diff := cmp.Diff(want, limits, cmpQuantity); diff != "" {
+				t.Errorf("borrowing limits by flavor mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
