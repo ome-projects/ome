@@ -771,6 +771,9 @@ func (c *ConfigMapReconciler) updateModelStatusInConfigMap(ctx context.Context, 
 			modelEntry.ArtifactRehydrationFailed = !guard.reporting
 		}
 		modelEntry.Status = op.ModelStatus
+		if op.ModelStatus == ModelStatusReady {
+			modelEntry.DirectArtifactRestore = ""
+		}
 		if op.ModelStatus == ModelStatusReady || op.ModelStatus == ModelStatusFailed {
 			modelEntry.Progress = nil
 		}

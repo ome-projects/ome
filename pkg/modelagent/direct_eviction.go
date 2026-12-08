@@ -396,6 +396,7 @@ func (s *Gopher) completeDirectArtifactCleanup(ctx context.Context, task *Gopher
 			return false, fmt.Errorf("Direct cleanup receipt changed")
 		}
 		child.DirectArtifactPendingDeletion = nil
+		child.DirectArtifactRestore = ""
 		child.Status, child.Progress = ModelStatusEvicted, nil
 		child.ArtifactRehydrationID = ""
 		if child.Config != nil {
