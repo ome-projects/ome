@@ -2,6 +2,7 @@ package modelagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -680,4 +681,458 @@ func TestDirectOCIRestoreAdmitsOrdinarySource(t *testing.T) {
 		return expected
 	})
 	require.ErrorContains(t, err, expected.Error())
+}
+
+func TestDirectOCIRestoreAfterEvictionWithUnattachedCopy(t *testing.T) {
+	for _, scenario := range []string{"queued", "queued Updating", "during listing", "cluster copy", "recorded Ready", "Ready during withdrawal", "stale UID", "pending Direct cleanup", "pending Shared download", "different source", "different policy", "different format", "different model metadata", "different selector", "recorded config", "pending Shared cleanup", "local borrower", "deleting", "evicting", "missing UID", "unrecorded link", "retained corrupt files"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, task, store := newDirectOCIRestoreFixture(t)
+			ctx := context.Background()
+			path := *task.BaseModel.Spec.Storage.Path
+			eviction := task.BaseModel.DeepCopy()
+			eviction.Annotations[artifactResidencyAnnotation] = "Evicted"
+			_, err := s.omeClient.OmeV1beta1().BaseModels(eviction.Namespace).Update(ctx, eviction, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			require.NoError(t, s.processTask(&GopherTask{TaskType: Evict, BaseModel: eviction}))
+			require.NoDirExists(t, path)
+			_, err = s.omeClient.OmeV1beta1().BaseModels(task.BaseModel.Namespace).Update(ctx, task.BaseModel, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			copy := task.BaseModel.DeepCopy()
+			copy.Namespace, copy.UID, copy.Annotations = "another-team", "copy-uid", nil
+			switch scenario {
+			case "different source":
+				copy.Spec.Storage.StorageUri = ptr("oci://n/ns/b/bucket/o/other")
+			case "different policy":
+				copy.Spec.Storage.DownloadPolicy = ptr(v1beta1.ReuseIfExists)
+			case "different format":
+				copy.Spec.ModelFormat.Name = "other"
+			case "different model metadata":
+				copy.Spec.AdditionalMetadata = map[string]string{"type": "other"}
+			case "different selector":
+				copy.Spec.Storage.NodeSelector = map[string]string{"pool": "other"}
+			case "local borrower":
+				copy.Spec.Storage.StorageUri, copy.Spec.Storage.Path = ptr("local://"+path), nil
+			case "deleting":
+				now := metav1.Now()
+				copy.DeletionTimestamp = &now
+			case "evicting":
+				copy.Annotations = map[string]string{artifactResidencyAnnotation: "Evicted"}
+			case "missing UID":
+				copy.UID = ""
+			case "unrecorded link":
+				require.NoError(t, os.Symlink(path, filepath.Join(s.modelRootDir, "unrecorded")))
+			case "retained corrupt files":
+				require.NoError(t, os.MkdirAll(path, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(path, "weights"), []byte("wrong"), 0o600))
+			}
+			createCopy := func() {
+				if scenario == "cluster copy" {
+					cluster := &v1beta1.ClusterBaseModel{ObjectMeta: copy.ObjectMeta, Spec: copy.Spec}
+					cluster.Namespace = ""
+					_, err := s.omeClient.OmeV1beta1().ClusterBaseModels().Create(ctx, cluster, metav1.CreateOptions{})
+					require.NoError(t, err)
+					return
+				}
+				_, err := s.omeClient.OmeV1beta1().BaseModels(copy.Namespace).Create(ctx, copy, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+			if scenario == "during listing" {
+				list := store.list
+				store.list = func(uri ociobjectstore.ObjectURI) ([]objectstorage.ObjectSummary, error) {
+					require.NoError(t, os.MkdirAll(path, 0o755))
+					createCopy()
+					return list(uri)
+				}
+			} else {
+				createCopy()
+			}
+			if scenario == "queued Updating" || scenario == "recorded Ready" || scenario == "stale UID" || scenario == "recorded config" || strings.HasPrefix(scenario, "pending") {
+				entry := ModelEntry{Name: copy.Name, ModelUID: copy.UID, Status: ModelStatusUpdating}
+				switch scenario {
+				case "recorded Ready":
+					entry.Status = ModelStatusReady
+				case "stale UID":
+					entry.ModelUID = "old-copy"
+				case "recorded config":
+					entry.Config = &ModelConfig{}
+				case "pending Shared cleanup":
+					entry.HfArtifactPendingDeletion = &HfArtifactPendingDeletion{}
+				case "pending Direct cleanup":
+					entry.DirectArtifactPendingDeletion = &DirectArtifactPendingDeletion{ModelUID: copy.UID, Path: path}
+				case "pending Shared download":
+					entry.HfArtifactPendingDownload = &HfArtifactPendingDownload{}
+				}
+				require.NoError(t, s.configMapReconciler.mutateConfigMapWithRetry(ctx, func(cm *corev1.ConfigMap) (bool, error) {
+					return writeModelEntry(cm.Data, getModelID(copy, nil), entry)
+				}))
+			}
+			injected := false
+			if scenario == "Ready during withdrawal" {
+				client := s.kubeClient.(*fake.Clientset)
+				client.PrependReactor("patch", "nodes", func(ktesting.Action) (bool, runtime.Object, error) {
+					injected = true
+					object, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("configmaps"), s.configMapReconciler.namespace, s.configMapReconciler.nodeName)
+					require.NoError(t, err)
+					cm := object.(*corev1.ConfigMap)
+					_, err = writeModelEntry(cm.Data, getModelID(copy, nil), ModelEntry{Name: copy.Name, ModelUID: copy.UID, Status: ModelStatusReady})
+					require.NoError(t, err)
+					require.NoError(t, client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("configmaps"), cm, cm.Namespace))
+					return false, nil, nil
+				})
+			}
+			err = runDirectOCIRestore(s, task, store)
+			if scenario == "Ready during withdrawal" {
+				require.True(t, injected)
+			}
+			if scenario == "queued" || scenario == "queued Updating" || scenario == "during listing" || scenario == "cluster copy" || scenario == "different format" || scenario == "different model metadata" {
+				require.NoError(t, err)
+				require.Equal(t, 1, store.downloads)
+				b, err := os.ReadFile(filepath.Join(path, "weights"))
+				require.NoError(t, err)
+				require.Equal(t, "model", string(b))
+				cm, err := s.configMapReconciler.getConfigMap(ctx)
+				require.NoError(t, err)
+				entry, err := existingModelEntry(cm.Data, getModelID(task.BaseModel, nil))
+				require.NoError(t, err)
+				require.Equal(t, ModelStatusReady, entry.Status)
+				require.Equal(t, "request-1", entry.ArtifactRehydrationID)
+			} else {
+				require.Error(t, err)
+				require.Zero(t, store.downloads)
+				if scenario == "retained corrupt files" {
+					b, err := os.ReadFile(filepath.Join(path, "weights"))
+					require.NoError(t, err)
+					require.Equal(t, "wrong", string(b))
+				} else {
+					require.NoDirExists(t, path)
+				}
+			}
+		})
+	}
+}
+
+func TestDirectOCIRestoreRetriesWithUnattachedCopy(t *testing.T) {
+	for _, scenario := range []string{"queued", "becomes Ready"} {
+		t.Run(scenario, func(t *testing.T) {
+			copyBecomesReady := scenario == "becomes Ready"
+			s, task, store := newDirectOCIRestoreFixture(t)
+			s.downloadRetry = 2
+			path := *task.BaseModel.Spec.Storage.Path
+			require.NoError(t, os.RemoveAll(path))
+			copy := task.BaseModel.DeepCopy()
+			copy.Namespace, copy.UID, copy.Annotations = "another-team", "copy-uid", nil
+			_, err := s.omeClient.OmeV1beta1().BaseModels(copy.Namespace).Create(context.Background(), copy, metav1.CreateOptions{})
+			require.NoError(t, err)
+			download := store.download
+			store.download = func(ctx context.Context, uris []ociobjectstore.ObjectURI, path string) error {
+				if store.downloads == 1 {
+					require.NoError(t, os.WriteFile(filepath.Join(path, "weights"), []byte("partial"), 0o600))
+					if copyBecomesReady {
+						require.NoError(t, s.configMapReconciler.mutateConfigMapWithRetry(ctx, func(cm *corev1.ConfigMap) (bool, error) {
+							return writeModelEntry(cm.Data, getModelID(copy, nil), ModelEntry{Name: copy.Name, ModelUID: copy.UID, Status: ModelStatusReady})
+						}))
+					}
+					return errors.New("injected interrupted transfer")
+				}
+				return download(ctx, uris, path)
+			}
+			err = runDirectOCIRestore(s, task, store)
+			if copyBecomesReady {
+				require.Error(t, err)
+				require.Equal(t, 1, store.downloads)
+				b, err := os.ReadFile(filepath.Join(path, "weights"))
+				require.NoError(t, err)
+				require.Equal(t, "partial", string(b))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 2, store.downloads)
+			cm, err := s.configMapReconciler.getConfigMap(context.Background())
+			require.NoError(t, err)
+			entry, err := existingModelEntry(cm.Data, getModelID(task.BaseModel, nil))
+			require.NoError(t, err)
+			require.Equal(t, ModelStatusReady, entry.Status)
+			require.Equal(t, "request-1", entry.ArtifactRehydrationID)
+			// A new attempt cannot inherit proof from a released path lock.
+			ctx := s.artifactRestoreContext(context.Background(), task)
+			require.NoError(t, s.prepareDirectRestore(ctx, task, path, false))
+			require.Error(t, s.checkDirectEvictionUsers(ctx, getModelID(task.BaseModel, nil), path))
+		})
+	}
+}
+
+func TestDirectOCIRestoreRequiresCopyFileCoverage(t *testing.T) {
+	for _, scenario := range []string{"same subset", "different format", "different type", "full source"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, task, _ := newDirectOCIRestoreFixture(t)
+			task.BaseModel.Spec.ModelFormat.Name = constants.TensorRTLLM
+			copy := task.BaseModel.DeepCopy()
+			copy.Namespace, copy.UID, copy.Annotations = "another-team", "copy-uid", nil
+			switch scenario {
+			case "different format":
+				copy.Spec.ModelFormat.Name = "other"
+			case "different type":
+				copy.Spec.AdditionalMetadata = map[string]string{"type": "training"}
+			case "full source":
+				task.BaseModel.Spec.ModelFormat.Name = "other"
+			}
+			require.Equal(t, scenario == "same subset" || scenario == "full source", s.isUnattachedDirectCopy(&GopherTask{BaseModel: copy}, task, nil))
+		})
+	}
+}
+
+func TestDirectOCIFullDownloadDoesNotReuseShapeSubset(t *testing.T) {
+	s, task, store := newDirectOCIRestoreFixture(t)
+	ctx := context.Background()
+	path := *task.BaseModel.Spec.Storage.Path
+	require.NoError(t, os.RemoveAll(path))
+	task.BaseModel.Spec.ModelFormat.Name = constants.TensorRTLLM
+	task.TensorRTLLMShapeFilter = newModelShapeFilter(task.BaseModel.Spec, "H100")
+	_, err := s.omeClient.OmeV1beta1().BaseModels(task.BaseModel.Namespace).Update(ctx, task.BaseModel, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	node, err := s.kubeClient.CoreV1().Nodes().Get(ctx, s.configMapReconciler.nodeName, metav1.GetOptions{})
+	require.NoError(t, err)
+	node.Labels[constants.NodeInstanceShapeLabel] = "BM.GPU.H100.8"
+	_, err = s.kubeClient.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	store.list = func(ociobjectstore.ObjectURI) ([]objectstorage.ObjectSummary, error) {
+		return []objectstorage.ObjectSummary{{Name: ptr("model/H100/weights")}, {Name: ptr("model/A100-80G/weights")}}, nil
+	}
+	require.NoError(t, runDirectOCIRestore(s, task, store))
+	require.Equal(t, 1, store.downloads)
+	require.NoFileExists(t, filepath.Join(path, "A100-80G/weights"))
+	copy := task.BaseModel.DeepCopy()
+	copy.Namespace, copy.UID, copy.Annotations = "another-team", "copy-uid", nil
+	copy.Spec.AdditionalMetadata = map[string]string{"type": "training"}
+	_, err = s.omeClient.OmeV1beta1().BaseModels(copy.Namespace).Create(ctx, copy, metav1.CreateOptions{})
+	require.NoError(t, err)
+	s.baseModelLister = &mockBaseModelLister{models: []*v1beta1.BaseModel{task.BaseModel, copy}}
+	copyTask := &GopherTask{TaskType: Download, BaseModel: copy, TensorRTLLMShapeFilter: newModelShapeFilter(copy.Spec, "H100")}
+	require.NoError(t, runDirectOCIRestore(s, copyTask, store))
+	require.Equal(t, 2, store.downloads)
+	require.FileExists(t, filepath.Join(path, "A100-80G/weights"))
+	cm, err := s.configMapReconciler.getConfigMap(ctx)
+	require.NoError(t, err)
+	entry, err := existingModelEntry(cm.Data, getModelID(copy, nil))
+	require.NoError(t, err)
+	require.Equal(t, ModelStatusReady, entry.Status)
+}
+
+func TestDirectOCIRestoreDefersToNormalWorker(t *testing.T) {
+	for _, state := range []string{"healthy", "missing", "corrupt"} {
+		t.Run(state, func(t *testing.T) {
+			s, task, store := newDirectOCIRestoreFixture(t)
+			path := *task.BaseModel.Spec.Storage.Path
+			switch state {
+			case "missing":
+				require.NoError(t, os.RemoveAll(path))
+			case "corrupt":
+				require.NoError(t, os.WriteFile(filepath.Join(path, "weights"), []byte("wrong"), 0o600))
+			}
+			calls := 0
+			run := func(task *GopherTask, allowDownload bool) error {
+				return s.processTaskWithSourceAdapters(task, allowDownload, nil, func(ctx context.Context, uri *ociobjectstore.ObjectURI, path string, task *GopherTask) error {
+					calls++
+					require.True(t, activeArtifactRestore(ctx, task))
+					return s.downloadModelWithStore(ctx, uri, path, task, store)
+				})
+			}
+			s.enqueueTask(task)
+			high, ok := s.taskQueue.popHighPriority()
+			require.True(t, ok)
+			require.Same(t, task, high)
+			require.NoError(t, run(high, false))
+			require.Zero(t, calls)
+			require.Zero(t, store.downloads)
+			require.True(t, task.NormalPriorityOnly)
+			require.Empty(t, s.taskQueue.high)
+			require.Len(t, s.taskQueue.normalDownload, 1)
+			cm, err := s.configMapReconciler.getConfigMap(context.Background())
+			require.NoError(t, err)
+			entry, err := existingModelEntry(cm.Data, getModelID(task.BaseModel, nil))
+			require.NoError(t, err)
+			require.Empty(t, entry.ArtifactRehydrationID)
+
+			other := task.BaseModel.DeepCopy()
+			other.Name, other.UID = "other-model", "other-uid"
+			deletion := &GopherTask{TaskType: Delete, BaseModel: other}
+			s.enqueueTask(deletion)
+			high, ok = s.taskQueue.popHighPriority()
+			require.True(t, ok)
+			require.Same(t, deletion, high)
+
+			normal, ok := s.taskQueue.popNormal()
+			require.True(t, ok)
+			require.Same(t, task, normal)
+			require.NoError(t, run(normal, true))
+			require.Equal(t, 1, calls)
+			if state == "healthy" {
+				require.Zero(t, store.downloads)
+			} else {
+				require.Equal(t, 1, store.downloads)
+			}
+			b, err := os.ReadFile(filepath.Join(path, "weights"))
+			require.NoError(t, err)
+			require.Equal(t, "model", string(b))
+			cm, err = s.configMapReconciler.getConfigMap(context.Background())
+			require.NoError(t, err)
+			entry, err = existingModelEntry(cm.Data, getModelID(task.BaseModel, nil))
+			require.NoError(t, err)
+			require.Equal(t, ModelStatusReady, entry.Status)
+			require.Equal(t, "request-1", entry.ArtifactRehydrationID)
+		})
+	}
+}
+
+func TestDirectOCIRestoreResumesPersistedPartialDownload(t *testing.T) {
+	for _, scenario := range []string{"new attempt", "ConfigMap rebuilt", "restart", "restart Updating", "new request", "changed source", "changed selection", "changed UID", "changed path", "recorded borrower", "borrower restore", "evict"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, task, store := newDirectOCIRestoreFixture(t)
+			s.downloadRetry = 1
+			if scenario == "ConfigMap rebuilt" {
+				s.configMapReconciler.modelCache = make(map[string]*CacheEntry)
+			}
+			ctx := context.Background()
+			if scenario == "restart" {
+				// Scout includes a filter even for ordinary full downloads;
+				// background recovery represents that same selection as nil.
+				task.TensorRTLLMShapeFilter = newModelShapeFilter(task.BaseModel.Spec, "H100")
+			}
+			path := *task.BaseModel.Spec.Storage.Path
+			require.NoError(t, os.RemoveAll(path))
+			copy := task.BaseModel.DeepCopy()
+			copy.Namespace, copy.UID, copy.Annotations = "another-team", "copy-uid", nil
+			_, err := s.omeClient.OmeV1beta1().BaseModels(copy.Namespace).Create(ctx, copy, metav1.CreateOptions{})
+			require.NoError(t, err)
+			download := store.download
+			store.download = func(context.Context, []ociobjectstore.ObjectURI, string) error {
+				require.NoError(t, os.WriteFile(filepath.Join(path, "weights"), []byte("partial"), 0o600))
+				return errors.New("interrupted transfer")
+			}
+			require.ErrorContains(t, runDirectOCIRestore(s, task, store), "interrupted transfer")
+			require.Equal(t, 1, store.downloads)
+			cm, err := s.configMapReconciler.getConfigMap(ctx)
+			require.NoError(t, err)
+			var recorded map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(cm.Data[getModelID(task.BaseModel, nil)]), &recorded))
+			require.Contains(t, recorded, "directArtifactRestore")
+			if scenario == "evict" {
+				require.NoError(t, s.omeClient.OmeV1beta1().BaseModels(copy.Namespace).Delete(ctx, copy.Name, metav1.DeleteOptions{}))
+				evict := task.BaseModel.DeepCopy()
+				evict.Annotations[artifactResidencyAnnotation] = "Evicted"
+				_, err = s.omeClient.OmeV1beta1().BaseModels(evict.Namespace).Update(ctx, evict, metav1.UpdateOptions{})
+				require.NoError(t, err)
+				require.NoError(t, s.processTask(&GopherTask{TaskType: Evict, BaseModel: evict}))
+				cm, err = s.configMapReconciler.getConfigMap(ctx)
+				require.NoError(t, err)
+				recorded = nil
+				require.NoError(t, json.Unmarshal([]byte(cm.Data[getModelID(task.BaseModel, nil)]), &recorded))
+				require.NotContains(t, recorded, "directArtifactRestore")
+				require.NoDirExists(t, path)
+				return
+			}
+			if scenario == "restart Updating" {
+				require.NoError(t, s.configMapReconciler.mutateConfigMapWithRetry(ctx, func(cm *corev1.ConfigMap) (bool, error) {
+					entry, err := existingModelEntry(cm.Data, getModelID(task.BaseModel, nil))
+					if err != nil {
+						return false, err
+					}
+					entry.Status, entry.ArtifactRehydrationFailed = ModelStatusUpdating, false
+					return writeModelEntry(cm.Data, getModelID(task.BaseModel, nil), entry)
+				}))
+			}
+			if scenario == "restart" || scenario == "restart Updating" {
+				restarted, _, _ := newDirectOCIRestoreFixture(t)
+				restarted.modelRootDir, restarted.kubeClient = s.modelRootDir, s.kubeClient
+				restarted.configMapReconciler = NewConfigMapReconciler(s.configMapReconciler.nodeName, s.configMapReconciler.namespace, s.kubeClient, s.logger)
+				restarted.nodeLabelReconciler = NewNodeLabelReconciler(s.configMapReconciler.nodeName, s.kubeClient, 1, s.logger)
+				WithArtifactEviction(s.omeClient)(restarted)
+				s = restarted
+			}
+			if scenario == "ConfigMap rebuilt" {
+				require.NoError(t, s.kubeClient.CoreV1().ConfigMaps(cm.Namespace).Delete(ctx, cm.Name, metav1.DeleteOptions{}))
+				s.configMapReconciler.recreateConfigMap(ctx)
+			}
+			retry := *task
+			retry.Sequence = 0
+			retry.BaseModel = task.BaseModel.DeepCopy()
+			if scenario == "restart" {
+				retry.TensorRTLLMShapeFilter = nil
+			}
+			switch scenario {
+			case "new request":
+				retry.BaseModel.Annotations[testRestoreAnnotation] = "request-2"
+			case "changed source":
+				retry.BaseModel.Spec.Storage.StorageUri = ptr("oci://n/ns/b/bucket/o/other")
+				copy.Spec.Storage = retry.BaseModel.Spec.Storage.DeepCopy()
+			case "changed selection":
+				retry.BaseModel.Spec.ModelFormat.Name = constants.TensorRTLLM
+				retry.BaseModel.Spec.AdditionalMetadata = map[string]string{"type": "training"}
+			case "changed UID":
+				retry.BaseModel.UID = "replacement-uid"
+			case "changed path":
+				retry.BaseModel.Spec.Storage.Path = ptr(path + "-alias")
+				require.NoError(t, os.Rename(path, *retry.BaseModel.Spec.Storage.Path))
+				path = *retry.BaseModel.Spec.Storage.Path
+				copy.Spec.Storage = retry.BaseModel.Spec.Storage.DeepCopy()
+			case "recorded borrower", "borrower restore":
+				require.NoError(t, s.configMapReconciler.mutateConfigMapWithRetry(ctx, func(cm *corev1.ConfigMap) (bool, error) {
+					entry := map[string]any{"name": copy.Name, "modelUID": copy.UID, "status": ModelStatusReady}
+					if scenario == "borrower restore" {
+						entry["status"], entry["directArtifactRestore"] = ModelStatusUpdating, "another-download"
+					}
+					b, err := json.Marshal(entry)
+					if err != nil {
+						return false, err
+					}
+					cm.Data[getModelID(copy, nil)] = string(b)
+					return true, nil
+				}))
+			}
+			_, err = s.omeClient.OmeV1beta1().BaseModels(copy.Namespace).Update(ctx, copy, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			_, err = s.omeClient.OmeV1beta1().BaseModels(retry.BaseModel.Namespace).Update(ctx, retry.BaseModel, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			store.download = download
+			if scenario == "changed UID" {
+				probe := s.artifactRestoreContext(ctx, &retry)
+				require.Error(t, s.prepareDirectRestore(probe, &retry, path, false))
+				require.Equal(t, 1, store.downloads)
+				return
+			}
+			err = runDirectOCIRestore(s, &retry, store)
+			if scenario == "changed source" || scenario == "changed selection" || scenario == "changed path" || scenario == "recorded borrower" || scenario == "borrower restore" {
+				require.Error(t, err)
+				require.Equal(t, 1, store.downloads)
+				b, err := os.ReadFile(filepath.Join(path, "weights"))
+				require.NoError(t, err)
+				require.Equal(t, "partial", string(b))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 2, store.downloads)
+			cm, err = s.configMapReconciler.getConfigMap(ctx)
+			require.NoError(t, err)
+			entry, err := existingModelEntry(cm.Data, getModelID(retry.BaseModel, nil))
+			require.NoError(t, err)
+			require.Equal(t, ModelStatusReady, entry.Status)
+			require.Equal(t, artifactRehydrationID(&retry), entry.ArtifactRehydrationID)
+			// Decode into a fresh map: json.Unmarshal otherwise retains old keys.
+			recorded = nil
+			require.NoError(t, json.Unmarshal([]byte(cm.Data[getModelID(retry.BaseModel, nil)]), &recorded))
+			require.NotContains(t, recorded, "directArtifactRestore")
+		})
+	}
+}
+
+func TestDirectOCIRestoreDoesNotWriteFilesWithoutPersistentRecord(t *testing.T) {
+	s, task, store := newDirectOCIRestoreFixture(t)
+	path := *task.BaseModel.Spec.Storage.Path
+	require.NoError(t, os.RemoveAll(path))
+	s.kubeClient.(*fake.Clientset).PrependReactor("update", "configmaps", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("restore record write failed")
+	})
+	require.ErrorContains(t, runDirectOCIRestore(s, task, store), "restore record write failed")
+	require.Zero(t, store.downloads)
+	require.NoDirExists(t, path)
 }

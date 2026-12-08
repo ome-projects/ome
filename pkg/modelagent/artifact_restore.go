@@ -84,6 +84,9 @@ type artifactRestoreGuard struct {
 	reporting bool // Publication failures must remain eligible for report recovery.
 	// Valid only while the initial-download handler retains both file locks.
 	freshSharedDownload bool
+	// The Direct destination initially did not exist under the path lock.
+	// OCI may recover this proof from a matching persisted restore record.
+	freshDirectDownload bool
 }
 type artifactRestoreGuardKey struct{}
 
@@ -139,6 +142,7 @@ func reportArtifactRestore(ctx context.Context, key string, uid types.UID, valid
 		}
 		entry.Status, entry.Progress = ModelStatusReady, nil
 		entry.ArtifactRehydrationFailed = false
+		entry.DirectArtifactRestore = ""
 		entry.ModelUID = uid
 		entry.ArtifactRehydrationID = artifactRehydrationID(task)
 		return writeModelEntry(cm.Data, key, entry)

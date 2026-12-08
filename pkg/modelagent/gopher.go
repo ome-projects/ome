@@ -672,6 +672,10 @@ func (s *Gopher) processTaskAttemptWithSourceAdapters(task *GopherTask, allowFal
 			}
 
 			if activeArtifactRestore(ctx, task) {
+				if !allowFallbackDownload {
+					s.demoteToNormalPriority(task)
+					return nil
+				}
 				if err := downloadObjectStorageModel(); err != nil {
 					return err
 				}
@@ -1418,7 +1422,8 @@ func (s *Gopher) findObjectStorageModelWithSamePathAndStatus(ctx context.Context
 				}
 				key := constants.GetModelConfigMapKey("", model.Name, true)
 				if key != currentKey && hasModelEntryStatus(configMap.Data[key], status) &&
-					sameModelStoragePath(baseModelSpec.Storage, model.Spec.Storage, s.modelRootDir, destPath) {
+					sameModelStoragePath(baseModelSpec.Storage, model.Spec.Storage, s.modelRootDir, destPath) &&
+					objectStorageFilesCover(model.Spec, baseModelSpec) {
 					if status == ModelStatusUpdating && !shouldWaitForSamePathCandidate(task, currentKey, key, model.CreationTimestamp.Time) {
 						continue
 					}
@@ -1439,7 +1444,8 @@ func (s *Gopher) findObjectStorageModelWithSamePathAndStatus(ctx context.Context
 				}
 				key := constants.GetModelConfigMapKey(model.Namespace, model.Name, false)
 				if key != currentKey && hasModelEntryStatus(configMap.Data[key], status) &&
-					sameModelStoragePath(baseModelSpec.Storage, model.Spec.Storage, s.modelRootDir, destPath) {
+					sameModelStoragePath(baseModelSpec.Storage, model.Spec.Storage, s.modelRootDir, destPath) &&
+					objectStorageFilesCover(model.Spec, baseModelSpec) {
 					if status == ModelStatusUpdating && !shouldWaitForSamePathCandidate(task, currentKey, key, model.CreationTimestamp.Time) {
 						continue
 					}
