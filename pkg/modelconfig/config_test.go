@@ -571,6 +571,26 @@ func TestQwen3EmbeddingClassifiesAsEmbedding(t *testing.T) {
 	}
 }
 
+// TestBGEM3ClassifiesAsEmbedding covers encoder embedding models saved
+// by sentence-transformers 2.x. bge-m3's config_sentence_transformers.json
+// names no similarity function, and XLMRobertaModel has no "Bert" token,
+// so only the architecture marks the checkpoint as an embedding model.
+func TestBGEM3ClassifiesAsEmbedding(t *testing.T) {
+	model, err := LoadModelConfig(filepath.Join("testdata", "bge-m3", "config.json"))
+	if err != nil {
+		t.Fatalf("LoadModelConfig: %v", err)
+	}
+	if got := model.GetArchitecture(); got != "XLMRobertaModel" {
+		t.Fatalf("architecture = %q, want XLMRobertaModel", got)
+	}
+	if model.IsEmbedding() {
+		t.Error("IsEmbedding() = true, want false: the sidecar names no similarity function")
+	}
+	if got, want := model.GetCapabilities(), []Capability{CapabilityEmbedding}; !equalCaps(got, want) {
+		t.Errorf("GetCapabilities() = %v, want %v", got, want)
+	}
+}
+
 func TestGenericSentenceTransformersDetection(t *testing.T) {
 	config := []byte(`{"model_type":"qwen3","architectures":["Qwen3ForCausalLM"],"max_position_embeddings":40960}`)
 	cases := []struct {
