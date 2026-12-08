@@ -1426,8 +1426,8 @@ opens with no deadline.
   admin must maintain**, surfaced rather than guaranteed — `Split` reports
   unsatisfiable floors on the ISVC, it does not resize the quota tree. `maxReplicas`
   remains a per-cluster autoscaling ceiling and may exceed the share (the
-  workload then borrows within-cluster or stays gated — OME still imposes no
-  safety ceiling on autoscaling).
+  workload then borrows within-cluster or stays gated — OEP-0013's "no safety
+  ceiling" stance is unchanged).
 - **ome-scheduler (OEP-0022).** Quota is exactly the "hold flag" seam: Kueue
   removes the `ome.io/admission` gate when quota allows (Phase B), then
   ome-scheduler places the gang. This OEP provides the quota half of that
@@ -1527,7 +1527,7 @@ opens with no deadline.
   distributor writing Kueue directly. The exchange is that the hub holds no Kueue
   credential and the member gets a veto. That trade is wrong under one condition:
   if one operator runs the hub and every member inside one trust boundary — the
-  deployment OEP-0018 describes — the veto
+  deployment OEP-0018 and OEP-0019 describe — the veto
   is one nobody exercises. The trigger to reconsider is simple: **if after Alpha no
   member operator has ever used the veto, the extra controller is not paying for
   itself.**

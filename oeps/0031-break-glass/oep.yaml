@@ -1,0 +1,37 @@
+title: "Break-glass: guard chosen annotations behind an RBAC permission reached through impersonation"
+oep-number: "0031"
+authors:
+  - "OME contributors"
+status: provisional
+# state: design only; no code. It builds on the in-use deletion escape key shared by RolloutPolicy and AutoscalerPolicy (Guard.ValidateDelete in pkg/webhook/admission/policyguard/guard.go), the hub-to-member annotation merge (mergeOwnedKeys in pkg/controller/v1beta1/placement/controller.go), and the failurePolicy of the existing validators (charts/ome-resources/templates/ome-controller/webhooks/).
+creation-date: 2026-11-17
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# A generic mechanism, not tied to one operation. The operator lists, in
+# config, the annotations that are last-resort operations. Setting one needs a
+# per-operation RBAC permission (verb break-glass on a named subresource),
+# which the operator grants to an identity people reach only through
+# kubectl --as. OME keeps no list of people; RBAC decides, and the Kubernetes
+# audit log names the person.
+see-also:
+  - "/oeps/0015.3-canary-force-complete"   # first operations guarded: the two canary force modes
+  - "/oeps/0017.1-rollout-policy"          # the in-use deletion escape key, a later candidate
+  - "/oeps/0018-multi-cluster-placement"   # hub-to-member copies of guarded keys
+
+stage: alpha
+latest-milestone: "alpha"
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# No feature gate: nothing is guarded until the operator lists an operation
+# under breakGlass in the inferenceservice-config ConfigMap.
+feature-gates: []
+disable-supported: true
+
+metrics:
+  - ome_break_glass_requests_total   # labels: operation, result (allowed|denied|error)

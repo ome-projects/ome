@@ -1,0 +1,23 @@
+title: Pinned ServingRuntime revisions for InferenceServices
+oep-number: 0014
+authors:
+  - "@slin1237"
+status: implemented
+# state: pkg/controller/v1beta1/runtimerevision (pinning, webhook, GC); spec.runtime.autoSync
+creation-date: 2026-05-20
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/oeps/0035-generic-runtimes"
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

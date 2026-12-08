@@ -1,0 +1,54 @@
+title: OMENative Workload Strategy
+oep-number: 0007
+authors:
+  - "@slin1237"
+status: implemented
+# state: pkg/controller/v1beta1/workload + pkg/apis/ome/v1beta1/{lifecycle,inferencereplica}_types.go
+creation-date: 2026-04-16
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/oeps/0006-unified-workload-management"
+  - "/oeps/0008-alfred-gpu-cluster-caretaker"
+
+# The target maturity stage in the current dev cycle for this OEP.
+stage: alpha
+
+# Draft — not yet tied to a release milestone. Implementation phasing is
+# expected to span multiple minor releases with a deliberately long
+# deprecation window for the LWS-backed modes.
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+feature-gates: []
+disable-supported: true
+
+# Opt-in mechanism. OMENative does not ship behind a Kubernetes feature
+# gate in alpha. Operators select the strategy per-Component via the
+# `ome.io/deploymentMode` annotation on the Component spec
+# (router/engine/decoder), or for the whole service via
+# `spec.deploymentMode`. A Component that declares a leader or worker
+# section resolves to OMENative when neither names a mode. Otherwise
+# OMENative is not invoked. This keeps the alpha rollout minimally
+# invasive: no controller-wide flag, no admission gating beyond enum
+# validation. Promotion to a typed per-Component `deploymentMode`
+# field and/or a feature gate may happen at beta, see graduation
+# criteria in README.md.
+
+# Names proposed in the README's Observability section. The engine
+# registers none of them; its metrics carry the ome_omenative_ prefix.
+metrics:
+  - omenative_reconcile_duration_seconds
+  - omenative_instance_count
+  - omenative_migration_requests_total
+  - omenative_migration_duration_seconds
+  - omenative_migration_failures_total
+  - omenative_group_restart_total
+  - omenative_gang_scheduling_wait_seconds

@@ -1,0 +1,40 @@
+title: "Compact OMENative InferenceReplica status"
+oep-number: "0007.4"
+authors:
+  - "@slin1237"
+status: implemented
+# state: pkg/controller/v1beta1/workload/observation.go (consumer migration) + ClearPodDerivedObservations in pkg/controller/v1beta1/irstatus/encoding.go (compaction)
+creation-date: 2026-08-16
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# OEP-0007 defines the OMENative lifecycle state machine. OEP-0007.1 adds
+# cross-Component coordination, and OEP-0007.3 reduces the number of large
+# status writes during scale-down. This follow-up reduces the size of each
+# InferenceReplica status without changing those lifecycle contracts.
+see-also:
+  - "/oeps/0007-omenative-workload-strategy"
+  - "/oeps/0007.1-omenative-coordinated-rollout"
+  - "/oeps/0007.3-bounded-scale-down"
+  - "/oeps/0013-autoscaling"
+  - "/oeps/0017-unified-rollout-v2"
+  - "/oeps/0018-multi-cluster-placement"
+  - "/oeps/0018.2-multi-cluster-performance"
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# The three removable observations are no longer part of the persisted status
+# contract. This is a storage invariant rather than a configurable policy.
+feature-gates: []
+disable-supported: false
+
+metrics: []

@@ -1,0 +1,41 @@
+title: "Force an open canary to 100%: disruptive and blue-green modes"
+oep-number: "0015.3"
+authors:
+  - "OME contributors"
+status: implementable
+# state: disruptive mode in canary/force.go (ome.io/rollout-force-mode and ome.io/rollout-force-run, rollout.forceComplete.maxDuration in the inferenceservice-config ConfigMap, status canary.forced, the RolloutForceStarted, RolloutForceEnded and RolloutForceRefused events in canary/events.go); a blue-green request is refused, and the ome_canary_force_* metrics are not in tree
+creation-date: 2026-11-17
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Follow-up to OEP-0015.1 (the canary executor) and OEP-0015.2 (analysis).
+# One request drives an open canary run to 100% on every cluster, in one of two
+# modes: disruptive (replace every old Instance at once, accepting an outage)
+# or blue-green (a full new set beside the old one; old Instances are released
+# as traffic moves to the new set and passes its checks). Who may send the
+# request is decided by OEP-0031 (break-glass); this OEP defines only what the
+# request does.
+see-also:
+  - "/oeps/0031-break-glass"                   # who may set the force keys, per mode value
+  - "/oeps/0015.1-canary-executor"             # the step machine, the one-step force and the rollback verb
+  - "/oeps/0015.2-canary-analysis"             # the metric checks the serving check reuses
+  - "/oeps/0017.1-rollout-policy"              # the recorded run whose RunID binds a force
+  - "/oeps/0018-multi-cluster-placement"       # hub, member and the derived InferenceService
+
+stage: alpha
+latest-milestone: "alpha"
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# No feature gate: the force is refused until the operator configures
+# rollout.forceComplete in the inferenceservice-config ConfigMap.
+feature-gates: []
+disable-supported: true
+
+metrics:
+  - ome_canary_force_active          # labels: namespace, isvc, component, mode (gauge, 1 while a force runs)
+  - ome_canary_force_ended_total     # labels: namespace, isvc, component, mode, cause

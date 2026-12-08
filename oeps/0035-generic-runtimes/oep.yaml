@@ -1,0 +1,23 @@
+title: Generic ServingRuntimes + ISVC-driven tuning
+oep-number: "0035"
+authors:
+  - "@slin1237"
+status: implemented
+# state: Part B: the runtimeinheritance resolver, read wherever a runtime is read, and servingruntime/inheritance_controller.go for the chain status; Part C: the engine-preset mutator (pkg/webhook/admission/runtimepreset); Part A is an authoring convention
+creation-date: 2026-05-18
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/oeps/0033-model-overlays"
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

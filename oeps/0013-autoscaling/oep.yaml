@@ -1,0 +1,42 @@
+title: Component-Scoped Autoscaling
+oep-number: 0013
+authors:
+  - "@slin1237"
+status: implemented
+# state: pkg/apis/ome/v1beta1/autoscaler_types.go ComponentAutoscaler, the HPA and KEDA reconcilers
+creation-date: 2026-05-19
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/oeps/0033-model-overlays"
+  - "/oeps/0034-inference-traffic-policy"
+  - "/oeps/0013.1-autoscaler-policy"
+  - "/oeps/0013.2-scaling-coordinator"
+
+# The target maturity stage in the current dev cycle.
+stage: alpha
+
+# No Kubernetes feature gate. Opt-in is per-Component via the new
+# spec.<component>.autoscaler block; legacy fields and the
+# ome.io/autoscalerClass annotation continue to work.
+feature-gates: []
+disable-supported: true
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# The design names these metrics; the manager does not emit them.
+metrics:
+  - ome_autoscaler_scaledobject_total                # labels: ir, class (keda|hpa|external|none)
+  - ome_autoscaler_external_target_total             # labels: ir, target_kind (ScaledObject|HorizontalPodAutoscaler)
+  - ome_autoscaler_prometheus_scrape_failures_total  # bundled-Prometheus only; labels: ir, reason
+  - ome_autoscaler_projection_total                  # labels: isvc, component, outcome (created|updated|noop)
+  - ome_autoscaler_spec_source_total                 # labels: isvc, component, source (isvc|runtime|legacy|default|external)
+  - ome_scaling_policy_coordinator_total             # labels: isvc, anchor, follower, outcome (scaled|noop|error)

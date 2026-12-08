@@ -1,0 +1,42 @@
+title: Progressive (Canary) Rollout Executor
+oep-number: "0015.1"
+authors:
+  - "@slin1237"
+status: implemented
+# state: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary
+creation-date: 2026-06-04
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Follow-up to OEP-0015, which reserved spec.rollout.canary (the shape) and
+# admission-rejected it pending an executor. This OEP builds that executor.
+see-also:
+  - "/oeps/0015-unified-rollout"
+  - "/oeps/0007.1-omenative-coordinated-rollout"
+  - "/oeps/0013-autoscaling"
+  - "/oeps/0034-inference-traffic-policy"
+
+# The target maturity stage in the current dev cycle.
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
+
+# No feature gate: a canary runs only when an InferenceService sets
+# spec.rollout.canary. When unset, nothing in this OEP executes.
+feature-gates: []
+disable-supported: true
+
+metrics:
+  - ome_canary_step_total                  # labels: namespace, isvc, component
+  - ome_canary_current_step                # gauge; labels: namespace, isvc, component
+  - ome_canary_traffic_weight              # gauge; labels: namespace, isvc, component
+  - ome_canary_phase_total                 # labels: namespace, isvc, phase
+  - ome_canary_complete_total              # labels: namespace, isvc
+  - ome_canary_rollback_total              # labels: namespace, isvc, component, cause

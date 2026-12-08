@@ -1,0 +1,25 @@
+title: "InferenceService status URLs: correct, gateway-aware endpoints"
+oep-number: "0023"
+authors:
+  - "@slin1237"
+status: implemented
+# state: Endpoints in ingress/builders/endpoints.go: the Gateway API strategy writes status.addresses, status.url and status.address; IngressGatewaySpec.Class and omeIngressGatewayClass. Not built: per-component addresses and addresses from the Kubernetes Ingress strategy
+creation-date: 2026-07-13
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Related surfaces this OEP touches or leans on:
+see-also:
+  - "/oeps/0034-inference-traffic-policy"   # ingress / traffic-policy config surface
+  - "/oeps/0018-multi-cluster-placement"    # PlacementStatus.Endpoint mirrors status.url; depends on it being correct
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

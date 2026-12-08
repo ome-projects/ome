@@ -1,0 +1,36 @@
+title: "Multi-Cluster Routing: capacity-aware traffic maps"
+oep-number: "0025"
+authors:
+  - "@fanyang-real"
+status: implemented
+# state: trafficmap_types.go + routing_types.go + placement/routing + endpoint/gatewayapi_trafficmap.go
+creation-date: 2026-09-04
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# A new control-plane object (TrafficMap) is the routing projection of an
+# InferenceService's multi-cluster placement: one per ISVC, controller-generated
+# from status.placement + AcceleratorQuota allocation, consumed by a
+# gateway-neutral publisher. Placement decides WHERE, quota decides HOW MUCH,
+# TrafficMap decides the WEIGHTS. Both weight inputs -- a home's capacity and
+# whether it is serving -- default to control-plane state and may each be refined
+# by an observed signal: endpoint-reported capacity (a ceiling, never a raise) and
+# an active end-to-end health probe. Opt-in via Helm; SMG is one optional backend.
+see-also:
+  - "/oeps/0018-multi-cluster-placement"   # placement race + per-home status.placement this projects from
+  - "/oeps/0018.3-placement-modes"         # Single/All/Split; Split apportions the replicas we weight by
+  - "/oeps/0024-quota"                      # AcceleratorQuota is the capacity denominator for weights
+  - "/oeps/0034-inference-traffic-policy"   # L7 policy (headers/retries/hash) is orthogonal to home weights
+  - "/oeps/0023-inferenceservice-status-urls" # per-home endpoint URLs TrafficMap references
+  - "/oeps/0019-control-plane-split"        # the routing controller runs in the control plane
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

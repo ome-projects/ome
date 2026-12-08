@@ -289,7 +289,7 @@ New in this OEP:
   programming a backend is an optional follow-up OEP, not built or blocked-on here.
 - **Global replica accounting + apportioned (clamped) autoscaling:** one *external*
   desired N (spec / operator / schedule) fanned to per-cluster targets; per-cluster
-  HPA/KEDA clamped to their apportioned share against per-cluster quota.
+  HPA/KEDA (OEP-0013) clamped to their apportioned share against per-cluster quota.
   Auto-driving N from an aggregated global signal is a non-goal (see Non-Goals).
 - **Re-shard:** partial re-fan-out on home loss / quota shift, with grace
   windows.
@@ -480,7 +480,7 @@ apportionment loop already reacts to; and cross-cluster scale-up is too slow (co
 load + gang admission) to chase fast bursts anyway. Revisit in a follow-up if a
 concrete need appears.
 
-The failure mode this contract prevents: per-cluster HPA/KEDA each
+The failure mode this contract prevents: per-cluster HPA/KEDA (OEP-0013) each
 independently chasing the *full* N on their own home — three homes each scaling
 toward 125 → 375 replicas, a 3× over-provision and a quota fight.
 
@@ -491,7 +491,7 @@ The contract:
    from a single home, and (v1) never from an auto-aggregated global signal. The
    controller is the single writer of each home's *target* replica count (the
    derived ISVC's `spec.replicas`).
-2. **Per-cluster autoscalers do NOT own N. They are clamped.** Each
+2. **Per-cluster autoscalers (OEP-0013) do NOT own N. They are clamped.** Each
    home's HPA/KEDA `maxReplicas` is pinned by the controller to that home's
    apportioned share (≤ `maxReplicasPerCluster`, ≤ what the home's quota admits).
    A home scales *within* its apportioned band on local signal, but never chases
@@ -507,7 +507,7 @@ The contract:
 
 Firmly out of v1: aggregating a cross-home load signal to *set* N, and home
 consolidation on load decline — both need cross-cluster metric federation that
-interacts with the per-Component scaler model. Deferred (see Non-Goals).
+interacts with OEP-0013's per-Component scaler model. Deferred (see Non-Goals).
 
 ### The weighted global load-balanced endpoint
 
@@ -668,9 +668,9 @@ source ISVC. The GC reaps only the copies of its own control plane (see
   integration, not a new subsystem. OME natively programming a GSLB/Gateway/mesh is
   an **optional** future OEP (also benefits single-active 0018's stable naming), not
   a gate on 0018.1.
-- **Per-cluster autoscaling**, now load-bearing: per-home HPA/KEDA must
+- **OEP-0013 (per-cluster autoscaling)**, now load-bearing: per-home HPA/KEDA must
   be clampable to an apportioned ceiling the control plane writes (autoscaling
-  section, point 2). If those scalers can't be externally bounded, fractional
+  section, point 2). If 0013's scalers can't be externally bounded, fractional
   autoscaling over-provisions.
 - **Model-weight locality:** weights pre-staged on *every* home, not
   just one. Fractional placement spreads to more clusters, so the pre-staging
@@ -800,7 +800,7 @@ kubelet-level coverage that a test without a kubelet cannot give.
   a `Degraded` phase for a shortfall that never closes, and the gang-boundary
   invariant asserted by a test rather than held by construction.
 - **Beta:** re-shard hardened (grace windows, additive-first, weight hysteresis);
-  apportioned autoscaling (per-home scalers clamped to share);
+  apportioned autoscaling wired to OEP-0013 (per-home scalers clamped to share);
   HA control plane (leader election) with control-plane-scoped GC; over-admission
   trim policy finalized; per-home health surfaced in status.
 - **Stable:** soak at fleet scale across ≥3 clusters; a recorded
@@ -887,7 +887,7 @@ Presented as a menu with each option's cost, then the pick.
   contract (controller owns N, locals clamped to share) is firm. The follow-up
   question, *if* a concrete need (e.g. diurnal consolidation beyond a scheduled N)
   appears: how to aggregate a cross-home load signal to drive N and mesh it with
-  the per-Component scaler model. Owner of any follow-up: TBD.
+  OEP-0013's per-Component scaler model. Owner of any follow-up: TBD.
 - **Over-admission trim ordering.** Exact policy for which over-admitted replicas
   to shed (youngest? gated-first? lowest-utilization home?) without flapping the
   endpoint. TBD.
@@ -904,6 +904,6 @@ Presented as a menu with each option's cost, then the pick.
   services contend for the same homes' quota, whose replicas does Kueue preempt,
   and does that cause oscillating re-shards between them? TBD.
 
-See also: OEP-0018 (the single-active base this extends) and OEP-0018.3 (the
-placement-mode set that carries this as `Split`). Per-cluster autoscaling is
-now apportioned to a global target.
+See also: OEP-0018 (the single-active base this extends), OEP-0018.3 (the
+placement-mode set that carries this as `Split`), OEP-0013 (per-cluster
+autoscaling, now apportioned to a global target).

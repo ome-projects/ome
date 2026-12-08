@@ -1,0 +1,21 @@
+title: ISVC Model Overlays
+oep-number: "0033"
+authors:
+  - "@slin1237"
+status: implemented
+# state: spec.model.overlays + MountedOverlays/OverlaysReady status; inferenceservice/utils/overlay.go
+creation-date: 2026-05-18
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# The target maturity stage in the current dev cycle.
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

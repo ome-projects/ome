@@ -18,7 +18,9 @@ see-also:
   - "/oeps/0018.1-multicluster-scaleout"
   - "/oeps/0018.2-multi-cluster-performance"
   - "/oeps/0018.3-placement-modes"
+  - "/oeps/0013.1-autoscaler-policy"
   - "/oeps/0024-quota"
+  - "/oeps/0025-multi-cluster-routing"
   - "/oeps/0018.6-component-cluster-affinity" # proposed per-component affinity terms and weights
 
 stage: alpha

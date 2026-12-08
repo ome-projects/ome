@@ -1,0 +1,24 @@
+title: "Reported routing capacity"
+oep-number: "0025.2"
+authors:
+  - "OME contributors"
+  - "@fanyang-real"
+status: implemented
+# state: Opt-in reported weights with a per-cluster replica fallback, bounded observation retention, and publication gates in placement/routing.
+creation-date: 2026-10-14
+reviewers: [TBD]
+approvers: [TBD]
+see-also:
+  - "/oeps/0025-multi-cluster-routing"
+  - "/oeps/0025.1-trafficmap-publication-fallback"
+  - "/oeps/0025.3-static-routing-weights"
+replaces: []
+stage: alpha
+latest-milestone: alpha
+milestone:
+  alpha: TBD
+  beta: TBD
+  stable: TBD
+feature-gates: []
+disable-supported: true
+metrics: []

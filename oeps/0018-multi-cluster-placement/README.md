@@ -273,4 +273,4 @@ Presented as a menu with the cost of each, then the pick.
 - **Re-placement grace window.** How long to wait before re-homing a service off a cluster that went unreachable but may still be serving — avoiding a flap that causes an unnecessary serving gap.
 - **Pooled quota trigger.** What concrete need (for example, fair sharing across clusters) justifies moving from per-cluster quota to the MultiKueue Cohort path (alternative 1)? Record the decision at Stable.
 
-Related: per-cluster autoscaling (HPA or KEDA on each member cluster) interacts with per-cluster quota.
+See also: OEP-0013 (per-cluster autoscaling, which interacts with per-cluster quota).

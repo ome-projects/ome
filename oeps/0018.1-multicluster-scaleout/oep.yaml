@@ -19,6 +19,7 @@ approvers:
 see-also:
   - "/oeps/0018.4-cluster-affinity-placement" # proposed exact ratios and hardware-based Split; autoscaling deferred
   - "/oeps/0018-multi-cluster-placement" # the single-active base this builds on
+  - "/oeps/0013-autoscaling" # per-cluster autoscaling must now be apportioned across homes
 
 replaces: []
 # This is additive to 0018, not a supersession: 0018's single-active path is the

@@ -42,7 +42,7 @@ would triple the fan-out/derive/finalizer/GC surface for a tail difference.
 
 - Tiered / GPU-first preference-ordering — out of scope; `mode` is cardinality only.
 - Re-specifying Split's fractional algorithm — that's OEP-0018.1.
-- Global replica coordination — each home autoscales independently.
+- Global replica coordination — each home autoscales independently (OEP-0013).
 - The global load balancer itself — OME publishes the weighted routing contract;
   the external gateway/DNS does the traffic split.
 - Per-mode spec variants (different replica policy per cluster) — later.

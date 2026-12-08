@@ -1,0 +1,28 @@
+title: Unified InferenceService Rollout v2 (composable rollout groups)
+oep-number: "0017"
+authors:
+  - "@slin1237"
+status: implemented
+# state: RolloutGroup one-of canary|blueGreen|rollingUpdate in rollout_types.go; ordering opt-out spec.rollout.groupOrdering in the same file
+creation-date: 2026-06-07
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Supersedes the rollout surface shaped by:
+see-also:
+  - "/oeps/0015-unified-rollout"                  # spec.rollout home; coordination relocation
+  - "/oeps/0015.1-canary-executor"               # the canary executor v2 would absorb
+  - "/oeps/0007.1-omenative-coordinated-rollout" # coordination groups origin
+  - "/oeps/0017.1-rollout-policy"                # follow-up: reusable RolloutPolicy + run pinning
+  - "/oeps/0017.3-rollout-group-sequencer"       # follow-up: general cross-group ordering
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"

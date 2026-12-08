@@ -1,0 +1,25 @@
+title: Unified InferenceService Rollout (spec.rollout)
+oep-number: "0015"
+authors:
+  - "@slin1237"
+status: implemented
+# state: spec.rollout in rollout_types.go
+creation-date: 2026-06-03
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# Reshapes (and partially supersedes) the rollout/traffic spec surface of:
+see-also:
+  - "/oeps/0007.1-omenative-coordinated-rollout"  # spec.rolloutCoordination -> spec.rollout.coordination
+  - "/oeps/0034-inference-traffic-policy"          # spec.traffic.rollout -> spec.rollout.canary (reserved)
+
+stage: alpha
+
+latest-milestone: "alpha"
+
+milestone:
+  alpha: "TBD"
+  beta: "TBD"
+  stable: "TBD"
