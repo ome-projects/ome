@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	admissionapi "k8s.io/api/admission/v1"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -18,6 +19,11 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/quota/tree"
+	quotawebhook "sigs.k8s.io/ome/pkg/webhook/admission/acceleratorquota"
 )
 
 func TestAuthoredOrder(t *testing.T) {
@@ -823,6 +829,121 @@ func TestValidateAuthoredReportsFailedStores(t *testing.T) {
 			want := "store validated dependency WorkloadCluster//member: locked store failure"
 			if rows != nil || !errors.Is(err, storeError) || err.Error() != want {
 				t.Fatalf("failed %s returned rows %v, error %v, want the named resource and its storage error", operation, rows, err)
+			}
+		})
+	}
+}
+
+// lockQuotaTree is a root of 100 over a grouping, a leaf in the grouping and
+// a spare leaf, each with one budget line.
+func lockQuotaTree(group, leaf, spare string) []*unstructured.Unstructured {
+	quota := func(name, parent string, role v1beta1.AcceleratorQuotaRole, nominal string) *unstructured.Unstructured {
+		spec := map[string]any{"role": string(role), "budgets": []any{map[string]any{
+			"resourceName": "example.com/accelerator", "resourceFlavor": "flavor-a", "nominal": nominal}}}
+		if parent != "" {
+			spec["parentRef"] = map[string]any{"name": parent}
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "ome.io/v1beta1",
+			"kind": "AcceleratorQuota", "metadata": map[string]any{"name": name}, "spec": spec}}
+	}
+	return []*unstructured.Unstructured{
+		quota("root", "", v1beta1.AcceleratorQuotaRoleCohort, "100"),
+		quota("group", "root", v1beta1.AcceleratorQuotaRoleCohort, group),
+		quota("leaf", "group", v1beta1.AcceleratorQuotaRoleClusterQueue, leaf),
+		quota("spare", "root", v1beta1.AcceleratorQuotaRoleClusterQueue, spare),
+	}
+}
+
+// lockQuotaWebhookClient sends each quota write through the quota webhook's
+// handler first, as the private API server does, and records the call.
+type lockQuotaWebhookClient struct {
+	client.Client
+	calls     *trace
+	validator *quotawebhook.Validator
+}
+
+func (c *lockQuotaWebhookClient) admit(ctx context.Context, obj client.Object, operation admissionapi.Operation, dryRun bool) error {
+	raw, err := obj.(*unstructured.Unstructured).MarshalJSON()
+	if err != nil {
+		return err
+	}
+	c.calls.calls = append(c.calls.calls, hookCall{Path: quotaValidatorPath, Operation: string(operation), DryRun: dryRun})
+	answer := c.validator.Handle(ctx, admission.Request{AdmissionRequest: admissionapi.AdmissionRequest{
+		Operation: operation, Name: obj.GetName(), Object: runtime.RawExtension{Raw: raw}}})
+	if !answer.Allowed {
+		return errors.New(answer.Result.Message)
+	}
+	return nil
+}
+
+func (c *lockQuotaWebhookClient) Create(ctx context.Context, obj client.Object, options ...client.CreateOption) error {
+	request := &client.CreateOptions{}
+	request.ApplyOptions(options)
+	if err := c.admit(ctx, obj, admissionapi.Create, len(request.DryRun) > 0); err != nil {
+		return err
+	}
+	return c.Client.Create(ctx, obj, options...)
+}
+
+func (c *lockQuotaWebhookClient) Update(ctx context.Context, obj client.Object, options ...client.UpdateOption) error {
+	request := &client.UpdateOptions{}
+	request.ApplyOptions(options)
+	if err := c.admit(ctx, obj, admissionapi.Update, len(request.DryRun) > 0); err != nil {
+		return err
+	}
+	return c.Client.Update(ctx, obj, options...)
+}
+
+// The stored tree is a grouping of 60 holding a leaf of 60, and a spare of
+// 40. Moving 10 from the spare to the grouping is refused for the grouping
+// and its leaf until the spare is stored, and admitted in the next round. An
+// overrun is refused in every round and leaves the stored tree as it was.
+func TestValidateAuthoredRetriesRefusedQuotas(t *testing.T) {
+	cases := []struct {
+		name, spare string
+		refused     map[string]string
+		stored      map[string]string
+	}{
+		{name: "a budget move", spare: "30", stored: map[string]string{"group": "70", "leaf": "70", "spare": "30"}},
+		{name: "an overrun", spare: "40", refused: map[string]string{
+			"AcceleratorQuota//group": "root: budget example.com/accelerator on flavor-a is 100 but its children total 110",
+			"AcceleratorQuota//leaf":  "group: budget example.com/accelerator on flavor-a is 60 but its children total 70",
+		}, stored: map[string]string{"group": "60", "leaf": "60"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			scheme := lockScheme(t)
+			if err := v1beta1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			var stored []client.Object
+			for _, obj := range lockQuotaTree("60", "60", "40") {
+				stored = append(stored, obj)
+			}
+			inner := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored...).Build()
+			calls := &trace{}
+			api := &lockQuotaWebhookClient{Client: inner, calls: calls, validator: &quotawebhook.Validator{
+				Client: inner, Decoder: admission.NewDecoder(scheme),
+				Options: tree.Options{RootName: v1beta1.AcceleratorQuotaRootName}}}
+			root := lockAuthoredRoot(t, `{"cluster":"lock-a"}`, lockQuotaTree("70", "70", c.spare)...)
+			results, err := validateAuthored(context.Background(), api, calls, root, "")
+			if err != nil || len(results) != 4 {
+				t.Fatalf("rows %+v, error %v, want one row for each quota", results, err)
+			}
+			for _, row := range results {
+				want, refused := c.refused[row.File]
+				if refused == row.Passed || !strings.Contains(row.Error, want) {
+					t.Fatalf("%+v, want refused=%v with %q", row, refused, want)
+				}
+			}
+			for name, want := range c.stored {
+				quota := &v1beta1.AcceleratorQuota{}
+				if err := inner.Get(context.Background(), client.ObjectKey{Name: name}, quota); err != nil {
+					t.Fatal(err)
+				}
+				if got := quota.Spec.Budgets[0].Nominal.String(); got != want {
+					t.Fatalf("stored %s holds %s, want %s", name, got, want)
+				}
 			}
 		})
 	}

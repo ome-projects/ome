@@ -13,6 +13,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
@@ -101,6 +102,49 @@ func TestValidatorAdmitsWhenRegistrationsCannotBeRead(t *testing.T) {
 	assert.Contains(t, warnings[0], "the Split plan was not checked")
 }
 
+func TestValidatorChecksStartingAllocation(t *testing.T) {
+	ctx := context.Background()
+	v := splitPlanValidator(t, splitMembers...)
+	old := splitService(5)
+	old.Spec.Decoder = nil
+	old.UID = "source"
+	terms := old.Spec.Placement.ClusterAffinity
+	for i := range terms {
+		terms[i].Weights.Decoder = nil
+	}
+	old.Spec.Placement.ClusterAffinity = terms[:2]
+	_, err := v.ValidateCreate(ctx, old)
+	require.NoError(t, err, "the starting layout is valid")
+	old.Status.Placement = &v1beta1.PlacementStatus{Plan: &v1beta1.PlacementPlanStatus{SourceUID: old.UID}}
+	for _, name := range splitMembers[:2] {
+		old.Status.Placement.Candidates = append(old.Status.Placement.Candidates, v1beta1.CandidatePlacement{
+			Cluster: name, Allocation: &v1beta1.CandidateAllocationStatus{OriginalReplicas: 3, CurrentReplicas: 3, DesiredReplicas: 3},
+		})
+	}
+	grow := old.DeepCopy()
+	grow.Spec.Engine.MinReplicas = ptr.To(60)
+	grow.Status = v1beta1.InferenceServiceStatus{}
+	_, err = v.ValidateUpdate(ctx, old, grow)
+	require.NoError(t, err, "the same members keep their routers while their engines grow")
+
+	addMember := grow.DeepCopy()
+	addMember.Spec.Placement.ClusterAffinity = terms
+	_, err = v.ValidateCreate(ctx, addMember)
+	require.NoError(t, err, "the final plan can give all three members a router")
+	_, err = v.ValidateUpdate(ctx, old, addMember)
+	require.ErrorContains(t, err, "cannot start this Split update from the current allocation")
+	require.ErrorContains(t, err, "router minimum 1 cannot give each of the 2")
+
+	for i := range addMember.Spec.Placement.ClusterAffinity {
+		weights := addMember.Spec.Placement.ClusterAffinity[i].Weights
+		weights.Engine = weights.Default
+		weights.Default, weights.Router = nil, nil
+	}
+	addMember.Spec.Router.MinReplicas = ptr.To(2)
+	_, err = v.ValidateUpdate(ctx, old, addMember)
+	require.NoError(t, err, "fixed routers on every member do not divide by engine count")
+}
+
 func TestValidatorUpdate(t *testing.T) {
 	ctx := context.Background()
 	v := splitPlanValidator(t, splitMembers...)
@@ -124,4 +168,108 @@ func TestValidatorUpdate(t *testing.T) {
 	deleting.DeletionTimestamp = ptr.To(metav1.Now())
 	_, err = v.ValidateUpdate(ctx, deleting, splitService(2))
 	require.NoError(t, err, "a service under deletion is admitted")
+}
+
+func TestStrictValidator(t *testing.T) {
+	ctx := context.Background()
+	strict := func(members ...string) *Validator {
+		v := splitPlanValidator(t, members...)
+		v.Strict = true
+		return v
+	}
+
+	_, err := strict(splitMembers...).ValidateCreate(ctx, splitService(5))
+	require.NoError(t, err, "a plan every cluster can carry is admitted")
+
+	_, err = strict().ValidateCreate(ctx, splitService(5))
+	require.ErrorContains(t, err, "no WorkloadCluster is registered", "a Split service needs registrations to plan against")
+
+	_, err = strict("member-x").ValidateCreate(ctx, splitService(5))
+	require.ErrorContains(t, err, "replicas are unassigned", "replicas no registration matches are refused")
+
+	_, err = strict(splitMembers...).ValidateUpdate(ctx, splitService(2), splitService(2))
+	require.ErrorContains(t, err, heldPlan, "an unchanged spec is planned again")
+
+	edited := splitService(2)
+	edited.Spec.Engine.MaxReplicas = 12
+	_, err = strict(splitMembers...).ValidateUpdate(ctx, splitService(2), edited)
+	require.ErrorContains(t, err, heldPlan, "an edit to a held service is refused while it still cannot plan")
+
+	deleting := splitService(5)
+	deleting.DeletionTimestamp = ptr.To(metav1.Now())
+	_, err = strict(splitMembers...).ValidateUpdate(ctx, deleting, splitService(2))
+	require.NoError(t, err, "a service under deletion is admitted")
+
+	failing := &Validator{Strict: true, Reader: fakeclient.New(t, fakeclient.WithInterceptors(interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("connection refused")
+		},
+	}))}
+	warnings, err := failing.ValidateCreate(ctx, splitService(2))
+	require.NoError(t, err, "a failed read still admits")
+	require.Len(t, warnings, 1)
+}
+
+// sourceRules refuses a service with no engine and warns about every other
+// one, standing in for the InferenceService validator's own rules.
+type sourceRules struct{}
+
+func (sourceRules) ValidateCreate(_ context.Context, isvc *v1beta1.InferenceService) (admission.Warnings, error) {
+	return sourceRules{}.check(isvc)
+}
+
+func (sourceRules) ValidateUpdate(_ context.Context, _, isvc *v1beta1.InferenceService) (admission.Warnings, error) {
+	return sourceRules{}.check(isvc)
+}
+
+func (sourceRules) ValidateDelete(context.Context, *v1beta1.InferenceService) (admission.Warnings, error) {
+	return nil, nil
+}
+
+func (sourceRules) check(isvc *v1beta1.InferenceService) (admission.Warnings, error) {
+	if isvc.Spec.Engine == nil {
+		return nil, errors.New("spec.engine is required")
+	}
+	return admission.Warnings{"source checked"}, nil
+}
+
+// The source rules run before the plan, on every placement mode, and their
+// refusal stands without a plan; their warnings join the plan's outcome.
+func TestValidatorChecksTheSourceFirst(t *testing.T) {
+	ctx := context.Background()
+	v := splitPlanValidator(t, splitMembers...)
+	v.Strict, v.Source = true, sourceRules{}
+
+	noEngine := splitService(5)
+	noEngine.Spec.Engine = nil
+	_, err := v.ValidateCreate(ctx, noEngine)
+	require.EqualError(t, err, "spec.engine is required")
+	_, err = v.ValidateUpdate(ctx, splitService(5), noEngine)
+	require.EqualError(t, err, "spec.engine is required")
+
+	copies := splitService(5)
+	copies.Spec.Placement.Mode = v1beta1.PlacementModeAll
+	copies.Spec.Engine = nil
+	_, err = v.ValidateCreate(ctx, copies)
+	require.EqualError(t, err, "spec.engine is required", "a service the planner does not divide is still checked")
+
+	warnings, err := v.ValidateCreate(ctx, splitService(2))
+	assert.Equal(t, admission.Warnings{"source checked"}, warnings)
+	require.ErrorContains(t, err, heldPlan, "a source that passes is still planned")
+
+	warnings, err = v.ValidateUpdate(ctx, splitService(5), splitService(5))
+	require.NoError(t, err)
+	assert.Equal(t, admission.Warnings{"source checked"}, warnings)
+
+	deleting := splitService(5)
+	deleting.DeletionTimestamp = ptr.To(metav1.Now())
+	_, err = v.ValidateUpdate(ctx, deleting, noEngine)
+	require.NoError(t, err, "a service under deletion is admitted")
+
+	v.Strict = false
+	_, err = v.ValidateUpdate(ctx, noEngine, noEngine)
+	require.EqualError(t, err, "spec.engine is required", "source rules still run on an unchanged spec when not strict")
+	warnings, err = v.ValidateUpdate(ctx, splitService(2), splitService(2))
+	require.NoError(t, err, "an unchanged spec skips only the Split plan check when not strict")
+	assert.Equal(t, admission.Warnings{"source checked"}, warnings)
 }

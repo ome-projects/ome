@@ -68,7 +68,7 @@ func servingPodsListedByRevision(ctx context.Context, rotation *drain.Batcher, i
 				wait = &endpointWait{component: c, hash: hash, service: PerRevisionServiceName(prefix, c, hash)}
 				counts[hash] = wait
 			}
-			listed, err := rotation.IsPodInRotation(ctx, wait.service, pod)
+			listed, err := rotation.PodCanReceiveTraffic(ctx, wait.service, pod, true)
 			if err != nil {
 				return nil, nil, fmt.Errorf("read endpoints of %s revision %s: %w", c, hash, err)
 			}

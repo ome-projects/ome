@@ -10,6 +10,11 @@ import (
 
 const inferenceReplicaScaleTargetKind = "InferenceReplica"
 
+// RouterCanBackRoute reports whether the router has capacity to serve requests.
+func RouterCanBackRoute(isvc *v1beta1.InferenceService) bool {
+	return componentCanBackRoute(isvc, v1beta1.RouterComponent, v1beta1.RouterReady)
+}
+
 // componentCanBackRoute reports whether a component has current serving
 // capacity. The Ready condition covers steady state. For an IR-managed
 // component whose condition is False, positive ReadyReplicas and

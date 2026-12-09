@@ -804,8 +804,8 @@ func unitAtRest(isvc *v1beta1.InferenceService, g *v1beta1.RolloutGroup, primary
 }
 
 // revisionKnownFinding is a finding the model keeps visible without failing
-// while its decision is open: the classes it folds, the states it matches,
-// and why in plain words. A fix removes the entry.
+// until the behaviour changes: the classes it folds, the states it matches,
+// and why in plain words. A change of behaviour removes the entry.
 type revisionKnownFinding struct {
 	name    string
 	classes map[string]bool

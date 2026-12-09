@@ -1,0 +1,65 @@
+name: Integration Tests
+
+on:
+  pull_request:
+    branches: [ main, release-* ]
+    types: [ opened, synchronize, reopened ]
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer push to a pull request replaces the run in flight. Runs on main
+  # are kept, so every merged commit gets its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  envtest:
+    name: Integration Tests (envtest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # Every suite starts its own kube-apiserver and etcd next to its test
+      # binary. Two suites at a time keeps a four-core runner responsive.
+      INTEGRATION_TEST_PARALLELISM: 2
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache test dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            bin/
+            ~/.cargo/registry
+            ~/.cargo/git
+            pkg/xet/target
+          key: ${{ runner.os }}-integration-${{ hashFiles('**/go.sum', 'pkg/xet/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-integration-
+            ${{ runner.os }}-test-
+            ${{ runner.os }}-go-
+
+      - name: Run the integration suites
+        # The target formats, vets, regenerates the manifests, installs the
+        # envtest assets, vendors the optional CRDs and builds the xet library
+        # before it runs the suites.
+        run: make integration-test

@@ -1,0 +1,26 @@
+{
+  "recordedOn": {
+    "date": "2026-12-06",
+    "machine": "linux/amd64, 384 cores, go1.26.7"
+  },
+  "reason": "A service with no legacy autoscaler field and no JSON escape skips a second decode of its raw request. Five percent catches that decode on creates and updates at both sizes. The cache and live reads are exact.",
+  "tolerancePercent": 5,
+  "budgets": {
+    "create/prefill-2400-decode-1600/allocations": 326,
+    "create/prefill-2400-decode-1600/bytes": 31048,
+    "create/prefill-2400-decode-1600/cache-reads": 5,
+    "create/prefill-2400-decode-1600/live-reads": 5,
+    "create/prefill-600-decode-400/allocations": 326,
+    "create/prefill-600-decode-400/bytes": 31048,
+    "create/prefill-600-decode-400/cache-reads": 5,
+    "create/prefill-600-decode-400/live-reads": 5,
+    "update/prefill-2400-decode-1600/allocations": 440,
+    "update/prefill-2400-decode-1600/bytes": 35104,
+    "update/prefill-2400-decode-1600/cache-reads": 5,
+    "update/prefill-2400-decode-1600/live-reads": 0,
+    "update/prefill-600-decode-400/allocations": 440,
+    "update/prefill-600-decode-400/bytes": 35104,
+    "update/prefill-600-decode-400/cache-reads": 5,
+    "update/prefill-600-decode-400/live-reads": 0
+  }
+}

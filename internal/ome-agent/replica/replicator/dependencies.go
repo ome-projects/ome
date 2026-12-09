@@ -26,9 +26,11 @@ type Dependencies struct {
 
 	// HubClient downloads HuggingFace snapshots. DownloadTimeout bounds a whole download and
 	// StaleProgressTimeout one that stops making progress; zero leaves that guard off.
+	// ProgressLogInterval is the time between two progress log lines; zero logs none.
 	HubClient            HubClient
 	DownloadTimeout      time.Duration
 	StaleProgressTimeout time.Duration
+	ProgressLogInterval  time.Duration
 
 	// SourceStore and TargetStore are the object stores of the endpoints that are OCI buckets.
 	SourceStore *ociobjectstore.OCIOSDataStore

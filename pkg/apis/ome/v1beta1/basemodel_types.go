@@ -135,6 +135,7 @@ type StorageSpec struct {
 	// - GitHub:               github://{org}/{repo}[@{tag}]
 	// - Local filesystem:     local://{path}
 	// +required
+	// +kubebuilder:validation:MinLength=1
 	StorageUri *string `json:"storageUri,omitempty"`
 
 	// NodeSelector defines a set of key-value label pairs that must be present on a node

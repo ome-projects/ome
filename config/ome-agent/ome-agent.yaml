@@ -52,6 +52,8 @@ replica:
 
 hf_download_timeout: "72h"
 hf_download_stale_progress_timeout: "30m"
+# Log the progress of a HuggingFace snapshot download this often. Omit to log none.
+hf_download_progress_log_interval: "30s"
 artifact_upload_lock_timeout: "120h"
 
 source:

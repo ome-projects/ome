@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -65,6 +66,8 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic/translators/envoygateway"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/status"
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
@@ -76,6 +79,48 @@ import (
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 	"sigs.k8s.io/ome/pkg/validation"
 )
+
+func TestSubdomainKeepsPolicyOnOwnedRoutesUntilTheyDisappear(t *testing.T) {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{
+		Name: "model", Namespace: "team-a", UID: "model-uid",
+		Annotations: map[string]string{constants.CircuitBreakerMaxConnectionsAnnotation: "20"},
+	}}
+	engine := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{
+		Name: constants.EngineServiceName(isvc.Name), Namespace: isvc.Namespace,
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))},
+	}}
+	foreign := engine.DeepCopy()
+	foreign.Name = constants.RouterServiceName(isvc.Name)
+	foreign.OwnerReferences[0].UID = "other-service"
+	scheme := fakeclient.Scheme(t, gatewayapiv1.Install)
+	c := fakeclient.New(t, fakeclient.WithScheme(scheme), fakeclient.WithObjects(engine, foreign))
+	pass := &servicePass{
+		isvc: isvc, resolved: &render.Resolved{},
+		resolvedIngressConfig: &controllerconfig.IngressConfig{EnableGatewayAPI: true, PerISVCSubdomain: true},
+		reconciler: &InferenceServiceReconciler{
+			Client: c, TrafficReconciler: traffic.NewReconciler(c, scheme, envoygateway.New()), Recorder: record.NewFakeRecorder(5),
+		},
+	}
+	checkTargets := func(want ...string) {
+		t.Helper()
+		_, err := pass.reconcileTraffic(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, want, isvc.Status.Traffic.TargetedHTTPRoutes)
+		btp := envoygateway.New().Watches()
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(isvc), btp))
+		refs, found, err := unstructured.NestedSlice(btp.(*unstructured.Unstructured).Object, "spec", "targetRefs")
+		require.NoError(t, err)
+		require.True(t, found)
+		var names []string
+		for _, ref := range refs {
+			names = append(names, ref.(map[string]any)["name"].(string))
+		}
+		require.Equal(t, want, names)
+	}
+	checkTargets(isvc.Name, engine.Name)
+	require.NoError(t, c.Delete(t.Context(), engine))
+	checkTargets(isvc.Name)
+}
 
 func TestInferenceServiceReconcile(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
@@ -2055,6 +2100,53 @@ func canaryClockTrace(w *refusedWorld) string {
 	return strings.Join(w.trace[max(0, len(w.trace)-20):], "\n")
 }
 
+func TestReplicaStatusWriteConflictRequeuesTheService(t *testing.T) {
+	service, objects, modes := serviceWithWaitingSides(0)
+	service.Status = v1beta1.InferenceServiceStatus{}
+	resource := v1beta1.SchemeGroupVersion.WithResource("inferenceservices").GroupResource()
+	conflict := apierrors.NewConflict(resource, service.Name, errors.New("the service changed"))
+	forbidden := apierrors.NewForbidden(resource, service.Name, errors.New("status update denied"))
+	for _, tc := range []struct {
+		name    string
+		finish  func(*servicePass, context.Context) (bool, error)
+		pending ctrl.Result
+		refusal error
+	}{
+		{"settled pass loses a write during shutdown", (*servicePass).flushSettledPass, ctrl.Result{}, conflict},
+		{"scheduled pass loses a write during shutdown", (*servicePass).flushRequeueingPass, ctrl.Result{RequeueAfter: time.Minute}, conflict},
+		{"a forbidden write warns the operator", (*servicePass).flushSettledPass, ctrl.Result{}, forbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := fakeclient.CountingVerb(fakeclient.Get).OnKind(service)
+			writes := fakeclient.CountingVerb(fakeclient.StatusUpdate).OnKind(service)
+			// Shutdown can cancel the next read after a rollback wins the first write.
+			store := fakeclient.New(t, fakeclient.WithObjects(objects...), fakeclient.WithStatusSubresource(service), reads, writes,
+				fakeclient.FailingVerb(fakeclient.StatusUpdate, 1, tc.refusal).OnKind(service),
+				fakeclient.FailingVerb(fakeclient.Get, 2, context.Canceled).OnKind(service))
+			recorder := record.NewFakeRecorder(1)
+			pass := &servicePass{
+				reconciler:     &InferenceServiceReconciler{Client: store, APIReader: store, Recorder: recorder},
+				isvc:           service.DeepCopy(),
+				resolved:       &render.Resolved{Modes: modes},
+				pendingRequeue: tc.pending,
+			}
+			next, err := tc.finish(pass, t.Context())
+			require.False(t, next)
+			require.Equal(t, 1, writes.Count(), "the pass must stop before the final status write")
+			events := fakeclient.RecordedEvents(recorder)
+			if tc.refusal == forbidden {
+				require.ErrorIs(t, err, forbidden)
+				require.Equal(t, []string{v1.EventTypeWarning + " InternalError " + err.Error()}, events)
+				return
+			}
+			require.Equal(t, 2, reads.Count(), "the retry must read the service again")
+			assert.NoError(t, err)
+			assert.Equal(t, ctrl.Result{Requeue: true}, pass.result)
+			assert.Empty(t, events)
+		})
+	}
+}
+
 // The final status update reports which components are ready.
 
 func TestFinalFlushKeepsTheWaitingDecodersMessage(t *testing.T) {
@@ -3146,6 +3238,37 @@ func TestReconcileProgramsRouteWeightsOnRequeuingPass(t *testing.T) {
 
 // Status records when a rollout starts, changes or ends.
 
+func TestRuntimeWaitKeepsTrafficFromTheCompletedRun(t *testing.T) {
+	engine := v1beta1.EngineComponent
+	targets := []v1beta1.RolloutRunTarget{{Component: engine, Revision: "new"}}
+	state := runBoundaryCases()[0]
+	state.liveRun = &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{
+		RunID: "a", OpenedAt: boundaryCopyAt, TargetRevisions: targets,
+	}}
+	f := newRunBoundaryFlush(t, state)
+	live := f.persisted()
+	old := []v1beta1.ComponentTrafficTarget{{RevisionName: "engine-rev-old", Percent: 100}}
+	final := []v1beta1.ComponentTrafficTarget{{RevisionName: "engine-rev-new", Percent: 100}}
+	live.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{engine: {Traffic: old}}
+	require.NoError(t, f.live.Status().Update(t.Context(), live))
+	earlier := f.persisted()
+	working := earlier.DeepCopy()
+	working.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
+		RunID: "a", Outcome: v1beta1.RolloutRunCompleted, TargetRevisions: targets, ClosedAt: &boundaryPassAt,
+	}}
+	change := rolloutrun.ComponentTraffic{Component: engine, Targets: final}
+	require.NoError(t, f.reconciler.FlushRunBoundary(working, constants.OMENative, nil, change))
+	require.Equal(t, final, f.persisted().Status.Components[engine].Traffic)
+	_, err := f.reconciler.markRuntimeUnresolved(earlier, constants.OMENative, "runtime", errors.New("runtime is missing"))
+	require.NoError(t, err)
+	got := f.persisted()
+	require.Equal(t, "RuntimeNotFound", got.Status.GetCondition(v1beta1.RuntimeReady).Reason)
+	require.Nil(t, got.Status.Rollout.ActiveRun)
+	require.Equal(t, "a", got.Status.Rollout.LastRun.RunID)
+	require.Equal(t, final, got.Status.Components[engine].Traffic)
+	require.Equal(t, final, earlier.Status.Components[engine].Traffic)
+}
+
 func TestRunBoundaryRetryComparesTheTimesOfDifferentRuns(t *testing.T) {
 	tc := runBoundaryCases()[0]
 	tc.liveRun = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
@@ -3229,6 +3352,284 @@ func TestRunBoundaryPassUsesTheSavedClose(t *testing.T) {
 	f.g.Expect(err).NotTo(gomega.HaveOccurred())
 	f.g.Expect(working.Status.Rollout.LastRun.ClosedAt.Equal(&boundaryLiveAt)).To(gomega.BeTrue())
 	f.g.Expect(f.persisted().Status.Rollout.LastRun.ClosedAt.Equal(&boundaryLiveAt)).To(gomega.BeTrue())
+}
+
+func TestCompletionStopsBeforeApplyingAnOlderServiceSpec(t *testing.T) {
+	targets := []v1beta1.RolloutRunTarget{{Component: v1beta1.EngineComponent, Revision: "new"}}
+	state := runBoundaryCases()[0]
+	state.liveRun = &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{RunID: "a", TargetRevisions: targets}}
+	f := newRunBoundaryFlush(t, state)
+	working := f.persisted()
+	live := working.DeepCopy()
+	live.Generation++
+	require.NoError(t, f.live.Update(t.Context(), live))
+	p := &servicePass{
+		reconciler: f.reconciler, isvc: working, base: canary.NewBase(working), deploymentMode: constants.OMENative,
+		runOutcome: &rolloutrun.Outcome{StateChanged: true, FinalTraffic: []rolloutrun.ComponentTraffic{{
+			Component: v1beta1.EngineComponent, Targets: []v1beta1.ComponentTrafficTarget{{RevisionName: "engine-rev-new", Percent: 100}},
+		}}},
+	}
+	working.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
+		RunID: "a", Outcome: v1beta1.RolloutRunCompleted, TargetRevisions: targets, ClosedAt: &boundaryPassAt,
+	}}
+	proceed, err := p.flushRunBoundary(t.Context())
+	require.NoError(t, err)
+	require.False(t, proceed, "the next step would apply the old service spec after the completion was refused")
+	require.True(t, p.result.Requeue)
+	require.Equal(t, state.liveRun, f.persisted().Status.Rollout)
+}
+
+func TestServiceWaitsForTheRoutedEngineBeforeCompleting(t *testing.T) {
+	engine := v1beta1.EngineComponent
+	w := newRefusedWorld(t, refusedConfig{
+		shape:    refusedShape{prefill: 1, decode: 1, pods: 1},
+		settings: refusedSettings{prefill: v1beta1.UpdateStrategyRecreatePod, decode: v1beta1.UpdateStrategyRecreatePod, group: true},
+	})
+	w.reachIdle()
+	w.ext = &worldExtension{endpoint: func(svc *v1.Service, pod *v1.Pod) (discoveryv1.Endpoint, bool) {
+		if pod.Labels[constants.OMEComponentLabel] == string(engine) && pod.Spec.Containers[0].Image == refusedImageV2 {
+			return discoveryv1.Endpoint{}, false
+		}
+		return publishedEndpoint(svc, pod)
+	}}
+	w.images[engine] = refusedImageV2
+	w.writeSpec()
+	var targetService string
+	for range refusedTickBound(false) {
+		w.tick()
+		pods := w.pods()
+		ready := slices.IndexFunc(pods, func(p podView) bool {
+			return p.component == engine && p.image == refusedImageV2 && p.serving
+		})
+		if ready >= 0 {
+			targetService = coordination.PerRevisionServiceName(refusedService, engine, pods[ready].revision)
+			break
+		}
+	}
+	require.NotEmpty(t, targetService, "the replacement engine must be Ready")
+	w.replicaPasses()
+	w.servicePass()
+	require.NoError(t, w.lastPassErr)
+	service := &v1beta1.InferenceService{}
+	require.NoError(t, w.cli.Get(w.ctx, w.serviceKey(), service))
+	runID := v1beta1.ActiveRolloutRunID(service)
+	require.NotEmpty(t, runID, "the engine has a serving port and its endpoint is still missing: last run %+v, traffic %+v",
+		service.Status.Rollout.LastRun, service.Status.Components[engine].Traffic)
+
+	w.ext = nil
+	w.endpoints()
+	w.servicePass()
+	require.NoError(t, w.lastPassErr)
+	require.NoError(t, w.cli.Get(w.ctx, w.serviceKey(), service))
+	require.Empty(t, v1beta1.ActiveRolloutRunID(service))
+	completed := service.Status.Rollout.LastRun
+	require.NotNil(t, completed)
+	require.Equal(t, runID, completed.RunID)
+	require.Equal(t, v1beta1.RolloutRunCompleted, completed.Outcome)
+	shares := service.Status.Components[engine].Traffic
+	require.Len(t, shares, 1)
+	require.Equal(t, targetService, shares[0].RevisionName)
+	require.EqualValues(t, 100, shares[0].Percent)
+}
+
+func TestRunCompletionKeepsDecoderSharesSavedDuringAWrite(t *testing.T) {
+	decoder := v1beta1.DecoderComponent
+	f := newDecoderCompletion(t)
+	working := f.persisted()
+	active := working.Status.Rollout.DeepCopy()
+	f.decoderEndpoint(t, working, "v2", true)
+	f.decoderEndpoint(t, working, "v3", true)
+	base, change := f.readDecoderCompletion(t, working)
+	require.Len(t, change.Targets, 2)
+	require.EqualValues(t, 50, change.Targets[0].Percent)
+	require.EqualValues(t, 50, change.Targets[1].Percent)
+	published := slices.Clone(change.Targets)
+	published[0].Percent, published[1].Percent = 60, 40
+	attempts := 0
+	f.reconciler.Client = interceptor.NewClient(f.live, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			attempts++
+			if attempts == 1 {
+				live := f.persisted()
+				setComponentTraffic(&live.Status, decoder, published)
+				require.NoError(t, c.Status().Update(ctx, live))
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	})
+	err := f.reconciler.FlushRunBoundary(working, constants.OMENative, base, change)
+	require.True(t, apierrors.IsConflict(err))
+	require.Equal(t, 1, attempts)
+	got := f.persisted()
+	require.Equal(t, active, got.Status.Rollout)
+	require.Equal(t, published, got.Status.Components[decoder].Traffic)
+}
+
+func newDecoderCompletion(t *testing.T) *runBoundaryFlush {
+	t.Helper()
+	state := runBoundaryCases()[0]
+	state.liveRun = &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{
+		RunID: "run-a", TargetRevisions: []v1beta1.RolloutRunTarget{{Component: v1beta1.DecoderComponent, Revision: "v2"}},
+	}}
+	f := newRunBoundaryFlush(t, state)
+	require.NoError(t, appsv1.AddToScheme(f.reconciler.Scheme))
+	require.NoError(t, discoveryv1.AddToScheme(f.reconciler.Scheme))
+	return f
+}
+
+func (f *runBoundaryFlush) decoderEndpoint(t *testing.T, s *v1beta1.InferenceService, revision string, ready bool) *discoveryv1.EndpointSlice {
+	t.Helper()
+	c := v1beta1.DecoderComponent
+	pod := revisionPod(s, c, revision, "decoder-"+revision)
+	es := readyEndpoints(pod, coordination.PerRevisionServiceName(s.Name, c, revision))
+	es.Endpoints[0].Conditions.Ready = ptr.To(ready)
+	require.NoError(t, f.live.Create(t.Context(), pod))
+	require.NoError(t, f.live.Create(t.Context(), es))
+	return es
+}
+
+func (f *runBoundaryFlush) readDecoderCompletion(t *testing.T, s *v1beta1.InferenceService) (*canary.Base, rolloutrun.ComponentTraffic) {
+	t.Helper()
+	base := canary.NewBase(s)
+	run := s.Status.Rollout.ActiveRun
+	change, err := rolloutrun.ReadCompletionTraffic(t.Context(), rolloutrun.Inputs{ISVC: s, Client: f.live, Reader: f.live},
+		v1beta1.DecoderComponent, "v2", "v3")
+	require.NoError(t, err)
+	s.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
+		RunID: run.RunID, Outcome: v1beta1.RolloutRunCompleted, TargetRevisions: run.TargetRevisions, ClosedAt: &boundaryPassAt,
+	}}
+	return base, change
+}
+
+func TestRunCompletionChecksEndpointsWhenTheServiceIsUnchanged(t *testing.T) {
+	f := newDecoderCompletion(t)
+	s := f.persisted()
+	role := v1beta1.DecoderComponent
+	second := f.decoderEndpoint(t, s, "v2", true)
+	third := f.decoderEndpoint(t, s, "v3", false)
+	saved := []v1beta1.ComponentTrafficTarget{{RevisionName: third.Labels[discoveryv1.LabelServiceName], Percent: 100}}
+	setComponentTraffic(&s.Status, role, saved)
+	require.NoError(t, f.live.Status().Update(t.Context(), s))
+	s = f.persisted()
+	active := s.Status.Rollout.DeepCopy()
+	base, change := f.readDecoderCompletion(t, s)
+	require.Len(t, change.Targets, 1)
+	require.Equal(t, second.Labels[discoveryv1.LabelServiceName], change.Targets[0].RevisionName)
+	require.EqualValues(t, 100, change.Targets[0].Percent)
+
+	third.Endpoints[0].Conditions.Ready = ptr.To(true)
+	require.NoError(t, f.live.Update(t.Context(), third))
+	second.Endpoints[0].Conditions.Ready = ptr.To(false)
+	require.NoError(t, f.live.Update(t.Context(), second))
+	require.Equal(t, s.ResourceVersion, f.persisted().ResourceVersion)
+	require.NoError(t, f.reconciler.FlushRunBoundary(s, constants.OMENative, base, change))
+	got := f.persisted()
+	require.True(t, base.Stale())
+	require.Equal(t, active, got.Status.Rollout)
+	require.Equal(t, saved, got.Status.Components[role].Traffic)
+}
+
+func TestRunCompletionChecksPodsAfterTheSameSharesAreSaved(t *testing.T) {
+	t.Run("a published share", func(t *testing.T) {
+		checkRunAfterSameShares(t, []v1beta1.ComponentTrafficTarget{{RevisionName: "decoder-rev-v3", Percent: 100}})
+	})
+	t.Run("an empty table", func(t *testing.T) {
+		checkRunAfterSameShares(t, nil)
+	})
+}
+
+func checkRunAfterSameShares(t *testing.T, read []v1beta1.ComponentTrafficTarget) {
+	t.Helper()
+	role := v1beta1.DecoderComponent
+	targets := []v1beta1.RolloutRunTarget{{Component: role, Revision: "v2"}}
+	state := runBoundaryCases()[0]
+	state.liveRun = &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{RunID: "run-a", TargetRevisions: targets}}
+	f := newRunBoundaryFlush(t, state)
+	live := f.persisted()
+	setComponentTraffic(&live.Status, role, read)
+	require.NoError(t, f.live.Status().Update(t.Context(), live))
+	working := f.persisted()
+	base := canary.NewBase(working)
+	working.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
+		RunID: "run-a", Outcome: v1beta1.RolloutRunCompleted, TargetRevisions: targets, ClosedAt: &boundaryPassAt,
+	}}
+	live = f.persisted()
+	decoder := live.Status.Components[role]
+	decoder.LatestReadyRevision = "v3"
+	live.Status.Components[role] = decoder
+	require.NoError(t, f.live.Status().Update(t.Context(), live))
+	change := rolloutrun.ComponentTraffic{Component: role, ReadTargets: &read,
+		Targets: []v1beta1.ComponentTrafficTarget{{RevisionName: "decoder-rev-v2", Percent: 100}}}
+	require.NoError(t, f.reconciler.FlushRunBoundary(working, constants.OMENative, base, change))
+	require.True(t, base.Stale())
+	stored := f.persisted()
+	require.Equal(t, state.liveRun, stored.Status.Rollout)
+	require.Equal(t, read, stored.Status.Components[role].Traffic)
+}
+
+func TestRunCompletionPublishesOnlyItsOwnTraffic(t *testing.T) {
+	engine := v1beta1.EngineComponent
+	oldTraffic := []v1beta1.ComponentTrafficTarget{{RevisionName: "engine-rev-old", Percent: 100}}
+	newTraffic := []v1beta1.ComponentTrafficTarget{{RevisionName: "engine-rev-new", Percent: 100}}
+	target := []v1beta1.RolloutRunTarget{{Component: engine, Revision: "new"}}
+	for _, tc := range []struct {
+		name        string
+		liveRun     string
+		liveTarget  string
+		keepServing bool
+		fromCache   bool
+	}{
+		{"the same run", "run-a", "new", false, false},
+		{"a different run", "run-b", "new", true, false},
+		{"a different revision", "run-a", "next", true, false},
+		{"the cached shares differ from the published shares", "run-a", "new", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := runBoundaryCases()[0]
+			state.liveRun = &v1beta1.RolloutStatus{ActiveRun: &v1beta1.RolloutRun{
+				RunID: tc.liveRun, TargetRevisions: []v1beta1.RolloutRunTarget{{Component: engine, Revision: tc.liveTarget}},
+			}}
+			f := newRunBoundaryFlush(t, state)
+			live := f.persisted()
+			live.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+				engine: {Traffic: oldTraffic}, v1beta1.DecoderComponent: {LatestReadyRevision: "decoder-rev-other"},
+			}
+			require.NoError(t, f.live.Status().Update(t.Context(), live))
+			working := f.persisted()
+			base := canary.NewBase(working)
+			working.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
+				RunID: "run-a", Outcome: v1beta1.RolloutRunCompleted, ClosedAt: &boundaryPassAt, TargetRevisions: target,
+			}}
+			change := rolloutrun.ComponentTraffic{Component: engine, Targets: newTraffic, AlreadyPublished: tc.fromCache}
+			pass := &servicePass{
+				reconciler: f.reconciler, isvc: working, base: base, deploymentMode: constants.OMENative,
+				runOutcome: &rolloutrun.Outcome{StateChanged: true, FinalTraffic: []rolloutrun.ComponentTraffic{change}},
+			}
+			proceed, err := pass.flushRunBoundary(t.Context())
+			if tc.fromCache {
+				require.True(t, apierrors.IsConflict(err))
+				warnings := f.reconciler.Recorder.(*record.FakeRecorder).Events
+				f.g.Expect(warnings).To(gomega.Receive(gomega.ContainSubstring("OME will check them again")))
+				require.Equal(t, state.liveRun, f.persisted().Status.Rollout)
+				require.Equal(t, oldTraffic, f.persisted().Status.Components[engine].Traffic)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, !tc.keepServing, proceed)
+			require.Equal(t, tc.keepServing, pass.result.Requeue)
+			for _, service := range []*v1beta1.InferenceService{f.persisted(), working} {
+				require.Equal(t, "decoder-rev-other", service.Status.Components[v1beta1.DecoderComponent].LatestReadyRevision)
+				if tc.keepServing {
+					require.Equal(t, state.liveRun, service.Status.Rollout)
+					require.Equal(t, oldTraffic, service.Status.Components[engine].Traffic)
+					continue
+				}
+				require.Nil(t, service.Status.Rollout.ActiveRun)
+				require.Equal(t, "run-a", service.Status.Rollout.LastRun.RunID)
+				require.Equal(t, newTraffic, service.Status.Components[engine].Traffic)
+			}
+		})
+	}
 }
 
 // The status write at the run boundary runs before the pass's coordination
@@ -5844,7 +6245,7 @@ var knownRefusedClasses = map[string]string{
 
 const knownServiceWriteEndsThePass = "under a refused Service write two pictures meet: the coordination pass ends at the first per-revision Service write the apiserver refuses, before its traffic step, which the coordination pass treats as intended behaviour (held by TestServicePassUnderRefusedWrites_ATrafficStepSkippedByARefusedServiceWriteLeavesTheWeightOnARevisionWithoutPods); and the roll goes on toward a revision nothing can route to, because the new revision's per-revision Services come from the service pass once a pod of it exists, the surge takes a replacement whose routing Service does not exist as one that needs no listing, and RecreatePod takes an old pod down once the replacement before it is Ready (held by TestServicePassUnderRefusedWrites_ARollGoesOnWhileTheNewRevisionHasNoService)"
 
-const knownRollbackWaits = "the operator's rollback reaches the replica only through the projection, and the replica controller follows its spec until then: it finishes the open move onto the rejected revision and opens the next toward it (an open question: the controllers wait for the manager's own webhook, or the replica admits no start while its projection lags the parent's generation; held by TestServicePassUnderRefusedWrites_ARollbackRefusedAtTheReplicaLetsTheRollGoOnTowardTheRejectedRevision)"
+const knownRollbackWaits = "the operator's rollback reaches the replica only through the projection, and the replica controller follows its spec until then: it finishes the open move onto the rejected revision and opens the next toward it (held by TestServicePassUnderRefusedWrites_ARollbackRefusedAtTheReplicaLetsTheRollGoOnTowardTheRejectedRevision)"
 
 type refusedResult struct {
 	cfg      refusedConfig

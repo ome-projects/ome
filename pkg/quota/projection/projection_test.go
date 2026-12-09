@@ -31,7 +31,7 @@ func qtyPtr(s string) *resource.Quantity {
 	return &q
 }
 
-// budget builds a source budget, optionally with the pass-through limits and the
+// budget builds a source budget, optionally with the cluster-local limits and the
 // split inputs a projection must drop.
 func budget(nominal string, opts ...func(*v1beta1.AcceleratorBudget)) v1beta1.AcceleratorBudget {
 	b := v1beta1.AcceleratorBudget{ResourceName: tpu, ResourceFlavor: flavor, Nominal: qty(nominal)}
@@ -189,8 +189,9 @@ func TestForRendersALeaf(t *testing.T) {
 			ResourceFlavor: flavor,
 			// The share, not the fleet total.
 			Nominal: qty("60"),
-			// Cluster-local limits Kueue enforces on the member, so they pass
-			// through untouched rather than being split.
+			// Cluster-local limits Kueue enforces on the member. With no limit
+			// of the cluster's own and a share above the lending limit, both
+			// are copied from the budget rather than split.
 			BorrowingLimit: qtyPtr("20"),
 			LendingLimit:   qtyPtr("10"),
 			// Policy and PerCluster deliberately absent.
@@ -210,6 +211,116 @@ func TestForRendersALeaf(t *testing.T) {
 	}
 	if got := leaf.Labels[v1beta1.AcceleratorQuotaOriginLabel]; got != origin {
 		t.Errorf("origin label = %q, want %q", got, origin)
+	}
+}
+
+// A cluster's own borrowing limit, resolved onto its allowance, replaces the
+// budget's on that cluster's copy only, so one leaf can borrow more where it
+// runs more of its work.
+func TestForRendersEachClustersBorrowingLimit(t *testing.T) {
+	tests := []struct {
+		name   string
+		budget v1beta1.AcceleratorBudget
+		own    *resource.Quantity
+		want   *resource.Quantity
+	}{
+		{
+			name:   "the cluster's own limit replaces the budget's",
+			budget: budget("100", withLimits("20", "10"), withSplit),
+			own:    qtyPtr("50"),
+			want:   qtyPtr("50"),
+		},
+		{
+			name:   "a cluster without its own limit takes the budget's",
+			budget: budget("100", withLimits("20", "10"), withSplit),
+			want:   qtyPtr("20"),
+		},
+		{
+			// Zero is a limit, not an absence: the cluster may not borrow even
+			// though the rest of the fleet may.
+			name:   "a zero cluster limit stops borrowing on that cluster",
+			budget: budget("100", withLimits("20", "10"), withSplit),
+			own:    qtyPtr("0"),
+			want:   qtyPtr("0"),
+		},
+		{
+			name:   "a cluster limit applies without a budget limit",
+			budget: budget("100", withSplit),
+			own:    qtyPtr("50"),
+			want:   qtyPtr("50"),
+		},
+		{
+			name:   "a cluster with no limit anywhere carries none",
+			budget: budget("100", withSplit),
+			want:   nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := For(fleet(t, tc.budget), cluster,
+				[]Allowance{{
+					Node: "team-a", ResourceName: tpu, ResourceFlavor: flavor,
+					Nominal: qty("60"), BorrowingLimit: tc.own,
+				}},
+				Options{Origin: origin})
+			if err != nil {
+				t.Fatalf("For() error = %v", err)
+			}
+			leaf := find(got, "team-a")
+			if leaf == nil {
+				t.Fatal("team-a was not projected")
+			}
+			budgets := leaf.Spec.Budgets
+			if len(budgets) != 1 {
+				t.Fatalf("projected %d budgets, want 1", len(budgets))
+			}
+			if diff := cmp.Diff(tc.want, budgets[0].BorrowingLimit, cmpQuantity); diff != "" {
+				t.Errorf("borrowingLimit mismatch (-want +got):\n%s", diff)
+			}
+			if budgets[0].PerCluster != nil {
+				t.Errorf("projected budget carries perCluster %v, want none", budgets[0].PerCluster)
+			}
+		})
+	}
+}
+
+// A copy lends at most its share. Kueue rejects a ClusterQueue whose
+// lendingLimit exceeds its nominalQuota, which would leave the leaf without a
+// queue on that cluster, including a zero-share cluster kept for borrowing.
+func TestForLendsAtMostTheShare(t *testing.T) {
+	tests := []struct {
+		name    string
+		lending *resource.Quantity
+		share   string
+		want    *resource.Quantity
+	}{
+		{name: "a limit within the share is copied", lending: qtyPtr("10"), share: "60", want: qtyPtr("10")},
+		{name: "a limit above the share lends the whole share", lending: qtyPtr("10"), share: "4", want: qtyPtr("4")},
+		{name: "a zero share lends nothing", lending: qtyPtr("10"), share: "0", want: qtyPtr("0")},
+		{name: "no limit stays unset", share: "4", want: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := budget("100", withSplit, func(b *v1beta1.AcceleratorBudget) { b.LendingLimit = tc.lending })
+			got, err := For(fleet(t, src), cluster,
+				[]Allowance{{
+					Node: "team-a", ResourceName: tpu, ResourceFlavor: flavor,
+					Nominal: qty(tc.share), BorrowingLimit: qtyPtr("50"),
+				}},
+				Options{Origin: origin})
+			if err != nil {
+				t.Fatalf("For() error = %v", err)
+			}
+			leaf := find(got, "team-a")
+			if leaf == nil {
+				t.Fatal("team-a was not projected")
+			}
+			if diff := cmp.Diff(tc.want, leaf.Spec.Budgets[0].LendingLimit, cmpQuantity); diff != "" {
+				t.Errorf("lendingLimit mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

@@ -58,8 +58,12 @@ CRD_OPTIONS ?= "crd:maxDescLen=0"
 # Self-signed CA configuration
 OME_ENABLE_SELF_SIGNED_CA ?= false
 
-# ENVTEST K8s version configuration
-ENVTEST_K8S_VERSION = 1.35
+# Kubernetes version of the envtest control-plane assets (kube-apiserver, etcd).
+# .envtest-k8s-version is the single source of truth for the test targets.
+ENVTEST_K8S_VERSION ?= $(strip $(shell cat $(CURDIR)/.envtest-k8s-version))
+ifeq ($(ENVTEST_K8S_VERSION),)
+$(error cannot read .envtest-k8s-version)
+endif
 
 # Image configuration for success and error scenarios
 SUCCESS_200_ISVC_IMG ?= success-200-isvc
@@ -675,12 +679,22 @@ EXCLUDE_PATTERNS := "pkg/testing/|pkg/testutils/|_generated\.go|zz_generated|pkg
 # `make coverage COVER_MIN=<percent>` when evaluating an incremental increase.
 COVER_MIN        ?= 50
 
-# Define test packages
-TEST_PACKAGES     := $(shell go list ./... | grep -v -E '(pkg/apis|pkg/testing|pkg/openapi|pkg/client)')
+# Define test packages. The suites under tests/integration need the CRDs that
+# `make dep-crds` vendors, so `make integration-test` runs them and the shards of
+# `make test-packages` leave them out. The scheduler rollout package is a plain
+# go test package that integration-test skips, so the shards keep it.
+TEST_PACKAGES     := $(shell go list ./... | grep -v -E '(pkg/apis|pkg/testing|pkg/openapi|pkg/client)|/tests/integration/') \
+	$(shell go list ./tests/integration/singlecluster/controller/scheduler_rollout)
 CMD_PACKAGES      := $(shell go list ./cmd/...)
 CMD_PACKAGES_NO_XET := $(shell go list ./cmd/... | grep -v './cmd/ome-agent')
 PKG_PACKAGES      := $(shell go list ./pkg/... | grep -v -E '(pkg/testing|pkg/openapi|pkg/client|pkg/xet)')
 INTERNAL_PACKAGES := $(shell go list ./internal/...)
+
+# Every envtest suite boots its own control plane (etcd + kube-apiserver) next
+# to its test binary, so package parallelism multiplies memory: the Go default,
+# one test binary per CPU, stacks a control plane per core and starves or kills
+# a shared CI agent. Bounded here; override per machine.
+INTEGRATION_TEST_PARALLELISM ?= 4
 
 # Centralized Environment
 TEST_ENV = \
@@ -762,18 +776,28 @@ cover-check: ## Enforce the minimum average coverage (COVER_MIN, currently 50)
 DEP_CRDS_DIR := tests/integration/dep-crds
 
 # Each <bundle>-crds target copies CRD YAMLs from the corresponding
-# go.mod module into tests/integration/dep-crds/<bundle>/ for
-# integration suites that need optional CRDs installed. The YAMLs are
-# gitignored and regenerated here — the go.mod pin is the single source
-# of truth for versions, so committing them would only add a drift
-# surface. CI runs `make dep-crds` to catch a module restructuring the
-# copied paths after a go.mod bump.
+# go.mod module into tests/integration/dep-crds/<bundle>/. The envtest
+# suites point at these directories (framework.OptionalCRDBundle). The
+# module-vendored bundles (lws, keda, gateway-api, scheduler-plugins,
+# kueue) are gitignored and regenerated here — NOT committed; only the
+# hand-vendored bundles (envoy-gateway, prometheus-operator, gke-slice)
+# are tracked, with a SOURCE file. `make integration-test` runs dep-crds
+# as a prerequisite, and CI runs `make dep-crds` to catch a module
+# restructuring the copied paths after a go.mod bump.
 #
 # Pattern follows kueue/Makefile-deps.mk: locate via `go list -m
 # -mod=readonly`, copy via `cp -f`, never write to GOPATH.
 
 .PHONY: dep-crds
-dep-crds: keda-crds gateway-api-crds scheduler-plugins-crds kueue-crds ## 🧪 Vendor optional-CRD YAMLs from go.mod modules
+dep-crds: lws-crds keda-crds gateway-api-crds scheduler-plugins-crds kueue-crds ## 🧪 Vendor optional-CRD YAMLs from go.mod modules
+
+.PHONY: lws-crds
+lws-crds: ## Vendor sigs.k8s.io/lws CRDs (leaderworkerset.x-k8s.io)
+	@mkdir -p $(DEP_CRDS_DIR)/lws
+	@LWS_DIR=$$(go list -m -mod=readonly -f "{{.Dir}}" sigs.k8s.io/lws 2>/dev/null) ; \
+	if [ -z "$$LWS_DIR" ]; then echo "sigs.k8s.io/lws not in go.mod; skipping lws-crds" >&2; exit 0; fi ; \
+	cp -f "$$LWS_DIR/config/crd/bases/"*.yaml $(DEP_CRDS_DIR)/lws/ ; \
+	echo "✅ Vendored LWS CRDs to $(DEP_CRDS_DIR)/lws/"
 
 .PHONY: keda-crds
 keda-crds: ## Vendor github.com/kedacore/keda CRDs (keda.sh — ScaledObject, ScaledJob, TriggerAuthentication, ClusterTriggerAuthentication)
@@ -808,11 +832,47 @@ kueue-crds: ## Vendor sigs.k8s.io/kueue CRDs (kueue.x-k8s.io — ResourceFlavor,
 	echo "✅ Vendored Kueue CRDs to $(DEP_CRDS_DIR)/kueue/"
 
 .PHONY: integration-test
-integration-test: fmt vet manifests envtest ## 🧪 Run integration tests
+integration-test: fmt vet manifests envtest dep-crds xet-build ## 🧪 Run integration tests
 	@echo "🧪 Running integration tests..."
-	LD_LIBRARY_PATH="$(shell pwd)/pkg/xet/target/release:$$LD_LIBRARY_PATH" \
-	DYLD_LIBRARY_PATH="$(shell pwd)/pkg/xet/target/release:$$DYLD_LIBRARY_PATH" \
-	go test -v ./tests/... -ginkgo.v -ginkgo.trace
+	@# xet-build is a prerequisite because the tests/ root suite builds
+	@# cmd/ome-agent, which links the xet staticlib via cgo
+	@# (-L pkg/xet/target/release); TEST_ENV puts that same path on
+	@# LD_LIBRARY_PATH/DYLD_LIBRARY_PATH so the built binary also loads.
+	@# Most test packages under tests/ are Ginkgo suites. Each Ginkgo
+	@# package has a single TestXxx(t) entry that calls util.RunSuite
+	@# which registers Gomega's fail handler with ginkgo.RunSpecs.
+	@#
+	@# Excluded packages:
+	@#   - plain testing.T packages, NOT Ginkgo suites (they do not import
+	@#     ginkgo, so its flags are unregistered): -ginkgo.trace below would
+	@#     error with `flag provided but not defined: -ginkgo.trace` and fail
+	@#     the binary before any test runs. tests/perf/* and the scheduler
+	@#     rollout package are of this kind.
+	@#   - any package whose directory name ends in _kind: such a suite needs
+	@#     a real kubelet in a container runtime. The `_kind$$` filter below
+	@#     drops it automatically instead of hanging the envtest run.
+	@#
+	@# Verbosity policy: -ginkgo.v is OFF by default. With it on, Ginkgo
+	@# flushes the per-spec GinkgoWriter for every passing spec, which
+	@# turns the framework.SetupTestLogger output (controller-runtime
+	@# logs at ErrorLevel) into a wall of red text on green runs.
+	@# Without -ginkgo.v, passing specs collapse to "•" and Ginkgo still
+	@# dumps the full GinkgoWriter on failures — so the failure trace
+	@# you actually need is preserved via -ginkgo.trace.
+	@# Set GINKGO_VERBOSE=1 to opt back in (or TEST_LOG_LEVEL=-1 for debug).
+	@#
+	@# Timeout: go test defaults to 10m PER PACKAGE. 20m gives headroom
+	@# without masking a genuine deadlock — any real loop bug would
+	@# still hang past 20m.
+	@PKGS=$$(go list ./tests/... | grep -v -E '_kind$$|/tests/perf/|/integration/multicluster$$|/controller/scheduler_rollout$$') ; \
+		$(TEST_ENV) go test -v -p $(INTEGRATION_TEST_PARALLELISM) -timeout=20m $$PKGS $(if $(GINKGO_VERBOSE),-ginkgo.v) -ginkgo.trace
+	@# The multicluster suite owns three envtest control planes. Run it after the
+	@# package-parallel suites so periodic cross-apiserver assertions get a
+	@# responsive API server rather than competing with every suite's startup.
+	@# Exact package, NOT /...: a suite nested under it may need a container
+	@# runtime and does not belong to this target.
+	@$(TEST_ENV) go test -v -p $(INTEGRATION_TEST_PARALLELISM) -timeout=20m ./tests/integration/multicluster \
+		$(if $(GINKGO_VERBOSE),-ginkgo.v) -ginkgo.trace
 	@echo "✅ Integration tests passed"
 
 # Alfred's E2E harness runs a nested KWOK control-plane in an isolated host

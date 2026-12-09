@@ -207,6 +207,7 @@
   },
   {
    "properties": {
+    "borrowingLimit": 0,
     "cluster": 0,
     "nominal": 0
    }

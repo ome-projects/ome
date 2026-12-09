@@ -428,13 +428,15 @@ type AcceleratorBudget struct {
 	//
 	// An owner's preemption.reclaimWithinCohort policy controls whether it can
 	// evict borrowers to recover its share. Without reclamation, an owner may
-	// wait until borrowed workloads finish. Leaves only.
+	// wait until borrowed workloads finish. A perCluster entry can set its own
+	// limit for its cluster. Leaves only.
 	// +optional
 	BorrowingLimit *resource.Quantity `json:"borrowingLimit,omitempty"`
 
 	// LendingLimit is how much of this leaf's share siblings may borrow while it
 	// is idle, passed through to Kueue. It MUST NOT exceed the share Kueue sees.
-	// Leaves only.
+	// A projected copy whose share is smaller lends its whole share. Leaves
+	// only.
 	// +optional
 	LendingLimit *resource.Quantity `json:"lendingLimit,omitempty"`
 
@@ -459,6 +461,18 @@ type AcceleratorClusterShare struct {
 	// ClusterQueue materialized there.
 	// +required
 	Nominal resource.Quantity `json:"nominal"`
+
+	// BorrowingLimit replaces the budget's borrowingLimit on this cluster only,
+	// so a leaf can borrow more on a cluster that runs more of its work. Unset,
+	// the cluster takes the budget's limit. A positive limit also gives the
+	// leaf a queue on a cluster whose share is zero, so the leaf can run there
+	// on borrowed quota alone; the budget's limit never does. Removing that
+	// limit, or setting it to zero, removes the queue unless another budget of
+	// the leaf keeps it. The management plane applies the limit when it
+	// projects the leaf to its members; a quota authored directly on a cluster
+	// uses the budget's limit.
+	// +optional
+	BorrowingLimit *resource.Quantity `json:"borrowingLimit,omitempty"`
 }
 
 // AcceleratorQuotaStatus is the observed state of one node. The quota controller

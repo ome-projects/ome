@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr/funcr"
@@ -23,6 +24,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -33,6 +35,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
 
@@ -1035,5 +1038,259 @@ func TestPodAdmissionMissingModelPaths(t *testing.T) {
 			require.False(t, response.Allowed)
 			require.Equal(t, "modelPaths."+row.field+" is not set in inferenceservice-config", response.Result.Message)
 		})
+	}
+}
+
+// Each sample measures one invocation. Kubernetes can call the webhook again during creation.
+// The fake client serves the ConfigMap in memory.
+
+var updateMutationAllocations = flag.Bool("update-mutation", false, "re-record testdata/mutation_allocations.json from this run")
+
+// Both configurations serve the same pod. Only the RDMA configuration supplies a fabric profile.
+type mutationCostFixture struct {
+	handler   *admission.Webhook
+	clientset *fake.Clientset
+	ops       *fakeclient.Operations
+	request   admission.Request
+}
+
+func newMutationCostFixture(tb testing.TB, configMap *v1.ConfigMap) *mutationCostFixture {
+	tb.Helper()
+	base := fakeclient.New(tb)
+	ops := fakeclient.NewOperations()
+	clientset := fake.NewClientset(configMap)
+	mutator := &Mutator{
+		Client:    fakeclient.Cached(tb, base, ops),
+		Clientset: clientset,
+		Decoder:   admission.NewDecoder(base.Scheme()),
+	}
+	return &mutationCostFixture{
+		handler:   &admission.Webhook{Handler: mutator},
+		clientset: clientset,
+		ops:       ops,
+		request:   mutationCostRequest(tb),
+	}
+}
+
+// The pod requests metrics, RDMA, shared memory, probes and scrape annotations.
+// Kubernetes sets its namespace before calling admission.
+func mutationCostPod() *v1.Pod {
+	resources := v1.ResourceRequirements{
+		Requests: v1.ResourceList{
+			v1.ResourceCPU:    resource.MustParse("8"),
+			v1.ResourceMemory: resource.MustParse("64Gi"),
+			"nvidia.com/gpu":  resource.MustParse("2"),
+		},
+		Limits: v1.ResourceList{
+			v1.ResourceCPU:    resource.MustParse("8"),
+			v1.ResourceMemory: resource.MustParse("64Gi"),
+			"nvidia.com/gpu":  resource.MustParse("2"),
+		},
+	}
+	return &v1.Pod{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "example-service-engine-0",
+			Namespace: "team-a",
+			Labels: map[string]string{
+				constants.InferenceServicePodLabelKey: "example-service",
+				constants.OMEComponentLabel:           string(v1beta1.EngineComponent),
+				"app":                                 "example-service-engine",
+			},
+			Annotations: map[string]string{
+				constants.RDMAAutoInjectAnnotationKey:              "true",
+				constants.RuntimeShmProfileAnnotationKey:           "default",
+				constants.RuntimeProbeProfileAnnotationKey:         "sglang-http",
+				constants.RuntimeObservabilityProfileAnnotationKey: "prometheus",
+				constants.EnableMetricAggregation:                  "true",
+				constants.SetPrometheusAnnotation:                  "true",
+			},
+		},
+		Spec: v1.PodSpec{
+			Hostname:           "example-service-engine-0",
+			Subdomain:          "example-service-engine",
+			RestartPolicy:      v1.RestartPolicyAlways,
+			DNSPolicy:          v1.DNSClusterFirst,
+			ServiceAccountName: "default",
+			SchedulerName:      v1.DefaultSchedulerName,
+			NodeSelector:       map[string]string{"example.com/pool": "gpu-a"},
+			Tolerations: []v1.Toleration{
+				{Key: "nvidia.com/gpu", Operator: v1.TolerationOpExists, Effect: v1.TaintEffectNoSchedule},
+			},
+			Volumes: []v1.Volume{
+				{Name: "tmp-storage", VolumeSource: v1.VolumeSource{EmptyDir: &v1.EmptyDirVolumeSource{}}},
+				{Name: "model-empty-dir", VolumeSource: v1.VolumeSource{EmptyDir: &v1.EmptyDirVolumeSource{}}},
+			},
+			Containers: mutationCostContainers(resources),
+		},
+	}
+}
+
+// mutationCostContainers is the main container and queue-proxy of the
+// measured pod, with the resources the main container asks for.
+func mutationCostContainers(resources v1.ResourceRequirements) []v1.Container {
+	return []v1.Container{
+		{
+			Name:            DefaultContainerName,
+			Image:           "registry.example.com/inference/engine:v1",
+			Args:            []string{"python3", "-m", "engine.launch_server", "--model-path", "/opt/ml/model", "--port", "30000"},
+			ImagePullPolicy: v1.PullIfNotPresent,
+			Ports: []v1.ContainerPort{
+				{Name: "http", ContainerPort: 30000, Protocol: v1.ProtocolTCP},
+				{Name: "bootstrap", ContainerPort: 8998, Protocol: v1.ProtocolTCP},
+			},
+			Env: []v1.EnvVar{
+				{Name: "PYTHONUNBUFFERED", Value: "1"},
+				{Name: "OME_INFERENCESERVICE_NAME", Value: "example-service"},
+				{Name: "OME_COMPONENT", Value: string(v1beta1.EngineComponent)},
+				{Name: "OME_INSTANCE_INDEX", Value: "0"},
+				{Name: "OME_INSTANCE_POD_COUNT", Value: "1"},
+				{Name: "OME_RUNNER", Value: "default"},
+			},
+			Resources: resources,
+			VolumeMounts: []v1.VolumeMount{
+				{Name: "tmp-storage", MountPath: "/tmp"},
+				{Name: "model-empty-dir", MountPath: "/opt/ml/model"},
+			},
+			SecurityContext: &v1.SecurityContext{
+				Capabilities: &v1.Capabilities{Add: []v1.Capability{"SYS_PTRACE"}},
+			},
+		},
+		{
+			Name:  "queue-proxy",
+			Image: "registry.example.com/inference/queue-proxy:v1",
+			Ports: []v1.ContainerPort{
+				{Name: "http-usermetric", ContainerPort: 9091, Protocol: v1.ProtocolTCP},
+			},
+			Resources: v1.ResourceRequirements{
+				Requests: v1.ResourceList{
+					v1.ResourceCPU: resource.MustParse("100m"), v1.ResourceMemory: resource.MustParse("128Mi"),
+				},
+				Limits: v1.ResourceList{
+					v1.ResourceCPU: resource.MustParse("500m"), v1.ResourceMemory: resource.MustParse("512Mi"),
+				},
+			},
+		},
+	}
+}
+
+// mutationCostRequest is the request the webhook server hands the mutator
+// for the creation of the measured pod.
+func mutationCostRequest(tb testing.TB) admission.Request {
+	tb.Helper()
+	raw, err := json.Marshal(mutationCostPod())
+	if err != nil {
+		tb.Fatalf("marshal the pod: %v", err)
+	}
+	return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		UID:       types.UID("mutation-cost-request"),
+		Kind:      metav1.GroupVersionKind{Version: "v1", Kind: "Pod"},
+		Resource:  metav1.GroupVersionResource{Version: "v1", Resource: "pods"},
+		Name:      "example-service-engine-0",
+		Namespace: "team-a",
+		Operation: admissionv1.Create,
+		Object:    runtime.RawExtension{Raw: raw},
+	}}
+}
+
+// Each request starts with an empty client action history. A measured pod must receive a patch.
+func (f *mutationCostFixture) admit(tb testing.TB) admission.Response {
+	tb.Helper()
+	f.clientset.ClearActions()
+	response := f.handler.Handle(context.Background(), f.request)
+	if !response.Allowed {
+		tb.Fatalf("the pod was refused: %v", response.Result)
+	}
+	if len(response.Patch) == 0 {
+		tb.Fatal("the pod was admitted with no patch")
+	}
+	return response
+}
+
+// reads runs the pod once and counts the reads admission made: the reads
+// of the operator ConfigMap and the reads the cache served.
+func (f *mutationCostFixture) reads(tb testing.TB) (configMapReads, cacheReads int) {
+	tb.Helper()
+	f.ops.Reset()
+	f.admit(tb)
+	for _, action := range f.clientset.Actions() {
+		if action.GetVerb() != "get" || action.GetResource() != v1.SchemeGroupVersion.WithResource("configmaps") || action.GetSubresource() != "" {
+			tb.Errorf("pod admission called %s on %v (subresource %q)", action.GetVerb(), action.GetResource(), action.GetSubresource())
+			continue
+		}
+		configMapReads++
+	}
+	if calls := f.ops.APIServer(); len(calls) != 0 {
+		tb.Errorf("pod admission made API calls through the cached client: %v", calls)
+	}
+	for _, count := range f.ops.Cache() {
+		cacheReads += count
+	}
+	return configMapReads, cacheReads
+}
+
+// BenchmarkPodMutation is the cost of mutating one serving pod, with the
+// ConfigMap reads and the cache reads one mutation makes beside the time.
+func BenchmarkPodMutation(b *testing.B) {
+	b.Run("shipped", func(b *testing.B) {
+		benchmarkMutation(b, shippedConfigMap(b))
+	})
+	b.Run("rdma", func(b *testing.B) {
+		benchmarkMutation(b, configMapWithRDMAFixture(b, shippedConfigMap(b)))
+	})
+}
+
+func benchmarkMutation(b *testing.B, config *v1.ConfigMap) {
+	fixture := newMutationCostFixture(b, config)
+	configMapReads, cacheReads := fixture.reads(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		fixture.admit(b)
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(configMapReads), "configmap-reads/op")
+	b.ReportMetric(float64(cacheReads), "cache-reads/op")
+}
+
+func TestPodMutationStaysWithinBudget(t *testing.T) {
+	golden := allocbudget.Open(t, filepath.Join("testdata", "mutation_allocations.json"), *updateMutationAllocations)
+	defer golden.Close()
+	config := shippedConfigMap(t)
+	checkMutationBudget(t, golden, "shipped-pod", config, false)
+	checkMutationBudget(t, golden, "serving-pod", configMapWithRDMAFixture(t, config), true)
+}
+
+func checkMutationBudget(t *testing.T, golden *allocbudget.File, name string, config *v1.ConfigMap, rdma bool) {
+	t.Helper()
+	fixture := newMutationCostFixture(t, config)
+	checkMutationPatch(t, fixture.admit(t), rdma)
+	golden.Check(name+"/allocations", func() { fixture.admit(t) })
+	golden.CheckBytes(name+"/bytes", func() { fixture.admit(t) })
+	configMapReads, cacheReads := fixture.reads(t)
+	golden.CheckExactCount(name+"/configmap-reads", int64(configMapReads))
+	golden.CheckExactCount(name+"/cache-reads", int64(cacheReads))
+}
+
+// The shipped settings leave RDMA out. Both configurations add the other requested injections.
+func checkMutationPatch(t *testing.T, response admission.Response, rdma bool) {
+	t.Helper()
+	for _, op := range response.Patches {
+		if op.Path == "/metadata/namespace" {
+			t.Fatal("pod admission changed the namespace supplied by the API server")
+		}
+	}
+	patch := string(response.Patch)
+	for _, want := range []string{
+		"readinessProbe", "prometheus.io~1scrape", "AGGREGATE_PROMETHEUS_METRICS_PORT", "dshm",
+	} {
+		if !strings.Contains(patch, want) {
+			t.Fatalf("the patch carries no %q, so an injection the pod asks for did not run: %s", want, patch)
+		}
+	}
+	for _, field := range []string{"NCCL_IB_HCA", "IPC_LOCK", "/dev/infiniband"} {
+		if strings.Contains(patch, field) != rdma {
+			t.Fatalf("expected RDMA field %q in the patch: %t", field, rdma)
+		}
 	}
 }

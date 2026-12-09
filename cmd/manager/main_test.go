@@ -75,6 +75,7 @@ import (
 	settings "sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig/testdata"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferencereplica"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic/translators/envoygateway"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/irstatus/irstatustest"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/managercache"
@@ -86,6 +87,7 @@ import (
 	"sigs.k8s.io/ome/pkg/utils/testing/allocbudget"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeapiserver"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
+	"sigs.k8s.io/ome/pkg/webhook/admission/isvc"
 	"sigs.k8s.io/ome/pkg/webhook/admission/splitplan"
 )
 
@@ -1703,7 +1705,7 @@ func checkReturnedManagerOption(t *testing.T, o Options, name string, f *flag.Fl
 	}
 	values := map[string]any{
 		"--metrics-bind-address": o.metricsAddr, "--metrics-secure": o.secureMetrics, "--enable-http2": o.enableHTTP2,
-		"--webhook": o.enableWebhook, "--webhook-only": o.webhookOnly, "--webhook-port": o.webhookPort,
+		"--webhook": o.enableWebhook, "--webhook-only": o.webhookOnly, "--strict-split-plans": o.strictSplitPlans, "--validate-control-plane-sources": o.checkSources, "--webhook-port": o.webhookPort,
 		"--webhook-cert-dir": o.webhookCertDir, "--health-probe-addr": o.probeAddr, "--pprof-bind-address": o.pprofAddr,
 		"--leader-elect": o.enableLeaderElection, "--leader-election-namespace": o.leaderElectionNamespace,
 		"--leader-elect-lease-duration":    o.leaderElectionTiming.LeaseDuration,
@@ -3059,6 +3061,16 @@ func TestRequireFlagsStopsTheStart(t *testing.T) {
 	assert.False(t, s.requireFlags(), "a manager with no flags does not start")
 	s = &startup{options: Options{metricsAddr: "0", probeAddr: "0", inferenceReplicaCtrlFlagSet: true}}
 	assert.True(t, s.requireFlags())
+	s.options.strictSplitPlans = true
+	assert.False(t, s.requireFlags(), "strict Split plans need a webhook-only manager")
+	s.options.webhookOnly = true
+	assert.True(t, s.requireFlags())
+	s.options.checkSources = true
+	assert.False(t, s.requireFlags(), "source checks need the control-plane role")
+	s.options.multiClusterRole = multiClusterRoleControlPlane
+	assert.True(t, s.requireFlags())
+	s.options.webhookOnly, s.options.strictSplitPlans = false, false
+	assert.False(t, s.requireFlags(), "source checks need a webhook-only manager")
 }
 
 // Both retention limits must be set before the manager starts deleting unused
@@ -3140,4 +3152,26 @@ func TestWebhookOnlyFlagsAndCertificateDirectory(t *testing.T) {
 	if !options.webhookOnly || options.webhookCertDir != "/tmp/test-certificates" {
 		t.Fatal("webhook-only flags not applied")
 	}
+}
+
+// sourceValidator keeps only the control plane's policy settings so
+// cluster-local ingress, gateway translator and rollout defaults on the
+// control plane never block services destined for workload clusters.
+func TestSourceValidatorKeepsOnlyControlPlanePolicySettings(t *testing.T) {
+	s := &startup{
+		autoscalerPolicyFound:        true,
+		rolloutPolicyFound:           true,
+		rolloutMaxPlanBytes:          4096,
+		forceCompleteConfigured:      true,
+		defaultRatioTolerancePercent: ptr.To[int32](5),
+		deployConfig:                 &controllerconfig.DeployConfig{Replicas: &controllerconfig.ReplicasDefaultsConfig{DefaultMinReplicas: ptr.To(2)}},
+		ingressConfig:                &controllerconfig.IngressConfig{DisableIngressCreation: true, RouteProviderCapabilities: map[string][]string{"None": {}}},
+		trafficTranslator:            envoygateway.New(),
+	}
+	assert.Equal(t, &isvc.InferenceServiceValidator{
+		ControlPlaneOnly:        true,
+		AutoscalerPolicyEnabled: true,
+		RolloutPolicyEnabled:    true,
+		RolloutMaxPlanBytes:     4096,
+	}, s.sourceValidator())
 }

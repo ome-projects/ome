@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/controllerconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic/status"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
@@ -472,6 +473,25 @@ func TestReconcile_PassesTargetRoutesIntoTranslator(t *testing.T) {
 		if tr.gotRoutes[i] != routes[i] {
 			t.Fatalf("route %d mismatch: got %q want %q", i, tr.gotRoutes[i], routes[i])
 		}
+	}
+}
+
+func TestSubdomainPolicyTargetsOnlyTheEntrypoint(t *testing.T) {
+	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "model"}}
+	cfg := &controllerconfig.IngressConfig{EnableGatewayAPI: true, PerISVCSubdomain: true}
+	if got := PublishedHTTPRoutes(isvc, cfg, true, true); len(got) != 1 || got[0] != isvc.Name {
+		t.Fatalf("subdomain policy targets %v, want only %s", got, isvc.Name)
+	}
+}
+
+// When ingress creation is disabled, operators can supply their own routes.
+func TestDisabledIngressKeepsExistingPolicyTargets(t *testing.T) {
+	isvc := newISVC("model")
+	cfg := &controllerconfig.IngressConfig{EnableGatewayAPI: true, PerISVCSubdomain: true, DisableIngressCreation: true}
+	got, err := PolicyHTTPRoutes(t.Context(), nil, isvc, cfg, true, true)
+	want := ComputeTargetHTTPRoutes(isvc, true, true)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("disabled ingress policy targets = %v, err = %v, want %v", got, err, want)
 	}
 }
 

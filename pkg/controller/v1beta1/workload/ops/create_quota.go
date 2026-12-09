@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -161,14 +162,11 @@ func nativeComputeResource(name corev1.ResourceName) bool {
 
 // quotaAppliesToPod reports whether every scope of the quota matches the
 // pod, and whether the reading could tell. A quota with no scope applies to
-// every pod; a scope this reading does not evaluate leaves the quota to
-// admission.
+// every pod. The first scope that does not match or cannot be read ends
+// the reading, and a scope that cannot be read leaves the quota to admission.
 func quotaAppliesToPod(quota *corev1.ResourceQuota, pod *corev1.Pod) (applies, known bool) {
-	for _, scope := range quota.Spec.Scopes {
-		matches, evaluated := scopeMatchesPod(corev1.ScopedResourceSelectorRequirement{
-			ScopeName: scope,
-			Operator:  corev1.ScopeSelectorOpExists,
-		}, pod)
+	for _, requirement := range scopeRequirements(quota) {
+		matches, evaluated := scopeMatchesPod(requirement, pod)
 		if !evaluated {
 			return false, false
 		}
@@ -176,18 +174,46 @@ func quotaAppliesToPod(quota *corev1.ResourceQuota, pod *corev1.Pod) (applies, k
 			return false, true
 		}
 	}
-	if quota.Spec.ScopeSelector != nil {
-		for _, requirement := range quota.Spec.ScopeSelector.MatchExpressions {
-			matches, evaluated := scopeMatchesPod(requirement, pod)
-			if !evaluated {
-				return false, false
-			}
-			if !matches {
-				return false, true
-			}
-		}
-	}
 	return true, true
+}
+
+// scopeRequirements lists a quota's scopes in the order they are read:
+// each plain scope as an exists requirement, then the scope selector's
+// expressions as the quota states them.
+func scopeRequirements(quota *corev1.ResourceQuota) []corev1.ScopedResourceSelectorRequirement {
+	requirements := make([]corev1.ScopedResourceSelectorRequirement, 0, len(quota.Spec.Scopes))
+	for _, scope := range quota.Spec.Scopes {
+		requirements = append(requirements, corev1.ScopedResourceSelectorRequirement{
+			ScopeName: scope,
+			Operator:  corev1.ScopeSelectorOpExists,
+		})
+	}
+	if quota.Spec.ScopeSelector != nil {
+		requirements = append(requirements, quota.Spec.ScopeSelector.MatchExpressions...)
+	}
+	return requirements
+}
+
+// scopeTest reads one scope requirement against a pod and reports whether
+// it matches and whether the reading could tell.
+type scopeTest func(requirement corev1.ScopedResourceSelectorRequirement, pod *corev1.Pod) (matches, evaluated bool)
+
+// scopeRule is how one scope is read against a pod: the test it uses and
+// whether the test's answer is reversed.
+type scopeRule struct {
+	test     scopeTest
+	reversed bool
+}
+
+// scopeRules holds one row for each scope the reading evaluates. A scope
+// with no row is not evaluated, so admission still decides.
+var scopeRules = map[corev1.ResourceQuotaScope]scopeRule{
+	corev1.ResourceQuotaScopeTerminating:               {test: alwaysEvaluated(podHasActiveDeadline)},
+	corev1.ResourceQuotaScopeNotTerminating:            {test: alwaysEvaluated(podHasActiveDeadline), reversed: true},
+	corev1.ResourceQuotaScopeBestEffort:                {test: alwaysEvaluated(podIsBestEffort)},
+	corev1.ResourceQuotaScopeNotBestEffort:             {test: alwaysEvaluated(podIsBestEffort), reversed: true},
+	corev1.ResourceQuotaScopeCrossNamespacePodAffinity: {test: alwaysEvaluated(podAffinityCrossesNamespaces)},
+	corev1.ResourceQuotaScopePriorityClass:             {test: priorityClassMatches},
 }
 
 // scopeMatchesPod evaluates one scope requirement against a pod the way
@@ -196,46 +222,81 @@ func quotaAppliesToPod(quota *corev1.ResourceQuota, pod *corev1.Pod) (applies, k
 // names and whether its affinity reaches across namespaces. Any other
 // scope is not evaluated.
 func scopeMatchesPod(requirement corev1.ScopedResourceSelectorRequirement, pod *corev1.Pod) (matches, evaluated bool) {
-	switch requirement.ScopeName {
-	case corev1.ResourceQuotaScopeTerminating:
-		return pod.Spec.ActiveDeadlineSeconds != nil, true
-	case corev1.ResourceQuotaScopeNotTerminating:
-		return pod.Spec.ActiveDeadlineSeconds == nil, true
-	case corev1.ResourceQuotaScopeBestEffort:
-		return podIsBestEffort(pod), true
-	case corev1.ResourceQuotaScopeNotBestEffort:
-		return !podIsBestEffort(pod), true
-	case corev1.ResourceQuotaScopeCrossNamespacePodAffinity:
-		return podAffinityCrossesNamespaces(pod), true
-	case corev1.ResourceQuotaScopePriorityClass:
-		return priorityClassMatches(requirement, pod.Spec.PriorityClassName)
+	rule, known := scopeRules[requirement.ScopeName]
+	if !known {
+		return false, false
 	}
-	return false, false
+	matches, evaluated = rule.test(requirement, pod)
+	if !evaluated {
+		return false, false
+	}
+	if rule.reversed {
+		matches = !matches
+	}
+	return matches, true
+}
+
+// alwaysEvaluated adapts a test that reads only the pod. Such a test
+// always gives an answer and reads no operator or values.
+func alwaysEvaluated(test func(pod *corev1.Pod) bool) scopeTest {
+	return func(_ corev1.ScopedResourceSelectorRequirement, pod *corev1.Pod) (bool, bool) {
+		return test(pod), true
+	}
+}
+
+// podHasActiveDeadline reports whether the pod states an active deadline,
+// whatever value it states.
+func podHasActiveDeadline(pod *corev1.Pod) bool {
+	return pod.Spec.ActiveDeadlineSeconds != nil
+}
+
+// priorityClassRule is how one priority class operator is read: the test
+// it uses, whether the answer is reversed, and whether a pod naming no
+// class is always out.
+type priorityClassRule struct {
+	test               func(class string, values []string) bool
+	reversed           bool
+	requiresNamedClass bool
+}
+
+// priorityClassRules holds one row for each operator the reading
+// evaluates. An operator with no row is not evaluated.
+var priorityClassRules = map[corev1.ScopeSelectorOperator]priorityClassRule{
+	corev1.ScopeSelectorOpExists:       {test: priorityClassIsNamed},
+	corev1.ScopeSelectorOpDoesNotExist: {test: priorityClassIsNamed, reversed: true},
+	corev1.ScopeSelectorOpIn:           {test: priorityClassIsListed, requiresNamedClass: true},
+	corev1.ScopeSelectorOpNotIn:        {test: priorityClassIsListed, reversed: true, requiresNamedClass: true},
 }
 
 // priorityClassMatches evaluates a PriorityClass scope requirement against
-// the class a pod names.
-func priorityClassMatches(requirement corev1.ScopedResourceSelectorRequirement, class string) (matches, evaluated bool) {
-	switch requirement.Operator {
-	case corev1.ScopeSelectorOpExists:
-		return class != "", true
-	case corev1.ScopeSelectorOpDoesNotExist:
-		return class == "", true
-	case corev1.ScopeSelectorOpIn:
-		return class != "" && contains(requirement.Values, class), true
-	case corev1.ScopeSelectorOpNotIn:
-		return class != "" && !contains(requirement.Values, class), true
+// the class a pod names. A pod naming no class matches neither in nor
+// not-in, and an unknown operator is not evaluated.
+func priorityClassMatches(requirement corev1.ScopedResourceSelectorRequirement, pod *corev1.Pod) (matches, evaluated bool) {
+	rule, known := priorityClassRules[requirement.Operator]
+	if !known {
+		return false, false
 	}
-	return false, false
+	class := pod.Spec.PriorityClassName
+	matches = rule.test(class, requirement.Values)
+	if rule.reversed {
+		matches = !matches
+	}
+	if rule.requiresNamedClass && class == "" {
+		matches = false
+	}
+	return matches, true
 }
 
-func contains(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
+// priorityClassIsNamed reports whether the pod names a priority class.
+// The requirement's values play no part.
+func priorityClassIsNamed(class string, _ []string) bool {
+	return class != ""
+}
+
+// priorityClassIsListed reports whether the class is one of the
+// requirement's values, spelled as the quota states it.
+func priorityClassIsListed(class string, values []string) bool {
+	return slices.Contains(values, class)
 }
 
 // podIsBestEffort is the apiserver's reading of a best-effort pod: no

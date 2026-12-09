@@ -1756,8 +1756,8 @@ type seqFinding struct {
 // seqKnownClasses are the readings the explorer reports without failing,
 // each in words: the engine's designed behaviour, the behaviour not decided
 // yet, and the defects the tests below record as the current behaviour.
-// A fix removes its line here; the class then fails the test if it comes
-// back.
+// A change of behaviour removes its line here; the class then fails the
+// test if it comes back.
 var seqKnownClasses = map[string]string{
 	"known-run-stays-open-while-a-member-rests-at-its-partition":           "the chain reached its end with a member resting at its partition (between one and the partition of its Instances on another version), the group reads Idle, and the run stays open for good: the run layer closes a run on an unconverged member only through a Staged group phase, which a Sequential chain never computes, and the staged member diverges no more, so no new run opens either (a gap)",
 	"known-failed-replacement-toward-the-target-waits-under-the-partition": "a surge replacement that failed toward the roll target stands under an Instance the partition holds, and its retry is a start on that Instance, which the partition refuses; the member holds with the Instance and the exits named, lowering the partition or pushing another revision, which removes the pod, until the operator acts (by design: the partition keeps the Instance on the revision it serves, and the failed attempt is the roll's own open work)",
@@ -2615,7 +2615,7 @@ func TestSequentialChains_SpentRetriesOnTheFirstComponentHoldTheSecondUnderItsNa
 }
 
 // TestSequentialChains_AScaleUpOnTheWaitingComponentBuildsOnTheTargetVersionAtOnce
-// records the decided behaviour: 12 engines then 8 decoders; the engine
+// records the intended behaviour: 12 engines then 8 decoders; the engine
 // rolls, and the decoder is scaled from 8 to 9. The ninth decoder is created
 // on version 2 and serves it while the engines are still moving; the gate
 // holds starts, not creations, and the decoder's turn later covers the
@@ -2648,7 +2648,7 @@ func TestSequentialChains_AScaleUpOnTheWaitingComponentBuildsOnTheTargetVersionA
 }
 
 // TestSequentialChains_ALostInstanceOfTheWaitingMemberIsRebuiltOnTheNewVersionAtOnce
-// records the decided behaviour: 12 engines then 8 decoders under
+// records the intended behaviour: 12 engines then 8 decoders under
 // RecreatePod at 10 percent. The engine rolls two Instances when decoder
 // Instance 3 loses its pod. The Create pass rebuilds it on version 2 at
 // once, without asking the Sequential gate, and it serves version 2 while

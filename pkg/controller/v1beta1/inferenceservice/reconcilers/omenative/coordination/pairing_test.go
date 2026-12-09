@@ -2703,6 +2703,48 @@ func TestCheckPairing_ReadsAGangPeerHeldStillWhateverKeepsItsHandOver(t *testing
 	}
 }
 
+func TestPrefillCanStartWhenTheNewDecoderGangNeedsAPartner(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	prefill := gangIR(eng, v1beta1.UpdateStrategySurgeThenDrain, 2, 2, 1, "v1", "v1")
+	// Both old prefill gangs serve, but status has counted only the first one.
+	prefill.Status.InstanceStatuses[1].ReadyPodCount = 0
+	prefill.Status.InstanceStatuses[1].ServingPodCount = 0
+	prefill.Status.ReadyReplicas, prefill.Status.ServingReplicas = 1, 1
+	decoder := withGangHandOver(gangIR(dec, v1beta1.UpdateStrategySurgeThenDrain, 2, 1, 1, "v1"), dec, 0, 1, 2)
+	objects := comingUpObjects(prefill, decoder)
+	objects = append(objects, gangPodSet(eng, 0, "pair-v1", true, 2)...)
+	objects = append(objects, gangPodSet(eng, 1, "pair-v1", true, 2)...)
+	objects = append(objects, gangPodSet(dec, 0, "pair-v1", true, 2)...)
+	objects = append(objects, gangPodSet(dec, 1, "pair-v2", true, 2)...)
+
+	allowed, gate, why := decoderFirstStart(t, pairingISVC("pair-v2"), keepRatioDecoderFirst(5), eng, workloadtypes.UpdateStrategySurgeThenDrain, objects...)
+	if !allowed {
+		t.Fatalf("the decoder must keep its old gang until a prefill serves the new protocol, but %s held prefill: %s", gate, why)
+	}
+}
+
+func TestPrefillWaitsWhileItsNewGangRestarts(t *testing.T) {
+	t.Parallel()
+	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
+	prefill := gangIR(eng, v1beta1.UpdateStrategySurgeThenDrain, 2, 2, 1, "v1", "target")
+	// The new prefill's pods stopped serving before its restart published their counts.
+	row := &prefill.Status.InstanceStatuses[1]
+	row.Phase = v1beta1.OMENativeInstanceRestarting
+	row.Operation = &v1beta1.InstanceOperation{Type: v1beta1.InstanceOperationRestart, Step: workloadtypes.RestartStepDrain}
+	decoder := withGangHandOver(gangIR(dec, v1beta1.UpdateStrategySurgeThenDrain, 2, 1, 1, "v1"), dec, 0, 1, 2)
+	objects := comingUpObjects(prefill, decoder)
+	objects = append(objects, gangPodSet(eng, 0, "pair-v1", true, 2)...)
+	objects = append(objects, gangPodSet(eng, 1, "pair-v2", false, 2)...)
+	objects = append(objects, gangPodSet(dec, 0, "pair-v1", true, 2)...)
+	objects = append(objects, gangPodSet(dec, 1, "pair-v2", true, 2)...)
+
+	allowed, gate, why := decoderFirstStart(t, pairingISVC("pair-v2"), keepRatioDecoderFirst(5), eng, workloadtypes.UpdateStrategySurgeThenDrain, objects...)
+	if allowed || gate != v1beta1.RolloutHoldGateRatio || !strings.Contains(why, "waits for decoder batch 1 to serve") {
+		t.Fatalf("another prefill must wait for the decoder while the new prefill restarts: allowed=%t gate=%s reason=%s", allowed, gate, why)
+	}
+}
+
 // Batch progress accounts for a peer that must keep its old pod serving.
 
 // handOverPicture is one shape of the change: the replicas, the side whose

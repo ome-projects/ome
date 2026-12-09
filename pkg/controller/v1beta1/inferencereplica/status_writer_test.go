@@ -649,6 +649,14 @@ const (
 	// resourceVersion precondition and the status outside the per-Instance
 	// representation; the stored payload is replaced, not consumed.
 	breakGlassRepairRead = "pass-through: break-glass repair live read (resourceVersion and unrelated status)"
+	// integrationTestBoundary: the shared integration-test helper that
+	// decodes fetched objects into logical rows and installs union-valid
+	// dense fixtures; every spec under tests/ reads and writes rows through it.
+	integrationTestBoundary = "integration-test decode and dense-fixture boundary"
+	// representationQualification: the qualification suites store a payload in
+	// a chosen representation and inspect the stored fields to prove the union
+	// and the conversion against the API server; no decision consumes them.
+	representationQualification = "qualification spec inspecting the stored representation on purpose"
 	// rawReaderOutsideManager: a reader outside the manager (the kubectl-ome
 	// CLI) fetches the object raw and consumes the stored dense rows
 	// directly, so a ColumnarV2 object presents no rows to it until it reads
@@ -844,6 +852,14 @@ func TestInferenceReplicaStatusReadInventory(t *testing.T) {
 	// The same driver's run check reads the dense rows its stand-in published,
 	// on the replica it built itself.
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/replay/invariants.go", "CheckRunOpensOnChange", read(1), replicaControllerStandIn, rows)
+	// Integration tests: specs consume decoded rows and install dense fixtures
+	// through the shared helper, so no spec reads the stored field directly.
+	approve("tests/integration/util/instancestatus.go", "InstallDenseInstanceStatuses", accessCounts{writes: 1}, integrationTestBoundary, rows, "InstanceStatusEncoding", "InstanceStatusColumns")
+	// Qualification suites: the one place under tests/ that stores and reads
+	// the representation directly, because the stored form is what they test.
+	approve("tests/integration/singlecluster/controller/inferencereplica_status_encoding/status_encoding_test.go", "<package>", read(11), representationQualification, rows)
+	approve("tests/integration/singlecluster/controller/inferencereplica_status_encoding/status_encoding_test.go", "<package>", read(4), representationQualification, "InstanceStatusEncoding", "InstanceStatusColumns")
+	approve("tests/integration/singlecluster/controller/inferencereplica_status_encoding/status_encoding_test.go", "expectStatusOutsideRowsEqual", accessCounts{writes: 2}, representationQualification, rows, "InstanceStatusEncoding", "InstanceStatusColumns")
 
 	inv := loadStatusInventory(t)
 	actual := map[fieldUse]accessCounts{}

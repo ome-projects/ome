@@ -125,3 +125,15 @@ func TestConfigProviderLeavesArtifactReuseDisabledWithoutEnvironmentOverride(t *
 	require.NoError(t, err)
 	assert.False(t, config.TargetArtifactReuseAllowed)
 }
+
+// The bundled agent configuration turns the download progress log on.
+
+func TestBundledConfigSuppliesTheDownloadProgressLogInterval(t *testing.T) {
+	v := viper.New()
+	v.SetConfigFile("../../config/ome-agent/ome-agent.yaml")
+	require.NoError(t, v.ReadInConfig())
+
+	copyConfig, err := agentconfig.Load(v, replica.Config{})
+	require.NoError(t, err)
+	require.Equal(t, 30*time.Second, copyConfig.HFDownloadProgressLogInterval)
+}

@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/escalation"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/holds"
 	workloadops "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/ops"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/status"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -61,6 +62,11 @@ import (
 // Restart / Update passes short-circuit on nil target; Create returns
 // immediately.
 func Reconcile(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan types.ComponentPlan, target *appsv1.ControllerRevision) (ctrl.Result, error) {
+	return RetryContendedDrain(ReconcileOperations(ctx, deps, input, plan, target))
+}
+
+// ReconcileOperations returns the operation's error so a caller can defer cleanup when a drain write fails.
+func ReconcileOperations(ctx context.Context, deps types.Deps, input types.ReconcileInput, plan types.ComponentPlan, target *appsv1.ControllerRevision) (ctrl.Result, error) {
 	if deps.Client == nil {
 		return ctrl.Result{}, fmt.Errorf("workload.Reconcile: nil client (component=%s)", plan.Component)
 	}
@@ -122,6 +128,14 @@ func Reconcile(ctx context.Context, deps types.Deps, input types.ReconcileInput,
 	res, err := Execute(ctx, deps, input, plan, target, snapshot, decision)
 	res = input.PassWake.Result(types.EarliestWake(res, input.PromoteWindow.Pending()))
 	return types.NoSoonerThan(res, input.Pacing.Pending()), err
+}
+
+// RetryContendedDrain queues another pass when competing writes prevented the drain and every other operation succeeded.
+func RetryContendedDrain(result ctrl.Result, err error) (ctrl.Result, error) {
+	if podreadiness.OnlyDrainConflicts(err) {
+		return types.RequeueNow(), nil
+	}
+	return result, err
 }
 
 // Execute applies the Decision: the removal of the pods the observation

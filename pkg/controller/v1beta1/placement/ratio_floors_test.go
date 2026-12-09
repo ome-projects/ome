@@ -140,6 +140,20 @@ func TestSplitMemberFloorsFollowCurrentShares(t *testing.T) {
 			current: map[string]int32{"member-a": 6, "member-b": 6, "member-c": 3}, desired: map[string]int32{"member-a": 6, "member-b": 3, "member-c": 3},
 			weight: map[string]int64{"member-a": 2, "member-b": 1, "member-c": 1}, decoderWeight: map[string]int64{"member-a": 1, "member-b": 1, "member-c": 2},
 			held: map[string]int32{"member-a": 4, "member-b": 4}, want: map[string]int32{"member-a": 3, "member-b": 2, "member-c": 4}},
+		// Both members shrink from 18 engines to 6 and keep the 4 decoders each
+		// holds: the change lowers the engine minimum from 36 to 12 and leaves
+		// the decoder minimum at 8. Until the engines fall, the 36 in flight
+		// would carry 24 decoders at the new ratio. Neither member starts a
+		// decoder that the move then removes.
+		{name: "shrinking members start no decoder when the ratio changes", source: func() *v1beta1.InferenceService { return ratioSplitSource(12, ptr.To(8)) },
+			current: map[string]int32{"member-a": 18, "member-b": 18}, desired: map[string]int32{"member-a": 6, "member-b": 6},
+			held: map[string]int32{"member-a": 4, "member-b": 4}, want: map[string]int32{"member-a": 4, "member-b": 4}},
+		// The same shrink with the decoder minimum lowered alongside: each member
+		// holds 12 decoders for its 18 engines and keeps them until its engines
+		// fall.
+		{name: "shrinking members keep their decoders while the engines fall", source: func() *v1beta1.InferenceService { return ratioSplitSource(12, ptr.To(8)) },
+			current: map[string]int32{"member-a": 18, "member-b": 18}, desired: map[string]int32{"member-a": 6, "member-b": 6},
+			held: map[string]int32{"member-a": 12, "member-b": 12}, want: map[string]int32{"member-a": 12, "member-b": 12}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			source := tt.source()
@@ -414,6 +428,61 @@ func TestDividedRouterFloors(t *testing.T) {
 			}
 			if diff := cmp.Diff(tt.want, got); diff != "" {
 				t.Errorf("router floors (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestSplitRouterCountsWhileTheSameMembersResize keeps 2 routers on each of 4
+// members while their engines grow from 2 to 18 each, or shrink from 18 to 2,
+// without a change to the router minimum.
+func TestSplitRouterCountsWhileTheSameMembersResize(t *testing.T) {
+	const members = 4
+	for _, tc := range []struct {
+		name             string
+		local            bool
+		from, to         int32
+		allocatedPerHome int32
+	}{
+		{name: "divided routers at the start of growth", from: 2, to: 18, allocatedPerHome: 2},
+		{name: "divided routers partway through growth", from: 2, to: 18, allocatedPerHome: 9},
+		{name: "local routers at the start of growth", local: true, from: 2, to: 18, allocatedPerHome: 2},
+		{name: "divided routers at the start of a shrink", from: 18, to: 2, allocatedPerHome: 18},
+		{name: "divided routers partway through a shrink", from: 18, to: 2, allocatedPerHome: 9},
+		{name: "local routers at the start of a shrink", local: true, from: 18, to: 2, allocatedPerHome: 18},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routers := members * 2
+			if tc.local {
+				routers = 2
+			}
+			source := dividedRouterSource(routers, nil)
+			source.Spec.Decoder = nil
+			source.Spec.Engine.MinReplicas = ptr.To(members * int(tc.to))
+			source.Spec.Engine.MaxReplicas = members * int(max(tc.from, tc.to))
+			source.Spec.Router.MaxReplicas = routers
+			var candidates []v1beta1.CandidatePlacement
+			for i := range members {
+				name := "member-" + string(rune('a'+i))
+				a := &v1beta1.CandidateAllocationStatus{OriginalReplicas: tc.from, CurrentReplicas: tc.allocatedPerHome, DesiredReplicas: tc.to, Weight: ptr.To[int64](int64(tc.to)), MaxWeight: ptr.To[int64](int64(tc.to))}
+				candidates = append(candidates, v1beta1.CandidatePlacement{Cluster: name, Allocation: a})
+			}
+			if !tc.local {
+				source = engineWeightToDefault(source)
+			}
+			for _, candidate := range candidates {
+				bounds, err := splitPlannedBounds(source, candidates, candidate, map[v1beta1.ComponentType]int32{v1beta1.RouterComponent: 2})
+				if err != nil {
+					t.Fatalf("%s: %v", candidate.Cluster, err)
+				}
+				member := source.DeepCopy()
+				setPlannedReplicas(member, bounds)
+				if got := *member.Spec.Engine.MinReplicas; got != int(tc.allocatedPerHome) {
+					t.Errorf("%s engine floor = %d, want %d", candidate.Cluster, got, tc.allocatedPerHome)
+				}
+				if min, max := *member.Spec.Router.MinReplicas, member.Spec.Router.MaxReplicas; min != 2 || max != 2 {
+					t.Errorf("%s router bounds = %d..%d, want 2..2", candidate.Cluster, min, max)
+				}
 			}
 		})
 	}

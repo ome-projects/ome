@@ -372,7 +372,7 @@ func checkMetadataJobRBACObjects(t *testing.T, store client.Client, rule metadat
 		return
 	}
 	// Compare the whole objects, so a field the writers do not set
-	// today cannot appear unnoticed. The store sets the cleared
+	// cannot appear unnoticed. The store sets the cleared
 	// fields itself, so they say nothing about the writers.
 	account.TypeMeta, binding.TypeMeta = metav1.TypeMeta{}, metav1.TypeMeta{}
 	account.ResourceVersion, account.UID, account.Generation = "", "", 0

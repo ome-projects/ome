@@ -72,55 +72,66 @@ func applyPodGroup(ctx context.Context, d *driver, ev TimelineEvent) (string, er
 	if err := d.cli.Get(ctx, key, group); err != nil {
 		return "", fmt.Errorf("replay: get podgroup %s: %w", name, err)
 	}
-	detail := "podGroup=" + name
-	switch ev.Variant {
-	case "Terminating":
-		// A finalizer is what leaves the object behind with a deletion
-		// stamp on it, which is the state the engine waits out.
-		if err := d.staging(func() error {
-			group.Finalizers = append(group.Finalizers, podGroupFinalizer)
-			if err := d.cli.Update(ctx, group); err != nil {
-				return err
-			}
-			return d.cli.Delete(ctx, group)
-		}); err != nil {
-			return "", fmt.Errorf("replay: terminate podgroup %s: %w", name, err)
-		}
-	case "Deleted":
-		if err := d.staging(func() error { return d.cli.Delete(ctx, group) }); err != nil {
-			return "", fmt.Errorf("replay: delete podgroup %s: %w", name, err)
-		}
-	case "OwnershipConflict":
-		if err := d.staging(func() error {
-			group.OwnerReferences = []metav1.OwnerReference{{
-				APIVersion: "apps/v1",
-				Kind:       "StatefulSet",
-				Name:       "other-owner",
-				UID:        "other-owner-uid",
-				Controller: boolPtr(true),
-			}}
-			return d.cli.Update(ctx, group)
-		}); err != nil {
-			return "", fmt.Errorf("replay: reassign podgroup %s: %w", name, err)
-		}
-	case "PhaseFailed":
-		// The group's own timeout is the clock a scheduler fails it on, so
-		// the trace names it beside the phase when the group carries one.
-		if seconds := group.Spec.ScheduleTimeoutSeconds; seconds != nil {
-			detail += " scheduleTimeout=" + (time.Duration(*seconds) * time.Second).String()
-		}
-		// The fake apiserver serves no status subresource for PodGroups, so
-		// the phase is written through the object itself.
-		if err := d.staging(func() error {
-			group.Status.Phase = schedulingv1alpha1.PodGroupFailed
-			group.Status.Failed = group.Spec.MinMember
-			return d.cli.Update(ctx, group)
-		}); err != nil {
-			return "", fmt.Errorf("replay: fail podgroup %s: %w", name, err)
-		}
-	default:
+	state, known := podGroupStates[ev.Variant]
+	if !known {
 		return "", fmt.Errorf("replay: gang.podGroup[%s]: the driver writes only the group states the engine classifies "+
 			"(Terminating, Deleted, OwnershipConflict, PhaseFailed); a placement verdict reaches the Instance on its member pods", ev.Variant)
 	}
+	detail := "podGroup=" + name + state.scheduleTimeoutDetail(group)
+	if err := d.staging(func() error { return state.write(ctx, d, group) }); err != nil {
+		return "", fmt.Errorf("replay: %s podgroup %s: %w", state.errorVerb, name, err)
+	}
 	return detail + " state=" + ev.Variant, nil
+}
+
+type podGroupState struct {
+	write               func(context.Context, *driver, *schedulingv1alpha1.PodGroup) error
+	errorVerb           string
+	showScheduleTimeout bool
+}
+
+var podGroupStates = map[string]podGroupState{
+	"Terminating":       {write: terminatePodGroup, errorVerb: "terminate"},
+	"Deleted":           {write: deletePodGroup, errorVerb: "delete"},
+	"OwnershipConflict": {write: reassignPodGroup, errorVerb: "reassign"},
+	"PhaseFailed":       {write: failPodGroup, errorVerb: "fail", showScheduleTimeout: true},
+}
+
+func (state podGroupState) scheduleTimeoutDetail(group *schedulingv1alpha1.PodGroup) string {
+	seconds := group.Spec.ScheduleTimeoutSeconds
+	if !state.showScheduleTimeout || seconds == nil {
+		return ""
+	}
+	return " scheduleTimeout=" + (time.Duration(*seconds) * time.Second).String()
+}
+
+// The finalizer keeps the group visible while the controller waits for deletion.
+func terminatePodGroup(requestContext context.Context, replay *driver, group *schedulingv1alpha1.PodGroup) error {
+	group.Finalizers = append(group.Finalizers, podGroupFinalizer)
+	if failure := replay.cli.Update(requestContext, group); failure != nil {
+		return failure
+	}
+	return replay.cli.Delete(requestContext, group)
+}
+
+func deletePodGroup(requestContext context.Context, replay *driver, group *schedulingv1alpha1.PodGroup) error {
+	return replay.cli.Delete(requestContext, group)
+}
+
+func reassignPodGroup(requestContext context.Context, replay *driver, group *schedulingv1alpha1.PodGroup) error {
+	group.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: "apps/v1",
+		Kind:       "StatefulSet",
+		Name:       "other-owner",
+		UID:        "other-owner-uid",
+		Controller: boolPtr(true),
+	}}
+	return replay.cli.Update(requestContext, group)
+}
+
+// The fake API server accepts PodGroup status through a whole-object update.
+func failPodGroup(requestContext context.Context, replay *driver, group *schedulingv1alpha1.PodGroup) error {
+	group.Status.Phase = schedulingv1alpha1.PodGroupFailed
+	group.Status.Failed = group.Spec.MinMember
+	return replay.cli.Update(requestContext, group)
 }

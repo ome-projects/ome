@@ -45,3 +45,8 @@ for the complete placement, transport, routing, and projection review.
 
 See [quota preemption](../../docs/quota-preemption.md) for per-leaf borrowing
 reclamation policies, their defaults, and the serving impact of enabling them.
+
+A budget's `perCluster` entry can set its own `borrowingLimit`. That limit replaces
+the budget's `borrowingLimit` on that cluster only, so a leaf can borrow more on
+some clusters than on others. A positive limit also lets the leaf run on a cluster
+where its share is zero.

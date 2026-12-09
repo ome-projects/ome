@@ -47,7 +47,7 @@ func (r *HFToOCIReplicator) Replicate(objects []common.ReplicationObject) error 
 }
 
 // downloadFromHF downloads the snapshot of the source repository at the source revision into
-// downloadDir, under the dependencies' timeouts.
+// downloadDir, under the dependencies' timeouts and progress log interval.
 func downloadFromHF(input common.ReplicationInput, dependencies Dependencies, downloadDir string, logger logging.Interface) (string, error) {
 	req := &xet.SnapshotRequest{
 		RepoID:   input.Source.BucketName,
@@ -59,6 +59,7 @@ func downloadFromHF(input common.ReplicationInput, dependencies Dependencies, do
 	path, err := downloadSnapshotWithTimeouts(dependencies.HubClient, req, hfDownloadOptions{
 		DownloadTimeout:      dependencies.DownloadTimeout,
 		StaleProgressTimeout: dependencies.StaleProgressTimeout,
+		ProgressLogInterval:  dependencies.ProgressLogInterval,
 	}, logger)
 	if err != nil {
 		logger.Errorf("Failed to download snapshot: %v", err)

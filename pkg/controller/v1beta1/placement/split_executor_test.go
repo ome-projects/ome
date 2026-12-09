@@ -1791,6 +1791,67 @@ func TestSplitShrink_InTwoSteps_MembersAtTheirTargetStartNoDecoder(t *testing.T)
 	t.Fatalf("the move did not finish: %s", describeWeightedSplit(t, f, got))
 }
 
+// TestSplitShrink_RatioChange_MembersStartNoDecoderOrRouter divides 4 routers
+// 2/2 over the autoscaled Split service and raises the engine minimum from 12
+// to 36, so each member runs 18 engines beside 4 decoders and 2 routers. The
+// engine minimum then falls back to 12 with the decoder and router minimums
+// unchanged. Each member ends with the 4 decoders and 2 routers it held, so
+// OME must not ask either member for more of them while its engines fall.
+func TestSplitShrink_RatioChange_MembersStartNoDecoderOrRouter(t *testing.T) {
+	f := autoscaledSplitFixture(t)
+	divideAutoscaledSplitRouters(t, f)
+	changeAutoscaledSplit(t, f, func(s *v1beta1.InferenceService) { s.Spec.Engine.MinReplicas = ptr.To(36) })
+	got := serveSplitAtMinimums(t, f, func(int, *v1beta1.InferenceService) {})
+	expectEveryMemberMinimums(t, f, got, map[v1beta1.ComponentType]int32{v1beta1.EngineComponent: 18, v1beta1.DecoderComponent: 4, v1beta1.RouterComponent: 2})
+	changeAutoscaledSplit(t, f, func(s *v1beta1.InferenceService) { s.Spec.Engine.MinReplicas = ptr.To(12) })
+	got = serveSplitAtMinimums(t, f, func(pass int, got *v1beta1.InferenceService) {
+		for _, name := range slices.Sorted(maps.Keys(f.workers)) {
+			member, _ := allMemberOn(t, f, name)
+			if minimums := memberMinimums(member); minimums[v1beta1.DecoderComponent] > 4 || minimums[v1beta1.RouterComponent] > 2 {
+				t.Fatalf("pass %d: %s was asked for %d decoders and %d routers, more than the 4 and 2 it holds and keeps: %s", pass, name, minimums[v1beta1.DecoderComponent], minimums[v1beta1.RouterComponent], describeWeightedSplit(t, f, got))
+			}
+		}
+	})
+	expectEveryMemberMinimums(t, f, got, map[v1beta1.ComponentType]int32{v1beta1.EngineComponent: 6, v1beta1.DecoderComponent: 4, v1beta1.RouterComponent: 2})
+}
+
+// serveSplitAtMinimums runs every member at the minimums its copy holds and
+// reconciles, up to 20 passes, until the move finishes and growth resumes.
+// check sees the source after each pass.
+func serveSplitAtMinimums(t *testing.T, f *backendFixture, check func(pass int, got *v1beta1.InferenceService)) *v1beta1.InferenceService {
+	t.Helper()
+	var got *v1beta1.InferenceService
+	for pass := range 20 {
+		for _, name := range slices.Sorted(maps.Keys(f.workers)) {
+			if member, ok := allMemberOn(t, f, name); ok {
+				runAutoscaledSplitMember(t, f, name, memberMinimums(member), nil)
+			}
+		}
+		routeAutoscaledAll(t, f)
+		got = f.reconcile(t)
+		check(pass, got)
+		if !got.Status.Placement.Plan.PauseSurge && autoscaledAllConverged(got) {
+			break
+		}
+	}
+	return got
+}
+
+// expectEveryMemberMinimums fails the test unless the move finished and every
+// member's copy holds want.
+func expectEveryMemberMinimums(t *testing.T, f *backendFixture, got *v1beta1.InferenceService, want map[v1beta1.ComponentType]int32) {
+	t.Helper()
+	if got.Status.Placement.Plan.PauseSurge || !autoscaledAllConverged(got) {
+		t.Fatalf("the move did not finish: %s", describeWeightedSplit(t, f, got))
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.workers)) {
+		member, ok := allMemberOn(t, f, name)
+		if !ok || !maps.Equal(memberMinimums(member), want) {
+			t.Fatalf("%s does not hold %v: %s", name, want, describeWeightedSplit(t, f, got))
+		}
+	}
+}
+
 // ratioEventFixture is an engine-only ratio-form Split service over member-a
 // and member-b with the given engine bounds and ratios, and a recorder.
 func ratioEventFixture(t *testing.T, minimum, maximum int, ratios map[string]*v1beta1.ReplicaRatio) (*backendFixture, *record.FakeRecorder) {
@@ -3199,9 +3260,10 @@ func TestSplitLowerMinimumsEndAnAcceptedPause(t *testing.T) {
 }
 
 // TestSplitPauseWaitsForADecoderReplacement lowers the engine minimum while new
-// weights move a decoder from member-b to member-a. member-b keeps its old
-// decoder until member-a's new one serves, so the pause holds until then and
-// ends after it, with the autoscalers still above the shares.
+// weights move a decoder from member-b to member-a. member-b keeps its 6
+// engines and its old decoder until member-a's new one serves, so the pause
+// holds until then and ends after it, with the autoscalers still above the
+// shares. member-b is never asked for a decoder it does not hold.
 func TestSplitPauseWaitsForADecoderReplacement(t *testing.T) {
 	f := autoscaledSplitFixture(t)
 	source := &v1beta1.InferenceService{}
@@ -3231,16 +3293,16 @@ func TestSplitPauseWaitsForADecoderReplacement(t *testing.T) {
 			}
 			routeAutoscaledAll(t, f)
 			got = f.reconcile(t)
+			if member, _ := allMemberOn(t, f, "member-b"); memberMinimums(member)[v1beta1.DecoderComponent] > 4 {
+				t.Fatalf("member-b was asked for %d decoders, more than the 4 it holds: %s", memberMinimums(member)[v1beta1.DecoderComponent], describeAutoscaledAll(t, f, got))
+			}
 		}
 		return got
 	}
 	held := serve(map[string]int32{"member-a": 4, "member-b": 4}, false)
-	holds, err := splitSecondaryHolds(held, f.reconciler.observeSplitMembers(t.Context(), held, []string{"member-a", "member-b"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if holds["member-b"][v1beta1.DecoderComponent] != 4 {
-		t.Fatalf("member-b does not keep its old decoder for the replacement: %v; %s", holds, describeAutoscaledAll(t, f, held))
+	memberB, _ := allMemberOn(t, f, "member-b")
+	if got := memberMinimums(memberB); got[v1beta1.EngineComponent] != 6 || got[v1beta1.DecoderComponent] != 4 {
+		t.Fatalf("member-b does not keep its 6 engines and 4 decoders for the replacement: %v; %s", got, describeAutoscaledAll(t, f, held))
 	}
 	if !held.Status.Placement.Plan.PauseSurge {
 		t.Fatalf("growth resumed while member-b keeps an old decoder for member-a's replacement: %s", describeAutoscaledAll(t, f, held))

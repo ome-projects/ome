@@ -48,6 +48,9 @@ type Allowance struct {
 	ResourceName   string
 	ResourceFlavor string
 	Nominal        resource.Quantity
+	// BorrowingLimit replaces the budget's borrowing limit on this cluster
+	// when set. Only an Explicit split sets it, from the cluster's own entry.
+	BorrowingLimit *resource.Quantity
 }
 
 // Options carry the projector's identity.
@@ -188,7 +191,8 @@ func render(node *tree.Node, cluster string, given []Allowance, opts Options) (*
 }
 
 // projectBudgets pairs each resolved share with the source budget it resolves,
-// keeping the pass-through limits and dropping everything that describes a split.
+// carrying the cluster-local limits and dropping everything that describes a
+// split.
 func projectBudgets(src *v1beta1.AcceleratorQuota, given []Allowance) ([]v1beta1.AcceleratorBudget, error) {
 	sources := map[budgetPair]v1beta1.AcceleratorBudget{}
 	for _, b := range src.Spec.Budgets {
@@ -206,10 +210,10 @@ func projectBudgets(src *v1beta1.AcceleratorQuota, given []Allowance) ([]v1beta1
 			ResourceName:   b.ResourceName,
 			ResourceFlavor: b.ResourceFlavor,
 			Nominal:        a.Nominal.DeepCopy(),
-			// Passed through untouched: both are cluster-local limits Kueue
-			// enforces on the member, not fleet quantities to be split.
-			BorrowingLimit: copyQuantity(b.BorrowingLimit),
-			LendingLimit:   copyQuantity(b.LendingLimit),
+			// Cluster-local limits Kueue enforces on the member, not fleet
+			// quantities to be split.
+			BorrowingLimit: copyQuantity(cmp.Or(a.BorrowingLimit, b.BorrowingLimit)),
+			LendingLimit:   lendingLimitWithin(b.LendingLimit, a.Nominal),
 		}
 		// Policy and PerCluster are deliberately not carried. A projection is a
 		// resolved number; shipping the split that produced it would invite a
@@ -223,6 +227,17 @@ func projectBudgets(src *v1beta1.AcceleratorQuota, given []Allowance) ([]v1beta1
 		return out[i].ResourceFlavor < out[j].ResourceFlavor
 	})
 	return out, nil
+}
+
+// lendingLimitWithin is the lending limit of a queue whose nominal quota is
+// share. A queue cannot lend more than its share, and Kueue rejects a
+// ClusterQueue whose lendingLimit exceeds its nominalQuota, so a larger limit
+// lends the whole share.
+func lendingLimitWithin(limit *resource.Quantity, share resource.Quantity) *resource.Quantity {
+	if limit != nil && limit.Cmp(share) > 0 {
+		return copyQuantity(&share)
+	}
+	return copyQuantity(limit)
 }
 
 // budgetPair identifies one budget line: a resource on a flavor.

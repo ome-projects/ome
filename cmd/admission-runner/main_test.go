@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +18,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"text/template"
@@ -35,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -778,6 +782,74 @@ func resourceTestInputs(t *testing.T, root string) {
 	}
 }
 
+func TestProxyKeepsItsPortDuringStartup(t *testing.T) {
+	flags := completeRunnerFlags()
+	options := envtest.WebhookInstallOptions{LocalServingHost: flags.host, MaxTime: flags.timeout}
+	listener, err := listenForProxy(&options, net.Listen)
+	require.NoError(t, err)
+	defer listener.Close()
+	t.Cleanup(func() { _ = options.Cleanup() })
+	require.NoError(t, options.PrepWithoutInstalling())
+
+	address := net.JoinHostPort(options.LocalServingHost, strconv.Itoa(options.LocalServingPort))
+	other, bindErr := net.Listen("tcp", address)
+	if bindErr == nil {
+		defer other.Close()
+	}
+	// A connection queued during setup must reach the proxy on the same listener.
+	conn, err := net.DialTimeout("tcp", address, flags.timeout)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(flags.timeout)))
+	managerPort, err := freeLoopbackPort(flags.host)
+	require.NoError(t, err)
+	require.NotEqual(t, options.LocalServingPort, managerPort)
+	proxy, err := startProxy(listener, options, managerPort, &trace{}, flags.headerTimeout, nil)
+	require.NoError(t, err)
+	defer proxy.Close()
+	require.ErrorIs(t, bindErr, syscall.EADDRINUSE)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(options.LocalServingCAData))
+	peer := tls.Client(conn, &tls.Config{RootCAs: roots, ServerName: flags.host, MinVersion: tls.VersionTLS12})
+	require.NoError(t, peer.Handshake())
+}
+
+func TestProxyChoosesAnotherPortAfterAConflict(t *testing.T) {
+	flags := completeRunnerFlags()
+	options := envtest.WebhookInstallOptions{LocalServingHost: flags.host, MaxTime: flags.timeout}
+	var first string
+	listen := func(network, address string) (net.Listener, error) {
+		if first == "" {
+			first = address
+			return nil, syscall.EADDRINUSE
+		}
+		require.NotEqual(t, first, address)
+		return net.Listen(network, address)
+	}
+	listener, err := listenForProxy(&options, listen)
+	require.NoError(t, err)
+	defer listener.Close()
+	require.NotZero(t, options.LocalServingPort)
+	require.Equal(t, listener.Addr().(*net.TCPAddr).Port, options.LocalServingPort)
+}
+
+func TestProxyReportsAConflictOnARequestedPort(t *testing.T) {
+	flags := completeRunnerFlags()
+	taken, err := net.Listen("tcp", net.JoinHostPort(flags.host, "0"))
+	require.NoError(t, err)
+	defer taken.Close()
+	options := envtest.WebhookInstallOptions{LocalServingHost: flags.host, LocalServingPort: taken.Addr().(*net.TCPAddr).Port, MaxTime: flags.timeout}
+	attempts := 0
+	listen := func(network, address string) (net.Listener, error) {
+		attempts++
+		require.Equal(t, 1, attempts)
+		require.Equal(t, taken.Addr().String(), address)
+		return net.Listen(network, address)
+	}
+	_, err = listenForProxy(&options, listen)
+	require.ErrorIs(t, err, syscall.EADDRINUSE)
+}
+
 func TestResourceAdmissionReportsSchemasAndQuotaDecisions(t *testing.T) {
 	root := policyTestRoot(t)
 	objects, err := documents(filepath.Join(root, "config/webhook/manifests.yaml"))
@@ -794,6 +866,9 @@ func TestResourceAdmissionReportsSchemasAndQuotaDecisions(t *testing.T) {
 	if err := checkAdditionalProbeCoverage(env, plan, root, "WorkloadCluster,AcceleratorQuota"); err != nil {
 		t.Fatal(err)
 	}
+	listener, err := listenForProxy(&env.WebhookInstallOptions, net.Listen)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
 	t.Cleanup(func() { _ = env.Stop() })
 	cfg, hooks, err := startControlPlane(env)
 	if err != nil {
@@ -817,7 +892,7 @@ func TestResourceAdmissionReportsSchemasAndQuotaDecisions(t *testing.T) {
 	}
 	calls := &trace{}
 	// No ordinary manager listens here: quota calls must use their own handler.
-	proxy, err := startProxy(env.WebhookInstallOptions, 0, calls, time.Minute, quotaHook)
+	proxy, err := startProxy(listener, env.WebhookInstallOptions, 0, calls, time.Minute, quotaHook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -936,7 +1011,7 @@ func TestControlPlaneRefusesHeldSplitPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api, calls := startSplitPlanServer(t, env)
+	api, calls := startSplitPlanServer(t, env, nil)
 	writeTestObjects(t, filepath.Join(root, "proposed.yaml"), append(splitRegistrations(t), splitService(t, "carried", 5), splitService(t, "held", 2))...)
 	writeTestObjects(t, filepath.Join(root, "baseline.yaml"))
 	writeTestObjects(t, filepath.Join(root, "catalog.yaml"))
@@ -968,6 +1043,56 @@ func TestControlPlaneRefusesHeldSplitPlan(t *testing.T) {
 		if held && !strings.Contains(result.Error, "decoder minimum 2 cannot give each of the 3 ") {
 			t.Fatalf("the refusal does not carry the planner's reason: %s", result.Error)
 		}
+	}
+}
+
+// TestStrictControlPlaneReplansEveryService probes a control plane whose
+// manager runs with --strict-split-plans. The baseline already holds a
+// service whose two decoders cannot cover three clusters. The proposed
+// resources keep it unchanged and add a service whose cluster names match no
+// registration. Both are refused; a service every cluster can carry passes.
+func TestStrictControlPlaneReplansEveryService(t *testing.T) {
+	root := splitPlanRoot(t)
+	env, err := loadEnvironment(root, os.Getenv("KUBEBUILDER_ASSETS"), "127.0.0.1", time.Minute, "control-plane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	strict := &atomic.Bool{}
+	api, calls := startSplitPlanServer(t, env, strict)
+	typo := splitService(t, "typo", 5)
+	for _, term := range typo.Object["spec"].(map[string]any)["placement"].(map[string]any)["clusterAffinity"].([]any) {
+		field := term.(map[string]any)["matchFields"].([]any)[0].(map[string]any)
+		field["values"] = []any{"absent-" + field["values"].([]any)[0].(string)}
+	}
+	writeTestObjects(t, filepath.Join(root, "baseline.yaml"), append(splitRegistrations(t), splitService(t, "held", 2))...)
+	writeTestObjects(t, filepath.Join(root, "proposed.yaml"), append(splitRegistrations(t), splitService(t, "carried", 5), splitService(t, "held", 2), typo)...)
+	writeTestObjects(t, filepath.Join(root, "catalog.yaml"))
+	if err := os.WriteFile(filepath.Join(root, "plan.json"), []byte(`{"cluster":"hub","managerRole":"control-plane"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := seedBaseline(ctx, api, root); err != nil {
+		t.Fatal(err)
+	}
+	strict.Store(true)
+	results, err := validateAuthored(ctx, api, calls, root, "control-plane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"carried": "", "held": "decoder minimum 2 cannot give each of the 3 ", "typo": "replicas are unassigned"}
+	for _, result := range results {
+		if strings.HasPrefix(result.File, "WorkloadCluster/") {
+			continue
+		}
+		name := result.File[strings.LastIndex(result.File, "/")+1:]
+		reason, ok := want[name]
+		if !ok || result.Passed != (reason == "") || !strings.Contains(result.Error, reason) || len(result.HookCalls) != 1 {
+			t.Fatalf("unexpected admission result for %s: %+v", name, result)
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("services not probed: %v", want)
 	}
 }
 
@@ -1015,13 +1140,26 @@ func splitPlanConfiguration(t *testing.T) *unstructured.Unstructured {
 
 // startSplitPlanServer starts the private API server and a webhook server
 // that serves the Split plan validator and records each call.
-func startSplitPlanServer(t *testing.T, env *envtest.Environment) (client.Client, *trace) {
+// A non-nil strict flag admits every service until it is set, then plans
+// strictly. The runner seeds the baseline before it installs validators; the
+// test sets the flag after seeding to match.
+func startSplitPlanServer(t *testing.T, env *envtest.Environment, strict *atomic.Bool) (client.Client, *trace) {
 	return startTestWebhookServer(t, env, func(api client.Client, scheme *runtime.Scheme) map[string]admission.Handler {
 		t.Run("webhook port stays in use during setup", func(t *testing.T) {
 			checkWebhookPortInUse(t, env)
 		})
+		lax := admission.WithValidator[*v1beta1.InferenceService](scheme, &splitplan.Validator{Reader: api})
+		strictHandler := admission.WithValidator[*v1beta1.InferenceService](scheme, &splitplan.Validator{Reader: api, Strict: true})
 		return map[string]admission.Handler{
-			splitPlanValidatorPath: admission.WithValidator[*v1beta1.InferenceService](scheme, &splitplan.Validator{Reader: api}),
+			splitPlanValidatorPath: admission.HandlerFunc(func(ctx context.Context, req admission.Request) admission.Response {
+				switch {
+				case strict == nil:
+					return lax.Handle(ctx, req)
+				case strict.Load():
+					return strictHandler.Handle(ctx, req)
+				}
+				return admission.Allowed("")
+			}),
 		}
 	})
 }
@@ -1224,7 +1362,7 @@ func TestManagerArgumentsAndEnvironment(t *testing.T) {
 	if got := managerArguments(f, "", "/certs", 8443); !reflect.DeepEqual(got, want) {
 		t.Fatalf("member arguments %v, want %v", got, want)
 	}
-	wantCP := append(append([]string{}, want...), "--multicluster-role=control-plane", "--allow-exec-credentials=false")
+	wantCP := append(append([]string{}, want...), "--multicluster-role=control-plane", "--allow-exec-credentials=false", "--strict-split-plans", "--validate-control-plane-sources")
 	if got := managerArguments(f, "control-plane", "/certs", 8443); !reflect.DeepEqual(got, wantCP) {
 		t.Fatalf("control-plane arguments %v, want %v", got, wantCP)
 	}
@@ -1247,6 +1385,29 @@ func TestManagerArgumentsAndEnvironment(t *testing.T) {
 	if seen["PATH"] != "/probe/bin" || seen["TZ"] != "UTC" {
 		t.Fatalf("environment %v does not carry the process PATH and TZ", env)
 	}
+}
+
+func TestProxyReleasesItsPortWhenControlPlaneStartupFails(t *testing.T) {
+	flags := completeRunnerFlags()
+	flags.root = policyTestRoot(t)
+	writeTestObjects(t, filepath.Join(flags.root, "proposed.yaml"))
+	startupErr := errors.New("control plane startup failed")
+	var queued net.Conn
+	start := func(env *envtest.Environment) (*rest.Config, webhookConfigurations, error) {
+		options := env.WebhookInstallOptions
+		require.NotZero(t, options.LocalServingPort)
+		address := net.JoinHostPort(options.LocalServingHost, strconv.Itoa(options.LocalServingPort))
+		var err error
+		queued, err = net.DialTimeout("tcp", address, flags.timeout)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = queued.Close() })
+		return nil, webhookConfigurations{}, startupErr
+	}
+	require.ErrorIs(t, probeAdmissionWebhooks(flags, clusterPlan{}, "", start), startupErr)
+	require.NoError(t, queued.SetReadDeadline(time.Now().Add(flags.headerTimeout)))
+	var data [1]byte
+	_, err := queued.Read(data[:])
+	require.True(t, errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET), "queued connection after startup failed: %v", err)
 }
 
 func TestStartManagerReportsAManagerThatExited(t *testing.T) {

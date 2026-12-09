@@ -168,6 +168,47 @@ func TestBuild(t *testing.T) {
 			}},
 		},
 		{
+			// Kueue rejects a ClusterQueue with a negative limit, so the leaf
+			// would materialize nowhere. Each negative field is its own
+			// violation, and zero is a valid limit at every level.
+			name: "a leaf budget may not set a negative limit",
+			quotas: base(leaf("team", rootName, func() v1beta1.AcceleratorBudget {
+				b := budget("10")
+				negative, alsoNegative := qty("-1"), qty("-2")
+				b.BorrowingLimit = &alsoNegative
+				b.LendingLimit = &negative
+				zero := qty("0")
+				b.PerCluster = []v1beta1.AcceleratorClusterShare{
+					{Cluster: "member-a", Nominal: qty("10"), BorrowingLimit: &negative},
+					{Cluster: "member-b", Nominal: qty("0"), BorrowingLimit: &zero},
+				}
+				return b
+			}(), func() v1beta1.AcceleratorBudget {
+				b := gpuBudget("10")
+				zero := qty("0")
+				b.BorrowingLimit, b.LendingLimit = &zero, &zero
+				return b
+			}())),
+			want: Violations{
+				{
+					Node: "team", Reason: v1beta1.AcceleratorQuotaReasonNodeKindInvalid,
+					Subject: "budgets[google.com/tpu on tpu7x].borrowingLimit",
+					Message: "budget google.com/tpu on tpu7x sets borrowingLimit to -2; a limit must not be negative",
+				},
+				{
+					Node: "team", Reason: v1beta1.AcceleratorQuotaReasonNodeKindInvalid,
+					Subject: "budgets[google.com/tpu on tpu7x].lendingLimit",
+					Message: "budget google.com/tpu on tpu7x sets lendingLimit to -1; a limit must not be negative",
+				},
+				{
+					Node: "team", Reason: v1beta1.AcceleratorQuotaReasonNodeKindInvalid,
+					Subject: "budgets[google.com/tpu on tpu7x].perCluster[member-a].borrowingLimit",
+					Message: "budget google.com/tpu on tpu7x sets borrowingLimit for cluster member-a to -1; " +
+						"a limit must not be negative",
+				},
+			},
+		},
+		{
 			name: "a Cohort may not set a distribution policy",
 			quotas: base(cohortWith(func(c *v1beta1.AcceleratorQuota) {
 				c.Spec.Distribution = &v1beta1.AcceleratorQuotaDistribution{

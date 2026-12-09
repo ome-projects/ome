@@ -285,6 +285,7 @@ func validateAuthored(ctx context.Context, api client.Client, calls *trace, root
 		return nil, err
 	}
 	var results []result
+	var refused []refusedQuota
 	for _, obj := range objects {
 		if !supported[obj.GetKind()] {
 			continue
@@ -297,6 +298,50 @@ func validateAuthored(ctx context.Context, api client.Client, calls *trace, root
 		if err := storeValidatedDependency(ctx, api, obj, stored, one); err != nil {
 			return nil, err
 		}
+		if obj.GetKind() == "AcceleratorQuota" && !one.Allowed {
+			refused = append(refused, refusedQuota{row: len(results) - 1, obj: obj})
+		}
+	}
+	if err := retryRefusedQuotas(ctx, api, calls, plan.Cluster, hooked, results, refused); err != nil {
+		return nil, err
 	}
 	return results, nil
+}
+
+// refusedQuota is a quota the webhook refused and the row reporting it.
+type refusedQuota struct {
+	row int
+	obj *unstructured.Unstructured
+}
+
+// retryRefusedQuotas probes refused quotas again, round by round, until a
+// round admits none. The quota webhook judges one write against the stored
+// tree. So when a change moves budget from one sibling to another, the
+// growing sibling and its children are refused until the shrinking sibling
+// is stored. A GitOps sync applies the same change by retrying. Only the
+// quota webhook reads quotas, so the retries change no other answer. Each
+// admitted quota is stored and its row replaced. A quota that no round
+// admits keeps its last refusal.
+func retryRefusedQuotas(ctx context.Context, api client.Client, calls *trace, cluster string, hooked bool, results []result, refused []refusedQuota) error {
+	for len(refused) > 0 {
+		var still []refusedQuota
+		for _, quota := range refused {
+			one, stored, err := probeAuthoredObject(ctx, api, calls, quota.obj, cluster, hooked)
+			if err != nil {
+				return err
+			}
+			results[quota.row] = one
+			if err := storeValidatedDependency(ctx, api, quota.obj, stored, one); err != nil {
+				return err
+			}
+			if !one.Allowed {
+				still = append(still, quota)
+			}
+		}
+		if len(still) == len(refused) {
+			return nil
+		}
+		refused = still
+	}
+	return nil
 }

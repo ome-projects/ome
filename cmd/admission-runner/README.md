@@ -57,6 +57,13 @@ cycle and budget violations. The reserved root name is the AcceleratorQuota API
 identity; the caller supplies the selected manager's depth bound. No quota
 controllers or workload controllers run.
 
+The validator judges one quota at a time against the stored tree. When a change
+moves budget from one quota to a sibling, the growing quota is refused until the
+shrinking one is stored. So the runner probes refused quotas again, round by
+round, and stores each one a round admits. It stops when a round admits none, and
+reports the last answer for each quota still refused. A change that only
+reaches a valid tree by overrunning a parent stays refused in every round.
+
 The ServingRuntime and ClusterServingRuntime preset mutators fill missing engine,
 decoder and router settings when a runtime sets `ome.io/engine`. Explicit runtime
 settings take precedence. Mutation runs before validation on each dry run, and
@@ -70,7 +77,19 @@ services receive strict CRD validation and, when the webhook manifests carry
 it, the Split plan validator at
 `/validate-ome-io-v1beta1-inferenceservice-splitplan`. That validator refuses
 a ClusterAffinity Split service the placement planner would hold across the
-stored WorkloadClusters. Other admission handlers retain their
+stored WorkloadClusters. The runner starts the manager with
+`--strict-split-plans`, so the validator also refuses replicas that no stored
+WorkloadCluster matches and a Split service with no stored WorkloadClusters.
+It plans a service again even when its spec equals the baseline, and it does
+not admit an edit because the baseline already could not plan. A live control
+plane admits those cases. The runner also passes
+`--validate-control-plane-sources`, so before planning, the same validator
+applies the InferenceService rules that read only the service, whatever its
+placement mode. For example, an engine with five minimum and two maximum
+replicas is refused on the control plane, not only on each workload cluster.
+The model and runtime lookups, live replica checks, and cluster-local ingress,
+gateway-translator, and per-cluster ratio drain checks stay on workload
+clusters. Other admission handlers retain their
 normal configuration. The input ConfigMap is not rewritten for controller
 routing, because webhook-only startup does not initialize those controllers.
 

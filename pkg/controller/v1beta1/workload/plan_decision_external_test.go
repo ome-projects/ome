@@ -4881,12 +4881,12 @@ func partitionConfigs(full bool) []scaleConfig {
 // and a partition that found nothing left to hold.
 var partitionExpectedEnds = map[string]bool{"held": true, "ends-paused": true, "held-by-the-partition": true, "partition-holds-nothing": true, "ends-staged": true}
 
-// knownPartitionFindingClasses are the finding classes the model shows on
-// main today: the shared world's pictures of the version mix after a move
+// knownPartitionFindingClasses are the finding classes the model shows:
+// the shared world's pictures of the version mix after a move
 // that re-plans the batches, which a partition change is one of, and the
 // new Instance of a scale-up under a partition built on the new version.
-// A finding in a known class is reported and does not fail the run; a fix
-// removes its entry and the lock test that holds the picture.
+// A finding in a known class is reported and does not fail the run; a change
+// of behaviour removes its entry and the lock test that holds the picture.
 var knownPartitionFindingClasses = partitionKnownClasses()
 
 func partitionKnownClasses() map[string]string {

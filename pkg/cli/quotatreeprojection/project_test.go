@@ -186,9 +186,10 @@ func TestDeclaredBudgetDetailsAndDefects(t *testing.T) {
 	neg := resource.MustParse("-1")
 	q.Spec.Budgets[0].LendingLimit = &neg
 	q.Spec.Budgets = append(q.Spec.Budgets, q.Spec.Budgets[0])
+	// The tree reports the negative lending limit once for each copy of the budget.
 	bad, err := Project(input(node("root", "", "Cohort", ""), q), fixed)
 	require.NoError(t, err)
-	assert.Equal(t, []v.QuotaTreeProblem{{Node: "team", Reason: "BudgetInvalid", Evidence: v.EvidenceComputed}, {Node: "team", Reason: "DistributionInvalid", Evidence: v.EvidenceComputed}, {Node: "team", Reason: "DuplicateBudget", Evidence: v.EvidenceComputed}, {Node: "team", Reason: "DuplicateClusterShare", Evidence: v.EvidenceComputed}}, bad.Content.Problems)
+	assert.Equal(t, []v.QuotaTreeProblem{{Node: "team", Reason: "BudgetInvalid", Evidence: v.EvidenceComputed}, {Node: "team", Reason: "DistributionInvalid", Evidence: v.EvidenceComputed}, {Node: "team", Reason: "DuplicateBudget", Evidence: v.EvidenceComputed}, {Node: "team", Reason: "DuplicateClusterShare", Evidence: v.EvidenceComputed}, {Node: "team", Reason: "NodeKindInvalid", Evidence: v.EvidenceComputed}, {Node: "team", Reason: "NodeKindInvalid", Evidence: v.EvidenceComputed}}, bad.Content.Problems)
 	data, _ := json.Marshal(bad)
 	assert.NotContains(t, string(data), "secret-policy")
 }

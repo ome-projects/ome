@@ -3440,8 +3440,8 @@ func TestCanarySteps_ASingleRouterSendsItsTrafficToItsOwnPodWhileTheSecondariesC
 
 // gateKnownFinding marks a finding the model keeps visible without failing
 // until the behaviour changes: the class it would fail under, the
-// configurations and messages it matches, and why in plain words. A fix
-// removes the entry.
+// configurations and messages it matches, and why in plain words. A change
+// of behaviour removes the entry.
 type gateKnownFinding struct {
 	name    string
 	class   string
@@ -12005,7 +12005,7 @@ func TestCanaryRollbackTargetOwnership(t *testing.T) {
 			}
 			known := service == "recreated" || service == "changed-role" || service == "stopped"
 			if known && holder == "self" && target == "present" && got == "empty" {
-				t.Skipf("known stale rollback: service state %s: the stale request cleared the owner's rollback target", service)
+				t.Skipf("service state %s: a stale request clears the owner's rollback target", service)
 			}
 			t.Fatalf("stored rollback target=%s, want %s", got, want)
 		})

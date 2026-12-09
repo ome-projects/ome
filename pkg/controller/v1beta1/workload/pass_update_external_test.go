@@ -6913,9 +6913,9 @@ func (w *resumeWorld) requireRollFinished(t *testing.T, pods int) {
 // reaches the pair: the roll finishes with the right two Instances on
 // version 2 and the second Instance's roll follows, but the cut pair's
 // completion is never published and the status shows an Instance deleted
-// that nobody scaled down. A fix flips the last two checks: the pair ends
-// through its own removal, with its completion event and no Delete
-// operation.
+// that nobody scaled down. A change of behaviour flips the last two
+// checks: the pair ends through its own removal, with its completion event
+// and no Delete operation.
 func TestGangSurgeResume_ADeathBetweenThePromoteAndTheRemoveEndsThePairAsAScaleDown(t *testing.T) {
 	cfg := resumeConfig{scaleConfig: scaleConfig{shape: scaleShape{2, 0, 2}, settings: scaleSettings{prefill: workloadtypes.UpdateStrategySurgeThenDrain}}}
 	w := newResumeWorld(t, cfg)
@@ -6946,10 +6946,10 @@ func TestGangSurgeResume_ADeathBetweenThePromoteAndTheRemoveEndsThePairAsAScaleD
 		}
 	}
 	if _, found := w.findings["instance-deleted-with-no-scale-down"]; !found {
-		t.Errorf("today the old row is removed by the scale-down wave under a Delete operation; the model read %v", classesOf(w.findings))
+		t.Errorf("expected the scale-down wave to remove the old row under a Delete operation; the model read %v", classesOf(w.findings))
 	}
 	if n := w.completionEvents(0); n != 0 {
-		t.Errorf("today the cut pair's completion is not published after the death; %d completion event(s) named Instance 0", n)
+		t.Errorf("expected no completion event for the cut pair after the death; %d completion event(s) named Instance 0", n)
 	}
 }
 
@@ -6982,10 +6982,10 @@ func TestGangSurgeResume_APushBackAfterTheRecreatesFirstWriteRebuildsTheRunningR
 		}
 	}
 	if _, found := w.findings["set-built-twice"]; !found {
-		t.Errorf("today the gang is rebuilt on the revision it runs; the model read %v: %s", classesOf(w.findings), w.picture())
+		t.Errorf("expected the gang to be rebuilt on the revision it runs; the model read %v: %s", classesOf(w.findings), w.picture())
 	}
 	if created, gang := w.podsCreated(), int(w.podsPerInstance(w.side)); created != gang {
-		t.Errorf("today the one Instance's gang is built again (%d pods); %d pod(s) were", gang, created)
+		t.Errorf("expected the one Instance's gang to be built again (%d pods); %d pod(s) were", gang, created)
 	}
 	for class := range w.findings {
 		if !resumeExpectedClasses[class] && knownResumeClasses[class] == "" {
@@ -11091,8 +11091,8 @@ var knownSurgeDrainClasses = map[string]string{
 	"deadline-without-reason/old-pods-terminating": "a surge pair's deadline is written once at the pair's open and never moved by a step advance (by design: one InstanceReadyTimeout covers the create, the readiness and the drain); once the replacement serves the escalation leaves the pair alone (by design: a pod set that serves whole is never written Failed), and no token names the old pods' termination, so both rows show a passed deadline with nothing named while the old pods leave (held by TestSurgeDrainDeadline_ThePairShowsAPassedDeadlineWhileTheOldGangLeaves)",
 	"deadline-without-reason/old-pods-unrouted":    "the same pair between the drain claim and the delete: the old pods are out of rotation, the delete waits on the endpoint controller, and nothing on the rows names it",
 	"deadline-without-reason/promote-pending":      "the one pass between the last old pod's removal and the promote: the delete changed the pods, not the rows, so both rows stand one pass past their deadline with nothing old left and the replacement serving, and the next pass promotes (only with no termination grace, where the pod is gone before the probe reads the pass)",
-	"deadline-passed-nothing-moves/lost-kubelet":   "a drain that waits on a kubelet that never reports again holds the pair for good with nothing named (an open question for a surge slot kept by a drain that waits on a lost kubelet: keep the slot, release it past the deadline once the node reads as lost, or write a hold naming the drain)",
-	"roll-waits-on-a-lost-kubelet":                 "the same open question read at the end of the run: without a force-delete policy the roll stands until the node returns",
+	"deadline-passed-nothing-moves/lost-kubelet":   "a drain that waits on a kubelet that never reports again holds the pair for good with nothing named",
+	"roll-waits-on-a-lost-kubelet":                 "the same wait read at the end of the run: without a force-delete policy the roll stands until the node returns",
 }
 
 // surgeDrainResult is what one configuration's run found.
@@ -11214,7 +11214,7 @@ func TestSurgeDrainDeadline_APassedDeadlineIsNamedOrActedOn(t *testing.T) {
 // of the pair, the old gang's at Update/SurgeDrain and the new gang's at
 // Update/GangSurgeTarget, show the deadline passed for the length of the
 // termination with no waiting token and no rollout hold, and the roll
-// finishes. A fix that names the wait makes this test fail: remove the
+// finishes. A change that names the wait makes this test fail: remove the
 // known class and this lock with it.
 func TestSurgeDrainDeadline_ThePairShowsAPassedDeadlineWhileTheOldGangLeaves(t *testing.T) {
 	cfg := surgeDrainConfig{pods: 2, instances: 3, grace: 40 * time.Second, leaving: leaveTogether, window: 90, moment: momentInTermination}

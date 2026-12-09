@@ -35,7 +35,7 @@ var partialQuantizationRules = []partialQuantizationRule{
 //
 // Returns "" for unrecognized values so callers leave spec.quantization
 // nil rather than write a misleading placeholder. Matching is fuzzy
-// (case-insensitive, contains) because upstream tools mix conventions:
+// (case-insensitive, contains) because third-party tools mix conventions:
 // "fp8" / "FP8" / "fp8_per_tensor" / "INT4_AWQ" / "w4a16_awq" all
 // collapse to the same enum.
 func QuantAlgoToOMEEnum(s string) v1beta1.ModelQuantization {
@@ -50,7 +50,7 @@ func QuantAlgoToOMEEnum(s string) v1beta1.ModelQuantization {
 }
 
 // normalizeQuantizationSpelling trims surrounding space and ignores case,
-// because upstream tools mix both conventions.
+// because third-party tools mix both conventions.
 func normalizeQuantizationSpelling(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }

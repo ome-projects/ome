@@ -24,6 +24,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -81,9 +82,11 @@ type Inputs struct {
 	// member whose Component is missing from the map, or runs under another
 	// mode, has left the run: admission takes such a Component out of every
 	// rollout group in the same write and the cleanup deletes its replica,
-	// so nothing of it can retarget or converge again. nil reads every
-	// member as OMENative.
+	// so nothing of it can retarget or converge again. With no modes the run reads
+	// every member's replica. Coordination publishes first traffic for the resolved OMENative modes.
 	ComponentDeploymentModes map[v1beta1.ComponentType]constants.DeploymentModeType
+	// ComponentRunnerPorts lists the ports coordination uses to create revision routing Services.
+	ComponentRunnerPorts map[v1beta1.ComponentType][]corev1.ContainerPort
 }
 
 // Outcome reports the pass result. Parked means the effective plan could not
@@ -94,6 +97,8 @@ type Inputs struct {
 // partition stamp — a dropped in-memory pin reopens the run next pass and
 // flaps the projected spec.
 type Outcome struct {
+	// FinalTraffic holds the shares to publish with this run's Completed result.
+	FinalTraffic []ComponentTraffic
 	// FinishedCanary names the run whose revisions must be saved with its Completed result.
 	FinishedCanary *v1beta1.RolloutRun
 	Parked         bool
@@ -115,6 +120,35 @@ type Outcome struct {
 	// observed: the set the executors' effective view resolves through, so
 	// they read every reference the way the run opener did.
 	Policies rollout.Policies
+}
+
+// ComponentTraffic names the routed shares a component has reached.
+type ComponentTraffic struct {
+	Component        v1beta1.ComponentType
+	Targets          []v1beta1.ComponentTrafficTarget
+	AlreadyPublished bool
+	// ReadTargets holds the shares this pass read before calculating new ones.
+	// A pointer to an empty table means the pass saw no shares.
+	ReadTargets       *[]v1beta1.ComponentTrafficTarget
+	requestedRevision string
+}
+
+// CompletionTrafficMatchesPods checks the endpoints before replacing saved shares.
+// Kubernetes can change which pods receive traffic while the service itself stays the same.
+func CompletionTrafficMatchesPods(ctx context.Context, cached, live client.Reader, isvc *v1beta1.InferenceService, run *v1beta1.RolloutRunRecord, changes []ComponentTraffic) (bool, error) {
+	for _, change := range changes {
+		published := isvc.Status.Components[change.Component].Traffic
+		if change.ReadTargets == nil || equality.Semantic.DeepEqual(change.Targets, published) ||
+			!equality.Semantic.DeepEqual(*change.ReadTargets, published) {
+			continue
+		}
+		revision := pinnedRevision(run.TargetRevisions, change.Component)
+		current, _, err := coordination.TrafficForCompletedRun(ctx, cached, live, isvc, change.Component, revision, change.requestedRevision)
+		if err != nil || !equality.Semantic.DeepEqual(current, change.Targets) {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // AdoptedGroup reports whether the new run keeps this group's saved step.
@@ -213,8 +247,12 @@ func reconcile(ctx context.Context, in Inputs, policies rollout.Policies) (Outco
 			case cutoverWaitingForStatus:
 				return Outcome{RequeueAfter: shortRequeue}, nil
 			case cutoverComplete:
+				traffic, ready, err := trafficForCompletion(ctx, in, active, targets, left)
+				if err != nil || !ready {
+					return Outcome{}, err
+				}
 				closeAndRest(in, active, v1beta1.RolloutRunCompleted, now, "run %s closed: %s", active.RunID, v1beta1.RolloutRunCompleted)
-				return Outcome{StateChanged: true, RequeueAfter: shortRequeue, FinishedCanary: active}, nil
+				return Outcome{StateChanged: true, RequeueAfter: shortRequeue, FinishedCanary: active, FinalTraffic: traffic}, nil
 			}
 			if err := recordPriorStarts(in.Reader, active, targets); err != nil {
 				return Outcome{}, err
@@ -241,13 +279,7 @@ func reconcile(ctx context.Context, in Inputs, policies rollout.Policies) (Outco
 			closedRun, active = active, nil
 			// fall through to the open path with a fresh render.
 		} else if outcome, done := closedOutcome(isvc, active, targets, left); done {
-			if outcome == v1beta1.RolloutRunCompleted {
-				if err := recordRestingRevisions(in, active, targets, left); err != nil {
-					return Outcome{}, err
-				}
-			}
-			closeAndRest(in, active, outcome, now, "run %s closed: %s", active.RunID, outcome)
-			return Outcome{StateChanged: true}, nil
+			return finishRun(ctx, in, active, targets, left, outcome, now)
 		} else {
 			if specGroups == 0 {
 				reportGroupsRemoved(in, active, now)
@@ -614,7 +646,7 @@ func retargeted(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, targ
 func finishedCanaryRoll(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, targets map[v1beta1.ComponentType]targetPair) bool {
 	for _, target := range active.TargetRevisions {
 		obs := targets[target.Component]
-		if target.Revision != "" && (obs.current != target.Revision || (obs.target == target.Revision && obs.straggling())) {
+		if target.Revision != "" && !obs.reachedRunRevision(target.Revision) {
 			return false
 		}
 	}
@@ -741,6 +773,101 @@ func closedOutcome(isvc *v1beta1.InferenceService, active *v1beta1.RolloutRun, t
 		}
 	}
 	return v1beta1.RolloutRunCompleted, true
+}
+
+func finishRun(ctx context.Context, in Inputs, run *v1beta1.RolloutRun, targets map[v1beta1.ComponentType]targetPair, left map[v1beta1.ComponentType]bool, result v1beta1.RolloutRunOutcome, now metav1.Time) (Outcome, error) {
+	out := Outcome{StateChanged: true}
+	if result == v1beta1.RolloutRunCompleted {
+		traffic, ready, err := trafficForCompletion(ctx, in, run, targets, left)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if !ready {
+			// A change to the routed endpoints starts another service pass.
+			return Outcome{}, nil
+		}
+		out.FinalTraffic = traffic
+		if err := recordRestingRevisions(in, run, targets, left); err != nil {
+			return Outcome{}, err
+		}
+	}
+	closeAndRest(in, run, result, now, "run %s closed: %s", run.RunID, result)
+	return out, nil
+}
+
+// After another push, the updated count describes the next version.
+// The current revision still tells us which version the replica finished.
+func (t targetPair) reachedRunRevision(revision string) bool {
+	if t.target != revision {
+		return revision != "" && t.current == revision
+	}
+	return t.converged(revision)
+}
+
+// A partition can keep traffic on two versions. A canary publishes the shares from its own plan.
+func trafficForCompletion(ctx context.Context, in Inputs, run *v1beta1.RolloutRun, targets map[v1beta1.ComponentType]targetPair, left map[v1beta1.ComponentType]bool) ([]ComponentTraffic, bool, error) {
+	var final []ComponentTraffic
+	canaries := rollout.CanaryOwnedComponents(in.ISVC)
+	for _, target := range run.TargetRevisions {
+		c := target.Component
+		obs := targets[c]
+		if _, canary := canaries[c]; canary || left[c] || obs.replicas == 0 || !obs.reachedRunRevision(target.Revision) {
+			continue
+		}
+		if obs.replica.Spec.Replicas != nil && coordination.EffectiveDesiredReplicas(obs.replica) == 0 {
+			continue
+		}
+		// A runner without a serving port has only a headless Service for peer discovery.
+		if len(in.ComponentRunnerPorts[c]) == 0 {
+			continue
+		}
+		// Coordination publishes a component's first shares when its resolved mode serves these pods.
+		firstTraffic := in.ComponentDeploymentModes[c] == constants.OMENative
+		published := in.ISVC.Status.Components[c].Traffic
+		if !firstTraffic && len(published) == 0 {
+			continue
+		}
+		service := coordination.PerRevisionServiceName(irprojector.RoleReplicaPrefix(in.ISVC, c), c, target.Revision)
+		if allTrafficOnService(published, service) {
+			final = append(final, ComponentTraffic{Component: c, Targets: published, AlreadyPublished: true})
+			continue
+		}
+		change, err := ReadCompletionTraffic(ctx, in, c, target.Revision, obs.target)
+		if err != nil || len(change.Targets) == 0 {
+			return nil, false, err
+		}
+		final = append(final, change)
+	}
+	return final, true, nil
+}
+
+// ReadCompletionTraffic records the shares the serving endpoints support and the table they can replace.
+func ReadCompletionTraffic(ctx context.Context, in Inputs, c v1beta1.ComponentType, revision, requested string) (ComponentTraffic, error) {
+	traffic, saved, err := coordination.TrafficForCompletedRun(ctx, in.Client, in.Reader, in.ISVC, c, revision, requested)
+	if err != nil {
+		return ComponentTraffic{}, err
+	}
+	change := ComponentTraffic{Component: c, Targets: traffic, AlreadyPublished: saved}
+	if !saved {
+		read := in.ISVC.Status.Components[c].Traffic
+		change.ReadTargets = &read
+		change.requestedRevision = requested
+	}
+	return change, nil
+}
+
+func allTrafficOnService(traffic []v1beta1.ComponentTrafficTarget, service string) bool {
+	var percent int32
+	for _, share := range traffic {
+		if share.Percent == 0 {
+			continue
+		}
+		if share.RevisionName != service {
+			return false
+		}
+		percent += share.Percent
+	}
+	return percent == 100
 }
 
 // A Completed close leaves resting members with two versions serving on purpose, so no later

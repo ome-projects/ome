@@ -266,6 +266,13 @@ func (b *Base) Advance(written *v1beta1.InferenceServiceStatus) {
 	b.snapshot(written)
 }
 
+// RetryWithFreshStatus stops the pass when its service or rollout has changed.
+func (b *Base) RetryWithFreshStatus() {
+	if b != nil {
+		b.stale = true
+	}
+}
+
 // Stale reports whether a flush in this pass kept the live state over the
 // pass's decisions; the pass requeues to decide again from that state.
 func (b *Base) Stale() bool {

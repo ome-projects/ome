@@ -7,12 +7,15 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	knapis "knative.dev/pkg/apis"
@@ -29,6 +32,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic"
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/drain"
 	"sigs.k8s.io/ome/pkg/rollout"
 )
 
@@ -102,6 +106,12 @@ func (g *GatewayAPIStrategy) reconcileRoutes(ctx context.Context, isvc *v1beta1.
 		return false, err
 	}
 
+	routesProgrammed, err := g.checkHTTPRouteStatuses(ctx, isvc)
+	if err != nil {
+		return false, err
+	}
+	ready = ready && routesProgrammed
+
 	// The default policy (ConsistentHash on the configured headers) is
 	// written only when the operator declares no traffic intent; with an
 	// intent the per-service traffic reconciler owns the policy, and two
@@ -111,29 +121,141 @@ func (g *GatewayAPIStrategy) reconcileRoutes(ctx context.Context, isvc *v1beta1.
 		if err := g.reconcileBackendTrafficPolicy(ctx, isvc); err != nil {
 			return false, err
 		}
-	}
-
-	routesProgrammed, err := g.checkHTTPRouteStatuses(ctx, isvc)
-	if err != nil {
-		return false, err
-	}
-	ready = ready && routesProgrammed
-
-	if ownsBackendTrafficPolicy {
 		policyAccepted, err := g.checkBackendTrafficPolicyStatus(ctx, isvc)
 		if err != nil {
 			return false, err
 		}
 		ready = ready && policyAccepted
 	}
+	if ready && g.ingressConfig.PerISVCSubdomain {
+		// The router's Service can have an accepted route before it has serving pods.
+		if irprojector.RoleDeclared(isvc, v1beta1.RouterComponent) && !builders.RouterCanBackRoute(isvc) {
+			markIngressNotReady(isvc, HTTPRouteNotReady, "Waiting for the router to have serving pods")
+			return false, nil
+		}
+		return g.retireComponentRoutes(ctx, isvc)
+	}
 	return ready, nil
 }
 
-// routedComponents lists the routes of a service in the order they are
-// written: the top-level route first, then the engine's, then the router's
-// and the decoder's when declared. Under per-service subdomains every route
-// matches the same host at "/", and Gateway API gives that tie to the oldest
-// route, so the top-level route must be the oldest.
+// retireComponentRoutes removes only this service's redundant gateway routes,
+// after its entrypoint can take over their traffic.
+func (g *GatewayAPIStrategy) retireComponentRoutes(ctx context.Context, isvc *v1beta1.InferenceService) (bool, error) {
+	stale, err := traffic.OwnedComponentHTTPRoutes(ctx, g.client, isvc)
+	if err != nil {
+		return false, err
+	}
+	if len(stale) == 0 {
+		return true, nil
+	}
+	ready, err := g.entrypointCanTakeTraffic(ctx, isvc)
+	if err != nil || !ready {
+		markIngressNotReady(isvc, HTTPRouteNotReady, "Waiting for the service route to resolve its backends and have ready endpoints")
+		return false, err
+	}
+	for _, route := range stale {
+		err := g.client.Delete(ctx, route, client.Preconditions{UID: &route.UID, ResourceVersion: &route.ResourceVersion})
+		if err = client.IgnoreNotFound(err); err != nil {
+			return false, err
+		}
+	}
+	markIngressNotReady(isvc, HTTPRouteNotReady, "Waiting for component routes to disappear from the service hostname")
+	return false, nil
+}
+
+func (g *GatewayAPIStrategy) entrypointCanTakeTraffic(ctx context.Context, isvc *v1beta1.InferenceService) (bool, error) {
+	route := &gatewayapiv1.HTTPRoute{}
+	if err := g.client.Get(ctx, client.ObjectKeyFromObject(isvc), route); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(route, isvc) || !route.DeletionTimestamp.IsZero() || !allParentsResolved(route) {
+		return false, nil
+	}
+	// The first rule is the model entrypoint. A capacity endpoint, when
+	// present, has its own rule and does not receive inference requests.
+	if len(route.Spec.Rules) == 0 || len(route.Spec.Rules[0].BackendRefs) == 0 {
+		return false, nil
+	}
+	for _, backend := range route.Spec.Rules[0].BackendRefs {
+		ready, err := g.backendHasReadyEndpoint(ctx, route.Namespace, backend)
+		if err != nil || !ready {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (g *GatewayAPIStrategy) backendHasReadyEndpoint(ctx context.Context, namespace string, backend gatewayapiv1.HTTPBackendRef) (bool, error) {
+	if backend.Port == nil {
+		return false, nil
+	}
+	key := client.ObjectKey{Name: string(backend.Name), Namespace: string(ptr.Deref(backend.Namespace, gatewayapiv1.Namespace(namespace)))}
+	service := &corev1.Service{}
+	if err := g.client.Get(ctx, key, service); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	index := slices.IndexFunc(service.Spec.Ports, func(port corev1.ServicePort) bool {
+		return port.Port == int32(*backend.Port) && (port.Protocol == "" || port.Protocol == corev1.ProtocolTCP)
+	})
+	if index < 0 {
+		return false, nil
+	}
+	list, err := drain.EndpointSlicesForService(ctx, g.client, key.Namespace, key.Name)
+	if err != nil {
+		return false, err
+	}
+	matchesPort := func(port discoveryv1.EndpointPort) bool {
+		return matchesServicePort(port, service.Spec.Ports[index])
+	}
+	readyPod := func(endpoint discoveryv1.Endpoint) bool {
+		ref := endpoint.TargetRef
+		// A Service can publish a starting pod as ready before it can serve requests.
+		return ref != nil && (ref.Kind == "" || ref.Kind == "Pod") &&
+			drain.EndpointAvailable(endpoint) && ptr.Deref(endpoint.Conditions.Serving, true)
+	}
+	for i := range list {
+		if slices.ContainsFunc(list[i].Ports, matchesPort) && slices.ContainsFunc(list[i].Endpoints, readyPod) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// An EndpointSlice carries the Service port's name and the pod's port number.
+// A named target can resolve to a different number on each pod.
+func matchesServicePort(port discoveryv1.EndpointPort, servicePort corev1.ServicePort) bool {
+	if ptr.Deref(port.Name, "") != servicePort.Name || ptr.Deref(port.Protocol, corev1.ProtocolTCP) != corev1.ProtocolTCP || port.Port == nil {
+		return false
+	}
+	if servicePort.TargetPort.Type == intstr.String {
+		return *port.Port > 0
+	}
+	target := servicePort.TargetPort.IntVal
+	if target == 0 {
+		target = servicePort.Port
+	}
+	return *port.Port == target
+}
+
+func allParentsResolved(route *gatewayapiv1.HTTPRoute) bool {
+	for _, ref := range route.Spec.ParentRefs {
+		accepted, failed := parentAcceptance(route, ref)
+		if !accepted || failed != nil {
+			return false
+		}
+		matches := func(parent gatewayapiv1.RouteParentStatus) bool {
+			resolved := meta.FindStatusCondition(parent.Conditions, string(gatewayapiv1.RouteConditionResolvedRefs))
+			return equality.Semantic.DeepEqual(ref, parent.ParentRef) && resolved != nil &&
+				resolved.ObservedGeneration == route.Generation && resolved.Status == metav1.ConditionTrue
+		}
+		if !slices.ContainsFunc(route.Status.Parents, matches) {
+			return false
+		}
+	}
+	return len(route.Spec.ParentRefs) > 0
+}
+
+// The entrypoint comes first so its rollout group can be resolved on its own.
 func routedComponents(isvc *v1beta1.InferenceService) []string {
 	components := []string{builders.TopLevelComponent, builders.EngineComponent}
 	if irprojector.RoleDeclared(isvc, v1beta1.RouterComponent) {
@@ -213,6 +335,11 @@ func (g *GatewayAPIStrategy) setStatusEndpoints(isvc *v1beta1.InferenceService) 
 // must leave that group's engine and top-level routes on the same version.
 func (g *GatewayAPIStrategy) reconcileComponentHTTPRoutes(ctx context.Context, isvc *v1beta1.InferenceService, components ...string) (bool, error) {
 	groups := routeGroups(isvc, components)
+	if g.ingressConfig.PerISVCSubdomain {
+		// Check all ports and readiness in the entrypoint's rollout group.
+		// Only its top-level route owns the host. Other groups can roll independently.
+		components = []string{builders.TopLevelComponent}
+	}
 	routes := make(map[string]*gatewayapiv1.HTTPRoute, len(components))
 	ready := true
 	var buildErr error
@@ -299,7 +426,28 @@ func (g *GatewayAPIStrategy) applyHTTPRoute(ctx context.Context, isvc *v1beta1.I
 	case err != nil:
 		return false, err
 	}
+	if err := g.checkRouteOwner(isvc, existing); err != nil {
+		return false, err
+	}
 	return g.updateHTTPRoute(ctx, isvc, componentType, httpRoute, existing)
+}
+
+// A component route can have the same name as another service's model route.
+func (g *GatewayAPIStrategy) checkRouteOwner(isvc *v1beta1.InferenceService, route *gatewayapiv1.HTTPRoute) error {
+	owner := metav1.GetControllerOf(route)
+	if owner != nil && owner.UID == isvc.UID {
+		return nil
+	}
+	if !g.ingressConfig.PerISVCSubdomain && owner == nil {
+		return nil
+	}
+	ownerDescription := "it has no controller owner"
+	if owner != nil {
+		ownerDescription = fmt.Sprintf("its controller is %s %s (UID %s)", owner.Kind, owner.Name, owner.UID)
+	}
+	err := fmt.Errorf("InferenceService %s cannot use HTTPRoute %s/%s because %s", isvc.Name, route.Namespace, route.Name, ownerDescription)
+	markIngressNotReady(isvc, HTTPRouteNotReady, err.Error())
+	return err
 }
 
 // desiredHTTPRoute asks the builder for the Component's route and sets the
@@ -348,7 +496,13 @@ func (g *GatewayAPIStrategy) createHTTPRoute(ctx context.Context, isvc *v1beta1.
 // a rewritten route does not count as accepted; the HTTPRoute watch
 // re-enqueues the service after the gateway reports on the new generation.
 func (g *GatewayAPIStrategy) updateHTTPRoute(ctx context.Context, isvc *v1beta1.InferenceService, componentType string, httpRoute, existing *gatewayapiv1.HTTPRoute) (bool, error) {
-	// Set ResourceVersion which is required for update operation.
+	// The desired route already has the service's controller reference.
+	// Keep the references to other owners when writing the new spec.
+	for _, owner := range existing.OwnerReferences {
+		if owner.UID != isvc.UID {
+			httpRoute.OwnerReferences = append(httpRoute.OwnerReferences, owner)
+		}
+	}
 	httpRoute.ResourceVersion = existing.ResourceVersion
 	// Do a dry-run update to avoid diffs generated by default values.
 	if err := g.client.Update(ctx, httpRoute, client.DryRunAll); err != nil {
@@ -395,27 +549,12 @@ func (g *GatewayAPIStrategy) reconcileBackendTrafficPolicy(ctx context.Context, 
 // checkHTTPRouteStatuses returns ready=false (with IngressReady=False set)
 // when any existing HTTPRoute has not been programmed by its gateway yet.
 func (g *GatewayAPIStrategy) checkHTTPRouteStatuses(ctx context.Context, isvc *v1beta1.InferenceService) (bool, error) {
-	// The engine HTTPRoute is always emitted as "<isvc>-engine" (distinct
-	// from the top-level "<isvc>"); these lookups must match the
-	// builder-produced names.
-	components := []struct {
-		name      string
-		condition func() bool
-	}{
-		{constants.EngineServiceName(isvc.Name), func() bool { return true }},                                     // Engine: "<isvc>-engine"
-		{isvc.Name + "-router", func() bool { return irprojector.RoleDeclared(isvc, v1beta1.RouterComponent) }},   // Router
-		{isvc.Name + "-decoder", func() bool { return irprojector.RoleDeclared(isvc, v1beta1.DecoderComponent) }}, // Decoder
-		{isvc.Name, func() bool { return true }},                                                                  // Top level: "<isvc>"
-	}
-
-	for _, comp := range components {
-		if !comp.condition() {
-			continue
-		}
-
+	names := traffic.PublishedHTTPRoutes(isvc, g.ingressConfig,
+		irprojector.RoleDeclared(isvc, v1beta1.DecoderComponent), irprojector.RoleDeclared(isvc, v1beta1.RouterComponent))
+	for _, name := range names {
 		httpRoute := &gatewayapiv1.HTTPRoute{}
 		if err := g.client.Get(ctx, types.NamespacedName{
-			Name:      comp.name,
+			Name:      name,
 			Namespace: isvc.Namespace,
 		}, httpRoute); err != nil {
 			if apierr.IsNotFound(err) {
@@ -432,8 +571,11 @@ func (g *GatewayAPIStrategy) checkHTTPRouteStatuses(ctx context.Context, isvc *v
 			return false, err
 		}
 
+		if err := g.checkRouteOwner(isvc, httpRoute); err != nil {
+			return false, err
+		}
 		if ready, reason, message := g.isHTTPRouteReady(httpRoute); !ready {
-			markIngressNotReady(isvc, *reason, fmt.Sprintf("%s %s", g.getComponentType(comp.name, isvc), *message))
+			markIngressNotReady(isvc, *reason, fmt.Sprintf("%s %s", g.getComponentType(name, isvc), *message))
 			return false, nil
 		}
 	}

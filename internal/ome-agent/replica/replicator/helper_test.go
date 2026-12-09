@@ -15,7 +15,6 @@ import (
 	testingPkg "sigs.k8s.io/ome/pkg/testing"
 
 	"sigs.k8s.io/ome/internal/ome-agent/replica/common"
-	"sigs.k8s.io/ome/pkg/logging"
 	testsupport "sigs.k8s.io/ome/pkg/utils/testing"
 	"sigs.k8s.io/ome/pkg/xet"
 )
@@ -350,72 +349,97 @@ func TestDownloadSnapshotWithTimeouts_ProgressPreventsStaleTimeout(t *testing.T)
 	}
 }
 
-type downloadProgressLogger struct {
-	logging.Interface
-	lines []string
-}
+// A download logs its progress on a timer, and only when the interval is set.
 
-func (l *downloadProgressLogger) Infof(format string, args ...interface{}) {
-	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+const testProgressLogInterval = 30 * time.Second
+
+// reportedDownload is a scripted download that takes 100 seconds. It reports 100 bytes after
+// 1 second and 200 bytes after 31 seconds, then repeats the same counters every second.
+func reportedDownload(hub *fakeHubClient) func(context.Context, *xet.SnapshotRequest) (string, error) {
+	report := func(update xet.ProgressUpdate) {
+		if hub.progressHandler != nil {
+			hub.progressHandler(update)
+		}
+	}
+	return func(context.Context, *xet.SnapshotRequest) (string, error) {
+		time.Sleep(time.Second)
+		update := xet.ProgressUpdate{CompletedBytes: 100, TotalBytes: 1000,
+			CurrentFile: "https://example.invalid/weights?token=secret"}
+		report(update)
+		time.Sleep(30 * time.Second)
+		update.CompletedBytes = 200
+		report(update)
+		for i := 0; i < 69; i++ {
+			time.Sleep(time.Second)
+			report(update)
+		}
+		return "/tmp/model", nil
+	}
 }
 
 func TestDownloadSnapshotWithTimeouts_ProgressLogs(t *testing.T) {
 	for _, staleTimeout := range []time.Duration{0, 5 * time.Minute} {
 		t.Run(staleTimeout.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				logger := &downloadProgressLogger{Interface: testingPkg.SetupMockLogger()}
+				logger := newInfoLineLogger()
 				hub := &fakeHubClient{}
-				hub.download = func(context.Context, *xet.SnapshotRequest) (string, error) {
-					if hub.progressHandler == nil {
-						return "", fmt.Errorf("progress reporting must work with watchdog disabled")
-					}
-					time.Sleep(time.Second)
-					update := xet.ProgressUpdate{CompletedBytes: 100, TotalBytes: 1000,
-						CurrentFile: "https://example.invalid/weights?token=secret"}
-					hub.progressHandler(update)
-					time.Sleep(30 * time.Second)
-					update.CompletedBytes = 200
-					hub.progressHandler(update)
-					// Repeated callbacks without increased counters are not progress.
-					for i := 0; i < 69; i++ {
-						time.Sleep(time.Second)
-						hub.progressHandler(update)
-					}
-					return "/tmp/model", nil
-				}
+				hub.download = reportedDownload(hub)
 				_, err := downloadSnapshotWithTimeouts(hub, &xet.SnapshotRequest{}, hfDownloadOptions{
 					StaleProgressTimeout: staleTimeout,
+					ProgressLogInterval:  testProgressLogInterval,
 				}, logger)
 				if err != nil {
 					t.Fatal(err)
 				}
-				var progress []string
-				for _, line := range logger.lines {
-					if strings.Contains(line, "download progress:") {
-						progress = append(progress, line)
-					}
-					if strings.Contains(line, "secret") || strings.Contains(line, "example.invalid") {
-						t.Fatalf("sensitive progress metadata logged: %s", line)
-					}
+				if hub.progressHandler == nil {
+					t.Fatal("the progress log needs the progress handler, with or without the stale-progress guard")
 				}
-				if len(progress) != 3 {
-					t.Fatalf("expected three bounded periodic logs, got %v", progress)
+				logged := strings.Join(logger.lines, "\n")
+				if strings.Contains(logged, "secret") || strings.Contains(logged, "example.invalid") {
+					t.Fatalf("the log names the file being downloaded: %s", logged)
 				}
-				for i, want := range []string{
-					"downloaded_bytes=100 total_bytes=1000 rate_bytes_per_second=3.33 last_progress_age=29s",
-					"downloaded_bytes=200 total_bytes=1000 rate_bytes_per_second=3.33 last_progress_age=29s",
-					"downloaded_bytes=200 total_bytes=1000 rate_bytes_per_second=0.00 last_progress_age=59s",
-				} {
-					if !strings.Contains(progress[i], want) {
-						t.Errorf("log %d: got %q, want %q", i, progress[i], want)
-					}
+				assert.Equal(t, []string{
+					"HuggingFace/Xet download progress: downloaded_bytes=100 total_bytes=1000 rate_bytes_per_second=3.33 last_progress_age=29s completed_files=0",
+					"HuggingFace/Xet download progress: downloaded_bytes=200 total_bytes=1000 rate_bytes_per_second=3.33 last_progress_age=29s completed_files=0",
+					"HuggingFace/Xet download progress: downloaded_bytes=200 total_bytes=1000 rate_bytes_per_second=0.00 last_progress_age=59s completed_files=0",
+				}, logger.progressLines(), "a 100-second download logs one line every 30 seconds")
+			})
+		})
+	}
+}
+
+func TestDownloadSnapshotWithTimeouts_ZeroIntervalLogsNoProgress(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		staleTimeout time.Duration
+		wantHandler  bool
+	}{
+		{name: "stale-progress guard off"},
+		{name: "stale-progress guard on", staleTimeout: 5 * time.Minute, wantHandler: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				logger := newInfoLineLogger()
+				hub := &fakeHubClient{}
+				hub.download = reportedDownload(hub)
+				path, err := downloadSnapshotWithTimeouts(hub, &xet.SnapshotRequest{}, hfDownloadOptions{
+					StaleProgressTimeout: tt.staleTimeout,
+				}, logger)
+				if err != nil || path != "/tmp/model" {
+					t.Fatalf("expected the download to complete, got path %q and error %v", path, err)
+				}
+				if progress := logger.progressLines(); len(progress) != 0 {
+					t.Fatalf("expected no periodic progress log, got %v", progress)
+				}
+				if installed := hub.progressHandler != nil; installed != tt.wantHandler {
+					t.Fatalf("progress handler installed: got %v, want %v", installed, tt.wantHandler)
 				}
 			})
 		})
 	}
 }
 
-// A failed callback registration must not prevent the download or imply a stall.
+// unavailableProgressHub is a hub client that downloads but cannot report progress.
 type unavailableProgressHub struct {
 	*fakeHubClient
 }
@@ -440,21 +464,23 @@ func TestDownloadSnapshotWithTimeouts_ProgressUnavailable(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				logger := &downloadProgressLogger{Interface: testingPkg.SetupMockLogger()}
+				logger := newInfoLineLogger()
 				hub := &fakeHubClient{}
 				hub.download = func(context.Context, *xet.SnapshotRequest) (string, error) {
 					time.Sleep(time.Second)
 					if tt.update != nil {
 						hub.progressHandler(*tt.update)
 					}
-					time.Sleep(30 * time.Second)
+					time.Sleep(testProgressLogInterval)
 					return "/tmp/model", nil
 				}
 				var client HubClient = hub
 				if tt.registrationFails {
 					client = &unavailableProgressHub{fakeHubClient: hub}
 				}
-				_, err := downloadSnapshotWithTimeouts(client, &xet.SnapshotRequest{}, hfDownloadOptions{}, logger)
+				_, err := downloadSnapshotWithTimeouts(client, &xet.SnapshotRequest{}, hfDownloadOptions{
+					ProgressLogInterval: testProgressLogInterval,
+				}, logger)
 				if err != nil {
 					t.Fatal(err)
 				}

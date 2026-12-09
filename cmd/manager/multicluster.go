@@ -457,8 +457,14 @@ func (s *multiClusterSetup) selectTrafficMapPublisher() error {
 		}
 		return nil
 	}
+	publisherConfig := s.wiring.routing.Publisher
+	if s.clusterManager != nil {
+		publisherConfig.Members = memberClients{manager: s.clusterManager}
+	}
+	publisherConfig.MemberOperatorNamespace = s.wiring.memberOperatorNamespace
+	publisherConfig.Events = s.mgr.GetEventRecorderFor("trafficmap-publisher")
 	s.trafficMapPublisher, err = placementrouting.NewTrafficMapPublisher(
-		s.wiring.routing.Publisher,
+		publisherConfig,
 		s.mgr.GetClient(),
 		s.mgr.GetAPIReader(),
 	)
@@ -466,6 +472,21 @@ func (s *multiClusterSetup) selectTrafficMapPublisher() error {
 		return fmt.Errorf("invalid multi-cluster configuration: %w", err)
 	}
 	return nil
+}
+
+// memberClients gives a TrafficMap publisher the clients of the connected
+// member clusters.
+type memberClients struct{ manager *workloadcluster.Manager }
+
+func (m memberClients) ClientFor(name string) (client.Client, bool) {
+	if m.manager == nil {
+		return nil, false
+	}
+	member, ok := m.manager.ClientFor(name)
+	if !ok {
+		return nil, false
+	}
+	return member, true
 }
 
 // setupPlacementController registers the fan-out controller that places an

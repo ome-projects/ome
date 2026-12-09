@@ -27,6 +27,28 @@ assert_default_trafficmap_publisher() {
     fail "${scenario} did not normalize to the default TrafficMap publisher"
 }
 
+multicluster_json() {
+  awk '
+    /^  multicluster: \|-$/ { capture = 1; next }
+    capture && /^  [[:alnum:]_-]+: \|-$/ { exit }
+    capture { sub(/^    /, ""); print }
+  ' <<<"$1"
+}
+
+# The manager rejects the whole multi-cluster configuration when this JSON does
+# not parse, so every rendered variant must be valid JSON, not just contain the
+# expected keys.
+assert_multicluster_json_parses() {
+  local rendered_config="$1"
+  local scenario="$2"
+  local json
+
+  json="$(multicluster_json "${rendered_config}")"
+  [[ -n "${json}" ]] || fail "${scenario} rendered no multicluster configuration"
+  "${yq_bin}" -p=json -o=json '.' <<<"${json}" >/dev/null 2>&1 ||
+    fail "${scenario} rendered multicluster configuration that is not valid JSON"
+}
+
 render_legacy_publisher_default() {
   local legacy_value="$1"
   local fixture_name="$2"
@@ -1021,7 +1043,7 @@ grep -Fqx '  - httproutes' <<<"${multicluster_access}" ||
   fail "multicluster-access ClusterRole does not grant httproutes"
 
 # Placement input reads cannot grant writes to member-owned configuration.
-for resource in clusterservingruntimes servingruntimes clusterbasemodels basemodels controllerrevisions configmaps acceleratorquotas resourceflavors runtimeclasses; do
+for resource in clusterservingruntimes servingruntimes clusterbasemodels basemodels controllerrevisions configmaps acceleratorclasses acceleratorquotas resourceflavors runtimeclasses; do
   input_rule="$(awk -v resource="${resource}" '
     /^- apiGroups:/ { if (matches) { printf "%s", rule; matches=0; exit }; rule=""; matches=0 }
     { rule=rule $0 "\n" }
@@ -1291,6 +1313,25 @@ routing_reported_config="$("${helm_bin}" template ome-resources "${chart_dir}" \
   --show-only templates/ome-controller/configmap.yaml)"
 grep -Fq '"mode": "Reported"' <<<"${routing_reported_config}" ||
   fail "routing reported capacity mode was not rendered"
+
+# StaticWeights polls nothing, so values.yaml documents it as the mode alone.
+# The unset poll fields must still render as JSON values.
+routing_static_weights_config="$("${helm_bin}" template ome-resources "${chart_dir}" \
+  --namespace ome \
+  --set-string ome.multicluster.config.routing.capacity.mode=StaticWeights \
+  --show-only templates/ome-controller/configmap.yaml)"
+for scenario_config in \
+  "default values:${controller_config}" \
+  "routing probe:${routing_probe_config}" \
+  "routing capacity:${routing_capacity_config}" \
+  "routing reported capacity:${routing_reported_config}" \
+  "routing StaticWeights capacity:${routing_static_weights_config}"; do
+  assert_multicluster_json_parses "${scenario_config#*:}" "${scenario_config%%:*}"
+done
+routing_static_weights_capacity="$(multicluster_json "${routing_static_weights_config}" |
+  "${yq_bin}" -p=json -o=json -I=0 '.routing.capacity')"
+[[ "${routing_static_weights_capacity}" == '{"mode":"StaticWeights","path":"","method":"","format":"","options":{},"samples":0,"quorum":0,"period":"","timeout":"","maxAge":""}' ]] ||
+  fail "routing StaticWeights capacity rendered ${routing_static_weights_capacity}"
 
 routing_capacity_controller="$("${helm_bin}" template ome-resources "${chart_dir}" \
   --namespace ome \

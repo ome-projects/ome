@@ -294,13 +294,13 @@ func schema_pkg_apis_ome_v1beta1_AcceleratorBudget(ref common.ReferenceCallback)
 					},
 					"borrowingLimit": {
 						SchemaProps: spec.SchemaProps{
-							Description: "BorrowingLimit is how far above its share this leaf may burst by borrowing idle sibling capacity, passed through to Kueue. Unset, this leaf does not borrow: nominal is its ceiling, and the materialized queue carries an explicit limit of zero to say so, because the enforcement backend reads an absent limit as unbounded.\n\nBorrowing is cluster-local, so setting it turns nominal from a ceiling into a floor plus overage, and the relaxed ceiling is reported in status.\n\nAn owner's preemption.reclaimWithinCohort policy controls whether it can evict borrowers to recover its share. Without reclamation, an owner may wait until borrowed workloads finish. Leaves only.",
+							Description: "BorrowingLimit is how far above its share this leaf may burst by borrowing idle sibling capacity, passed through to Kueue. Unset, this leaf does not borrow: nominal is its ceiling, and the materialized queue carries an explicit limit of zero to say so, because the enforcement backend reads an absent limit as unbounded.\n\nBorrowing is cluster-local, so setting it turns nominal from a ceiling into a floor plus overage, and the relaxed ceiling is reported in status.\n\nAn owner's preemption.reclaimWithinCohort policy controls whether it can evict borrowers to recover its share. Without reclamation, an owner may wait until borrowed workloads finish. A perCluster entry can set its own limit for its cluster. Leaves only.",
 							Ref:         ref("k8s.io/apimachinery/pkg/api/resource.Quantity"),
 						},
 					},
 					"lendingLimit": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LendingLimit is how much of this leaf's share siblings may borrow while it is idle, passed through to Kueue. It MUST NOT exceed the share Kueue sees. Leaves only.",
+							Description: "LendingLimit is how much of this leaf's share siblings may borrow while it is idle, passed through to Kueue. It MUST NOT exceed the share Kueue sees. A projected copy whose share is smaller lends its whole share. Leaves only.",
 							Ref:         ref("k8s.io/apimachinery/pkg/api/resource.Quantity"),
 						},
 					},
@@ -1022,6 +1022,12 @@ func schema_pkg_apis_ome_v1beta1_AcceleratorClusterShare(ref common.ReferenceCal
 					"nominal": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Nominal is that cluster's share, and becomes the nominalQuota of the ClusterQueue materialized there.",
+							Ref:         ref("k8s.io/apimachinery/pkg/api/resource.Quantity"),
+						},
+					},
+					"borrowingLimit": {
+						SchemaProps: spec.SchemaProps{
+							Description: "BorrowingLimit replaces the budget's borrowingLimit on this cluster only, so a leaf can borrow more on a cluster that runs more of its work. Unset, the cluster takes the budget's limit. A positive limit also gives the leaf a queue on a cluster whose share is zero, so the leaf can run there on borrowed quota alone; the budget's limit never does. Removing that limit, or setting it to zero, removes the queue unless another budget of the leaf keeps it. The management plane applies the limit when it projects the leaf to its members; a quota authored directly on a cluster uses the budget's limit.",
 							Ref:         ref("k8s.io/apimachinery/pkg/api/resource.Quantity"),
 						},
 					},
