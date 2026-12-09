@@ -13,12 +13,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/metrics"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 )
 
 var loopNow = time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC)
@@ -209,5 +212,39 @@ func TestRunOnceRecordsOMENativeExecutorState(t *testing.T) {
 				t.Fatalf("omenative_unavailable = %v, want %v", got, tc.gauge)
 			}
 		})
+	}
+}
+
+// TestRunOnceReadsKueueThroughKueueReader: Kueue's queues come from
+// KueueReader, never from Reader, which in production is Alfred's cache.
+func TestRunOnceReadsKueueThroughKueueReader(t *testing.T) {
+	loop, _ := newTestLoop(t)
+	tpuPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "tpu", Labels: map[string]string{constants.KueueQueueLabelKey: "lq"}},
+		Spec: corev1.PodSpec{NodeName: "node1", Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{constants.GoogleTPUResourceType: resource.MustParse("4")},
+		}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	if err := loop.Reader.(client.Client).Create(context.Background(), tpuPod); err != nil {
+		t.Fatal(err)
+	}
+	scheme := runtime.NewScheme()
+	if err := kueue.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	active := []metav1.Condition{{Type: "Active", Status: metav1.ConditionTrue, Reason: "Ready"}}
+	loop.KueueReader = fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&kueue.LocalQueue{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "lq"},
+			Spec: kueue.LocalQueueSpec{ClusterQueue: "cq"}, Status: kueue.LocalQueueStatus{Conditions: active}},
+		&kueue.ClusterQueue{ObjectMeta: metav1.ObjectMeta{Name: "cq"}, Status: kueue.ClusterQueueStatus{Conditions: active}},
+	).Build()
+
+	if err := loop.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	snap := loop.Latest()
+	if _, resolved := snap.Kueue.TPUHeadroom("team", "lq"); snap.Kueue.Error != "" || !resolved {
+		t.Fatalf("Kueue = %+v, want the queue resolved through KueueReader", snap.Kueue)
 	}
 }

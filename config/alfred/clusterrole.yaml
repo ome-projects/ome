@@ -43,6 +43,13 @@ rules:
     resources: [ "persistentvolumeclaims", "persistentvolumes" ]
     verbs: [ "get", "list", "watch" ]
 
+  # Kueue queues (read-only) — a TPU defragmentation move needs quota for
+  # its replacement, so the policy reads each queue's headroom, also in
+  # recommend-only mode.
+  - apiGroups: [ "kueue.x-k8s.io" ]
+    resources: [ "clusterqueues", "localqueues", "cohorts" ]
+    verbs: [ "get", "list", "watch" ]
+
   # Events — recommendations, migrations, evacuation and repair signals, on
   # workloads and nodes in any namespace.
   - apiGroups: [ "" ]

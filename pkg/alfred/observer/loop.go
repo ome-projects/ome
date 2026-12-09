@@ -38,6 +38,12 @@ type Loop struct {
 	// this cluster. Nil is a bounded unavailable state.
 	OMENativeExecutor func(ctx context.Context) snapshot.OMENativeExecutorState
 
+	// KueueReader lists Kueue's queues for the TPU quota check. It must be
+	// lossless (manager.GetAPIReader()): Reader may be Alfred's cache, and
+	// listing Kueue's types through it would start informers for them. Nil
+	// leaves every queue unresolved.
+	KueueReader client.Reader
+
 	// Now overrides the clock in tests.
 	Now func() time.Time
 
@@ -100,6 +106,7 @@ func (l *Loop) Refresh(ctx context.Context) error {
 		MaintenanceTriggers: cfg.Policies.NodeHealth.Maintenance.Triggers,
 		PreemptibleLabels:   cfg.SpotPolicy.PreemptibleLabels,
 		DefaultMovable:      cfg.DefaultMovable,
+		KueueReader:         l.KueueReader,
 		Now:                 l.Now,
 	}
 	if l.OMENativeExecutor != nil {
