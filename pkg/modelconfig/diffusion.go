@@ -2,8 +2,8 @@ package modelconfig
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,39 +171,66 @@ var requiredDiffusionComponents = []string{"text_encoder", "transformer", "vae"}
 // are best-effort estimates, and a partial total is worse than no
 // total.
 func (c *GenericDiffusionModelConfig) GetParameterCount() int64 {
-	if c.ConfigPath == "" {
-		return 0
-	}
+	weights, _ := c.ComponentWeights(nil)
+	return weights.ParameterCount
+}
 
+// ComponentWeights reads weights beside each component config on disk, or from
+// supplied in-memory headers. Each component can have an independent shard index.
+func (c *GenericDiffusionModelConfig) ComponentWeights(files []SafetensorsFileInput) (SafetensorsWeights, error) {
+	if c.ConfigPath == "" || c.DiffusionPipeline == nil {
+		return SafetensorsWeights{}, fmt.Errorf("missing diffusion pipeline configuration")
+	}
 	baseDir := filepath.Dir(c.ConfigPath)
-	var total int64
-
-	for _, name := range requiredDiffusionComponents {
-		configPath := componentConfigPath(baseDir, name)
-		count, ok := safetensorsCountForComponent(configPath)
-		if !ok {
-			return 0
-		}
-		if total > math.MaxInt64-count {
-			return 0
-		}
-		total += count
+	byDir := make(map[string][]SafetensorsFileInput)
+	for _, f := range files {
+		dir := filepath.Dir(f.Path)
+		byDir[dir] = append(byDir[dir], f)
 	}
-
-	// AdditionalComponents (safety_checker, image_encoder, ...) are
-	// optional: a missing or unparsable sub-directory contributes 0
-	// rather than zeroing out the entire total.
-	for name := range c.DiffusionPipeline.AdditionalComponents {
-		configPath := filepath.Join(baseDir, name, "config.json")
-		if count, ok := safetensorsCountForComponent(configPath); ok {
-			if total > math.MaxInt64-count {
-				return 0
+	readComponent := func(name string) (SafetensorsWeights, error) {
+		if files == nil {
+			configPath := componentConfigPath(baseDir, name)
+			if _, err := os.Stat(configPath); os.IsNotExist(err) {
+				return SafetensorsWeights{}, errNoSafetensors
+			} else if err != nil {
+				return SafetensorsWeights{}, err
 			}
-			total += count
+			return ReadSafetensorsWeights(configPath, nil)
 		}
+		component := byDir[filepath.Join(baseDir, name)]
+		if name == "transformer" && len(component) == 0 {
+			component = byDir[filepath.Join(baseDir, "unet")]
+		}
+		if len(component) == 0 {
+			return SafetensorsWeights{}, errNoSafetensors
+		}
+		return ReadSafetensorsWeightsFromFiles(component, nil)
 	}
 
-	return total
+	total := SafetensorsWeights{completeOffsets: true}
+	for _, name := range requiredDiffusionComponents {
+		weights, err := readComponent(name)
+		if err != nil {
+			return SafetensorsWeights{}, fmt.Errorf("read diffusion component %s: %w", name, err)
+		}
+		if err := total.add(weights); err != nil {
+			return SafetensorsWeights{}, err
+		}
+	}
+	for name := range c.DiffusionPipeline.AdditionalComponents {
+		// Optional components such as tokenizers have no weights.
+		weights, err := readComponent(name)
+		if err != nil {
+			if !errors.Is(err, errNoSafetensors) {
+				total.completeOffsets = false
+			}
+			continue
+		}
+		if err := total.add(weights); err != nil {
+			return SafetensorsWeights{}, err
+		}
+	}
+	return total, nil
 }
 
 // componentConfigPath returns the path to <baseDir>/<name>/config.json,
@@ -220,24 +247,6 @@ func componentConfigPath(baseDir, name string) string {
 		}
 	}
 	return primary
-}
-
-// safetensorsCountForComponent returns (count, true) on success and
-// (0, false) when the sub-directory is missing or unparsable. The bool
-// lets the caller distinguish "no params" from "couldn't load" without
-// printing to stdout from inside library code.
-func safetensorsCountForComponent(configPath string) (int64, bool) {
-	if configPath == "" {
-		return 0, false
-	}
-	if _, err := os.Stat(configPath); err != nil {
-		return 0, false
-	}
-	count, err := FindAndParseSafetensors(configPath)
-	if err != nil {
-		return 0, false
-	}
-	return count, true
 }
 
 func (c *GenericDiffusionModelConfig) GetQuantizationType() string {
@@ -273,11 +282,8 @@ func (c *GenericDiffusionModelConfig) GetContextLength() int {
 }
 
 func (c *GenericDiffusionModelConfig) GetModelSizeBytes() int64 {
-	paramCount := c.GetParameterCount()
-	if paramCount == 0 {
-		return 0
-	}
-	return EstimateModelSizeBytes(paramCount, c.TorchDtype)
+	weights, _ := c.ComponentWeights(nil)
+	return weights.EstimateSizeBytes(c.TorchDtype, nil)
 }
 
 func (c *GenericDiffusionModelConfig) HasVision() bool {
